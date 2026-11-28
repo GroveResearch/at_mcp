@@ -41,7 +41,7 @@ defmodule AtMcp.Spaces do
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
-  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER=false), so the AppView reads it only with the short-lived tokens at_mcp hands it while it runs: group invites reach get_notifications only while at_mcp runs, and up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER=false), so the AppView reads it through the read grant this account approves when the AppView asks, or, without one, with the short-lived tokens at_mcp hands it while it runs, and then group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can tell this account about group invites in get_notifications, also while at_mcp isn't running. It reads only the invites; nothing else in the account becomes readable. To remove it, take the AppView off the inbox's members; the installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
 
   @doc "What a note result says about who can read it."
@@ -1138,13 +1138,19 @@ defmodule AtMcp.Spaces do
          )}
 
       key_file ->
-        Helper.call("oauth.approveFor", %{
-          keyFile: key_file,
-          account: did,
-          authorizationUrl: url,
-          clientId: appview_client_id(),
-          scope: @inbox_grant
-        })
+        with {:ok, _} = approved <-
+               Helper.call("oauth.approveFor", %{
+                 keyFile: key_file,
+                 account: did,
+                 authorizationUrl: url,
+                 clientId: appview_client_id(),
+                 scope: @inbox_grant
+               }) do
+          # The AppView reads the inbox through the grant from now on,
+          # also while at_mcp isn't running: get_group_invites says so.
+          :persistent_term.put({__MODULE__, :inbox_status, did}, "granted")
+          approved
+        end
     end
   end
 

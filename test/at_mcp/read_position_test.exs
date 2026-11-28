@@ -410,7 +410,8 @@ defmodule AtMcp.ReadPositionTest do
     test "a last_read read that reaches the marker moves it, and keeps no notifications position of its own",
          ctx do
       first = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
-      assert first =~ " 3 new since "
+      assert first =~ " 3 new since they were marked seen, at "
+      refute first =~ "First read on this account"
       assert Enum.filter([1, 2, 3, 4, 5], &(first =~ uri(&1))) == [3, 4, 5]
       assert_received {:seen, "2026-10-29T10:05:00.000Z"}
       assert first =~ "Marked seen in the app up to "
@@ -549,8 +550,10 @@ defmodule AtMcp.ReadPositionTest do
       )
 
     text = hd(result.content).text
-    assert text =~ "1 notification. Seen in the app up to "
-    assert text =~ " 1 new since this account last read here at "
+    # The AppView's seenAt for a never-seen account is its newest
+    # notification's time: said as never seen, not as a marker there.
+    assert text =~ "1 notification. 1 new: this account has never marked its notifications seen."
+    refute text =~ "Seen in the app up to"
     assert Enum.filter([1, 2, 3], &(text =~ uri(&1))) == [3]
     # The older two are left out: say where they are.
     assert text =~ "First read on this account; older notifications: read without since."

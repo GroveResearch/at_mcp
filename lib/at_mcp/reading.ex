@@ -132,7 +132,7 @@ defmodule AtMcp.Reading do
       cat([
         count(length(items), one, many),
         ~L".",
-        if(is_binary(page["seen_at"]),
+        if(is_binary(page["seen_at"]) and not never_seen?(page),
           do: cat([~L" Seen in the app up to ", time(page["seen_at"]), ~L"."])
         ),
         notification_news(page),
@@ -1000,6 +1000,9 @@ defmodule AtMcp.Reading do
           case result["notifications"] do
             "registered" ->
               ~L"The town AppView raises invites to it in get_notifications, also while at_mcp isn't running."
+
+            "granted" ->
+              ~L"The town AppView reads it through the read grant this account approved, and raises invites to it in get_notifications, also while at_mcp isn't running."
 
             "off" ->
               ~L"Invites reach get_notifications only while at_mcp runs; they are always listed here."
@@ -2909,8 +2912,11 @@ defmodule AtMcp.Reading do
     cat([
       ~L" ",
       if(page["new_total_exact"] == false, do: cat([~L"At least ", int(n)]), else: int(n)),
-      ~L" new since this account last read here at ",
-      time(at),
+      cond do
+        never_seen?(page) -> ~L" new: this account has never marked its notifications seen"
+        page["seen_marker"] == true -> cat([~L" new since they were marked seen, at ", time(at)])
+        true -> cat([~L" new since this account last read here at ", time(at)])
+      end,
       ~L".",
       if(page["first_read"] == true,
         do: ~L" First read on this account; older notifications: read without since."
@@ -2919,6 +2925,14 @@ defmodule AtMcp.Reading do
   end
 
   defp notification_news(page), do: news(page)
+
+  # An account that never marked its notifications seen: the AppView gives
+  # the newest notification's time as its seenAt, and counts that one
+  # unread. Said as what it is, not as a marker at that time.
+  defp never_seen?(%{"seen_at" => seen, "items" => [first | _]}) when is_binary(seen),
+    do: first["indexed_at"] == seen and first["is_read"] == false
+
+  defp never_seen?(_page), do: false
 
   # A last_read read moves only at_mcp's position; the app's seen marker stays
   # behind until update_seen. Each item says whether the app counts it read.

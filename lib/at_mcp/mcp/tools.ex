@@ -1134,6 +1134,8 @@ defmodule AtMcp.MCP.Tools do
     {:ok, read} =
       page
       |> newer(since, asked, fetch, started, "notifications", asked == "last_read")
+      # The marker is the app's, shared: no read here is a first one.
+      |> Map.delete(:first_read)
       |> then(&{:ok, Map.put(&1, :seen_marker, true)})
 
     newest =
@@ -1177,7 +1179,9 @@ defmodule AtMcp.MCP.Tools do
         from_seen? = is_nil(saved) and is_binary(held) and asked == "last_read"
 
         page
+        |> Map.put(:own_did, did)
         |> newer(since, asked, fetch, started, feed, from_seen?)
+        |> Map.delete(:own_did)
         |> mark(marks?(args) && reached?, marks?(args), did, feed)
 
       nil ->
@@ -1249,8 +1253,13 @@ defmodule AtMcp.MCP.Tools do
   defp newer(page, since, asked, fetch, started, feed, from_seen? \\ false)
 
   defp newer(page, since, asked, fetch, started, feed, from_seen?) when is_binary(since) do
+    # In a group's feed, the account's own posts aren't news to it, as
+    # get_my_groups counts them.
+    own = if String.starts_with?(feed, "space:"), do: page[:own_did]
+
     new? = fn item ->
-      later?(item, since, feed) or (from_seen? and unread_at?(item, since, feed))
+      not (is_binary(own) and item[:author_did] == own) and
+        (later?(item, since, feed) or (from_seen? and unread_at?(item, since, feed)))
     end
 
     new = Enum.filter(page.items, new?)

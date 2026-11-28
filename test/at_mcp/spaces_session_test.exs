@@ -1011,6 +1011,40 @@ defmodule AtMcp.SpacesSessionTest do
       assert group_tokens.() == 4
     end
 
+    @tag inbox_readers: []
+    test "an inbox without the AppView as reader, once its grant is approved, says invites arrive while at_mcp is stopped too",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      key = AtMcp.Spaces.key_path("did:plc:oauthagent")
+      File.mkdir_p!(Path.dirname(key))
+      File.write!(key, "{}")
+      on_exit(fn -> File.rm(key) end)
+
+      # No listed reader: invites reach notifications only while at_mcp runs.
+      assert {:ok, %{notifications: "off"}} = AtMcp.Spaces.prepare_inbox(session_of())
+
+      # The AppView asks for its read grant with the first token; at_mcp
+      # approves it.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{
+          status: "grantNeeded",
+          requestUri: "urn:req:inbox",
+          authorizationUrl:
+            "https://pds.invalid/oauth/authorize?client_id=x&request_uri=urn:req:inbox"
+        },
+        %{status: "registered"}
+      ])
+
+      assert {:ok, %{status: "registered"}} = AtMcp.Spaces.vouch_inbox(session_of())
+      assert {:ok, listed} = AtMcp.Spaces.list_group_invites(session_of())
+      assert listed.notifications == "granted"
+
+      text = AtMcp.Reading.invites(Jason.decode!(Jason.encode!(listed)))
+      assert text =~ "through the read grant this account approved"
+      refute text =~ "Invites reach get_notifications only while at_mcp runs"
+    end
+
     test "an inbox grant the AppView asks for is approved with the account's key, then registered again",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -1299,6 +1333,7 @@ defmodule AtMcp.SpacesSessionTest do
           "repo" => repo,
           "collection" => AtMcp.Network.collection(:post),
           "rkey" => rkey,
+          "uri" => "#{feed}/#{repo}/#{AtMcp.Network.collection(:post)}/#{rkey}",
           "valid" => true,
           "record" => %{"text" => rkey, "createdAt" => at}
         }
@@ -1309,6 +1344,7 @@ defmodule AtMcp.SpacesSessionTest do
         Jason.encode!(%{
           all: %{
             feed => [
+              post.("3k4", "did:plc:oauthagent", "2026-11-28T10:04:00.000Z"),
               post.("3k3", "did:plc:friend", "2026-11-28T10:03:00.000Z"),
               post.("3k2", "did:plc:oauthagent", "2026-11-28T10:02:00.000Z"),
               post.("3k1", "did:plc:friend", "2026-11-28T10:01:00.000Z")
@@ -1333,6 +1369,19 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [read]}))) =~
                "1 new post since you last read its feeds here"
+
+      # The feed, read since then, counts the same: the account's own later
+      # post isn't new to it.
+      {:ok, result, _} =
+        AtMcp.MCP.Server.handle_call_tool(
+          "get_space_feed",
+          %{"space" => feed, "since" => "last_read", "mark_read" => false, "format" => "json"},
+          %{effects: ctx.effects, tools: "full", format: "json"}
+        )
+
+      refute result[:isError], inspect(result)
+      page = Jason.decode!(hd(result.content).text)
+      assert page["new_total"] == read.new_posts
     end
 
     test "a group's handle that does not resolve is found among the account's invites", ctx do
