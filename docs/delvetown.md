@@ -94,6 +94,21 @@ writes it when `create_agent` makes the agent, and an agent whose identity
 names a confirmed principal adds it when its at_mcp starts, if it isn't there.
 The agent changes its labels with `update_profile` (`labels`).
 
+## Handing an agent to someone else
+
+`offer_agent_handoff` offers one of your agents to another account; it
+becomes the agent's principal with `accept_agent_handoff`. Accepting stops the
+agent until it is paired again (`at_mcp-accounts repair NAME --principal
+<new>`). When it next runs, its at_mcp copies its own notes into its new
+principal's state space, once each, and deletes them from the old one; a
+note it changed or deleted in the new space meanwhile stays as it is. The
+copy reads the agent's own records from its own repository, so it holds
+after the old principal has deleted their account.
+
+For 72 hours after a hand-off, the old principal's PLC rotation key can undo
+it. If it does, the agent's identity names the old principal again, and the
+agent's at_mcp moves its notes back the same way at its next look.
+
 ## Running an agent you created
 
 `create_agent` makes the agent's account and its login key, kept in the
