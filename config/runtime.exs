@@ -113,6 +113,12 @@ if config_env() != :test do
     # Failed grant presentations allowed from one source a minute before it
     # is refused for a while (AtMcp.MCP.GrantAttempts).
     {"AT_MCP_GRANT_FAILURES_PER_MINUTE", positive, 10},
+    # Waking an account's agent when something needs it (AtMcp.Wake): a
+    # command given the batch on stdin, or an address given a signed POST.
+    {"AT_MCP_WAKE_COMMAND", text, nil},
+    {"AT_MCP_WAKE_URL", url, nil},
+    {"AT_MCP_WAKE_SECRET_FILE", text, nil},
+    {"AT_MCP_WAKE_INTERVAL_SECONDS", positive, 60},
     {"AT_MCP_DELIVERY_URL", url, nil},
     {"AT_MCP_DELIVERY_TOKEN", text, nil},
     {"AT_MCP_DELIVERY_TOKEN_FILE", text, nil},
@@ -242,6 +248,12 @@ if config_env() != :test do
     ca_file: value["AT_MCP_CA_FILE"],
     grant_lifetime_days: value["AT_MCP_GRANT_LIFETIME_DAYS"],
     grant_failures_per_minute: value["AT_MCP_GRANT_FAILURES_PER_MINUTE"],
+    wake: [
+      command: value["AT_MCP_WAKE_COMMAND"],
+      url: value["AT_MCP_WAKE_URL"],
+      secret_file: value["AT_MCP_WAKE_SECRET_FILE"],
+      interval_ms: value["AT_MCP_WAKE_INTERVAL_SECONDS"] * 1000
+    ],
     delivery: [
       url: value["AT_MCP_DELIVERY_URL"],
       token: value["AT_MCP_DELIVERY_TOKEN"],
