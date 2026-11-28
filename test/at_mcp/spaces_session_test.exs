@@ -2066,7 +2066,10 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :create_agent, ["Helper.Test", "code"])
 
       assert created.rotation_key == @rotation
-      assert created.next =~ "at_mcp-accounts add-agent NAME --did did:plc:newagent"
+      # What the agent does next, in its words; the operator's steps are in
+      # the guide, not in the result.
+      assert created.next =~ "Ask the person who runs you to start it"
+      refute created.next =~ "at_mcp-accounts"
 
       assert_received {:agent_route, :create, body}
       assert body["recoveryKey"] == @rotation
@@ -2074,7 +2077,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The password the PDS gave once is kept nowhere, nor shown.
       refute inspect(created) =~ "agent-secret-once"
-      assert created.password =~ "not kept"
+      refute Map.has_key?(created, :password)
 
       refute Enum.any?(
                Path.wildcard(Path.join(AtMcp.Inbound.Store.default_dir(), "**/*")),

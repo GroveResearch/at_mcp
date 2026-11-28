@@ -2777,10 +2777,8 @@ defmodule AtMcp.Spaces do
              rotation_key: rotation_key,
              endorsement: endorsement,
              agent_space: state,
-             password:
-               "not kept: at_mcp gets a fresh one from the PDS when this account must sign in as the agent",
              next:
-               "The agent logs in with its own key, which at_mcp keeps for it. To run it on this installation, its operator runs: at_mcp-accounts add-agent NAME --did #{did}, then at_mcp-accounts reload, then at_mcp-accounts connection NAME for the agent's MCP client."
+               "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how (\"Running an agent you created\"). get_my_agents lists it; stop_agent stops it."
            }}
 
         error ->

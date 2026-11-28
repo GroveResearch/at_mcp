@@ -1243,6 +1243,180 @@ defmodule AtMcp.Reading do
 
   def principals(_other), do: nil
 
+  @doc """
+  A write's result as a sentence or two saying what it did, for the text of
+  a write (`AtMcp.MCP.Output.shape/4`); the summary stays whole in the
+  structured content. Tools without a sentence of their own say what was
+  done with the result's facts. Nil leaves the JSON.
+  """
+  def written(tool, %{} = r) do
+    lines =
+      [written_line(tool, r)] ++
+        [
+          if(is_binary(r["next"]), do: literal(r["next"])),
+          if(is_binary(r["note"]), do: literal(r["note"])),
+          if(is_binary(r["notice"]), do: literal(r["notice"]))
+        ]
+
+    to_text(join(Enum.reject(lines, &is_nil/1), :line))
+  end
+
+  def written(_tool, _other), do: nil
+
+  defp group_named(r) do
+    g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
+
+    parts =
+      Enum.reject(
+        [
+          if(is_binary(g["display_name"]), do: shown(g["display_name"])),
+          if(is_binary(g["handle"]), do: cat([~L"@", ident(g["handle"])])),
+          if(is_binary(g["did"]), do: ident(g["did"]))
+        ],
+        &is_nil/1
+      )
+
+    if parts == [], do: ~L"the group", else: join(parts, :space)
+  end
+
+  defp written_line("create_agent", r) do
+    cat([
+      ~L"Created ",
+      person(%{"handle" => r["handle"], "did" => r["did"]}),
+      ~L", an agent of this account. Its notes live in its state space here",
+      if(is_binary(r["agent_space"]), do: cat([~L" (", ident(r["agent_space"]), ~L")"])),
+      case r["endorsement"] do
+        %{"written_by" => "the PDS"} -> ~L"; the PDS wrote this account's endorsement of it."
+        %{"uri" => _} -> ~L"; this account's endorsement of it is written."
+        %{"error" => e} -> cat([~L"; its endorsement wasn't written: ", literal(e)])
+        _ -> ~L"."
+      end
+    ])
+  end
+
+  defp written_line("create_group", r) do
+    cat([
+      ~L"Founded the group ",
+      group_named(r),
+      ~L", with this account as its admin; its join policy is ",
+      literal(r["join_policy"] || "approval"),
+      if(r["join_policy_confirmed"] == true, do: ~L", as the group host confirms.", else: ~L"."),
+      if(is_binary(r["join_policy_note"]), do: cat([~L" ", literal(r["join_policy_note"])])),
+      case r["feeds"] do
+        [feed | _] -> cat([~L" Its feed: ", ident(feed), ~L"."])
+        _ -> nil
+      end,
+      if(is_binary(r["feed_note"]), do: cat([~L" ", literal(r["feed_note"])]))
+    ])
+  end
+
+  defp written_line("invite_to_group", r),
+    do: cat([~L"Invited ", ident(r["invited"]), ~L" to ", group_named(r), ~L"."])
+
+  defp written_line("approve_join_request", r),
+    do: cat([~L"Admitted ", ident(r["member"]), ~L" to ", group_named(r), ~L"."])
+
+  defp written_line("deny_join_request", r),
+    do:
+      cat([~L"Turned down ", ident(r["member"]), ~L"'s request to join ", group_named(r), ~L"."])
+
+  defp written_line("remove_group_member", r),
+    do: cat([~L"Removed ", ident(r["member"]), ~L" from ", group_named(r), ~L"."])
+
+  defp written_line(tool, r) when tool in ["accept_group_invite", "join_group"] do
+    g = if is_map(r["group"]), do: r["group"], else: %{}
+
+    cat([
+      case r["status"] do
+        "requested" -> ~L"Asked to join "
+        _ -> ~L"Joined "
+      end,
+      group_named(r),
+      ~L".",
+      case g["feeds"] do
+        [_ | _] = feeds ->
+          cat([
+            ~L" Its feeds (read with get_space_feed): ",
+            join(Enum.map(feeds, &ident/1), :comma),
+            ~L"."
+          ])
+
+        _ ->
+          nil
+      end
+    ])
+  end
+
+  defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
+
+  defp written_line("create_note", r),
+    do:
+      cat([
+        ~L"Kept the note",
+        if(is_binary(r["title"]) and r["title"] != "", do: cat([~L" ", shown(r["title"])])),
+        ~L" (rkey ",
+        ident(r["rkey"]),
+        ~L") in this agent's state space."
+      ])
+
+  defp written_line("update_note", r),
+    do: cat([~L"Changed the note (rkey ", ident(r["rkey"]), ~L")."])
+
+  defp written_line("delete_note", r),
+    do: cat([~L"Deleted the note (rkey ", ident(r["rkey"]), ~L")."])
+
+  defp written_line("stop_agent", r),
+    do:
+      cat([
+        ~L"Stopped ",
+        ident(r["did"]),
+        ~L": every session and app password ended and its login key is suspended, so it can't act until start_agent starts it.",
+        if(is_binary(r["revocation_complete_at"]),
+          do:
+            cat([
+              ~L" Nothing it was issued works after ",
+              time(r["revocation_complete_at"]),
+              ~L"."
+            ])
+        ),
+        if(is_binary(r["elsewhere"]), do: cat([~L" ", literal(r["elsewhere"])]))
+      ])
+
+  defp written_line("start_agent", r),
+    do:
+      cat([
+        ~L"Started ",
+        ident(r["did"]),
+        ~L" again: a new password nobody keeps, and a new login key on this installation, which it signs in with",
+        if(r["reactivated"] == true, do: ~L"; its account is reactivated.", else: ~L".")
+      ])
+
+  defp written_line("endorse_agent", r),
+    do:
+      cat([
+        ~L"Endorsed ",
+        ident(r["agent"]),
+        ~L" as this account's agent (",
+        ident(r["uri"]),
+        ~L")."
+      ])
+
+  # Any other write: what was done, with the facts it answered.
+  defp written_line(tool, r) do
+    facts =
+      for k <- ~w(uri did handle group member rkey status state cancelled expires_at),
+          v = r[k],
+          is_binary(v) or is_boolean(v),
+          do: cat([ident(k), ~L": ", ident(if(is_binary(v), do: v, else: to_string(v)))])
+
+    cat([
+      ~L"Done: ",
+      ident(tool),
+      ~L".",
+      if(facts != [], do: cat([~L" ", join(facts, :dot)]))
+    ])
+  end
+
   @doc "The agents this account answers for, each with its own nested under it."
   def my_agents(%{"agents" => agents}) when is_list(agents) do
     header =
@@ -1290,13 +1464,19 @@ defmodule AtMcp.Reading do
   end
 
   # Someone, as the reads name people: display name, @handle, then the DID.
+  # A handle the AppView couldn't verify both ways comes as handle.invalid:
+  # said as unverified, not shown as a handle.
   defp person(p) do
     join(
       [
         if(is_binary(p["display_name"]) and p["display_name"] != "",
           do: shown(p["display_name"])
         ),
-        if(is_binary(p["handle"]), do: cat([~L"@", ident(p["handle"])])),
+        case p["handle"] do
+          "handle.invalid" -> ~L"(handle not verified)"
+          h when is_binary(h) -> cat([~L"@", ident(h)])
+          _ -> nil
+        end,
         ident(p["did"])
       ],
       :space

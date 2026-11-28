@@ -1161,6 +1161,16 @@ defmodule AtMcp.ReadingTest do
 
     assert principals =~ "@a.test did:plc:a is an agent of:"
 
+    unverified =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "handle.invalid",
+        "principals" => []
+      })
+
+    assert unverified =~ "(handle not verified) did:plc:a"
+    refute unverified =~ "@handle.invalid"
+
     assert principals =~
              "\"Pat\" @p.test did:plc:p (confirmed: its endorsement, as its repository proves it, completes the pair)"
   end

@@ -449,6 +449,28 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_my_agents" => :my_agents
   }
 
+  test "a write says what it did in words, and its JSON when asked for format json" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+    args = %{"group" => "did:plc:group", "member" => "did:plc:friend"}
+
+    {:ok, words, _} = AtMcp.MCP.Server.handle_call_tool("approve_join_request", args, state)
+    assert hd(words.content).text =~ "Admitted did:plc:friend to"
+    assert words.structuredContent["member"] == "did:plc:friend"
+
+    {:ok, json, _} =
+      AtMcp.MCP.Server.handle_call_tool(
+        "approve_join_request",
+        Map.put(args, "format", "json"),
+        state
+      )
+
+    assert %{"member" => "did:plc:friend"} = Jason.decode!(hd(json.content).text)
+  end
+
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
@@ -492,7 +514,15 @@ defmodule AtMcp.MCP.ToolsTest do
 
       assert Schema.valid?(result.structuredContent, schema), "#{name} output schema"
       text = Enum.find(result.content, &(&1.type == "text")).text
-      assert result.structuredContent == Jason.decode!(text), "#{name} json text"
+
+      if read? or name in AtMcp.MCP.Output.json_text_writes() do
+        assert result.structuredContent == Jason.decode!(text), "#{name} json text"
+      else
+        # A write says what it did in words; its summary is the structured
+        # content.
+        assert {:error, _} = Jason.decode(text), "#{name} answered JSON text: #{text}"
+        assert String.length(text) > 10, "#{name}: #{text}"
+      end
 
       if read? do
         # A read declares no output schema, so it may return text alone.

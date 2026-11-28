@@ -688,21 +688,21 @@ defmodule AtMcp.MCP.Tools do
           {"agents_suspended",
            ~L"The server has suspended agents' sign-ins (its agent kill switch). Nothing was applied.",
            stop(
-             ~L"Trying again won't help until the server's operators turn agent authorization back on. Tell the person who runs you."
+             ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
            )}
 
         stopped?(upstream) ->
           {"agent_stopped",
            ~L"This agent can't act now: its principal stopped it, revoked its sessions or replaced its key. Nothing was applied.",
            stop(
-             ~L"Trying again won't help until its principal starts it again or enrolls a new key. Tell the person who runs you."
+             ~L"Trying again will not help until its principal starts it again or enrolls a new key: tell the person who runs you."
            )}
 
         kind == :auth_refused ->
           {"credentials_refused",
            ~L"The account's service refused its credentials. Nothing was applied.",
            stop(
-             ~L"Trying again won't help until the account's operator signs it in again. Tell the person who runs you."
+             ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
            )}
 
         status == 501 ->

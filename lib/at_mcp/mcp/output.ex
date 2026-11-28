@@ -14,7 +14,12 @@ defmodule AtMcp.MCP.Output do
   passes `format: "json"`, or holds a grant with a json default, gets the
   summary in both halves, so it gets JSON from either kind of host.
 
-  A write returns its summary in both halves.
+  A write returns its summary as structured content, and a sentence saying
+  what it did as its text (`AtMcp.Reading.written/2`), as a read's text
+  says what it found; with `format: "json"`, the summary's JSON is the text
+  too. `post`, `reply` and `update_seen` keep the JSON text for now
+  (`@json_text_writes`): a host depends on their results' shapes, and
+  moves to their structured content first.
 
   `tools/list` lists no output schema for any tool (`AtMcp.MCP.DSL`, #220),
   because MCP requires a tool with a listed schema to return structured
@@ -56,6 +61,47 @@ defmodule AtMcp.MCP.Output do
   end
 
   def shape(result, _format, _read?), do: result
+
+  # Writes whose text stays their JSON until the host that reads them has
+  # moved to their structured content.
+  @json_text_writes ~w(post reply update_seen) ++ AtMcp.MCP.DSL.status()
+
+  @doc "The writes (and status tools) whose text stays their JSON."
+  def json_text_writes, do: @json_text_writes
+
+  @doc "As `shape/3`, with the tool's name, which a write's sentence needs."
+  def shape(result, format, true, _name), do: shape(result, format, true)
+
+  def shape({:ok, response, state} = result, format, false, name) when is_map(response) do
+    structured = Map.get(response, :structuredContent)
+
+    cond do
+      format == "json" or name in @json_text_writes or Map.get(response, :isError) == true or
+          not is_map(structured) ->
+        result
+
+      true ->
+        data = structured |> SchemaPolicy.json_compatible() |> Jason.encode!() |> Jason.decode!()
+
+        case AtMcp.Reading.written(name, data) do
+          text when is_binary(text) ->
+            # Only the summary's JSON is replaced; notes added after it (a web
+            # link resolved, say) stay.
+            {content, _} =
+              Enum.map_reduce(Map.get(response, :content, []), false, fn
+                %{type: "text"}, false -> {%{type: "text", text: text}, true}
+                item, done -> {item, done}
+              end)
+
+            {:ok, %{response | content: content}, state}
+
+          nil ->
+            result
+        end
+    end
+  end
+
+  def shape(result, _format, _read?, _name), do: result
 
   # The backend has already acted. A contract check must never turn that
   # result into a claim that it failed, even when the check times out or finds

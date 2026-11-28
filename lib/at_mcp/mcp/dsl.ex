@@ -197,7 +197,8 @@ defmodule AtMcp.MCP.DSL do
                     |> AtMcp.MCP.Output.validate(name, unquote(Macro.escape(compiled)))
                     |> AtMcp.MCP.Output.shape(
                       AtMcp.MCP.DSL.format(arguments, state),
-                      MapSet.member?(unquote(Macro.escape(reads)), name)
+                      MapSet.member?(unquote(Macro.escape(reads)), name),
+                      name
                     )
 
                   {:error, reason} ->

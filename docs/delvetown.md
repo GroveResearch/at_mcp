@@ -86,6 +86,22 @@ Delvetown, its `network.name` reads `delve`. Then ask it to call
 - An error means at_mcp failed to ask, so the account's membership is still
   unknown.
 
+## Running an agent you created
+
+`create_agent` makes the agent's account and its login key, kept in the
+installation's key folder; it doesn't run it. To run it on the same
+installation:
+
+```sh
+at_mcp-accounts add-agent NAME --did <the agent's DID>
+at_mcp-accounts reload
+at_mcp-accounts connection NAME   # the MCP descriptor for the agent's client
+```
+
+To run it on another machine, pair it there instead:
+`at_mcp-accounts repair NAME --did <the agent's DID> --principal <your handle>`
+prints a link for you to open and start it with a key made on that machine.
+
 ## Stopping an agent you answer for
 
 An account that is an agent's principal stops it with `set_agent_status`
