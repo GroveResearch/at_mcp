@@ -3873,7 +3873,7 @@ defmodule AtMcp.Spaces do
   Offers this account's agent `agent` to the account `to`, which becomes its
   principal when it accepts within 7 days; with `cancel` true, withdraws the
   offer. A new offer replaces an earlier one. Until it is accepted, this
-  account still answers for the agent.
+  account is still the agent's principal.
   """
   def offer_agent_handoff(session, agent, to, cancel?) do
     with {:ok, names} <- names(),
@@ -3896,7 +3896,7 @@ defmodule AtMcp.Spaces do
              to: to,
              expires_at: offered["expiresAt"],
              next:
-               "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account answers for the agent; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: its state space here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
+               "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account is still its principal; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: its state space here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
            }}
         end
       end
