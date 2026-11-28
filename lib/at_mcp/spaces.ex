@@ -4063,39 +4063,74 @@ defmodule AtMcp.Spaces do
     # The agent's own records, read from its own repository through its own
     # PDS (read_self): no space credential, so this holds after the old
     # principal's account, and its space with it, is gone.
-    with {:ok, mine} <- own_records(session, from) do
-      refused =
+    with {:ok, mine} <- own_records(session, from),
+         {:ok, there} <- own_records(session, to) do
+      {carried_from, carried} = AtMcp.Spaces.StateHome.carried(did)
+      carried = if carried_from == from, do: carried, else: MapSet.new()
+      present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
+
+      # Each record once: made in the new space only if neither carried
+      # before nor there already (a create, never a put, so nothing there is
+      # overwritten), then deleted from the old space. A record carried
+      # before and deleted since in the new space stays deleted.
+      outcome =
         Enum.find_value(mine, fn r ->
-          case helper(session, "space.records.put", %{
-                 space: to,
-                 collection: r.collection,
-                 rkey: r.rkey,
-                 record: r.value
-               }) do
-            {:ok, _} -> nil
-            {:error, reason} -> {r.collection, r.rkey, reason}
+          key = "#{r.collection}/#{r.rkey}"
+
+          made =
+            if MapSet.member?(carried, key) or MapSet.member?(present, key) do
+              :ok
+            else
+              case helper(session, "space.records.create", %{
+                     space: to,
+                     collection: r.collection,
+                     rkey: r.rkey,
+                     record: r.value
+                   }) do
+                {:ok, _} ->
+                  :ok
+
+                # Made meanwhile, by an earlier look: there already.
+                {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
+                  :ok
+
+                {:error, reason} ->
+                  {:error, reason}
+              end
+            end
+
+          with :ok <- made,
+               :ok <- AtMcp.Spaces.StateHome.carried!(did, from, key),
+               {:ok, _} <-
+                 helper(session, "space.records.delete", %{
+                   space: from,
+                   collection: r.collection,
+                   rkey: r.rkey
+                 }) do
+            nil
+          else
+            {:error, %Failure{detail: "SpaceNotFound"} = missing} when made != :ok ->
+              {:missing, missing}
+
+            {:error, reason} ->
+              {:failed, key, reason}
           end
         end)
 
-      case refused do
+      case outcome do
+        nil ->
+          Logger.info("carried #{length(mine)} records from #{from} to #{to}")
+          :ok
+
         # The new principal hasn't made its space yet: the next look again.
-        {_, _, %Failure{detail: "SpaceNotFound"} = missing} ->
+        {:missing, missing} ->
           {:error, missing}
 
-        {_, _, _} ->
-          {:error, {:not_copied, refused}}
-
-        nil ->
-          case helper(session, "space.records.clear", %{space: from}) do
-            {:ok, _} -> :ok
-            {:error, %Failure{detail: "SpaceNotFound"}} -> :ok
-            # Copied; clearing tried again at the next look.
-            error -> error
-          end
-          |> tap(fn _ -> Logger.info("carried #{length(mine)} records from #{from} to #{to}") end)
+        {:failed, key, reason} ->
+          {:error, {:not_carried, key, reason}}
       end
     else
-      {:error, reason} -> {:error, {:own_records_unreadable, from, reason}}
+      {:error, reason} -> {:error, {:own_records_unreadable, reason}}
     end
   end
 

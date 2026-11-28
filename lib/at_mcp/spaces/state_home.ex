@@ -22,17 +22,61 @@ defmodule AtMcp.Spaces.StateHome do
     end
   end
 
-  @doc "Binds `did` to `principal`."
+  @doc "Binds `did` to `principal`; what was carried for an earlier one is forgotten."
   def bind(did, principal) when is_binary(did) and is_binary(principal) do
-    if principal(did) == principal do
+    if principal(did) == principal and carried(did) == {nil, MapSet.new()} do
       :ok
     else
       now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
-      AtMcp.PrivateFile.mutate(path(), fn current ->
-        data = Map.put(decode(current), did, %{"principal" => principal, "at" => now})
-        {:ok, Jason.encode!(%{"version" => 1, "accounts" => data}), :ok}
-      end)
+      change(fn data -> Map.put(data, did, %{"principal" => principal, "at" => now}) end)
+    end
+  end
+
+  @doc """
+  The records already carried for `did` during a hand-off still under way:
+  the space they came from, and their `collection/rkey` keys. A record
+  carried once is never carried again, so a note the agent deleted in its
+  new space can't come back from the old one.
+  """
+  def carried(did) do
+    case AtMcp.PrivateFile.read(path()) do
+      {:ok, contents} ->
+        case get_in(decode(contents), [did, "carrying"]) do
+          %{"from" => from, "keys" => keys} -> {from, MapSet.new(keys)}
+          _ -> {nil, MapSet.new()}
+        end
+
+      _ ->
+        {nil, MapSet.new()}
+    end
+  end
+
+  @doc "Records that `key` (`collection/rkey`) was carried for `did` from `from`."
+  def carried!(did, from, key) do
+    change(fn data ->
+      row = Map.get(data, did, %{})
+
+      keys =
+        case row["carrying"] do
+          %{"from" => ^from, "keys" => keys} -> keys
+          _ -> []
+        end
+
+      Map.put(
+        data,
+        did,
+        Map.put(row, "carrying", %{"from" => from, "keys" => Enum.uniq([key | keys])})
+      )
+    end)
+  end
+
+  defp change(fun) do
+    case AtMcp.PrivateFile.mutate(path(), fn current ->
+           {:ok, Jason.encode!(%{"version" => 1, "accounts" => fun.(decode(current))}), :ok}
+         end) do
+      {:ok, :ok} -> :ok
+      other -> other
     end
   end
 
