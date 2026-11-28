@@ -1149,6 +1149,19 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
+      # The check runs the protocol's scope parser in the helper, from its
+      # source here: without spaces_helper's node_modules every check would
+      # read as a refusal, so say that instead.
+      case AtMcp.Spaces.Helper.call("scope.readOnlySpaces", %{scope: "atproto", types: []}) do
+        {:ok, _} ->
+          :ok
+
+        {:error, failure} ->
+          flunk(
+            "the helper can't load its scope parser (#{failure.message}): run npm ci in spaces_helper"
+          )
+      end
+
       on_exit(fn ->
         Application.delete_env(:at_mcp, :spaces_session_test_register_status)
         Application.delete_env(:at_mcp, :spaces_session_test_authorization)
