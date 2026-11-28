@@ -104,6 +104,12 @@ const methods = {
   },
   'space.records.create': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
+    // Another authority's state space a test describes: made, or not yet.
+    const known = fixture().existing
+    if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
+      if (!known.includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+      return { uri: `${space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafycopied' }
+    }
     // A space of its own (its own state space) exists once made.
     if (space.startsWith(`at:space/${did}/town.delve.space.agent/`) && !spaces.has(space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
@@ -146,6 +152,8 @@ const methods = {
     return { uri: `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed', value: record }
   },
   'space.records.delete': (p) => {
+    // An old space's host that is down, where a test says so.
+    if (fixture().refuse_delete) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     keyed.delete(`${p.space} ${p.collection} ${p.rkey}`)
     return {}
   },
