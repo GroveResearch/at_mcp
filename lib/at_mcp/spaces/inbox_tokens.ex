@@ -306,6 +306,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp prepare_or_retry(state, id, effects) do
     case prepared(effects) do
       {:ok, notifications} ->
+        # Once at start, beside the inbox: an agent with a confirmed
+        # principal carries the Automation label (`automation_label_if_agent/1`).
+        label(effects)
+
         # Registered as a listed reader when the inbox was made or found:
         # no tokens. Otherwise tokens, from this pass on.
         mode = if notifications == "registered", do: :reader, else: :tokens
@@ -353,6 +357,15 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   catch
     :exit, _ -> false
+  end
+
+  defp label(effects) do
+    case AtMcp.Effects.spaces(effects, :automation_label_if_agent, []) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("the Automation label: #{inspect(reason, limit: 5)}")
+    end
+  catch
+    :exit, _ -> :ok
   end
 
   @doc false

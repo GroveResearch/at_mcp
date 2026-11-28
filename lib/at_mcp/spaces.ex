@@ -2766,6 +2766,18 @@ defmodule AtMcp.Spaces do
             end
 
           state = make_agent_space(session, did)
+
+          # The app's Automation label, on the agent's own profile from the
+          # start, written as the agent.
+          automation =
+            with {:ok, agent} <- as_new_agent(session, did, created["handle"] || handle),
+                 {:ok, _} <- ensure_automation_label(agent) do
+              "set: its profile carries the Automation label (bot), which the web shows as \"Automated account\". The agent changes it with update_profile (labels)."
+            else
+              {:error, failure} ->
+                "not set yet (#{to_failure(failure).message}); the agent's at_mcp sets it when it starts."
+            end
+
           # Where its notes go, should it run on this installation.
           AtMcp.Spaces.StateHome.bind(did, Session.did(session))
 
@@ -2777,6 +2789,7 @@ defmodule AtMcp.Spaces do
              rotation_key: rotation_key,
              endorsement: endorsement,
              agent_space: state,
+             automation_label: automation,
              next:
                "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how (\"Running an agent you created\"). get_my_agents lists it; stop_agent stops it."
            }}
@@ -2786,6 +2799,92 @@ defmodule AtMcp.Spaces do
           error
       end
     end
+  end
+
+  # --- the Automation label ---
+
+  @doc """
+  Puts the app's Automation label on this account's own profile, the `bot`
+  self-label the web shows as "Automated account", unless it is there
+  already; the profile's other labels and fields are kept. Answers
+  `:added` or `:already`. On delve.town the label sits on the shared
+  profile, which the app reads self-labels from (`update_profile`).
+  """
+  def ensure_automation_label(session) do
+    collection = AtMcp.Network.identity_collection(:profile, true)
+    did = Session.did(session)
+
+    current =
+      case AtMcp.ATProto.get_record_as_stored(session, %{
+             repo: did,
+             collection: collection,
+             rkey: "self"
+           }) do
+        {:ok, %{"value" => %{} = value}} ->
+          {:ok, value}
+
+        {:ok, _} ->
+          {:ok, %{}}
+
+        {:error, reason} ->
+          if not_found?(reason), do: {:ok, %{}}, else: {:error, to_failure(reason)}
+      end
+
+    with {:ok, record} <- current do
+      labels = self_label_values(record)
+
+      if "bot" in labels do
+        {:ok, :already}
+      else
+        # The record as it is, with bot among its self-labels.
+        written =
+          record
+          |> Map.put("$type", collection)
+          |> Map.put("labels", AtMcp.ATProto.self_labels(labels ++ ["bot"]))
+
+        case AtMcp.ATProto.put_record(session, %{
+               repo: did,
+               collection: collection,
+               rkey: "self",
+               record: written
+             }) do
+          {:ok, _} -> {:ok, :added}
+          {:error, reason} -> {:error, to_failure(reason)}
+        end
+      end
+    end
+  end
+
+  defp self_label_values(%{"labels" => %{"values" => values}}) when is_list(values),
+    do: for(%{"val" => v} <- values, is_binary(v), do: v)
+
+  defp self_label_values(_value), do: []
+
+  defp not_found?(reason),
+    do: String.contains?(inspect(reason, limit: 5), "RecordNotFound")
+
+  @doc """
+  An agent's own at_mcp, at start: an account its identity names a
+  confirmed principal for carries the Automation label, so the web's
+  "Automated account" badge and its confirmed "agent of" appear together,
+  however it was set up. Others are left as they are.
+  """
+  def automation_label_if_agent(session) do
+    case principal_of(session) do
+      {:ok, _principal} -> ensure_automation_label(session)
+      _ -> {:ok, :not_an_agent}
+    end
+  end
+
+  # The new agent's own session, from the key at_mcp keeps for it, for what
+  # only the agent may write: its profile.
+  defp as_new_agent(session, did, handle) do
+    AtMcp.Spaces.Login.login(%{
+      did: did,
+      handle: handle,
+      key_file: key_path(did),
+      service: AtMcp.ATProto.base_url(session) |> String.replace_suffix("/xrpc", "")
+    })
   end
 
   # --- an agent's state: one space, its principal's ---

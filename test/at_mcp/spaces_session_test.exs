@@ -60,6 +60,30 @@ defmodule AtMcp.SpacesSessionTest do
               String.contains?(url, "com.atproto.server.getServiceAuth") ->
                 %{token: "aaa.bbb.ccc"}
 
+              # The account's profile, where a test gives one.
+              String.contains?(url, "com.atproto.repo.getRecord") and
+                  is_map(Application.get_env(:at_mcp, :spaces_session_test_profile)) ->
+                %{
+                  uri: "at://x/app.bsky.actor.profile/self",
+                  cid: "bafyp",
+                  value: Application.get_env(:at_mcp, :spaces_session_test_profile)
+                }
+
+              String.contains?(url, "com.atproto.repo.putRecord") ->
+                raw = opts[:body] || opts[:json]
+
+                body =
+                  if is_binary(raw) or is_list(raw),
+                    do: Jason.decode!(IO.iodata_to_binary(raw)),
+                    else: raw
+
+                body = Map.new(body || %{}, fn {k, v} -> {to_string(k), v} end)
+
+                if String.ends_with?(to_string(body["collection"]), "actor.profile"),
+                  do: send(owner, {:profile_written, body})
+
+                %{uri: "at://#{body["repo"]}/#{body["collection"]}/self", cid: "bafyprofile"}
+
               String.contains?(url, "notification.listNotifications") ->
                 %{notifications: []}
 
@@ -2075,6 +2099,15 @@ defmodule AtMcp.SpacesSessionTest do
       assert body["recoveryKey"] == @rotation
       assert body["rotationKey"] == @rotation
 
+      # The Automation label, written as the agent on its own profile.
+      assert created.automation_label =~ "set: its profile carries the Automation label (bot)"
+      # (The stand-in helper signs every account in as one DID.)
+      assert_received {:profile_written,
+                       %{"collection" => "app.bsky.actor.profile", "record" => profile}}
+
+      assert %{"labels" => %{"values" => [%{"val" => "bot"}]}} =
+               Jason.decode!(Jason.encode!(profile))
+
       # The password the PDS gave once is kept nowhere, nor shown.
       refute inspect(created) =~ "agent-secret-once"
       refute Map.has_key?(created, :password)
@@ -2169,6 +2202,32 @@ defmodule AtMcp.SpacesSessionTest do
       assert revoked.revocation_complete_at == "2026-11-28T16:05:00.000Z"
       assert [%{"kind" => "serviceAuth"}] = revoked.outstanding
       assert revoked.elsewhere =~ "15 minutes"
+    end
+
+    test "the Automation label keeps the profile's other labels and fields, and isn't written twice",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profile) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_profile, %{
+        "$type" => "app.bsky.actor.profile",
+        "displayName" => "Helper",
+        "labels" => %{
+          "$type" => "com.atproto.label.defs#selfLabels",
+          "values" => [%{"val" => "graphic-media"}]
+        }
+      })
+
+      assert {:ok, :added} = AtMcp.Spaces.ensure_automation_label(session_of())
+      assert_received {:profile_written, %{"record" => profile}}
+      profile = Jason.decode!(Jason.encode!(profile))
+      assert profile["displayName"] == "Helper"
+      assert Enum.map(profile["labels"]["values"], & &1["val"]) == ["graphic-media", "bot"]
+
+      Application.put_env(:at_mcp, :spaces_session_test_profile, profile)
+      assert {:ok, :already} = AtMcp.Spaces.ensure_automation_label(session_of())
+      refute_received {:profile_written, _}
     end
 
     test "an agent stops with a password the PDS gives for it then: deactivated, and its sessions revoked; started again, active with a new key",

@@ -1911,6 +1911,10 @@ defmodule AtMcp.MCP.Schemas do
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
         "state" => nullable_string("active or stopped, after the call"),
+        "automation_label" =>
+          nullable_string(
+            "Whether the agent's profile carries the Automation label (bot), and how it changes"
+          ),
         "reactivated" => nullable_boolean(),
         "new_login_key" => nullable_boolean(),
         "outstanding" => %{
