@@ -964,6 +964,10 @@ defmodule AtMcp.Effects do
     # at_mcp's housekeeping at an agent's start, not the agent's writing.
     :automation_label_if_agent,
     :get_my_agents,
+    :get_agent_handoff_offers,
+    # Copies the agent's own records once after a hand-off: at_mcp's
+    # housekeeping, not the agent's writing, so no quota.
+    :carry_agent_state,
     :preview_app_sign_in,
     :registration,
     :get_join_requests,

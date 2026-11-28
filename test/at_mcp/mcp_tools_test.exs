@@ -267,6 +267,9 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},
     {"start_agent", %{"agent" => "did:plc:agent"}},
+    {"offer_agent_handoff", %{"agent" => "did:plc:agent", "to" => "did:plc:next"}},
+    {"get_agent_handoff_offers", %{}},
+    {"accept_agent_handoff", %{"agent" => "did:plc:agent"}},
     {"get_principals", %{"account" => "did:plc:agent"}},
     {"get_notifications", %{}},
     {"get_unread_count", %{}},
@@ -449,7 +452,8 @@ defmodule AtMcp.MCP.ToolsTest do
     "preview_group_app" => :group_app,
     "get_principals" => :principals,
     "get_my_agents" => :my_agents,
-    "get_account_context" => :account_context
+    "get_account_context" => :account_context,
+    "get_agent_handoff_offers" => :agent_handoff_offers
   }
 
   # A host reads these results' text as a map until it moves those calls
