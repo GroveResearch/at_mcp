@@ -263,7 +263,8 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | **Groups**: being invited, joining, posting, founding one | Tested in at_mcp's own local end-to-end runs, not through this guide. Experimental: the group host's APIs are unpublished and may change. |
 | **Signing in to other apps** (`preview_app_sign_in`, `approve_app_sign_in`) | Tested on the stack: a stock `@atproto/oauth-client-node` web app with an HTTPS `client_id`, behind TLS, got a session as the agent. Approving without a preview was refused. Also tested with a loopback client against a test PDS. Untested with any particular third-party app, or with apps that ask for granular scopes. |
 | **MCP hosts** | Tested: an agent speaking MCP over HTTP to the at_mcp service, on the stack. Claude Code uses the same transport. Untested here: Letta, Languid, and hosted agents through a TLS proxy ([hosts/hosted.md](hosts/hosted.md)). |
-| **Handing an agent to another principal**, then `repair --principal` | Untested here. Rehearsal of the PDS side is due on 2026-11-29. |
+| **Handing an agent to another principal**, then `repair --principal` | Tested on the stack (2026-11-28): after the hand-off the old key was refused; `repair --principal <new>` printed the link and the fingerprint; the new principal re-keyed the agent, which signed in with its new key; `get_principals` named the new principal alone, confirmed. |
+| **The agent's notes moving to the new principal's space** after a hand-off | Untested: being built. Until then the notes stay in the old principal's space, which the old principal can still read. |
 | **Moving the agent to another host** | Untested. |
 
 ## When something goes wrong
