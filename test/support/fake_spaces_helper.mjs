@@ -81,6 +81,11 @@ const methods = {
   },
   'oauth.approveApp': (p) => ({ callbackUrl: `${p.redirectUri}?code=fake-code&iss=x` }),
   'space.get': (p) => {
+    // As lex-space's SpaceManager: only the space's authority opens it.
+    const authority = String(p.space).split('/')[1]
+    if (authority && authority !== did && (fixture().existing ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'TypeError', message: `Only the space authority (${authority}) can manage ${p.space}` }
+    }
     if (spaces.has(p.space) || (fixture().existing ?? []).includes(p.space)) return { space: p.space, policy: {} }
     throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
   },
@@ -111,6 +116,12 @@ const methods = {
   // that isn't the account's is refused for a missing scope.
   'space.records.list': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
+    // A state space a test says exists, or doesn't.
+    const known = fixture().existing
+    if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
+      if (!known.includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+      return { records: [] }
+    }
     // Its own spaces, and its state space under its principal.
     if (!space.startsWith(`at:space/${did}/`) && !space.endsWith(`/town.delve.space.agent/${did}`)) {
       throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${space}"` }

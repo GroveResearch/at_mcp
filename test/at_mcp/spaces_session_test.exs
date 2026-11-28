@@ -805,7 +805,7 @@ defmodule AtMcp.SpacesSessionTest do
     # cleared, and the binding stays, to try again.
     fixture.([old])
 
-    assert {:ok, %{principal: "did:plc:newp"}} =
+    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} =
              AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
 
     assert of.("space.records.put") == [] and of.("space.records.clear") == []
