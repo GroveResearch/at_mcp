@@ -2860,8 +2860,15 @@ defmodule AtMcp.Spaces do
 
   defp self_label_values(_value), do: []
 
-  defp not_found?(reason),
-    do: String.contains?(inspect(reason, limit: 5), "RecordNotFound")
+  # A record that isn't there: a new account has no profile yet.
+  defp not_found?(reason) do
+    f = to_failure(reason)
+    text = inspect(reason, limit: 5) <> " " <> (f.message || "")
+
+    f.detail in ["RecordNotFound", :record_not_found] or
+      String.contains?(text, "RecordNotFound") or
+      String.contains?(text, "Could not locate record")
+  end
 
   @doc """
   An agent's own at_mcp, at start: an account its identity names a

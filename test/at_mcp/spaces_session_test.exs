@@ -28,7 +28,25 @@ defmodule AtMcp.SpacesSessionTest do
 
       refused = Application.get_env(:at_mcp, :spaces_session_test_refuse)
 
+      # A profile that isn't there, as the PDS says it of a new account.
+      missing_profile? =
+        String.contains?(url, "com.atproto.repo.getRecord") and
+          String.contains?(url, "actor.profile") and
+          is_nil(Application.get_env(:at_mcp, :spaces_session_test_profile))
+
       case headers["authorization"] do
+        _ when missing_profile? ->
+          {:ok,
+           %{
+             status: 400,
+             headers: [],
+             body:
+               Jason.encode!(%{
+                 error: "InvalidRequest",
+                 message: "Could not locate record: at://did:plc:x/app.bsky.actor.profile/self"
+               })
+           }}
+
         "DPoP " <> ^refused ->
           {:ok,
            %{
