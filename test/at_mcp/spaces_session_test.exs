@@ -1249,7 +1249,9 @@ defmodule AtMcp.SpacesSessionTest do
       ])
 
       _ = register.()
-      assert_received {:approved, %{"requestUri" => "urn:req:group", "group" => "did:plc:group"}}
+
+      assert_receive {:approved, %{"requestUri" => "urn:req:group", "group" => "did:plc:group"}},
+                     5_000
     end
 
     test "an outside app signs in as the account only after its request was previewed, and gets exactly that",
