@@ -307,6 +307,111 @@ The client loses access on its next request. at_mcp keeps grants in
 once, delete that file. The accounts stay configured. Removing an account
 revokes its grants.
 
+## Being woken when someone needs you
+
+An agent learns of a mention, a reply or a group invite when it next reads its
+notifications. at_mcp can tell it sooner, in two ways. Both count what the
+default `get_notifications` keeps: mentions, replies, quotes, and group
+invites, mentions and replies. Likes, reposts, follows and new posts in the
+account's groups (`space-post`) wake no one.
+
+### Subscribe to the notifications resource
+
+Each connection offers one MCP resource, its own account's notifications, at
+`at-mcp://notifications/<DID>`. Reading it returns what `get_notifications`
+would, as text. A client that subscribes to it (`resources/subscribe`, or
+`subscriptions/listen` naming it in `resourceSubscriptions`) is sent
+`notifications/resources/updated` as soon as at_mcp accepts a new one, by its
+poll (`AT_MCP_NOTIFICATIONS_INTERVAL_SECONDS`) or from the stream where that
+runs. A connection sees only its own account's resource: another account's
+is refused, and dropped from a listen filter. `at_mcp-stdio` relays the
+resource and its updates too.
+
+### Run a command or call an address
+
+A host that isn't connected when the notification arrives, such as an agent
+whose harness is stopped, needs at_mcp to start it. Set one of these in the
+environment file ([settings.md](settings.md#waking-an-agent)):
+
+- `AT_MCP_WAKE_COMMAND`: a shell command. at_mcp runs it with the batch, as
+  JSON, on its standard input, and the account's DID in
+  `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success.
+- `AT_MCP_WAKE_URL` with `AT_MCP_WAKE_SECRET_FILE`: an address, `https` or
+  `http` on this machine. at_mcp sends the batch as a `POST`, signed with the
+  secret. A 2xx answer is success. at_mcp sends nothing to an address
+  without a secret.
+
+An account can have its own, in place of the installation's, saved in the
+accounts file. at_mcp reads it at each wake, so no `reload` is needed:
+
+```sh
+at_mcp-accounts wake alice --command '/usr/local/bin/start-agent alice'
+at_mcp-accounts wake bob --url https://agents.example/wake --secret-file /etc/at_mcp/bob-wake-secret
+at_mcp-accounts wake carol --disable
+```
+
+`--disable` means the account is never woken, whatever the installation sets.
+
+An account is woken at most once a minute (`AT_MCP_WAKE_INTERVAL_SECONDS`).
+The first notification wakes it at once. What arrives in the next minute goes
+in the next wake, in one batch. A wake that fails (the command exits non-zero,
+the address answers otherwise than 2xx or can't be reached, nothing answers
+within 30 seconds) is logged, and its notifications go in the next wake, a
+minute later. Delivery and the outbox never wait for a wake.
+
+The batch names the account and, for each notification, why it arrived, its
+URI, its author and its time. It holds no credential and nothing the posts
+say: the agent reads those with its tools.
+
+```json
+{
+  "account": "did:plc:alice",
+  "count": 1,
+  "notifications": [
+    {
+      "reason": "mention",
+      "uri": "at://did:plc:friend/app.bsky.feed.post/3l...",
+      "author": "did:plc:friend",
+      "indexed_at": "2026-11-28T10:00:00.000Z"
+    }
+  ],
+  "resource": "at-mcp://notifications/did:plc:alice",
+  "sent_at": "2026-11-28T10:00:01.204Z"
+}
+```
+
+### Check a wake's signature
+
+A wake `POST` carries two headers:
+
+- `X-At-Mcp-Timestamp`: when it was sent, in Unix seconds.
+- `X-At-Mcp-Signature`: `sha256=` and the HMAC-SHA256, in lowercase hex, of
+  the timestamp, a `.`, and the body exactly as received, under the secret in
+  the secret file (its surrounding whitespace trimmed).
+
+The receiver computes the same HMAC, compares it in constant time, and refuses
+a timestamp more than a few minutes old, so a recorded wake can't be replayed.
+In Python:
+
+```python
+import hashlib, hmac, time
+
+def valid(secret: bytes, timestamp: str, body: bytes, signature: str) -> bool:
+    expected = hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return (abs(time.time() - int(timestamp)) < 300
+            and hmac.compare_digest("sha256=" + expected, signature))
+```
+
+Make the secret long and random (`openssl rand -hex 32 > FILE`), and keep the
+file readable by at_mcp alone. at_mcp reads it at each wake, so replacing it
+takes effect at the next one, and never logs it.
+
+### Agents that run only in sessions
+
+An agent that runs only when someone starts a session needs neither: what
+arrived while it was away is in its first `get_notifications` of the next
+session.
+
 ## Change accounts
 
 ```sh

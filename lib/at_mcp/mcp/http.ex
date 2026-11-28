@@ -72,7 +72,12 @@ defmodule AtMcp.MCP.HTTP do
           allowed_hosts: ["localhost", "127.0.0.1", "::1", "[::1]"],
           # `call/2` has already checked the Origin against the port this
           # request actually arrived on. See `same_origin/1`.
-          allowed_origins: :any
+          allowed_origins: :any,
+          # The account a request reaches is its principal, so a modern
+          # `subscriptions/listen` hears only of that account's resources.
+          principal_id: &principal/1,
+          authorize_subscription_filter: &AtMcp.Wake.authorize_filter/2,
+          authorize_subscription_publication: &AtMcp.Wake.authorize_publication/3
         )
     }
   end
@@ -96,6 +101,16 @@ defmodule AtMcp.MCP.HTTP do
   """
   def handler_call_timeout,
     do: AtMcp.Effects.answered_within() + AtMcp.PostImages.fetch_ms() + @result_margin_ms
+
+  @doc false
+  def principal(conn) do
+    case conn.private do
+      %{at_mcp_effects: effects} -> AtMcp.Effects.account_did(effects)
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
 
   def call(conn, opts) do
     with :ok <- same_origin(conn),

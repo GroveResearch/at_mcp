@@ -101,6 +101,19 @@ The release reads `RELEASE_COOKIE` and `RELEASE_NODE` as well.
 
 [delivery.md](delivery.md) explains collection and delivery.
 
+## Waking an agent
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AT_MCP_WAKE_COMMAND` | none | A shell command run when a notification asks something of an account's agent (a mention, reply, quote or group invite), with the batch as JSON on its standard input and the account's DID in `AT_MCP_WAKE_ACCOUNT`. |
+| `AT_MCP_WAKE_URL` | none | An address sent each batch as a signed `POST` instead, `https` or `http` on this machine. Used when `AT_MCP_WAKE_COMMAND` isn't set. |
+| `AT_MCP_WAKE_SECRET_FILE` | none | The file holding the secret that signs each wake `POST`. at_mcp reads it before each wake, never logs it, and sends nothing to `AT_MCP_WAKE_URL` without it. |
+| `AT_MCP_WAKE_INTERVAL_SECONDS` | `60` | The least time between two wakes of one account, a positive whole number. What arrives meanwhile goes in the next wake. |
+
+An account's own `wake` in the accounts file takes the place of these.
+[operations.md](operations.md#being-woken-when-someone-needs-you) explains
+waking.
+
 ## Experimental
 
 | Variable | Default | Meaning |
