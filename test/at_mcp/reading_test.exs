@@ -1175,6 +1175,42 @@ defmodule AtMcp.ReadingTest do
              "\"Pat\" @p.test did:plc:p (confirmed: its endorsement, as its repository proves it, completes the pair)"
   end
 
+  test "an account that never marked its notifications seen reads so, with the AppView's stand-in marker at, or 1 ms before, the newest" do
+    item = %{
+      "reason" => "reply",
+      "uri" => "at://did:plc:a/town.delve.feed.post/3k",
+      "indexed_at" => "2026-11-28T10:05:00.000Z",
+      "is_read" => false,
+      "author" => %{"did" => "did:plc:a", "handle" => "a.test"}
+    }
+
+    for seen <- ["2026-11-28T10:05:00.000Z", "2026-11-28T10:04:59.999Z"] do
+      text =
+        AtMcp.Reading.notifications(%{
+          "items" => [item],
+          "seen_at" => seen,
+          "since" => seen,
+          "since_asked" => "last_read",
+          "seen_marker" => true
+        })
+
+      assert text =~ "never marked its notifications seen", seen
+      refute text =~ "Seen in the app up to", seen
+    end
+
+    # A real marker a second earlier is a marker.
+    marked =
+      AtMcp.Reading.notifications(%{
+        "items" => [item],
+        "seen_at" => "2026-11-28T10:04:59.000Z",
+        "since" => "2026-11-28T10:04:59.000Z",
+        "since_asked" => "last_read",
+        "seen_marker" => true
+      })
+
+    assert marked =~ "Seen in the app up to 2026-11-28T10:04:59.000Z"
+  end
+
   test "the town AppView's own request to join a group is said for what it is" do
     appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
