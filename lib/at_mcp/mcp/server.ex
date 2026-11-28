@@ -4055,7 +4055,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account still answers for the agent. Accepting stops the agent until its new principal pairs it again; keep this account until the agent has carried its notes over. Only on delve.town."
+         "Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again; keep this account until the agent has carried its notes over. Only on delve.town."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
