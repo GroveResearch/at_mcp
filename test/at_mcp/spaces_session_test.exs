@@ -810,6 +810,8 @@ defmodule AtMcp.SpacesSessionTest do
 
     assert of.("space.records.put") == [] and of.("space.records.clear") == []
     assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:oldp"
+    # Not kept: the next note's look tries the copy again.
+    assert :persistent_term.get({AtMcp.Spaces, :principal_of, agent}, nil) == nil
 
     # Made: its own two records copied under their keys (not its old
     # principal's), the old space cleared of them, and the binding moved.
