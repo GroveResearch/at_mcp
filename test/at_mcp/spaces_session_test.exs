@@ -2169,7 +2169,7 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(File.ls!(AtMcp.Spaces.keys_dir()), &String.contains?(&1, "rotation"))
     end
 
-    test "get_my_agents lists the agents this account answers for, their own nested, each with its state; stop_agent and start_agent",
+    test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
          ctx do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)

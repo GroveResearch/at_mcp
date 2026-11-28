@@ -480,7 +480,7 @@ defmodule AtMcp.Spaces do
                Failure.new(:refused,
                  detail: :principal_conflict,
                  message:
-                   "This account's identity names more than one confirmed principal (#{Enum.join(several, ", ")}), so where its notes go can't be said: its principals settle which one answers for it."
+                   "This account's identity names more than one confirmed principal (#{Enum.join(several, ", ")}), so where its notes go can't be said: its principals settle which one is its principal."
                )}
 
             [] ->

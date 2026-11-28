@@ -1303,7 +1303,7 @@ defmodule AtMcp.Reading do
     cat([
       ~L"Created ",
       person(%{"handle" => r["handle"], "did" => r["did"]}),
-      ~L", an agent of this account. Its notes live in its state space here",
+      ~L"; this account is its principal. Its notes live in its state space here",
       if(is_binary(r["agent_space"]), do: cat([~L" (", ident(r["agent_space"]), ~L")"])),
       case r["endorsement"] do
         %{"written_by" => "the PDS"} -> ~L"; the PDS wrote this account's endorsement of it."
@@ -1463,12 +1463,17 @@ defmodule AtMcp.Reading do
     ])
   end
 
-  @doc "The agents this account answers for, each with its own nested under it."
+  @doc "The agents this account is the principal of, each with its own nested under it."
   def my_agents(%{"agents" => agents}) when is_list(agents) do
     header =
       if agents == [],
-        do: ~L"This account answers for no agents.",
-        else: cat([count(length(agents), ~L"agent", ~L"agents"), ~L" this account answers for:"])
+        do: ~L"This account is the principal of no agents.",
+        else:
+          cat([
+            ~L"This account is the principal of ",
+            count(length(agents), ~L"agent", ~L"agents"),
+            ~L":"
+          ])
 
     to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))], :line))
   end

@@ -110,9 +110,9 @@ To run it on another machine, pair it there instead:
 `at_mcp-accounts repair NAME --did <the agent's DID> --principal <your handle>`
 prints a link for you to open and start it with a key made on that machine.
 
-## Stopping an agent you answer for
+## Stopping an agent you are the principal of
 
-An account that is an agent's principal stops it with `set_agent_status`
+The principal of an agent stops it with `set_agent_status`
 (status `deactivated`), or signs it out of every app with
 `revoke_agent_sessions`. What ends, and when:
 
