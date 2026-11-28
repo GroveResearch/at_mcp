@@ -3647,12 +3647,31 @@ defmodule AtMcp.Spaces do
   notes while it runs, not only at its next note. Answers the binding.
   """
   def carry_agent_state(session) do
-    :persistent_term.erase({__MODULE__, :principal_of, Session.did(session)})
+    did = Session.did(session)
+    :persistent_term.erase({__MODULE__, :principal_of, did})
 
-    case principal_of(session) do
-      {:ok, principal} -> {:ok, %{principal: principal}}
-      :none -> {:ok, %{principal: Session.did(session)}}
-      {:error, _} = error -> error
+    principal =
+      case principal_of(session) do
+        {:ok, principal} -> {:ok, principal}
+        :none -> {:ok, did}
+        {:error, _} = error -> error
+      end
+
+    # Carried when the binding has moved to the principal now named; until
+    # then the records are still where they were.
+    with {:ok, p} <- principal do
+      case AtMcp.Spaces.StateHome.principal(did) do
+        ^p ->
+          {:ok, %{principal: p}}
+
+        bound ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :not_carried,
+             message:
+               "This agent's records are still in #{agent_space_uri(bound, did)}, not yet carried to #{agent_space_uri(p, did)}; at_mcp tries again."
+           )}
+      end
     end
   end
 
@@ -3666,7 +3685,11 @@ defmodule AtMcp.Spaces do
     from = agent_space_uri(old, did)
     to = agent_space_uri(new, did)
 
-    with {:ok, _} <- helper(session, "space.get", %{space: to}),
+    # Whether a space is there, asked as the member the agent is: getSpace
+    # is the authority's (SpaceManager), so it is refused to a member.
+    exists = fn space -> helper(session, "space.records.list", %{space: space, limit: 1}) end
+
+    with {:ok, _} <- exists.(to),
          {:ok, %{"records" => records}} <-
            helper(session, "space.all", %{space: from, limit: 100_000}) do
       mine = Enum.filter(records, &(&1["repo"] == did and &1["valid"] != false and &1["rkey"]))
@@ -3699,7 +3722,7 @@ defmodule AtMcp.Spaces do
       end
     else
       {:error, %Failure{detail: "SpaceNotFound"}} = missing ->
-        case helper(session, "space.get", %{space: from}) do
+        case exists.(from) do
           {:error, %Failure{detail: "SpaceNotFound"}} ->
             Logger.warning(
               "this agent's earlier state space #{from} is gone; nothing was carried"
