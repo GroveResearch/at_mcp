@@ -729,6 +729,72 @@ defmodule AtMcp.SpacesSessionTest do
     assert List.last(of.("space.records.create"))["space"] == new
   end
 
+  # Review (review/agent-handoff): while the old space can't be cleared, each
+  # look copies the old records into the new space again, under the same
+  # keys, but notes are already written to the new space. An edit made there
+  # in between is overwritten by the stale copy.
+  test "review: a note edited after a hand-off isn't overwritten by a later copy of the old one",
+       ctx do
+    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+    System.put_env("FAKE_REFUSE_CLEAR", "1")
+
+    on_exit(fn ->
+      System.delete_env("FAKE_REFUSE_CLEAR")
+      Application.delete_env(:at_mcp, :plc_url)
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagent"
+    old = AtMcp.Spaces.agent_space_uri("did:plc:oldp", agent)
+    new = AtMcp.Spaces.agent_space_uri("did:plc:newp", agent)
+    AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldp")
+    Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => ["did:plc:newp"]})
+
+    File.write!(
+      ctx.fixture,
+      Jason.encode!(%{
+        existing: [old, new],
+        verify: %{"did:plc:newp" => %{found: true, record: %{agent: agent}}},
+        all: %{
+          old => [
+            %{
+              "repo" => agent,
+              "collection" => "town.delve.notes.note",
+              "rkey" => "3k1",
+              "valid" => true,
+              "record" => %{"$type" => "town.delve.notes.note", "text" => "stale"}
+            }
+          ]
+        }
+      })
+    )
+
+    puts = fn ->
+      for %{"method" => "space.records.put", "params" => %{"space" => ^new, "rkey" => "3k1"} = p} <-
+            calls(ctx.log),
+          do: p["record"]["text"]
+    end
+
+    # The copy is made but the old space can't be cleared: not carried yet.
+    _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    # The agent edits its note; the edit goes to the new space.
+    _ = AtMcp.Effects.spaces(ctx.effects, :update_note, ["3k1", %{text: "edited"}])
+    assert "edited" in puts.()
+    # The next look copies the old record again.
+    _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+    # Expected: the last write of the note in the new space is the edit.
+    # On 4e39c38 it is the stale copy.
+    assert List.last(puts.()) == "edited"
+  end
+
   test "an endorsement is confirmed only as the principal's repository proves it, and a lookup that fails isn't a no",
        ctx do
     Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")

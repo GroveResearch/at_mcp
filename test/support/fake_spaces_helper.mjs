@@ -153,7 +153,11 @@ const methods = {
       })),
     }
   },
-  'space.records.clear': (p) => ({}),
+  // FAKE_REFUSE_CLEAR refuses every clear (an old space host that is down).
+  'space.records.clear': (p) => {
+    if (process.env.FAKE_REFUSE_CLEAR) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
+    return {}
+  },
   'space.all': (p) => {
     const given = (fixture().all ?? {})[p.space]
     if (given) return { records: given, more: false }
