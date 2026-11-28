@@ -88,6 +88,8 @@ defmodule AtMcp.PublishingQuotaTest do
     "endorse_agent" => %{"agent" => "did:plc:agent"},
     "stop_agent" => %{"agent" => "did:plc:agent"},
     "start_agent" => %{"agent" => "did:plc:agent"},
+    "offer_agent_handoff" => %{"agent" => "did:plc:agent", "to" => "did:plc:next"},
+    "accept_agent_handoff" => %{"agent" => "did:plc:agent"},
     "post" => %{"text" => "t"},
     "reply" => %{"uri" => "at://did:plc:x/app.bsky.feed.post/3k22222222222", "text" => "t"},
     "like" => %{"uri" => "at://u", "cid" => "c"},
