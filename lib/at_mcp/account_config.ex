@@ -30,7 +30,7 @@ defmodule AtMcp.AccountConfig do
   """
 
   @fields ~w(id handle did password service)
-  @optional ~w(delivery write_quota key_file rotation_key)
+  @optional ~w(delivery write_quota key_file rotation_key wake)
 
   @doc "Configuration path: `:accounts_file` (`AT_MCP_ACCOUNTS_FILE`), or a per-user default."
   def path do
@@ -305,6 +305,7 @@ defmodule AtMcp.AccountConfig do
     if valid and Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/, account["id"]) and
          Regex.match?(~r/\Adid:[a-z0-9]+:[^\s]+\z/, account["did"]) and
          valid_service?(account["service"]) and valid_delivery?(Map.get(account, "delivery")) and
+         valid_wake?(Map.get(account, "wake", :none)) and
          valid_write_quota?(Map.get(account, "write_quota", :default)),
        do: :ok,
        else: {:error, :invalid_account}
@@ -347,6 +348,28 @@ defmodule AtMcp.AccountConfig do
 
           account ->
             updated = Map.put(account, "delivery", delivery)
+            {:ok, Enum.map(accounts, &if(&1["id"] == id, do: updated, else: &1)), updated}
+        end
+      end)
+    else
+      {:error, :invalid_account}
+    end
+  end
+
+  @doc """
+  Save how the account's agent is woken (`AtMcp.Wake`): `%{"command" => …}`,
+  `%{"url" => …, "secret_file" => …}`, or nil for never, whatever the
+  installation's; without credentials changing.
+  """
+  def set_wake(path, id, wake) do
+    if valid_wake?(wake) do
+      mutate(path, fn accounts ->
+        case Enum.find(accounts, &(&1["id"] == id)) do
+          nil ->
+            {:error, :not_found}
+
+          account ->
+            updated = Map.put(account, "wake", wake)
             {:ok, Enum.map(accounts, &if(&1["id"] == id, do: updated, else: &1)), updated}
         end
       end)
@@ -403,6 +426,23 @@ defmodule AtMcp.AccountConfig do
   end
 
   defp valid_delivery?(_), do: false
+
+  # Absent is the installation's wake; null is none for this account.
+  defp valid_wake?(:none), do: true
+  defp valid_wake?(nil), do: true
+
+  defp valid_wake?(%{"command" => command} = wake) do
+    map_size(wake) == 1 and is_binary(command) and String.valid?(command) and
+      String.trim(command) != "" and not String.contains?(command, ["\0", "\n", "\r"])
+  end
+
+  defp valid_wake?(%{"url" => url, "secret_file" => path} = wake) do
+    map_size(wake) == 2 and is_binary(url) and valid_service?(url) and
+      is_binary(path) and String.valid?(path) and Path.type(path) == :absolute and
+      not String.contains?(path, ["\0", "\n", "\r"])
+  end
+
+  defp valid_wake?(_), do: false
 
   defp valid_service?(service) do
     uri = URI.parse(service)

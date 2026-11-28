@@ -1,0 +1,300 @@
+defmodule AtMcp.WakeTest do
+  @moduledoc """
+  Waking an account's agent (`AtMcp.Wake`): which notifications wake it, at
+  most one wake an interval with what arrived meanwhile batched, a failed
+  wake's batch carried into the next, the command given the batch on stdin,
+  the POST signed with the account's secret, and the secret never logged.
+  """
+  use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
+
+  alias AtMcp.Wake
+
+  defp event(did, reason, n),
+    do: %{
+      source: :notifications,
+      matched_did: did,
+      reason: reason,
+      uri: "at://did:plc:friend/app.bsky.feed.post/#{n}",
+      author: %{did: "did:plc:friend"},
+      indexed_at: "2026-11-28T10:0#{n}:00.000Z"
+    }
+
+  # A wake process of the test's own, whose hook reports each batch here.
+  defp start_wake(ctx_opts) do
+    test = self()
+
+    hook = fn did -> {:test, did} end
+
+    run = fn {:test, _did}, payload ->
+      send(test, {:woke, payload})
+      Keyword.get(ctx_opts, :result, :ok)
+    end
+
+    name = :"wake_#{System.unique_integer([:positive])}"
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: name,
+        interval_ms: Keyword.get(ctx_opts, :interval_ms, 300),
+        hook: hook,
+        run: run,
+        notify: fn did -> send(test, {:updated, did}) end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    pid
+  end
+
+  test "mentions, replies, quotes and group invites wake an agent; likes, reposts and group posts don't" do
+    did = "did:plc:agent"
+
+    for reason <- ~w(mention reply quote space-mention space-reply space-invite),
+        do: assert(Wake.wakes?(event(did, reason, 1)), reason)
+
+    for reason <- ~w(like repost follow space-post),
+        do: refute(Wake.wakes?(event(did, reason, 1)), reason)
+
+    refute Wake.wakes?(%{source: :other, matched_did: did, reason: "mention"})
+  end
+
+  test "one wake an interval: the first at once, what arrives meanwhile in the next, duplicates once" do
+    pid = start_wake(interval_ms: 300)
+    did = "did:plc:agent"
+
+    send(pid, {:at_mcp_listen, event(did, "mention", 1)})
+    assert_receive {:updated, ^did}, 500
+    assert_receive {:woke, %{account: ^did, count: 1, notifications: [first]}}, 500
+    assert first.reason == "mention" and first.uri =~ "/1"
+
+    # Within the interval: held, then sent together, the repeat once.
+    send(pid, {:at_mcp_listen, event(did, "reply", 2)})
+    send(pid, {:at_mcp_listen, event(did, "reply", 2)})
+    send(pid, {:at_mcp_listen, event(did, "space-invite", 3)})
+    send(pid, {:at_mcp_listen, event(did, "like", 4)})
+    refute_receive {:woke, _}, 150
+    assert_receive {:woke, %{count: 2, notifications: batch}}, 600
+    assert Enum.map(batch, & &1.reason) == ["reply", "space-invite"]
+    refute_receive {:woke, _}, 400
+  end
+
+  test "a wake that fails is logged without its secret, and its batch goes into the next one" do
+    pid = start_wake(interval_ms: 200, result: {:error, {:status, 503}})
+    did = "did:plc:agent"
+
+    log =
+      capture_log(fn ->
+        send(pid, {:at_mcp_listen, event(did, "mention", 1)})
+        assert_receive {:woke, %{count: 1}}, 500
+        send(pid, {:at_mcp_listen, event(did, "reply", 2)})
+        # Retried a interval later, with both.
+        assert_receive {:woke, %{count: 2, notifications: batch}}, 800
+        assert Enum.map(batch, & &1.reason) == ["mention", "reply"]
+      end)
+
+    assert log =~ "wake for did:plc:agent failed (the address answered 503)"
+  end
+
+  test "a command is given the batch as JSON on stdin, and the account in its environment" do
+    out = Path.join(System.tmp_dir!(), "wake-out-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm(out) end)
+    payload = Wake.payload("did:plc:agent", [%{reason: "mention", uri: "at://x/y/1"}])
+
+    # at_mcp's own settings, where its credentials live, aren't passed on.
+    System.put_env("AT_MCP_APP_PASSWORD", "app-password-for-the-test")
+    on_exit(fn -> System.delete_env("AT_MCP_APP_PASSWORD") end)
+
+    assert :ok =
+             Wake.run(
+               {:command,
+                ~s(cat > "#{out}"; printf '%s' "$AT_MCP_WAKE_ACCOUNT" "${AT_MCP_APP_PASSWORD:-}" >> "#{out}.who")},
+               payload
+             )
+
+    on_exit(fn -> File.rm(out <> ".who") end)
+    assert %{"account" => "did:plc:agent", "count" => 1} = Jason.decode!(File.read!(out))
+    assert File.read!(out <> ".who") == "did:plc:agent"
+    # Nothing of the batch is left behind.
+    assert File.ls!(Path.join(System.tmp_dir!(), "at_mcp-wake")) == []
+
+    assert {:error, {:exit, 3}} = Wake.run({:command, "exit 3"}, payload)
+  end
+
+  defmodule Receiver do
+    use Plug.Router
+    plug(:match)
+    plug(:dispatch)
+
+    post "/wake" do
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+      send(
+        Application.fetch_env!(:at_mcp, :wake_test_owner),
+        {:posted, body, Plug.Conn.get_req_header(conn, "x-at-mcp-timestamp"),
+         Plug.Conn.get_req_header(conn, "x-at-mcp-signature")}
+      )
+
+      send_resp(conn, Application.get_env(:at_mcp, :wake_test_status, 204), "")
+    end
+  end
+
+  test "an address is sent a POST signed with the account's secret, with a timestamp, and the secret logged nowhere" do
+    {:ok, _} = Plug.Cowboy.http(Receiver, [], port: 0, ref: :wake_receiver)
+    on_exit(fn -> Plug.Cowboy.shutdown(:wake_receiver) end)
+    Application.put_env(:at_mcp, :wake_test_owner, self())
+    on_exit(fn -> Application.delete_env(:at_mcp, :wake_test_owner) end)
+    url = "http://localhost:#{:ranch.get_port(:wake_receiver)}/wake"
+
+    secret_file =
+      Path.join(System.tmp_dir!(), "wake-secret-#{System.unique_integer([:positive])}")
+
+    File.write!(secret_file, "s3cret-for-the-test\n")
+    on_exit(fn -> File.rm(secret_file) end)
+
+    payload = Wake.payload("did:plc:agent", [%{reason: "reply", uri: "at://x/y/2"}])
+    assert :ok = Wake.run({:url, url, secret_file}, payload)
+    assert_receive {:posted, body, [ts], ["sha256=" <> sig]}
+
+    # The receiver's check: HMAC-SHA256 of "<timestamp>.<body>" under the secret.
+    assert sig == Wake.signature("s3cret-for-the-test", ts, body)
+    assert abs(String.to_integer(ts) - System.system_time(:second)) < 5
+
+    assert %{"account" => "did:plc:agent", "notifications" => [%{"reason" => "reply"}]} =
+             Jason.decode!(body)
+
+    refute body =~ "s3cret"
+
+    # Refused by the address: an error naming the status, never the secret.
+    Application.put_env(:at_mcp, :wake_test_status, 401)
+    on_exit(fn -> Application.delete_env(:at_mcp, :wake_test_status) end)
+    pid = start_wake_with(fn _ -> {:url, url, secret_file} end)
+
+    log =
+      capture_log(fn ->
+        send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+        assert_receive {:posted, _, _, _}, 1_000
+        Process.sleep(100)
+      end)
+
+    assert log =~ "the address answered 401"
+    refute log =~ "s3cret"
+
+    # A wake address with no secret isn't sent anything unsigned.
+    assert {:error, :no_secret} = Wake.run({:url, url, nil}, payload)
+    # Nor anything over plain http off this machine.
+    assert {:error, :insecure_address} =
+             Wake.run({:url, "http://wake.example/hook", secret_file}, payload)
+
+    refute_receive {:posted, _, _, _}, 100
+  end
+
+  defp start_wake_with(hook) do
+    name = :"wake_#{System.unique_integer([:positive])}"
+
+    {:ok, pid} =
+      Wake.start_link(name: name, interval_ms: 60_000, hook: hook, notify: fn _ -> :ok end)
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    pid
+  end
+
+  test "an account's own wake in the accounts file takes the installation's place, and null turns it off" do
+    dir = Path.join(System.tmp_dir!(), "wake-accounts-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "accounts.json")
+    previous = Application.get_env(:at_mcp, :accounts_file)
+    Application.put_env(:at_mcp, :accounts_file, path)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :accounts_file, previous),
+        else: Application.delete_env(:at_mcp, :accounts_file)
+
+      File.rm_rf(dir)
+    end)
+
+    previous_wake = Application.get_env(:at_mcp, :wake)
+    Application.put_env(:at_mcp, :wake, command: "echo installation")
+    on_exit(fn -> Application.put_env(:at_mcp, :wake, previous_wake || []) end)
+
+    base = %{
+      "id" => "waker",
+      "handle" => "waker.test",
+      "did" => "did:plc:waker",
+      "service" => "https://pds.example",
+      "password" => "app-password"
+    }
+
+    {:ok, _} = AtMcp.AccountConfig.add(path, base)
+    assert Wake.hook_for("did:plc:waker") == {:command, "echo installation"}
+
+    {:ok, _} = AtMcp.AccountConfig.set_wake(path, "waker", %{"command" => "echo own"})
+    assert Wake.hook_for("did:plc:waker") == {:command, "echo own"}
+
+    {:ok, _} =
+      AtMcp.AccountConfig.set_wake(path, "waker", %{
+        "url" => "https://wake.example/hook",
+        "secret_file" => "/etc/at_mcp/wake-secret"
+      })
+
+    assert Wake.hook_for("did:plc:waker") ==
+             {:url, "https://wake.example/hook", "/etc/at_mcp/wake-secret"}
+
+    {:ok, _} = AtMcp.AccountConfig.set_wake(path, "waker", nil)
+    assert Wake.hook_for("did:plc:waker") == nil
+
+    # A relative secret file, or an http address off this machine, is refused.
+    assert {:error, :invalid_account} =
+             AtMcp.AccountConfig.set_wake(path, "waker", %{
+               "url" => "http://wake.example",
+               "secret_file" => "/s"
+             })
+
+    assert {:error, :invalid_account} =
+             AtMcp.AccountConfig.set_wake(path, "waker", %{
+               "url" => "https://wake.example",
+               "secret_file" => "s"
+             })
+  end
+
+  test "at_mcp-accounts wake sets an account's own wake, and refuses what isn't one" do
+    dir = Path.join(System.tmp_dir!(), "wake-setup-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    path = Path.join(dir, "accounts.json")
+
+    {:ok, _} =
+      AtMcp.AccountConfig.add(path, %{
+        "id" => "waker",
+        "handle" => "waker.test",
+        "did" => "did:plc:waker",
+        "service" => "https://pds.example",
+        "password" => "app-password"
+      })
+
+    run = &AtMcp.AccountSetup.execute(["wake", "waker" | &1] ++ ["--file", path])
+
+    stored = fn ->
+      AtMcp.AccountConfig.load(path) |> elem(1) |> hd() |> Map.get("wake", :unset)
+    end
+
+    assert {:ok, %{wake: "command"}} = run.(["--command", "start-agent waker"])
+    assert stored.() == %{"command" => "start-agent waker"}
+
+    assert {:ok, %{wake: "https://wake.example/hook"}} =
+             run.(["--url", "https://wake.example/hook", "--secret-file", "/etc/wake-secret"])
+
+    assert stored.() == %{
+             "url" => "https://wake.example/hook",
+             "secret_file" => "/etc/wake-secret"
+           }
+
+    assert {:ok, %{wake: "disabled"}} = run.(["--disable"])
+    assert stored.() == nil
+
+    # Both, or a URL without its secret, is a usage error, and changes nothing.
+    assert {:error, :usage} = run.(["--command", "x", "--url", "https://wake.example"])
+    assert {:error, :usage} = run.(["--url", "https://wake.example"])
+    assert stored.() == nil
+  end
+end
