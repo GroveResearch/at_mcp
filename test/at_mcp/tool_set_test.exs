@@ -31,8 +31,10 @@ defmodule AtMcp.ToolSetTest do
   # room, not the default's.
   # 2026-11-28: +1,500 for the web's names for a principal's agents
   # (get_my_agents, stop_agent, start_agent, with set_agent_status kept
-  # until 2027-02-26), full set only.
-  @full_bound 126_500
+  # until 2027-02-26), and +2,000 for handing an agent to another
+  # principal (offer_agent_handoff, get_agent_handoff_offers,
+  # accept_agent_handoff), full set only.
+  @full_bound 128_500
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
