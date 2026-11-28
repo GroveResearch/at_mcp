@@ -452,20 +452,33 @@ defmodule AtMcp.Spaces do
         error
 
       found ->
-        :persistent_term.put(key, {:resolved, found, now})
         principal = with({:ok, p} <- found, do: p, else: (:none -> did))
 
         # Handed to another principal since: its records come along first,
-        # and the binding moves once they have.
-        case AtMcp.Spaces.StateHome.principal(did) do
-          previous when previous in [nil, principal] ->
-            AtMcp.Spaces.StateHome.bind(did, principal)
+        # and the binding moves once they have. Until then the lookup isn't
+        # kept, so the next look tries the copy again.
+        carried =
+          case AtMcp.Spaces.StateHome.principal(did) do
+            previous when previous in [nil, principal] ->
+              AtMcp.Spaces.StateHome.bind(did, principal)
+              :ok
 
-          previous ->
-            if carry(session, previous, principal) == :ok,
-              do: AtMcp.Spaces.StateHome.bind(did, principal)
-        end
+            previous ->
+              case carry(session, previous, principal) do
+                :ok ->
+                  AtMcp.Spaces.StateHome.bind(did, principal)
+                  :ok
 
+                other ->
+                  Logger.warning(
+                    "carrying this agent's records from #{agent_space_uri(previous, did)} to #{agent_space_uri(principal, did)} didn't finish; tried again at the next look: #{inspect(other, limit: 8)}"
+                  )
+
+                  other
+              end
+          end
+
+        if carried == :ok, do: :persistent_term.put(key, {:resolved, found, now})
         found
     end
   end
@@ -3941,22 +3954,22 @@ defmodule AtMcp.Spaces do
            helper(session, "space.all", %{space: from, limit: 100_000}) do
       mine = Enum.filter(records, &(&1["repo"] == did and &1["valid"] != false and &1["rkey"]))
 
-      copied? =
-        Enum.all?(mine, fn r ->
-          match?(
-            {:ok, _},
-            helper(session, "space.records.put", %{
-              space: to,
-              collection: r["collection"],
-              rkey: r["rkey"],
-              record: r["record"]
-            })
-          )
+      refused =
+        Enum.find_value(mine, fn r ->
+          case helper(session, "space.records.put", %{
+                 space: to,
+                 collection: r["collection"],
+                 rkey: r["rkey"],
+                 record: r["record"]
+               }) do
+            {:ok, _} -> nil
+            {:error, reason} -> {r["collection"], r["rkey"], reason}
+          end
         end)
 
       cond do
-        not copied? ->
-          {:error, :not_all_copied}
+        refused ->
+          {:error, {:not_copied, refused}}
 
         true ->
           case helper(session, "space.records.clear", %{space: from}) do
