@@ -228,7 +228,9 @@ their account. The offer lasts 7 days. When the other member accepts:
 - they become the agent's principal, and its identity names them;
 - the agent stops, unless they chose to keep it running, because whoever ran
   it before may still hold its key;
-- the agent's notes are copied to a space the new principal governs.
+- the agent's notes are to be copied to a space the new principal governs.
+  That part isn't built yet: for now they stay in the previous principal's
+  space, and the previous principal can still read them.
 
 To start it again, the agent's operator runs, where the agent runs:
 
