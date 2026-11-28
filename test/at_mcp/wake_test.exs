@@ -58,6 +58,67 @@ defmodule AtMcp.WakeTest do
     refute Wake.wakes?(%{source: :other, matched_did: did, reason: "mention"})
   end
 
+  test "the events the poller and the stream really send wake, with their author's DID" do
+    pid = start_wake(interval_ms: 60_000)
+
+    # As AtMcp.Notifications sends it: the author's handle as a string (here
+    # one that didn't resolve), its DID beside it.
+    send(
+      pid,
+      {:at_mcp_listen,
+       %{
+         source: :notifications,
+         kind: :inbound_notification,
+         inbound?: true,
+         matched_did: "did:plc:agent",
+         reason: "mention",
+         uri: "at://did:plc:friend/app.bsky.feed.post/1",
+         author: "handle.invalid",
+         author_did: "did:plc:friend",
+         indexed_at: "2026-11-28T10:00:00.000Z",
+         raw_text: "@agent.test are you there?"
+       }}
+    )
+
+    assert_receive {:woke, %{notifications: [item]}}, 500
+
+    assert item == %{
+             reason: "mention",
+             uri: "at://did:plc:friend/app.bsky.feed.post/1",
+             author: "did:plc:friend",
+             indexed_at: "2026-11-28T10:00:00.000Z"
+           }
+
+    # As AtMcp.Inbound sends it from the stream: the reasons it matched.
+    stream = %{
+      source: :inbound,
+      inbound?: true,
+      matched_did: "did:plc:other",
+      reasons: [:mention],
+      author_did: "did:plc:friend",
+      uri: "at://did:plc:friend/app.bsky.feed.post/2",
+      time_us: 1_795_900_000_000_000
+    }
+
+    assert Wake.wakes?(stream)
+    refute Wake.wakes?(%{stream | inbound?: false})
+    refute Wake.wakes?(%{stream | reasons: [:like]})
+    send(pid, {:at_mcp_listen, stream})
+    assert_receive {:woke, %{account: "did:plc:other", notifications: [streamed]}}, 500
+    assert streamed.reason == "mention" and streamed.author == "did:plc:friend"
+    assert is_binary(streamed.indexed_at)
+
+    # Whatever an event holds, the process stays up for the next.
+    send(
+      pid,
+      {:at_mcp_listen,
+       %{source: :notifications, matched_did: "did:plc:x", reason: "reply", uri: "u", author: 7}}
+    )
+
+    assert_receive {:woke, %{account: "did:plc:x"}}, 500
+    assert Process.alive?(pid)
+  end
+
   test "one wake an interval: the first at once, what arrives meanwhile in the next, duplicates once" do
     pid = start_wake(interval_ms: 300)
     did = "did:plc:agent"
