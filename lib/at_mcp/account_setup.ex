@@ -18,6 +18,8 @@ defmodule AtMcp.AccountSetup do
     transport: :string,
     url: :string,
     token_file: :string,
+    secret_file: :string,
+    command: :string,
     disable: :boolean,
     limit: :integer,
     window_seconds: :integer,
@@ -128,6 +130,37 @@ defmodule AtMcp.AccountSetup do
     with {:ok, destination} <- delivery,
          {:ok, account} <- AccountConfig.set_delivery(path(opts), id, destination) do
       {:ok, %{account: public(account), next: reload_message()}}
+    end
+  end
+
+  # How the account's agent is woken: a command, a signed POST, or not at all
+  # (--disable, whatever the installation's).
+  defp dispatch(["wake", id], opts, _) do
+    wake =
+      case {opts[:disable], opts[:command], opts[:url], opts[:secret_file]} do
+        {true, nil, nil, nil} ->
+          {:ok, nil}
+
+        {disabled, command, nil, nil} when disabled in [nil, false] and is_binary(command) ->
+          {:ok, %{"command" => command}}
+
+        {disabled, nil, url, file}
+        when disabled in [nil, false] and is_binary(url) and is_binary(file) ->
+          {:ok, %{"url" => url, "secret_file" => Path.expand(file)}}
+
+        _ ->
+          {:error, :usage}
+      end
+
+    with {:ok, wake} <- wake,
+         {:ok, account} <- AccountConfig.set_wake(path(opts), id, wake) do
+      # Read at each wake: nothing to reload.
+      {:ok,
+       %{
+         account: public(account),
+         wake: wake_said(wake),
+         next: "Takes effect at the account's next wake."
+       }}
     end
   end
 
@@ -673,6 +706,11 @@ defmodule AtMcp.AccountSetup do
   defp descriptor(account, transport, deps),
     do: AccountConfig.descriptor(account, transport, deps)
 
+  # What the account's wake is now, without the secret's path.
+  defp wake_said(nil), do: "disabled"
+  defp wake_said(%{"command" => _}), do: "command"
+  defp wake_said(%{"url" => url}), do: url
+
   defp path(opts), do: Path.expand(opts[:file] || AccountConfig.path())
 
   # Grants belong to the accounts file they name accounts in, so `--file` moves
@@ -694,6 +732,7 @@ defmodule AtMcp.AccountSetup do
       rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
+      wake NAME --command CMD | --url URL --secret-file PATH | --disable
       delivery NAME --disable
       write-quota NAME [--limit N] [--window-seconds SECONDS]
       write-quota NAME --default
