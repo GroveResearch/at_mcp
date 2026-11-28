@@ -41,6 +41,66 @@ defmodule AtMcp.MCP.Server do
      }}
   end
 
+  # --- the account's notifications, as an MCP resource (AtMcp.Wake) ---
+  #
+  # One resource per connection: its account's notifications,
+  # `at-mcp://notifications/<did>`. Reading it answers what get_notifications
+  # answers by default, in text. A client subscribed to it gets
+  # `notifications/resources/updated` once a notification arrives that asks
+  # something of the agent (a mention, a reply, a quote, a group invite), so
+  # an agent can be woken without reading in a loop. Another account's URI
+  # is not found here.
+
+  @impl true
+  def handle_list_resources(_cursor, state) do
+    case own_resource(state) do
+      nil ->
+        {:ok, [], nil, state}
+
+      uri ->
+        {:ok,
+         [
+           %{
+             uri: uri,
+             name: "notifications",
+             description:
+               "This account's notifications: invites, mentions and replies, as get_notifications reads them. Subscribe to be told when one arrives that asks something of you.",
+             mimeType: "text/plain"
+           }
+         ], nil, state}
+    end
+  end
+
+  @impl true
+  def handle_read_resource(uri, state) do
+    with ^uri <- own_resource(state),
+         {:ok, %{content: content}, _} <- handle_call_tool("get_notifications", %{}, state) do
+      text = content |> Enum.filter(&(&1[:type] == "text")) |> Enum.map_join("\n", & &1.text)
+      {:ok, %{uri: uri, mimeType: "text/plain", text: text}, state}
+    else
+      _ -> {:error, "Resource not found: #{uri}", state}
+    end
+  end
+
+  @impl true
+  def handle_subscribe_resource(uri, state) do
+    if uri == own_resource(state),
+      do: {:ok, %{}, state},
+      else: {:error, "Resource not found: #{uri}", state}
+  end
+
+  @impl true
+  def handle_unsubscribe_resource(_uri, state), do: {:ok, %{}, state}
+
+  defp own_resource(state) do
+    case state[:effects] && AtMcp.Effects.account_did(state.effects) do
+      did when is_binary(did) -> AtMcp.Wake.uri(did)
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
   # The MCP log levels (RFC 5424 names), as the spec lists them.
   @mcp_log_levels ~w(debug info notice warning error critical alert emergency)
 
