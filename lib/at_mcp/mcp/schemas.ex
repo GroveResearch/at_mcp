@@ -1757,6 +1757,8 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts"
           ),
+        "confirmation_error" =>
+          nullable_string("Why the confirmation wasn't written, as the service said"),
         "confirmation_note" =>
           nullable_string("Why the confirmation isn't written yet, when it isn't"),
         "membership" => any_object(),
@@ -1775,7 +1777,8 @@ defmodule AtMcp.MCP.Schemas do
           "items" => %{"type" => "string"},
           "description" => "The group's feed, an at:space/ URI: post there with post's space"
         },
-        "feed_note" => nullable_string("Why the feed wasn't made, when it wasn't"),
+        "feed_note" => nullable_string("That the feed wasn't made, when it wasn't"),
+        "feed_error" => nullable_string("Why, as the group host said"),
         "confirmed" =>
           nullable_boolean("Whether the founder's confirmation of its membership is written"),
         "notifications_member" =>
@@ -1911,6 +1914,8 @@ defmodule AtMcp.MCP.Schemas do
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
         "state" => nullable_string("active or stopped, after the call"),
+        "automation_label_error" =>
+          nullable_string("Why the label wasn't set, as the service said"),
         "automation_label" =>
           nullable_string(
             "Whether the agent's profile carries the Automation label (bot), and how it changes"

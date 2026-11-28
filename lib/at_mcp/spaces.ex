@@ -1596,7 +1596,13 @@ defmodule AtMcp.Spaces do
          feed_note:
            case feed_made do
              {:ok, _} -> nil
-             {:error, f} -> "The group was made, but its feed wasn't: #{to_failure(f).message}"
+             {:error, _} -> "The group was made, but its feed wasn't."
+           end,
+         # The service's words, apart from at_mcp's, so a reading quotes them.
+         feed_error:
+           case feed_made do
+             {:error, f} -> to_failure(f).message
+             _ -> nil
            end,
          confirmed: match?({:ok, _}, confirmed),
          join_policy: effective || policy,
@@ -2061,7 +2067,9 @@ defmodule AtMcp.Spaces do
     do: %{
       "confirmed" => false,
       "confirmation_note" =>
-        "Joined, but this account's confirmation could not be written in the group's members space (#{to_failure(failure).message || "refused"}), so the group's roster may not list it yet; at_mcp tries again when it next starts."
+        "Joined, but this account's confirmation could not be written in the group's members space, so the group's roster may not list it yet; at_mcp tries again when it next starts.",
+      # The service's words, apart from at_mcp's, so a reading quotes them.
+      "confirmation_error" => to_failure(failure).message || "refused"
     }
 
   # --- posts in a space (a group's feed) ---
@@ -2769,13 +2777,15 @@ defmodule AtMcp.Spaces do
 
           # The app's Automation label, on the agent's own profile from the
           # start, written as the agent.
-          automation =
+          {automation, automation_error} =
             with {:ok, agent} <- as_new_agent(session, did, created["handle"] || handle),
                  {:ok, _} <- ensure_automation_label(agent) do
-              "set: its profile carries the Automation label (bot), which the web shows as \"Automated account\". The agent changes it with update_profile (labels)."
+              {"set: its profile carries the Automation label (bot), which the web shows as Automated account. The agent changes it with update_profile (labels).",
+               nil}
             else
               {:error, failure} ->
-                "not set yet (#{to_failure(failure).message}); the agent's at_mcp sets it when it starts."
+                {"not set yet; the agent's at_mcp sets it when it starts.",
+                 to_failure(failure).message}
             end
 
           # Where its notes go, should it run on this installation.
@@ -2790,6 +2800,8 @@ defmodule AtMcp.Spaces do
              endorsement: endorsement,
              agent_space: state,
              automation_label: automation,
+             # The service's words, apart from at_mcp's.
+             automation_label_error: automation_error,
              next:
                "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
            }}

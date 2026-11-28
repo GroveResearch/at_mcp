@@ -1253,15 +1253,35 @@ defmodule AtMcp.Reading do
     lines =
       [written_line(tool, r)] ++
         [
-          if(is_binary(r["next"]), do: own(r["next"])),
-          if(is_binary(r["note"]), do: own(r["note"])),
-          if(is_binary(r["notice"]), do: own(r["notice"]))
+          # What comes next, in at_mcp's fixed words where the tool has them
+          # (`written_next/2`); anything given at run time is quoted, since
+          # it may carry a service's words.
+          written_next(tool, r),
+          if(is_binary(r["note"]), do: literal(r["note"])),
+          if(is_binary(r["notice"]), do: literal(r["notice"]))
         ]
 
     to_text(join(Enum.reject(lines, &is_nil/1), :line))
   end
 
   def written(_tool, _other), do: nil
+
+  # A tool's next step in at_mcp's fixed words, with identifiers only as
+  # identifiers; another tool's next, given at run time, quoted.
+  defp written_next("create_agent", r) when is_map_key(r, "next"),
+    do:
+      ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+
+  defp written_next("create_group", r) when is_map_key(r, "next"),
+    do:
+      cat([
+        ~L"Invite people with invite_to_group (group: ",
+        ident(get_in(r, ["group", "did"])),
+        ~L"); see who asks to join with get_join_requests."
+      ])
+
+  defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
+  defp written_next(_tool, _r), do: nil
 
   defp group_named(r) do
     g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
@@ -1296,7 +1316,13 @@ defmodule AtMcp.Reading do
           ~L" Its profile carries the Automation label (bot), which the web shows as Automated account; the agent changes it with update_profile."
 
         text when is_binary(text) ->
-          cat([~L" The Automation label: ", own(text)])
+          cat([
+            ~L" The Automation label: ",
+            literal(text),
+            if(is_binary(r["automation_label_error"]),
+              do: cat([~L" The PDS said: ", literal(r["automation_label_error"])])
+            )
+          ])
 
         _ ->
           nil
@@ -1311,12 +1337,18 @@ defmodule AtMcp.Reading do
       ~L", with this account as its admin; its join policy is ",
       literal(r["join_policy"] || "approval"),
       if(r["join_policy_confirmed"] == true, do: ~L", as the group host confirms.", else: ~L"."),
-      if(is_binary(r["join_policy_note"]), do: cat([~L" ", own(r["join_policy_note"])])),
+      if(r["join_policy_confirmed"] == false,
+        do:
+          ~L" The group host's join policy, read back, isn't the one asked for, or couldn't be read: check it in its console."
+      ),
       case r["feeds"] do
         [feed | _] -> cat([~L" Its feed: ", ident(feed), ~L"."])
         _ -> nil
       end,
-      if(is_binary(r["feed_note"]), do: cat([~L" ", own(r["feed_note"])]))
+      if(is_binary(r["feed_note"]), do: ~L" The group was made, but its feed wasn't."),
+      if(is_binary(r["feed_error"]),
+        do: cat([~L" The group host said: ", literal(r["feed_error"])])
+      )
     ])
   end
 
@@ -1390,7 +1422,10 @@ defmodule AtMcp.Reading do
             ]),
           else: ~L"."
         ),
-        if(is_binary(r["elsewhere"]), do: cat([~L" ", own(r["elsewhere"])]))
+        if(is_binary(r["elsewhere"]),
+          do:
+            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
+        )
       ])
 
   defp written_line("start_agent", r),
