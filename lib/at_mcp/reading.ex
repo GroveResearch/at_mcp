@@ -1290,6 +1290,16 @@ defmodule AtMcp.Reading do
         %{"uri" => _} -> ~L"; this account's endorsement of it is written."
         %{"error" => e} -> cat([~L"; its endorsement wasn't written: ", literal(e)])
         _ -> ~L"."
+      end,
+      case r["automation_label"] do
+        "set" <> _ ->
+          ~L" Its profile carries the Automation label (bot), which the web shows as Automated account; the agent changes it with update_profile."
+
+        text when is_binary(text) ->
+          cat([~L" The Automation label: ", own(text)])
+
+        _ ->
+          nil
       end
     ])
   end

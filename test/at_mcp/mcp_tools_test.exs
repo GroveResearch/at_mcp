@@ -480,6 +480,15 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
+
+    labelled =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "handle" => "b.test",
+        "automation_label" => "set: its profile carries the Automation label (bot)."
+      })
+
+    assert labelled =~ "Its profile carries the Automation label (bot)"
     refute plain =~ ~s("It signs in)
 
     stop =
