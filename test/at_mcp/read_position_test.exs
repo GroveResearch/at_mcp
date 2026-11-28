@@ -31,11 +31,13 @@ defmodule AtMcp.ReadPositionTest do
             from = String.to_integer(query["cursor"] || "0")
             limit = String.to_integer(query["limit"] || "50")
 
-            # As the AppView: read is at or before the marker, where a test
-            # asks it to work that out.
+            # As the AppView's listNotifications: read only when the marker
+            # is past it (isRead: seenAt > indexedAt), so an item at the
+            # marker's exact time reads as unread, where a test asks it to
+            # work that out.
             all =
               if Application.get_env(:at_mcp, :read_position_test_compute_read) && seen,
-                do: Enum.map(all, &Map.put(&1, "isRead", &1["indexedAt"] <= seen)),
+                do: Enum.map(all, &Map.put(&1, "isRead", seen > &1["indexedAt"])),
                 else: all
 
             Map.merge(
@@ -413,7 +415,7 @@ defmodule AtMcp.ReadPositionTest do
       assert first =~ " 3 new since they were marked seen, at "
       refute first =~ "First read on this account"
       assert Enum.filter([1, 2, 3, 4, 5], &(first =~ uri(&1))) == [3, 4, 5]
-      assert_received {:seen, "2026-10-29T10:05:00.000Z"}
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
       assert first =~ "Marked seen in the app up to "
 
       {:ok, contents} = AtMcp.PrivateFile.read(ReadPositions.path())
@@ -454,7 +456,7 @@ defmodule AtMcp.ReadPositionTest do
       # The rest, reaching the marker: it moves to the newest the first read
       # returned.
       _ = notifications(ctx.state, %{"since" => "last_read", "cursor" => cursor})
-      assert_received {:seen, "2026-10-29T10:05:00.000Z"}
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
     end
 
     test "an earlier file's notifications positions go at the next write; feeds keep theirs",

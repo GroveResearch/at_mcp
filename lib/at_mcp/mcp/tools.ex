@@ -1119,6 +1119,15 @@ defmodule AtMcp.MCP.Tools do
 
   defp and_marker(result, _args, _feed), do: result
 
+  defp just_past(at) do
+    {:ok, dt, _} = DateTime.from_iso8601(at)
+
+    dt
+    |> DateTime.add(1, :millisecond)
+    |> DateTime.truncate(:millisecond)
+    |> DateTime.to_iso8601()
+  end
+
   # The seen marker as the read position: since it for last_read; a read
   # that marks moves it to the newest notification returned once it has
   # reached the marker, and before then holds that time as pending (under
@@ -1151,8 +1160,14 @@ defmodule AtMcp.MCP.Tools do
             if is_binary(held) and not AtMcp.ReadPositions.later?(at, held) do
               {:ok, read}
             else
-              case AtMcp.Effects.update_seen(state.effects, at) do
-                {:ok, _} -> {:ok, Map.put(read, :seen_marked, at)}
+              # Just past the newest notification read: the AppView counts an
+              # item at the marker's exact time as read in getUnreadCount but
+              # unread in listNotifications (isRead: seenAt > indexedAt), so
+              # marking at that time would return it on every later read.
+              past = just_past(at)
+
+              case AtMcp.Effects.update_seen(state.effects, past) do
+                {:ok, _} -> {:ok, Map.put(read, :seen_marked, past)}
                 {:error, reason} -> {:ok, Map.put(read, :read_position_unsaved, plain(reason))}
               end
             end
