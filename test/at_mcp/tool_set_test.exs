@@ -29,7 +29,10 @@ defmodule AtMcp.ToolSetTest do
   # notes and the invites are in the default set. Agents start
   # communities too, so the founding tools count against the full set's
   # room, not the default's.
-  @full_bound 125_000
+  # 2026-11-28: +1,500 for the web's names for a principal's agents
+  # (get_my_agents, stop_agent, start_agent, with set_agent_status kept
+  # until 2027-02-26), full set only.
+  @full_bound 126_500
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

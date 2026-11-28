@@ -262,6 +262,9 @@ defmodule AtMcp.MCP.ToolsTest do
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"get_my_agents", %{}},
+    {"stop_agent", %{"agent" => "did:plc:agent"}},
+    {"start_agent", %{"agent" => "did:plc:agent"}},
     {"get_principals", %{"account" => "did:plc:agent"}},
     {"get_notifications", %{}},
     {"get_unread_count", %{}},
@@ -442,7 +445,8 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_notes" => :notes,
     "get_my_groups" => :groups,
     "preview_group_app" => :group_app,
-    "get_principals" => :principals
+    "get_principals" => :principals,
+    "get_my_agents" => :my_agents
   }
 
   test "a read returns text alone, and its summary when asked; a write returns its summary" do

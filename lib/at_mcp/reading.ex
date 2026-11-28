@@ -1243,6 +1243,52 @@ defmodule AtMcp.Reading do
 
   def principals(_other), do: nil
 
+  @doc "The agents this account answers for, each with its own nested under it."
+  def my_agents(%{"agents" => agents}) when is_list(agents) do
+    header =
+      if agents == [],
+        do: ~L"This account answers for no agents.",
+        else: cat([count(length(agents), ~L"agent", ~L"agents"), ~L" this account answers for:"])
+
+    to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))], :line))
+  end
+
+  def my_agents(_other), do: nil
+
+  defp agent_lines(a, depth) do
+    state =
+      case a["state"] do
+        "stopped" ->
+          cat([
+            ~L"stopped (key suspended ",
+            time(a["key_suspended_at"]),
+            ~L"; start_agent starts it)"
+          ])
+
+        "active" ->
+          cat([
+            ~L"active",
+            if(is_integer(a["sessions"]),
+              do: cat([~L", ", count(a["sessions"], ~L"open session", ~L"open sessions")])
+            )
+          ])
+
+        other when is_binary(other) ->
+          literal(other)
+
+        _ ->
+          nil
+      end
+
+    line =
+      cat([
+        cat(List.duplicate(~L"  ", depth + 1) ++ [~L"- "]),
+        join([person(a), state], :dot)
+      ])
+
+    [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
+  end
+
   # Someone, as the reads name people: display name, @handle, then the DID.
   defp person(p) do
     join(

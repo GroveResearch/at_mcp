@@ -1910,6 +1910,9 @@ defmodule AtMcp.MCP.Schemas do
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
+        "state" => nullable_string("active or stopped, after the call"),
+        "reactivated" => nullable_boolean(),
+        "new_login_key" => nullable_boolean(),
         "outstanding" => %{
           "description" => "What the PDS says may outlive the revoke, as it gives it",
           "type" => ["array", "object", "string", "null"]
@@ -1920,6 +1923,38 @@ defmodule AtMcp.MCP.Schemas do
         "deleted" => nullable_boolean(),
         "next" => nullable_string("How to run the new agent"),
         "status" => nullable_string()
+      })
+
+  defp spaces_schema(:my_agents),
+    do:
+      object(%{
+        "count" => %{
+          "type" => ["integer", "null"],
+          "description" => "Agents listed, at every depth"
+        },
+        "agents" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "state" =>
+                nullable_string("active, stopped (its key suspended), deactivated or taken down"),
+              "principal" => nullable_string(),
+              "depth" => %{"type" => ["integer", "null"]},
+              "linked_at" => nullable_string(),
+              "key_enrolled_at" => nullable_string(),
+              "key_suspended_at" => nullable_string(),
+              "sessions" => %{"type" => ["integer", "null"]},
+              "agents" => %{
+                "type" => ["array", "null"],
+                "description" => "Its own agents, in the same shape",
+                "items" => any_object()
+              }
+            }
+          }
+        }
       })
 
   defp spaces_schema(:endorsement),

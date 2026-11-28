@@ -50,7 +50,7 @@ defmodule AtMcp.Spaces do
   # The town PDS counts the mutating agent routes as privileged: service auth
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
-  @agent_methods ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword)
+  @agent_methods ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword listAgents)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -2953,6 +2953,52 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
+  Stops one of this account's agents, as the web's Stop does
+  (`revokeSessions`): every session and app password ends, and its login
+  key is suspended, so it can't act until it is started again.
+  """
+  def stop_agent(session, agent) do
+    with {:ok, revoked} <- revoke_agent_sessions(session, agent) do
+      {:ok, Map.merge(revoked, %{state: "stopped"})}
+    end
+  end
+
+  @doc """
+  Starts one of this account's agents again, as the web's Start again does:
+  its password is replaced (`rotatePassword`, kept nowhere), so nothing
+  from before still signs in as it, and a new login key is enrolled
+  (`enrollKey`), kept on this installation, which it logs in with; an
+  agent deactivated (`set_agent_status`) is reactivated.
+  """
+  def start_agent(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent),
+         {:ok, _} <- agent_call(session, names, "rotatePassword", %{"did" => agent}),
+         {:ok, enrolled} <- enroll_agent_key(session, agent) do
+      reactivated =
+        case get_my_agents(session) do
+          {:ok, %{agents: agents}} ->
+            if Enum.any?(
+                 flatten_agents(agents),
+                 &(&1.did == agent and &1.state == "deactivated")
+               ),
+               do: match?({:ok, _}, set_agent_status(session, agent, "active"))
+
+          _ ->
+            nil
+        end
+
+      {:ok,
+       %{did: agent, state: "active", new_login_key: true, login_key: enrolled[:login_key]}
+       |> put_present(:reactivated, reactivated)}
+    end
+  end
+
+  defp flatten_agents(agents),
+    do: Enum.flat_map(agents, &[&1 | flatten_agents(&1[:agents] || [])])
+
+  @doc """
   Stops one of this account's agents, or starts it again, as its PDS has a
   principal do it: signed in as the agent with a password the PDS gives
   for it now (`rotatePassword`, kept nowhere), `deactivateAccount` or
@@ -3070,6 +3116,76 @@ defmodule AtMcp.Spaces do
          elsewhere:
            "A group host's credential already issued to the agent lasts up to its own lifetime (15 minutes on group-host 0.6.0); removing the agent from a group ends it there at once."
        }}
+    end
+  end
+
+  @doc """
+  This account's agents, as its PDS records them (`listAgents`, with their
+  own agents): each with its handle, its state (`active`, `stopped` when
+  its login key is suspended, `deactivated`, `taken down`), when its key
+  was enrolled or suspended, its open sessions, and its own agents nested
+  under it.
+  """
+  def get_my_agents(session) do
+    with {:ok, names} <- names(),
+         {:ok, listed} <-
+           agent_get(session, names, "listAgents", %{includeDescendants: true, limit: 100}) do
+      views = Enum.map(listed["agents"] || [], &agent_view/1)
+      me = Session.did(session)
+      by_principal = Enum.group_by(views, & &1.principal)
+
+      nest = fn nest, principal ->
+        for v <- Map.get(by_principal, principal, []),
+            do: Map.put(v, :agents, nest.(nest, v.did))
+      end
+
+      top =
+        case nest.(nest, me) do
+          # A PDS that names no principal on its views: the direct ones.
+          [] -> for v <- views, v.depth in [nil, 1], do: Map.put(v, :agents, [])
+          nested -> nested
+        end
+
+      {:ok, %{agents: top, count: length(views)}}
+    end
+  end
+
+  defp agent_view(a) do
+    keys = a["loginKeys"] || []
+    suspended = Enum.find_value(keys, & &1["suspendedAt"])
+    live = Enum.find(keys, &is_nil(&1["suspendedAt"]))
+
+    state =
+      case a["status"] do
+        "deactivated" -> "deactivated"
+        "takendown" -> "taken down"
+        _ -> if(keys != [] and is_nil(live), do: "stopped", else: "active")
+      end
+
+    %{
+      did: a["did"],
+      handle: a["handle"],
+      state: state,
+      principal: a["principal"],
+      depth: a["depth"],
+      linked_at: a["linkedAt"],
+      key_enrolled_at: live && live["enrolledAt"],
+      key_suspended_at: if(is_nil(live), do: suspended),
+      sessions: (a["oauthSessionCount"] || 0) + (a["appPasswordCount"] || 0)
+    }
+  end
+
+  # A GET to a `town.delve.agent.*` query with parameters, with the service
+  # auth `agent_call/4` mints.
+  defp agent_get(session, names, name, params) do
+    method = "#{names.agent}.#{name}"
+    base = AtMcp.ATProto.base_url(session)
+
+    with {:ok, pds_did} <- pds_did(session),
+         {:ok, minting} <- privileged_session(session, method),
+         {:ok, token} <-
+           AtMcp.ATProto.ServiceAuth.issue_for(minting, pds_did <> "#atproto_pds", method) do
+      http(:get, "#{base}/#{method}", token, params)
     end
   end
 

@@ -475,6 +475,12 @@
       },
       "required": []
     },
+    "get_my_agents": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
     "get_my_groups": {
       "arguments": {
         "format": "string"
@@ -1025,7 +1031,8 @@
       "required": [
         "agent",
         "status"
-      ]
+      ],
+      "remove_after": "2027-02-26"
     },
     "set_label_visibility": {
       "arguments": {
@@ -1100,6 +1107,22 @@
       },
       "required": [
         "kind"
+      ]
+    },
+    "start_agent": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "stop_agent": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
       ]
     },
     "subscribe_labeler": {

@@ -1920,6 +1920,48 @@ defmodule AtMcp.SpacesSessionTest do
       json(conn, %{})
     end
 
+    # This principal's agents, with their own: A (active, deactivated if a
+    # test says so) and A's agent B, stopped.
+    get "/xrpc/town.delve.agent.listAgents" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:agent_route, :list, conn.query_params}
+      )
+
+      json(conn, %{
+        agents: [
+          %{
+            did: "did:plc:newagent",
+            handle: "helper.test",
+            status: Application.get_env(:at_mcp, :spaces_session_test_agent_status, "active"),
+            principal: "did:plc:oauthagent",
+            depth: 1,
+            linkedAt: "2026-11-28T10:00:00.000Z",
+            loginKeys: [%{key: "did:key:zA", enrolledAt: "2026-11-28T10:00:00.000Z"}],
+            oauthSessionCount: 1,
+            appPasswordCount: 0
+          },
+          %{
+            did: "did:plc:sub",
+            handle: "sub.test",
+            status: "active",
+            principal: "did:plc:newagent",
+            depth: 2,
+            linkedAt: "2026-11-28T11:00:00.000Z",
+            loginKeys: [
+              %{
+                key: "did:key:zB",
+                enrolledAt: "2026-11-28T11:00:00.000Z",
+                suspendedAt: "2026-11-28T12:00:00.000Z"
+              }
+            ]
+          }
+        ]
+      })
+    end
+
     post "/xrpc/town.delve.agent.enrollKey" do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
@@ -2068,6 +2110,48 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Only agents' login keys are in the key folder: no rotation key.
       refute Enum.any?(File.ls!(AtMcp.Spaces.keys_dir()), &String.contains?(&1, "rotation"))
+    end
+
+    test "get_my_agents lists the agents this account answers for, their own nested, each with its state; stop_agent and start_agent",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_status) end)
+
+      assert {:ok, %{count: 2, agents: [a]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert_received {:agent_route, :list, %{"includeDescendants" => "true"}}
+      assert %{did: "did:plc:newagent", state: "active", sessions: 1} = a
+
+      assert [
+               %{
+                 did: "did:plc:sub",
+                 state: "stopped",
+                 key_suspended_at: "2026-11-28T12:00:00.000Z"
+               }
+             ] = a.agents
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [a]})))
+      assert text =~ "@helper.test did:plc:newagent · active, 1 open session"
+      assert text =~ "    - @sub.test did:plc:sub · stopped (key suspended "
+
+      # Stop: every session ends and the key is suspended.
+      assert {:ok, %{state: "stopped", revoked: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:newagent"])
+
+      assert_received {:agent_route, :revoke, %{"did" => "did:plc:newagent"}}
+
+      # Start again: a new password nobody keeps, a new key here, and a
+      # deactivated account reactivated.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_status, "deactivated")
+
+      assert {:ok, %{state: "active", new_login_key: true, reactivated: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, ["did:plc:newagent"])
+
+      assert_received {:agent_route, :rotate, %{"did" => "did:plc:newagent"}}
+      assert_received {:agent_route, :enroll, %{"did" => "did:plc:newagent"}}
+      assert_received {:agent_account, :activate, _}
     end
 
     test "revoking an agent's sessions says what the PDS says may outlive it, and what other services hold",

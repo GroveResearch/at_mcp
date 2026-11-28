@@ -428,7 +428,14 @@ defmodule AtMcp.Test.MockBackend do
     }
 
   defp spaces_summary(op, [agent | _])
-       when op in [:enroll_agent_key, :revoke_agent_sessions, :set_agent_status, :delete_agent],
+       when op in [
+              :enroll_agent_key,
+              :revoke_agent_sessions,
+              :set_agent_status,
+              :delete_agent,
+              :stop_agent,
+              :start_agent
+            ],
        do: %{did: agent}
 
   defp spaces_summary(:create_agent, [handle | _]),
@@ -437,6 +444,20 @@ defmodule AtMcp.Test.MockBackend do
       handle: handle,
       login_key: "did:key:zDn",
       rotation_key: "did:key:zDn"
+    }
+
+  defp spaces_summary(:get_my_agents, []),
+    do: %{
+      count: 2,
+      agents: [
+        %{
+          did: "did:plc:agent",
+          handle: "a.test",
+          state: "active",
+          sessions: 1,
+          agents: [%{did: "did:plc:sub", handle: "b.test", state: "stopped", agents: []}]
+        }
+      ]
     }
 
   defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}

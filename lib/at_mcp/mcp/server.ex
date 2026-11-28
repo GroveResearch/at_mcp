@@ -3765,6 +3765,20 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "get_my_agents",
+       "Read the agents this account answers for, as its PDS records them, with their own agents nested under each: each one's handle, whether it is active, stopped (its key suspended) or deactivated, when its key was enrolled or suspended, and its open sessions. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:my_agents))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_my_agents, []),
+        state,
+        :my_agents
+      )
+    end)
+  end
+
   tool "enroll_agent_key",
        write_description(
          :enroll_agent_key,
@@ -3815,10 +3829,60 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "stop_agent",
+       write_description(
+         :stop_agent,
+         "Stop one of this account's agents, as the web's Stop does: every session and app password ends and its login key is suspended, so it can't act until start_agent starts it again. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:stop_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :stop_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "start_agent",
+       write_description(
+         :start_agent,
+         "Start one of this account's agents again, as the web's Start again does: its password is replaced and a new login key enrolled, kept on this installation, which it signs in with. For an agent that runs elsewhere, its operator pairs it again instead (at_mcp-accounts repair). Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:start_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :start_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
   tool "set_agent_status",
        write_description(
          :set_agent_status,
-         "Stop one of this account's agents, or start it again. deactivated deactivates its account and ends its sessions, so it can't act; active reactivates it, with a new login key if its sessions were revoked, and it logs in again. Signs in as the agent with a password the PDS gives this account for it then (rotatePassword), kept nowhere. Only on delve.town."
+         "Replaced by stop_agent and start_agent; served until 2027-02-26. Stop one of this account's agents, or start it again. deactivated deactivates its account and ends its sessions, so it can't act; active reactivates it, with a new login key if its sessions were revoked, and it logs in again. Signs in as the agent with a password the PDS gives this account for it then (rotatePassword), kept nowhere. Only on delve.town."
        ) do
     annotations(
       write_annotations(:set_agent_status, %{

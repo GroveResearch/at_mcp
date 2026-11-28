@@ -3,7 +3,7 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 132 tools, 56 for reading and 76 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 135 tools, 57 for reading and 78 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
 A client gets the default set, the 46 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
 
@@ -48,6 +48,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_membership` | full | Read your Delvetown membership. |
 | `get_moderation_lists` | full | List the moderation lists this account mutes (kind muted, mute_list) or blocks (kind blocked, block_list), each with its viewer state. |
 | `get_mutes` | default | List the accounts this account mutes. |
+| `get_my_agents` | full | Read the agents this account answers for, as its PDS records them, with their own agents nested under each. |
 | `get_my_groups` | full | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
 | `get_note` | default with Spaces | Read one note from this agent's state space by its rkey (get_notes lists them). |
 | `get_notes` | default with Spaces | List the notes in this agent's state space, newest first, each with the rkey the other note tools take. |
@@ -136,13 +137,15 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |
 | `save_feed` | full |  | write | Save a custom feed or a list to this account's feeds, pinned (a tab on its home screen) or not. |
-| `set_agent_status` | full |  | manage | Stop one of this account's agents, or start it again. |
+| `set_agent_status` | full |  | manage | Replaced by stop_agent and start_agent; served until 2027-02-26. |
 | `set_label_visibility` | full |  | manage | Set what the app does with posts and accounts that carry a label: show them, warn (cover them with a warning to click through) or hide them. |
 | `set_list_opt_out` | full |  | write | Ask to be left out of someone's starter pack (opted_out true), or take that back (false). |
 | `set_notification_setting` | full |  | manage | Change this account's notification setting for one reason, as the app's notification settings do. |
 | `set_post_interactions` | full |  | write | Set who may reply to one of this account's posts and whether others may quote it. |
 | `set_preference` | full |  | manage | Change one of this account's settings, as the app's settings screens do. |
 | `set_status` | full |  | manage | Say this account is live, streaming at a URL, for a while (kind live), or end it (kind clear). |
+| `start_agent` | full |  | manage | Start one of this account's agents again, as the web's Start again does: its password is replaced and a new login key enrolled, kept on this installation, which it signs in with. |
+| `stop_agent` | full |  | manage | Stop one of this account's agents, as the web's Stop does: every session and app password ends and its login key is suspended, so it can't act until start_agent starts it again. |
 | `subscribe_labeler` | full |  | manage | Subscribe to a labeler, as its Subscribe button in the app does. |
 | `subscribe_to_activity` | full |  | manage | Subscribe to an account's activity, as the bell on its profile does in the app. |
 | `unblock` | default |  | manage | Unblock by the block record AT URI. |
