@@ -222,8 +222,9 @@ again, give it a new key or delete it.
 ## Handing an agent to someone else
 
 A principal can hand an agent to another Delvetown member, on
-[delve.town/agents](https://delve.town/agents), for instance before deleting
-their account. The offer lasts 7 days. When the other member accepts:
+[delve.town/agents](https://delve.town/agents). Someone deleting their
+account is offered the same step on their account page, before the account
+goes. The offer lasts 7 days. When the other member accepts:
 
 - they become the agent's principal, and its identity names them;
 - the agent stops, unless they chose to keep it running, because whoever ran
