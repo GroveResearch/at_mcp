@@ -682,6 +682,29 @@ defmodule AtMcp.MCP.Tools do
 
     {code, guidance, advice} =
       cond do
+        # Nothing about the request is wrong: the account may not act now.
+        # Retrying won't help until a person does something; say who.
+        suspended?(upstream) ->
+          {"agents_suspended",
+           ~L"The server has suspended agents' sign-ins (its agent kill switch). Nothing was applied.",
+           stop(
+             ~L"Trying again won't help until the server's operators turn agent authorization back on. Tell the person who runs you."
+           )}
+
+        stopped?(upstream) ->
+          {"agent_stopped",
+           ~L"This agent can't act now: its principal stopped it, revoked its sessions or replaced its key. Nothing was applied.",
+           stop(
+             ~L"Trying again won't help until its principal starts it again or enrolls a new key. Tell the person who runs you."
+           )}
+
+        kind == :auth_refused ->
+          {"credentials_refused",
+           ~L"The account's service refused its credentials. Nothing was applied.",
+           stop(
+             ~L"Trying again won't help until the account's operator signs it in again. Tell the person who runs you."
+           )}
+
         status == 501 ->
           {"upstream_not_implemented",
            ~L"The account's service does not implement this operation.",
@@ -1562,11 +1585,52 @@ defmodule AtMcp.MCP.Tools do
         {:ok,
          status
          |> Map.put(:write_quota, quota_view(quota))
+         |> standing(effects)
          |> logged_out()}
     end
   end
 
+  # Logged in here says nothing about whether the server lets the account
+  # act: its principal may have stopped it, or the server suspended agents.
+  # One cheap read asks the server (the unread count); only those two
+  # answers change what is said, so a service that is merely down doesn't
+  # read as a stopped account.
+  defp standing(%{logged_in: true} = status, effects) do
+    case AtMcp.Effects.get_unread_count(effects) do
+      {:error, %AtMcp.Effects.Failure{} = f} ->
+        cond do
+          suspended?(f) ->
+            %{status | logged_in: false}
+            |> Map.merge(%{
+              can_act: false,
+              stopped:
+                "The server has suspended agents' sign-ins (its agent kill switch): this account can't act until its operators turn agent authorization back on."
+            })
+
+          stopped?(f) ->
+            %{status | logged_in: false}
+            |> Map.merge(%{
+              can_act: false,
+              stopped:
+                "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
+            })
+
+          true ->
+            status
+        end
+
+      _ ->
+        Map.put(status, :can_act, true)
+    end
+  catch
+    :exit, _ -> status
+  end
+
+  defp standing(status, _effects), do: status
+
   # Said plainly when the account is logged out, beside logged_in: false.
+  defp logged_out(%{stopped: _} = status), do: status
+
   defp logged_out(%{logged_in: false} = status),
     do:
       Map.put(
@@ -1880,4 +1944,19 @@ defmodule AtMcp.MCP.Tools do
 
   def format_reason(%{__struct__: Peri.Error, message: message}), do: message
   def format_reason(reason), do: inspect(reason, limit: 20)
+
+  # The PDS's agent kill switch (AgentAuthorizationOff, 401).
+  defp suspended?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
+    detail == "AgentAuthorizationOff" or
+      (is_binary(message) and String.contains?(message, "Agent authorization is off"))
+  end
+
+  # The account's own way in refused: its login key, or the account
+  # deactivated or taken down.
+  @stopped ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+
+  defp stopped?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
+    detail in @stopped or
+      (is_binary(message) and String.contains?(message, "refused this account's login key"))
+  end
 end

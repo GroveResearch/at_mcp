@@ -42,7 +42,9 @@ defmodule AtMcp.Test.MockBackend do
   def get_membership(_state), do: {:ok, %{enabled: true, membership: nil}}
 
   @impl true
-  def get_unread_count(_state), do: {:ok, %{count: 1}}
+  # A test may say the server refuses the account (:mock_unread_count).
+  def get_unread_count(_state),
+    do: Application.get_env(:at_mcp, :mock_unread_count, {:ok, %{count: 1}})
 
   @impl true
   def get_thread(_state, uri, _opts) do

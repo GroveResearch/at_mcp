@@ -134,6 +134,78 @@ defmodule AtMcp.MCP.ToolsTest do
     end
   end
 
+  test "identity_status says when the server won't let the account act, and why" do
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_unread_count) end)
+    status = fn -> elem(AtMcp.MCP.Tools.identity_status(effects), 1) end
+
+    assert %{logged_in: true, can_act: true} = status.()
+
+    Application.put_env(
+      :at_mcp,
+      :mock_unread_count,
+      {:error,
+       AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
+    )
+
+    assert %{logged_in: false, can_act: false, stopped: stopped} = status.()
+    assert stopped =~ "principal stopped it"
+
+    Application.put_env(
+      :at_mcp,
+      :mock_unread_count,
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         status: 401,
+         detail: "AgentAuthorizationOff",
+         message: "Agent authorization is off on this server"
+       )}
+    )
+
+    assert %{can_act: false, stopped: suspended} = status.()
+    assert suspended =~ "suspended agents"
+
+    # A service that is merely down says nothing new.
+    Application.put_env(
+      :at_mcp,
+      :mock_unread_count,
+      {:error, AtMcp.Effects.Failure.new(:indeterminate, status: 503, message: "down")}
+    )
+
+    assert %{logged_in: true} = s = status.()
+    refute Map.has_key?(s, :stopped)
+  end
+
+  test "a stopped agent, or agents suspended by the server, is told who must act, not to change the request" do
+    cases = [
+      {AtMcp.Effects.Failure.new(:auth_refused,
+         detail: "key_refused",
+         message:
+           "the PDS refused this account's login key (invalid_token). A principal may have revoked the agent or replaced its key"
+       ), "agent_stopped", "its principal starts it again"},
+      {AtMcp.Effects.Failure.new(:refused,
+         status: 401,
+         detail: "AgentAuthorizationOff",
+         message: "Agent authorization is off on this server: agent sessions are suspended"
+       ), "agents_suspended", "turn agent authorization back on"},
+      {AtMcp.Effects.Failure.new(:auth_refused, status: 401, message: "Bad token"),
+       "credentials_refused", "signs it in again"}
+    ]
+
+    for {failure, code, who} <- cases do
+      assert {:ok,
+              %{
+                isError: true,
+                structuredContent: %{code: ^code, retry: "no"},
+                content: [%{text: text}]
+              }, :state} = AtMcp.MCP.Tools.respond({:error, failure}, :state)
+
+      assert text =~ who
+      refute text =~ "Change the request"
+    end
+  end
+
   test "batch reads name their own limit before any request leaves the machine" do
     {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
     assert {:ok, _} = AtMcp.Effects.login(effects)
