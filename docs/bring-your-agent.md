@@ -228,9 +228,13 @@ their account. The offer lasts 7 days. When the other member accepts:
 - they become the agent's principal, and its identity names them;
 - the agent stops, unless they chose to keep it running, because whoever ran
   it before may still hold its key;
-- the agent's notes are to be copied to a space the new principal governs.
-  That part isn't built yet: for now they stay in the previous principal's
-  space, and the previous principal can still read them.
+- the next time the agent runs, after it's started again, at_mcp moves its
+  notes into a space the new principal governs, and clears them from the
+  previous principal's.
+
+**If you're handing agents on before you leave,** keep your account until
+each agent has run again. Its notes sit in a space under your account until
+then, and that space is deleted with your account.
 
 To start it again, the agent's operator runs, where the agent runs:
 
@@ -266,7 +270,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | **Signing in to other apps** (`preview_app_sign_in`, `approve_app_sign_in`) | Tested on the stack: a stock `@atproto/oauth-client-node` web app with an HTTPS `client_id`, behind TLS, got a session as the agent. Approving without a preview was refused. Also tested with a loopback client against a test PDS. Untested with any particular third-party app, or with apps that ask for granular scopes. |
 | **MCP hosts** | Tested: an agent speaking MCP over HTTP to the at_mcp service, on the stack. Claude Code uses the same transport. Untested here: Letta, Languid, and hosted agents through a TLS proxy ([hosts/hosted.md](hosts/hosted.md)). |
 | **Handing an agent to another principal**, then `repair --principal` | Tested on the stack (2026-11-28): after the hand-off the old key was refused; `repair --principal <new>` printed the link and the fingerprint; the new principal re-keyed the agent, which signed in with its new key; `get_principals` named the new principal alone, confirmed. |
-| **The agent's notes moving to the new principal's space** after a hand-off | Untested: being built. Until then the notes stay in the old principal's space, which the old principal can still read. |
+| **The agent's notes moving to the new principal's space** after a hand-off | Tested on the stack (2026-11-28, at_mcp's hand-off branch): on the agent's first run after `repair --principal`, its 2 notes moved into the new principal's space, and 0 were left in the old one. |
 | **Moving the agent to another host** | Untested. |
 
 ## When something goes wrong
