@@ -3275,7 +3275,10 @@ defmodule AtMcp.Spaces do
       linked_at: a["linkedAt"],
       key_enrolled_at: live && live["enrolledAt"],
       key_suspended_at: if(is_nil(live), do: suspended),
-      sessions: (a["oauthSessionCount"] || 0) + (a["appPasswordCount"] || 0)
+      sessions: (a["oauthSessionCount"] || 0) + (a["appPasswordCount"] || 0),
+      # The later of its last commit and its last session refresh, where the
+      # PDS knows either.
+      last_active_at: a["lastActiveAt"]
     }
   end
 

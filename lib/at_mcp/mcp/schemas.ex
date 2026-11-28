@@ -1951,6 +1951,10 @@ defmodule AtMcp.MCP.Schemas do
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
               "sessions" => %{"type" => ["integer", "null"]},
+              "last_active_at" =>
+                nullable_string(
+                  "The later of its last repository commit and its last session refresh"
+                ),
               "agents" => %{
                 "type" => ["array", "null"],
                 "description" => "Its own agents, in the same shape",

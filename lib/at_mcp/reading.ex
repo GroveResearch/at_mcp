@@ -1458,7 +1458,16 @@ defmodule AtMcp.Reading do
     line =
       cat([
         cat(List.duplicate(~L"  ", depth + 1) ++ [~L"- "]),
-        join([person(a), state], :dot)
+        join(
+          [
+            person(a),
+            state,
+            if(is_binary(a["last_active_at"]),
+              do: cat([~L"last active ", time(a["last_active_at"])])
+            )
+          ],
+          :dot
+        )
       ])
 
     [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]

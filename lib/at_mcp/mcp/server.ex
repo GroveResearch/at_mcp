@@ -3766,7 +3766,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_my_agents",
-       "Read the agents this account answers for, as its PDS records them, with their own agents nested under each: each one's handle, whether it is active, stopped (its key suspended) or deactivated, when its key was enrolled or suspended, and its open sessions. Only on delve.town." do
+       "Read the agents this account answers for, as its PDS records them, with their own agents nested under each: each one's handle, whether it is active, stopped (its key suspended) or deactivated, when its key was enrolled or suspended, its open sessions, and when it was last active. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:my_agents))
 

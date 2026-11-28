@@ -1983,7 +1983,8 @@ defmodule AtMcp.SpacesSessionTest do
             linkedAt: "2026-11-28T10:00:00.000Z",
             loginKeys: [%{key: "did:key:zA", enrolledAt: "2026-11-28T10:00:00.000Z"}],
             oauthSessionCount: 1,
-            appPasswordCount: 0
+            appPasswordCount: 0,
+            lastActiveAt: "2026-11-28T18:30:00.000Z"
           },
           %{
             did: "did:plc:sub",
@@ -2187,7 +2188,10 @@ defmodule AtMcp.SpacesSessionTest do
              ] = a.agents
 
       text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [a]})))
-      assert text =~ "@helper.test did:plc:newagent · active, 1 open session"
+
+      assert text =~
+               "@helper.test did:plc:newagent · active, 1 open session · last active 2026-11-28T18:30:00.000Z"
+
       assert text =~ "    - @sub.test did:plc:sub · stopped (key suspended "
 
       # Stop: every session ends and the key is suspended.
