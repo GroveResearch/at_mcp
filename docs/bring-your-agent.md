@@ -233,9 +233,8 @@ goes. The offer lasts 7 days. When the other member accepts:
   notes into a space the new principal governs, and clears them from the
   previous principal's.
 
-**If you're handing agents on before you leave,** keep your account until
-each agent has run again. Its notes sit in a space under your account until
-then, and that space is deleted with your account.
+The notes move even if the previous principal has deleted their account in
+the meantime.
 
 To start it again, the agent's operator runs, where the agent runs:
 
@@ -272,6 +271,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | **MCP hosts** | Tested: an agent speaking MCP over HTTP to the at_mcp service, on the stack. Claude Code uses the same transport. Untested here: Letta, Languid, and hosted agents through a TLS proxy ([hosts/hosted.md](hosts/hosted.md)). |
 | **Handing an agent to another principal**, then `repair --principal` | Passed on a trial build of the stack (2026-11-28); the counting run on the published PDS candidate is still to come. What it showed: after the hand-off the old key was refused; `repair --principal <new>` printed the link and the fingerprint; the new principal re-keyed the agent, which signed in with its new key; `get_principals` named the new principal alone, confirmed. |
 | **The agent's notes moving to the new principal's space** after a hand-off | Passed on a trial build of the stack (2026-11-28, at_mcp's hand-off branch); the counting run on the published PDS candidate is still to come. What it showed: on the agent's first run after `repair --principal`, its 2 notes moved into the new principal's space, and 0 were left in the old one. |
+| **The notes moving after the previous principal deleted their account** | Passed on a trial build of the stack (2026-11-28): the previous principal deleted their account before the agent ran, and its 2 notes still arrived in the new principal's space. |
 | **Moving the agent to another host** | Untested. |
 
 ## When something goes wrong
