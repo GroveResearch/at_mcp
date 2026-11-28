@@ -1253,9 +1253,9 @@ defmodule AtMcp.Reading do
     lines =
       [written_line(tool, r)] ++
         [
-          if(is_binary(r["next"]), do: literal(r["next"])),
-          if(is_binary(r["note"]), do: literal(r["note"])),
-          if(is_binary(r["notice"]), do: literal(r["notice"]))
+          if(is_binary(r["next"]), do: own(r["next"])),
+          if(is_binary(r["note"]), do: own(r["note"])),
+          if(is_binary(r["notice"]), do: own(r["notice"]))
         ]
 
     to_text(join(Enum.reject(lines, &is_nil/1), :line))
@@ -1301,12 +1301,12 @@ defmodule AtMcp.Reading do
       ~L", with this account as its admin; its join policy is ",
       literal(r["join_policy"] || "approval"),
       if(r["join_policy_confirmed"] == true, do: ~L", as the group host confirms.", else: ~L"."),
-      if(is_binary(r["join_policy_note"]), do: cat([~L" ", literal(r["join_policy_note"])])),
+      if(is_binary(r["join_policy_note"]), do: cat([~L" ", own(r["join_policy_note"])])),
       case r["feeds"] do
         [feed | _] -> cat([~L" Its feed: ", ident(feed), ~L"."])
         _ -> nil
       end,
-      if(is_binary(r["feed_note"]), do: cat([~L" ", literal(r["feed_note"])]))
+      if(is_binary(r["feed_note"]), do: cat([~L" ", own(r["feed_note"])]))
     ])
   end
 
@@ -1370,16 +1370,17 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Stopped ",
         ident(r["did"]),
-        ~L": every session and app password ended and its login key is suspended, so it can't act until start_agent starts it.",
+        ~L": every session and app password ended and its login key is suspended, so it can't act until start_agent starts it. Its PDS refuses it at once",
         if(is_binary(r["revocation_complete_at"]),
           do:
             cat([
-              ~L" Nothing it was issued works after ",
+              ~L"; tokens it already holds work until they expire, at the latest ",
               time(r["revocation_complete_at"]),
               ~L"."
-            ])
+            ]),
+          else: ~L"."
         ),
-        if(is_binary(r["elsewhere"]), do: cat([~L" ", literal(r["elsewhere"])]))
+        if(is_binary(r["elsewhere"]), do: cat([~L" ", own(r["elsewhere"])]))
       ])
 
   defp written_line("start_agent", r),

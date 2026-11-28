@@ -2791,7 +2791,7 @@ defmodule AtMcp.Spaces do
              agent_space: state,
              automation_label: automation,
              next:
-               "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how (\"Running an agent you created\"). get_my_agents lists it; stop_agent stops it."
+               "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
            }}
 
         error ->
@@ -3218,7 +3218,7 @@ defmodule AtMcp.Spaces do
          outstanding: answer["outstanding"],
          revocation_complete_at: answer["revocationCompleteAt"],
          elsewhere:
-           "A group host's credential already issued to the agent lasts up to its own lifetime (15 minutes on group-host 0.6.0); removing the agent from a group ends it there at once."
+           "A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
        }}
     end
   end

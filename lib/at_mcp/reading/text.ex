@@ -27,6 +27,11 @@ defmodule AtMcp.Reading.Text do
     it cannot close a bracket or hold a space or a look-alike blank.
   - `time/1`: an ISO 8601 timestamp bare, anything else a literal.
   - `int/1`: an integer.
+  - `own/1`: a sentence AtMcp composed at run time from its own words and
+    identifiers (a result's `next`, say): bare only when every character is
+    a letter, a digit, a space or one of `. , ; : ( ) ' / @ - _ # = ? ! %`,
+    so it can hold no quotation mark, bracket, line break, control or
+    bidirectional character, nor a field marker; otherwise a literal.
   - `~L"..."`: AtMcp's own words. An uppercase sigil takes no interpolation,
     so a constant is all it can hold.
 
@@ -156,6 +161,15 @@ defmodule AtMcp.Reading.Text do
   end
 
   def fence(_text), do: nil
+
+  @own ~r/\A[A-Za-z0-9 .,;:()'\/@_#=?!%-]{1,4000}\z/
+
+  @doc "AtMcp's own sentence composed at run time: bare when it can only be that, else a literal."
+  def own(text) when is_binary(text) do
+    if Regex.match?(@own, text), do: {:safe, text}, else: literal(text)
+  end
+
+  def own(_text), do: nil
 
   @ident ~r/\A[A-Za-z0-9._:~%#\/+=@!$&*?-]{1,8192}\z/
 

@@ -122,8 +122,8 @@ An account that is an agent's principal stops it with `set_agent_status`
   may outlive the revoke (`outstanding`) and when nothing will
   (`revocation_complete_at`).
 - **At a group host, within 15 minutes:** a group's acting credential,
-  already issued to the agent, lasts its own lifetime (15 minutes on
-  group-host 0.6.0, `GROUP_TOKEN_TTL`). Removing the agent from the group
+  already issued to the agent, works until it expires, up to 15 minutes
+  (the group host's `GROUP_TOKEN_TTL`). Removing the agent from the group
   (`remove_group_member`) ends it there at once.
 - **Not at all:** what the agent already read or copied.
 
