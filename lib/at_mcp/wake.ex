@@ -55,11 +55,27 @@ defmodule AtMcp.Wake do
   def did_of(_uri), do: nil
 
   @doc "Whether an accepted event asks something of its account's agent."
-  def wakes?(%{source: source, matched_did: did, reason: reason})
-      when source in [:notifications, :inbound] and is_binary(did),
-      do: to_string(reason) in @reasons
+  def wakes?(event), do: is_binary(reason_of(event))
 
-  def wakes?(_event), do: false
+  # The reason an event wakes for, or nil. A notification names one
+  # (`reason`); an event from the inbound stream lists what it matched
+  # (`reasons`), and the account's own posts (`inbound?: false`) wake no one.
+  defp reason_of(%{source: :notifications, matched_did: did} = event) when is_binary(did) do
+    reason = to_string(event[:reason])
+    if reason in @reasons, do: reason
+  end
+
+  defp reason_of(%{source: :inbound, matched_did: did} = event) when is_binary(did) do
+    if event[:inbound?] != false do
+      event
+      |> Map.get(:reasons, List.wrap(event[:reason]))
+      |> List.wrap()
+      |> Enum.map(&to_string/1)
+      |> Enum.find(&(&1 in @reasons))
+    end
+  end
+
+  defp reason_of(_event), do: nil
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -88,11 +104,23 @@ defmodule AtMcp.Wake do
   def handle_info({:at_mcp_listen, event}, state) do
     if wakes?(event) do
       did = event.matched_did
-      state.notify.(did)
 
-      case state.hook.(did) do
-        nil -> {:noreply, state}
-        _hook -> {:noreply, queue(state, did, item(event))}
+      # One event this can't read is logged and passed over; it never
+      # takes the other accounts' wakes down with it.
+      try do
+        state.notify.(did)
+
+        case state.hook.(did) do
+          nil -> {:noreply, state}
+          _hook -> {:noreply, queue(state, did, item(event))}
+        end
+      rescue
+        error ->
+          Logger.warning(
+            "AtMcp wake for #{did} passed over an event it couldn't read (#{Exception.format_banner(:error, error) |> String.slice(0, 200)})"
+          )
+
+          {:noreply, state}
       end
     else
       {:noreply, state}
@@ -186,14 +214,31 @@ defmodule AtMcp.Wake do
     end
   end
 
+  # A notification names its author by DID (`author_did`) and by handle
+  # (`author`, a string); a stream event by DID alone. Older shapes carry an
+  # author map.
   defp item(event) do
     %{
-      reason: to_string(event[:reason]),
+      reason: reason_of(event),
       uri: event[:uri],
-      author: get_in(event, [:author, :did]) || event[:author_did],
-      indexed_at: event[:indexed_at] || event[:created_at]
+      author: author_of(event),
+      indexed_at: event[:indexed_at] || event[:created_at] || time_of(event[:time_us])
     }
   end
+
+  defp author_of(%{author_did: did}) when is_binary(did), do: did
+  defp author_of(%{author: %{did: did}}) when is_binary(did), do: did
+  defp author_of(%{did: did}) when is_binary(did), do: did
+  defp author_of(_event), do: nil
+
+  defp time_of(us) when is_integer(us),
+    do:
+      us
+      |> DateTime.from_unix!(:microsecond)
+      |> DateTime.truncate(:millisecond)
+      |> DateTime.to_iso8601()
+
+  defp time_of(_), do: nil
 
   @doc false
   # What a wake sends: the account and what asks something of it. No
