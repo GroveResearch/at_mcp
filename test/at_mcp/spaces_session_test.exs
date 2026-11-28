@@ -734,13 +734,13 @@ defmodule AtMcp.SpacesSessionTest do
     AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldp")
     Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => ["did:plc:newp"]})
 
-    note = fn rkey, repo ->
+    # Its own records in the old space, as its own PDS lists them: they stay
+    # readable after the old principal's account and space are gone.
+    own = fn rkey ->
       %{
-        "repo" => repo,
-        "collection" => "town.delve.notes.note",
-        "rkey" => rkey,
-        "valid" => true,
-        "record" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
+        "uri" => "#{old}/#{agent}/town.delve.notes.note/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
       }
     end
 
@@ -750,41 +750,46 @@ defmodule AtMcp.SpacesSessionTest do
         Jason.encode!(%{
           existing: existing,
           verify: %{"did:plc:newp" => %{found: true, record: %{agent: agent}}},
-          all: %{old => [note.("3k1", agent), note.("3k2", agent), note.("3kp", "did:plc:oldp")]}
+          own: %{old => [own.("3k1"), own.("3k2")]}
         })
       )
     end
 
     of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
 
-    # The new principal hasn't made its space yet: nothing copied or
-    # cleared, and the binding stays, to try again.
+    # The new principal hasn't made its space yet: nothing is written there,
+    # nothing cleared, and the binding stays, to try again.
     fixture.([old])
 
     assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} =
              AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
 
-    assert of.("space.records.put") == [] and of.("space.records.clear") == []
+    assert of.("space.records.clear") == []
     assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:oldp"
     # Not kept: the next note's look tries the copy again.
     assert :persistent_term.get({AtMcp.Spaces, :principal_of, agent}, nil) == nil
 
-    # Made: its own two records copied under their keys (not its old
-    # principal's), the old space cleared of them, and the binding moved.
-    fixture.([old, new])
+    # Q's space made, and P's account deleted with its space: the agent's own
+    # records, read from its own repository, are copied under their keys,
+    # cleared from the old space, and the binding moves.
+    fixture.([new])
 
     assert {:ok, %{principal: "did:plc:newp"}} =
              AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
 
-    assert [first, second] = of.("space.records.put")
+    [first, second] = of.("space.records.put") |> Enum.take(-2)
     assert first["space"] == new and first["rkey"] == "3k1"
+    assert first["collection"] == "town.delve.notes.note"
     assert second["record"]["text"] == "remember 3k2"
     assert [%{"space" => ^old}] = of.("space.records.clear")
     assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:newp"
+    # Read as its own repository, never through the old space's credential.
+    refute Enum.any?(of.("space.all"), &(&1["space"] == old))
 
     # Done once; new notes go to the new space.
+    puts = length(of.("space.records.put"))
     assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
-    assert length(of.("space.records.put")) == 2
+    assert length(of.("space.records.put")) == puts
     _ = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "after"}])
     assert List.last(of.("space.records.create"))["space"] == new
   end

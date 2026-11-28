@@ -3827,33 +3827,32 @@ defmodule AtMcp.Spaces do
     from = agent_space_uri(old, did)
     to = agent_space_uri(new, did)
 
-    # Whether a space is there, asked as the member the agent is: getSpace
-    # is the authority's (SpaceManager), so it is refused to a member.
-    exists = fn space -> helper(session, "space.records.list", %{space: space, limit: 1}) end
-
-    with {:ok, _} <- exists.(to),
-         {:ok, %{"records" => records}} <-
-           helper(session, "space.all", %{space: from, limit: 100_000}) do
-      mine = Enum.filter(records, &(&1["repo"] == did and &1["valid"] != false and &1["rkey"]))
-
+    # The agent's own records, read from its own repository through its own
+    # PDS (read_self): no space credential, so this holds after the old
+    # principal's account, and its space with it, is gone.
+    with {:ok, mine} <- own_records(session, from) do
       refused =
         Enum.find_value(mine, fn r ->
           case helper(session, "space.records.put", %{
                  space: to,
-                 collection: r["collection"],
-                 rkey: r["rkey"],
-                 record: r["record"]
+                 collection: r.collection,
+                 rkey: r.rkey,
+                 record: r.value
                }) do
             {:ok, _} -> nil
-            {:error, reason} -> {r["collection"], r["rkey"], reason}
+            {:error, reason} -> {r.collection, r.rkey, reason}
           end
         end)
 
-      cond do
-        refused ->
+      case refused do
+        # The new principal hasn't made its space yet: the next look again.
+        {_, _, %Failure{detail: "SpaceNotFound"} = missing} ->
+          {:error, missing}
+
+        {_, _, _} ->
           {:error, {:not_copied, refused}}
 
-        true ->
+        nil ->
           case helper(session, "space.records.clear", %{space: from}) do
             {:ok, _} -> :ok
             {:error, %Failure{detail: "SpaceNotFound"}} -> :ok
@@ -3863,22 +3862,44 @@ defmodule AtMcp.Spaces do
           |> tap(fn _ -> Logger.info("carried #{length(mine)} records from #{from} to #{to}") end)
       end
     else
-      {:error, %Failure{detail: "SpaceNotFound"}} = missing ->
-        case exists.(from) do
-          {:error, %Failure{detail: "SpaceNotFound"}} ->
-            Logger.warning(
-              "this agent's earlier state space #{from} is gone; nothing was carried"
-            )
+      {:error, reason} -> {:error, {:own_records_unreadable, from, reason}}
+    end
+  end
 
-            :ok
+  # Every record this account has in `space`, from its own repository there,
+  # a page at a time.
+  defp own_records(session, space, cursor \\ nil, acc \\ []) do
+    case helper(session, "space.records.list", %{space: space, limit: 100, cursor: cursor}) do
+      {:ok, %{"records" => records} = page} ->
+        acc =
+          acc ++
+            for r <- records,
+                {collection, rkey} = record_path(r),
+                is_binary(collection) and is_binary(rkey),
+                do: %{collection: collection, rkey: rkey, value: r["value"]}
 
-          # The new principal hasn't made its space yet.
-          _ ->
-            missing
+        case page["cursor"] do
+          c when is_binary(c) and c != "" and records != [] -> own_records(session, space, c, acc)
+          _ -> {:ok, acc}
         end
 
-      error ->
+      {:error, _} = error ->
         error
+    end
+  end
+
+  # A listed record's collection and key: given, or from its URI
+  # (`at:space/<authority>/<type>/<skey>/<repo>/<collection>/<rkey>`).
+  defp record_path(r) do
+    case {r["collection"], r["rkey"]} do
+      {c, k} when is_binary(c) and is_binary(k) ->
+        {c, k}
+
+      _ ->
+        case String.split(r["uri"] || "", "/") |> Enum.take(-2) do
+          [c, k] -> {c, k}
+          _ -> {nil, nil}
+        end
     end
   end
 
