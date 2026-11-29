@@ -45,8 +45,8 @@ defmodule AtMcp.ToolSetTest do
   # +300 for note cids and reply's again (L94-L95).
   # And +2,000 for handing an agent to another principal
   # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
-  # full set only.
-  @full_bound 130_400
+  # full set only. +400 for the offer's make_principal_admin.
+  @full_bound 130_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
