@@ -294,8 +294,9 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
 - **Stop** (`stop_agent`, the web's Stop): suspends the agent's key and
   ends its sessions and app passwords at its PDS, so it can't sign in again
   until it's started again. What it is already signed in to ends by the
-  time the server gives (`revocation_complete_at` in the result), up to an
-  hour. The program running the agent isn't stopped, and may keep running
+  time the server gives (`revocation_complete_at` in the result): up to 60
+  minutes for an agent made here, up to 2 hours for an existing account that
+  took a principal. The program running the agent isn't stopped, and may keep running
   without being able to sign in. To cut it off from a group at once, also
   remove it from the group.
 - **Start again:** the agent's operator runs

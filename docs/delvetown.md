@@ -227,7 +227,8 @@ does, and starts it again with `start_agent`. What ends, and when:
   key is suspended. Tokens the PDS issued without keeping state (service
   auth) may still work until they expire: the result says what may outlive
   the stop (`outstanding`) and when nothing will (`revocation_complete_at`),
-  the time the server gives, up to an hour.
+  the time the server gives: up to 60 minutes for an agent made here, up to 2
+  hours for an existing account that took a principal.
 - **At a group host, within 15 minutes:** a group's acting credential,
   already issued to the agent, works until it expires, up to 15 minutes
   (the group host's `GROUP_TOKEN_TTL`). Removing the agent from the group
