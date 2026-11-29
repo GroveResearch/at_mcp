@@ -1666,6 +1666,8 @@ defmodule AtMcp.MCP.Tools do
         {:ok, s} ->
           Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in])
           |> Map.put(:network, AtMcp.Network.label())
+          # The account's own host, which may not be the network's.
+          |> Map.put(:host, AtMcp.Spaces.Host.host(s[:did]))
 
         {:error, _} ->
           %{status: "unavailable"}
@@ -1693,8 +1695,44 @@ defmodule AtMcp.MCP.Tools do
           end
       end
 
+    # A host without Spaces: said once, in place of parts that need one.
+    no_host =
+      if AtMcp.Spaces.Host.none?(identity[:did]),
+        do: %{status: "no_spaces_host", why: AtMcp.Spaces.Host.none_sentence()}
+
+    spaces =
+      if no_host,
+        do: Map.merge(spaces, %{notes: no_host, groups: no_host}),
+        else: spaces
+
+    # A host with Spaces but no OAuth session here (an app-password account
+    # with no browser sign-in): said as a line of its own, so the agent sees
+    # it, not only the operator's log. The ending sign-in's notice too.
+    sign_in =
+      cond do
+        not is_nil(no_host) or AtMcp.Network.spaces() == nil or not is_binary(identity[:did]) ->
+          nil
+
+        is_binary(AtMcp.Spaces.SignIns.notice(identity[:did])) ->
+          AtMcp.Spaces.SignIns.notice(identity[:did])
+
+        AtMcp.Spaces.Login.key?(identity[:did]) ->
+          nil
+
+        match?(
+          {:ok, %{"held" => false}},
+          AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
+        ) ->
+          "Groups, notes and the invite inbox need an OAuth sign-in for @#{identity[:handle] || identity[:did]}; it signs in here with an app password. Its operator runs at_mcp-accounts login @#{identity[:handle] || identity[:did]} on this installation."
+
+        true ->
+          nil
+      end
+
     {:ok,
      %{
+       sign_in: sign_in,
+       spaces_host: if(no_host, do: "none"),
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
        can: to_string(scope || :manage),

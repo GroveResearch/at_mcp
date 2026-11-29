@@ -3806,12 +3806,18 @@ defmodule AtMcp.MCP.Server do
         "true to turn the app away; it then gets an access_denied answer at redirect_url"
     )
 
+    param(:deliver, :boolean,
+      description:
+        "false hands the redirect back instead of at_mcp delivering it, for an app on this machine that takes it itself"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :approve_group_app, [
           Map.fetch!(a, :request_uri),
           a[:group],
-          a[:deny] != true
+          a[:deny] != true,
+          a[:deliver] != false
         ]),
         state
       )

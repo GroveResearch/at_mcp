@@ -22,9 +22,19 @@ defmodule AtMcp.Effects.ProtoRune do
 
   @impl true
   def login(opts) do
-    if is_binary(opts[:key_file]) and not is_binary(opts[:password]),
-      do: AtMcp.Spaces.Login.login(opts),
-      else: password_login(opts)
+    result =
+      if is_binary(opts[:key_file]) and not is_binary(opts[:password]),
+        do: AtMcp.Spaces.Login.login(opts),
+        else: password_login(opts)
+
+    # Whether this account's own host serves Spaces, read at each sign-in
+    # where the network has them (`AtMcp.Spaces.Host`).
+    with {:ok, session} <- result,
+         true <- AtMcp.Network.spaces() != nil do
+      AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))
+    end
+
+    result
   end
 
   defp password_login(opts) do

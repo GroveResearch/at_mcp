@@ -1836,6 +1836,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it"
           ),
+        "appview" => %{
+          "type" => ["object", "null"],
+          "description" =>
+            "Whether the town AppView can read the group: reading (its grant approved), not_yet (with why; asked again at the next sync), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+          "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
+        },
         "join_policy" => nullable_string("The join policy the group host has for the group"),
         "join_policy_confirmed" =>
           nullable_boolean("Whether the group host's policy, read back, is the one asked for"),
@@ -1954,7 +1960,15 @@ defmodule AtMcp.MCP.Schemas do
         },
         "approved" => nullable_boolean(),
         "previewed" => nullable_boolean(),
-        "redirect_url" => nullable_string("Hand this to the app to finish its sign-in"),
+        "redirect_url" =>
+          nullable_string("Where the app's answer goes; handed back only with deliver false"),
+        "delivered" =>
+          nullable_boolean("at_mcp delivered the answer to the app, as the console does"),
+        "callback_status" => %{
+          "type" => ["integer", "null"],
+          "description" => "The app's answer to the delivery (2xx or 3xx)"
+        },
+        "delivery_error" => nullable_string("Why it couldn't be delivered"),
         "request" => any_object()
       })
 
@@ -2124,6 +2138,10 @@ defmodule AtMcp.MCP.Schemas do
         "did" => nullable_string(),
         "handle" => nullable_string("The account's handle, from its public profile"),
         "display_name" => nullable_string(),
+        "account" =>
+          nullable_string(
+            "Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)"
+          ),
         "principals" => %{
           "type" => ["array", "null"],
           "items" => %{
@@ -2139,7 +2157,7 @@ defmodule AtMcp.MCP.Schemas do
               },
               "confirmation" =>
                 nullable_string(
-                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold) or unavailable (couldn't be read now)"
+                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
                 )
             }
           }
@@ -2152,6 +2170,14 @@ defmodule AtMcp.MCP.Schemas do
   defp account_context_schema,
     do:
       object(%{
+        "sign_in" =>
+          nullable_string(
+            "When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon"
+          ),
+        "spaces_host" =>
+          nullable_string(
+            "none: this account's own host serves no Spaces, so no notes or groups here"
+          ),
         "can" =>
           nullable_string(
             "What this connection's grant allows: read, write or manage; the view offers only calls it allows"

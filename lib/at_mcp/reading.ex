@@ -1195,9 +1195,28 @@ defmodule AtMcp.Reading do
                 join(Enum.map(withheld, &ident/1), :comma)
               ])
           ),
-          if(is_binary(r["redirect_url"]),
-            do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-          )
+          cond do
+            r["delivered"] == true ->
+              cat([
+                ~L"Delivered to the app: it answered ",
+                int(r["callback_status"] || 0),
+                ~L", so its sign-in is finished."
+              ])
+
+            is_binary(r["delivery_error"]) ->
+              cat([
+                ~L"It couldn't be delivered to the app (",
+                literal(r["delivery_error"]),
+                ~L"). Its code lasts 60 seconds: hand this to the app now, or start its sign-in again: ",
+                url(r["redirect_url"])
+              ])
+
+            is_binary(r["redirect_url"]) ->
+              cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
+
+            true ->
+              nil
+          end
         ],
         :line
       )
@@ -1231,6 +1250,12 @@ defmodule AtMcp.Reading do
 
             "unavailable" ->
               ~L" (unknown: its identity or repository couldn't be read now; ask again later)"
+
+            "account_deleted" ->
+              ~L" (not an agent now: its account is deleted, though its identity still names this principal)"
+
+            "account_deactivated" ->
+              ~L" (not confirmed: its account is deactivated)"
 
             _ ->
               ~L" (not confirmed: no endorsement from it)"
@@ -1404,7 +1429,27 @@ defmodule AtMcp.Reading do
       if(is_binary(r["feed_note"]), do: ~L" The group was made, but its feed wasn't."),
       if(is_binary(r["feed_error"]),
         do: cat([~L" The group host said: ", literal(r["feed_error"])])
-      )
+      ),
+      case r["appview"] do
+        %{"status" => "reading"} ->
+          ~L" The town AppView can now read this group's members and feed, to send its members their notifications; it writes nothing. An admin signs it out in the group's console."
+
+        %{"status" => "not_yet"} = a ->
+          cat([
+            ~L" The town AppView couldn't be let in yet (",
+            literal(a["why"] || ""),
+            ~L"): at_mcp asks again at its next sync."
+          ])
+
+        %{"status" => "bot_member"} ->
+          ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
+
+        %{"status" => "awaiting_grant"} ->
+          ~L" The town AppView reads it once a member approves its read grant."
+
+        _ ->
+          nil
+      end
     ])
   end
 
@@ -1552,7 +1597,27 @@ defmodule AtMcp.Reading do
   end
 
   defp written_line("delete_agent", r),
-    do: cat([~L"Deleted ", ident(r["did"]), ~L": its account and repository.", last_admin(r)])
+    do:
+      cat([
+        ~L"Deleted ",
+        ident(r["did"]),
+        ~L": its account and repository.",
+        case r["endorsement"] do
+          %{"removed" => true} ->
+            ~L" This account's endorsement of it is deleted too, so no reader takes it for an agent."
+
+          %{"removed" => false} = e ->
+            cat([
+              ~L" This account's endorsement of it couldn't be deleted (",
+              literal(e["why"] || ""),
+              ~L"): delete_agent again deletes it."
+            ])
+
+          _ ->
+            nil
+        end,
+        last_admin(r)
+      ])
 
   defp written_line("stop_agent", r),
     do:
@@ -1644,16 +1709,24 @@ defmodule AtMcp.Reading do
     # Only what this connection may call is offered (a read grant writes
     # nothing), and notes only where they can be written.
     writes? = c["can"] in ["write", "manage", nil]
+    # A host without Spaces can't join: its invites are named, not offered.
+    joins? = writes? and c["spaces_host"] != "none"
     notes_ok? = principal["status"] in ["confirmed", "self"]
 
     to_text(
       join(
         Enum.reject(
           [
+            if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
+            if(c["spaces_host"] == "none",
+              do:
+                ~L"Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+            ),
             cat([
               ~L"Account: ",
               if(is_map_key(id, "did"), do: person(id), else: ~L"unavailable"),
               if(is_binary(id["network"]), do: cat([~L" on ", literal(id["network"])])),
+              if(is_binary(id["host"]), do: cat([~L", hosted at ", ident(id["host"])])),
               ~L". ",
               cond do
                 id["can_act"] == false and is_binary(id["stopped"]) -> literal(id["stopped"])
@@ -1722,6 +1795,9 @@ defmodule AtMcp.Reading do
                 notes["status"] == "not_here" ->
                   ~L"none on this network."
 
+                notes["status"] == "no_spaces_host" ->
+                  ~L"none: this account's host serves no Spaces (see Spaces)."
+
                 true ->
                   cat([~L"unavailable now", why(notes), ~L"."])
               end
@@ -1762,7 +1838,7 @@ defmodule AtMcp.Reading do
                             for i <- items do
                               cat([
                                 group_line(i),
-                                if(writes? and is_binary(i["did"]),
+                                if(joins? and is_binary(i["did"]),
                                   do:
                                     cat([
                                       ~L" (accept_group_invite group: ",
@@ -1777,7 +1853,16 @@ defmodule AtMcp.Reading do
                         ])
                     ),
                     if(n > length(items), do: ~L"; get_group_invites lists the rest", else: nil),
-                    if(writes?, do: ~L".", else: ~L". This connection can't accept them.")
+                    cond do
+                      joins? ->
+                        ~L"."
+
+                      c["spaces_host"] == "none" ->
+                        ~L". Its host serves no Spaces, so it can't accept them."
+
+                      true ->
+                        ~L". This connection can't accept them."
+                    end
                   ])
 
                 %{"status" => "not_here"} ->
@@ -1824,6 +1909,9 @@ defmodule AtMcp.Reading do
 
                 %{"status" => "not_here"} ->
                   ~L"none on this network."
+
+                %{"status" => "no_spaces_host"} ->
+                  ~L"none: this account's host serves no Spaces (see Spaces)."
 
                 _ ->
                   cat([~L"unavailable now", why(groups), ~L"."])

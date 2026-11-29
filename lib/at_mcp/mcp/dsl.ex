@@ -234,8 +234,30 @@ defmodule AtMcp.MCP.DSL do
       tools
       |> AtMcp.MCP.ToolSet.offered(AtMcp.MCP.ToolSet.of(state))
       |> AtMcp.MCP.Served.offered()
+      |> without_spaces_tools(state)
 
   def offered(tools, _state), do: tools
+
+  # An account whose own host serves no Spaces (`AtMcp.Spaces.Host`) isn't
+  # offered the tools that need its host to hold spaces: notes, joining, and
+  # a group's feed. get_group_invites stays, and get_account_context says why.
+  @needs_spaces_host ~w(create_note get_note get_notes update_note delete_note join_group
+                        accept_group_invite confirm_group_membership get_space_feed)
+
+  defp without_spaces_tools(tools, %{effects: effects}) do
+    did =
+      try do
+        AtMcp.Effects.session_did(effects)
+      catch
+        :exit, _ -> nil
+      end
+
+    if AtMcp.Spaces.Host.none?(did),
+      do: Enum.reject(tools, &(&1.name in @needs_spaces_host)),
+      else: tools
+  end
+
+  defp without_spaces_tools(tools, _state), do: tools
 
   # The format a read was asked for, else the grant's default
   # (`AtMcp.Grants`), else text.
