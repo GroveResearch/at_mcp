@@ -41,8 +41,8 @@ defmodule AtMcp.ToolSetTest do
   # stop or deletion doesn't leave a group without an admin; full set only.
   # And +2,000 for handing an agent to another principal
   # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
-  # full set only.
-  @full_bound 129_800
+  # full set only. +400 for the offer's make_principal_admin.
+  @full_bound 130_400
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
