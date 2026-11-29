@@ -393,7 +393,8 @@ within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
 within 30 seconds) is logged, and its notifications go in the next wake, a
 minute later. Each wake that fails in a row after that waits twice as long
-as the one before, up to 16 minutes, and the account's `identity_status`
+as the one before, counted from when the failed one ended (so a command
+stopped at 30 seconds isn't started again at once), up to 16 minutes, and the account's `identity_status`
 and `get_account_context` say when the next try is (`wake`). A delivered
 wake goes back to once a minute. Delivery and the outbox never wait for a
 wake. While wakes keep failing,
