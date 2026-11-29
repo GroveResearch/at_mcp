@@ -3504,7 +3504,7 @@ defmodule AtMcp.MCP.Server do
   tool "create_group",
        write_description(
          :create_group,
-         "Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). Makes its feed, where members post, and adds the town AppView as a bot member so members get notifications (an admin can remove it). Then invite people with invite_to_group. Only on delve.town, for its members."
+         "Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). Makes its feed, where members post. The town AppView, which sends members their notifications, gets read-only access through a grant a member approves. Then invite people with invite_to_group. Only on delve.town, for its members."
        ) do
     annotations(
       write_annotations(:create_group, %{

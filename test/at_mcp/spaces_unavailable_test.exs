@@ -97,35 +97,50 @@ defmodule AtMcp.SpacesUnavailableTest do
     refute status[:isError]
   end
 
-  test "the town AppView is a listed reader of new inboxes unless the setting turns it off" do
+  # As the web app's spacesInboxReader and spacesMemberPath: two switches,
+  # each off unless set, and neither turns the other on.
+  test "the town AppView is a listed reader of new inboxes only when the setting turns it on" do
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
 
     on_exit(fn ->
       Application.delete_env(:at_mcp, :town_inbox_reader)
+      Application.delete_env(:at_mcp, :spaces_member_path)
 
       if previous,
         do: Application.put_env(:at_mcp, :network, previous),
         else: Application.delete_env(:at_mcp, :network)
     end)
 
-    # On by default: the town AppView is a listed reader of new inboxes.
+    # Off by default: an inbox has no members, and its scope can't add any.
     Application.delete_env(:at_mcp, :town_inbox_reader)
+    Application.delete_env(:at_mcp, :spaces_member_path)
+    refute AtMcp.Spaces.inbox_reader?()
+    refute AtMcp.Spaces.member_path?()
+    assert AtMcp.Spaces.inbox_readers() == []
+    assert AtMcp.Spaces.scope_for("did:plc:x") =~ "org.atgrp.inbox?action=read&manage=create"
+
+    refute AtMcp.Spaces.scope_for("did:plc:x") =~
+             "org.atgrp.inbox?action=read&manage=create&manage=update"
+
+    # The member path on doesn't list the reader.
+    Application.put_env(:at_mcp, :spaces_member_path, true)
+    assert AtMcp.Spaces.inbox_readers() == []
+
+    refute AtMcp.Spaces.scope_for("did:plc:x") =~
+             "org.atgrp.inbox?action=read&manage=create&manage=update"
+
+    # The reader on, alone: listed, and the scope adds it; the member path
+    # stays off.
+    Application.delete_env(:at_mcp, :spaces_member_path)
+    Application.put_env(:at_mcp, :town_inbox_reader, true)
     assert [reader] = AtMcp.Spaces.inbox_readers()
     assert reader =~ "did:"
 
     assert AtMcp.Spaces.scope_for("did:plc:x") =~
              "org.atgrp.inbox?action=read&manage=create&manage=update"
 
-    # Off, an inbox has no members; the AppView reads it by the tokens
-    # AtMcp hands it, as it also does with the reader on.
-    Application.put_env(:at_mcp, :town_inbox_reader, false)
-    assert AtMcp.Spaces.inbox_readers() == []
-
-    refute AtMcp.Spaces.scope_for("did:plc:x") =~
-             "org.atgrp.inbox?action=read&manage=create&manage=update"
-
-    Application.put_env(:at_mcp, :town_inbox_reader, true)
+    refute AtMcp.Spaces.member_path?()
 
     Application.put_env(:at_mcp, :network, :bluesky)
     assert AtMcp.Spaces.inbox_readers() == []

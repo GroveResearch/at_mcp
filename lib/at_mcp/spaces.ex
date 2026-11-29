@@ -43,7 +43,8 @@ defmodule AtMcp.Spaces do
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
-  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER=false), so the AppView reads it through the read grant this account approves when the AppView asks, or, without one, with the short-lived tokens at_mcp hands it while it runs, and then group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView has read-only access to it through the read grant this account approves when the AppView asks; until then it reads it with the short-lived tokens at_mcp hands it while it runs, and group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  @tokens_notice_no_key "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView reads it, read-only, with the short-lived tokens at_mcp hands it while it runs. Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can tell this account about group invites in get_notifications, also while at_mcp isn't running. It reads only the invites; nothing else in the account becomes readable. To remove it, take the AppView off the inbox's members; the installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
 
   @doc "What a note result says about who can read it."
@@ -127,7 +128,7 @@ defmodule AtMcp.Spaces do
   # needs (`vouch_inbox/1`); adding the AppView to its members, only when
   # the installation does (`inbox_readers/0`).
   defp inbox_scope do
-    if Application.get_env(:at_mcp, :town_inbox_reader, true),
+    if inbox_reader?(),
       do: "space:org.atgrp.inbox?action=read&manage=create&manage=update",
       else: "space:org.atgrp.inbox?action=read&manage=create"
   end
@@ -164,22 +165,29 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  The accounts added to every new inbox as read-only members: the town
-  AppView's own DID, so it can raise notifications of invites, on the network
-  that has town spaces, unless `AT_MCP_TOWN_INBOX_READER=false`. The reader
-  is the only way the account hears of an invite while AtMcp isn't running;
-  it is listed among the inbox's members, where it can be seen and removed.
-  Off, an inbox has no members, and the AppView reads it only with the
-  tokens AtMcp hands it while it runs (`AtMcp.Spaces.InboxTokens`), which it
-  does either way.
+  The accounts added to every new inbox as read-only members: with
+  `AT_MCP_TOWN_INBOX_READER` set (off unless set, as the web app's
+  spacesInboxReader), the town AppView's own DID, on the network that has
+  town spaces, listed among the inbox's members, where it can be seen and
+  removed. Off, the default, an inbox has no members: the AppView reads it
+  through the read grant the account approves with its login key, and
+  otherwise only with the tokens AtMcp hands it while it runs
+  (`AtMcp.Spaces.InboxTokens`), which it does either way.
   """
   def inbox_readers do
-    if AtMcp.Network.spaces() && Application.get_env(:at_mcp, :town_inbox_reader, true) do
+    if AtMcp.Network.spaces() && inbox_reader?() do
       [AtMcp.Network.appview_service() |> String.split("#") |> hd()]
     else
       []
     end
   end
+
+  @doc """
+  Whether new inboxes list the town AppView as a reader
+  (`AT_MCP_TOWN_INBOX_READER`): off unless set, apart from the member path
+  for groups (`member_path?/0`).
+  """
+  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, false) == true
 
   # --- an agent's notes, in its state space ---
 
@@ -687,11 +695,18 @@ defmodule AtMcp.Spaces do
 
           _ ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: @tokens_notice)}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session))}
         end
 
       {:ok, space, notifications, notice}
     end
+  end
+
+  # Only an account with a login key approves the AppView's read grant.
+  defp tokens_notice(session) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)),
+      do: @tokens_notice,
+      else: @tokens_notice_no_key
   end
 
   @doc """
@@ -1814,9 +1829,11 @@ defmodule AtMcp.Spaces do
             end
         end
 
-      # An invite-only group turns away the AppView's request to join, for
-      # good: it reads such a group through its grant alone.
-      if is_nil(grant) and policy != "invite",
+      # The AppView reads a group through the read grant a member approves.
+      # Only with the member path on (`member_path?/0`) is it admitted as a
+      # bot member where it holds no grant; an invite-only group turns its
+      # request to join away for good.
+      if is_nil(grant) and policy != "invite" and member_path?(),
         do: add_notifications_member_later(session, group, members)
 
       {:ok,
@@ -1859,6 +1876,9 @@ defmodule AtMcp.Spaces do
              grant ->
                nil
 
+             not member_path?() ->
+               "The town AppView sends the group's members their notifications once a member approves its read grant, which gives it read-only access."
+
              policy == "invite" ->
                "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
 
@@ -1874,6 +1894,14 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @doc """
+  Whether the town AppView may read a group as its bot member, admitted when
+  it asks to join, where it holds no grant (`AT_MCP_SPACES_MEMBER_PATH`, as
+  the web app's spacesMemberPath): off by default, when it reads a group only
+  through a read grant a member approves.
+  """
+  def member_path?, do: Application.get_env(:at_mcp, :spaces_member_path, false) == true
+
   # Whether the town AppView can read the new group, for the founding
   # sentence: let in through its grant, or why not yet.
   defp appview_outcome(:off, _policy), do: %{status: "off"}
@@ -1882,8 +1910,11 @@ defmodule AtMcp.Spaces do
   defp appview_outcome(%{approved: false, why: why}, _policy),
     do: %{status: "not_yet", why: why}
 
-  defp appview_outcome(nil, "invite"), do: %{status: "awaiting_grant"}
-  defp appview_outcome(nil, _policy), do: %{status: "bot_member"}
+  defp appview_outcome(nil, policy) do
+    if member_path?() and policy != "invite",
+      do: %{status: "bot_member"},
+      else: %{status: "awaiting_grant"}
+  end
 
   defp group_handle(name) when is_binary(name) do
     name = name |> String.trim() |> String.trim_leading("@") |> String.downcase()

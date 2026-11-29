@@ -122,9 +122,16 @@ if config_env() != :test do
     {"AT_MCP_SPACES_ALLOW_HTTP", flag, false},
     # Whether a new inbox gets the town AppView as a standing read-only
     # member (AtMcp.Spaces.inbox_readers/0), so invites reach the
-    # notifications while AtMcp isn't running. Either way AtMcp also hands
-    # the AppView tokens for each inbox while it runs (AtMcp.Spaces.InboxTokens).
-    {"AT_MCP_TOWN_INBOX_READER", flag, true},
+    # notifications while AtMcp isn't running: off unless set, as the web
+    # app's spacesInboxReader, and apart from AT_MCP_SPACES_MEMBER_PATH.
+    # Either way AtMcp hands the AppView tokens for each inbox while it runs
+    # (AtMcp.Spaces.InboxTokens), and approves its read grant with a login key.
+    {"AT_MCP_TOWN_INBOX_READER", flag, false},
+    # Whether the town AppView may read a group as its bot member, admitted
+    # when it asks to join, where it holds no grant: the member path, as the
+    # web app's spacesMemberPath. Off, it reads a group only through a read
+    # grant a member approves (registerSpace answering grantNeeded).
+    {"AT_MCP_SPACES_MEMBER_PATH", flag, false},
     {"AT_MCP_NOTIFICATIONS_SEEN_MARKER", flag, true},
     {"AT_MCP_AGENT_SCOPE", one_of.([:include, :rpc]), :include},
     # The town AppView's OAuth client_id, whose read grants on an inbox or a
@@ -271,6 +278,7 @@ if config_env() != :test do
     keys_dir: value["AT_MCP_KEYS_DIR"],
     spaces_allow_http: value["AT_MCP_SPACES_ALLOW_HTTP"],
     town_inbox_reader: value["AT_MCP_TOWN_INBOX_READER"],
+    spaces_member_path: value["AT_MCP_SPACES_MEMBER_PATH"],
     notifications_seen_marker: value["AT_MCP_NOTIFICATIONS_SEEN_MARKER"],
     agent_scope: value["AT_MCP_AGENT_SCOPE"],
     appview_client_id: value["AT_MCP_APPVIEW_CLIENT_ID"],
