@@ -37,6 +37,32 @@ if config_env() != :test do
     end
   end
 
+  # Environment variable names, separated by commas or spaces, for the wake
+  # command to inherit: never one where at_mcp keeps a credential (its own
+  # settings, the deprecated BLUESKY_ names, the release's cookie).
+  names = fn name, value ->
+    list = String.split(value, [",", " "], trim: true)
+
+    credential? =
+      &(String.starts_with?(&1, ["AT_MCP_", "BLUESKY_", "RELEASE_"]) and
+          not String.starts_with?(&1, "AT_MCP_WAKE_"))
+
+    cond do
+      not Enum.all?(list, &Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, &1)) ->
+        invalid.(name, value, "environment variable names, separated by commas")
+
+      Enum.any?(list, credential?) ->
+        invalid.(
+          name,
+          value,
+          "names other than at_mcp's own settings (AT_MCP_, BLUESKY_, RELEASE_)"
+        )
+
+      true ->
+        list
+    end
+  end
+
   one_of = fn choices ->
     fn name, value ->
       Enum.find(choices, &(Atom.to_string(&1) == value)) ||
@@ -113,6 +139,13 @@ if config_env() != :test do
     # Failed grant presentations allowed from one source a minute before it
     # is refused for a while (AtMcp.MCP.GrantAttempts).
     {"AT_MCP_GRANT_FAILURES_PER_MINUTE", positive, 10},
+    # Waking an account's agent when something needs it (AtMcp.Wake): a
+    # command given the batch on stdin, or an address given a signed POST.
+    {"AT_MCP_WAKE_COMMAND", text, nil},
+    {"AT_MCP_WAKE_URL", url, nil},
+    {"AT_MCP_WAKE_SECRET_FILE", text, nil},
+    {"AT_MCP_WAKE_INTERVAL_SECONDS", positive, 60},
+    {"AT_MCP_WAKE_ENV", names, []},
     {"AT_MCP_DELIVERY_URL", url, nil},
     {"AT_MCP_DELIVERY_TOKEN", text, nil},
     {"AT_MCP_DELIVERY_TOKEN_FILE", text, nil},
@@ -198,6 +231,8 @@ if config_env() != :test do
         cond do
           name in secrets -> if(value, do: "set", else: "unset")
           is_nil(value) -> "unset"
+          value == [] -> "none"
+          is_list(value) -> Enum.join(value, ",")
           true -> to_string(value)
         end
 
@@ -242,6 +277,13 @@ if config_env() != :test do
     ca_file: value["AT_MCP_CA_FILE"],
     grant_lifetime_days: value["AT_MCP_GRANT_LIFETIME_DAYS"],
     grant_failures_per_minute: value["AT_MCP_GRANT_FAILURES_PER_MINUTE"],
+    wake: [
+      command: value["AT_MCP_WAKE_COMMAND"],
+      url: value["AT_MCP_WAKE_URL"],
+      secret_file: value["AT_MCP_WAKE_SECRET_FILE"],
+      interval_ms: value["AT_MCP_WAKE_INTERVAL_SECONDS"] * 1000,
+      env: value["AT_MCP_WAKE_ENV"]
+    ],
     delivery: [
       url: value["AT_MCP_DELIVERY_URL"],
       token: value["AT_MCP_DELIVERY_TOKEN"],
