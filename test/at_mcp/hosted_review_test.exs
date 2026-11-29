@@ -16,6 +16,14 @@ defmodule AtMcp.HostedReviewTest do
     refute AtMcp.Grants.permits_scope?(:read, "approve_app_sign_in")
   end
 
+  # approve_group_app signs an app in as the group, with the caller's own
+  # permissions there: a delegation a write grant mustn't make.
+  test "approving an app's sign-in as a group needs a manage grant" do
+    refute AtMcp.Grants.permits_scope?(:write, "approve_group_app")
+    refute AtMcp.Grants.permits_scope?(:read, "approve_group_app")
+    assert AtMcp.Grants.permits_scope?(:manage, "approve_group_app")
+  end
+
   # Hosted agent platforms share egress addresses. Anyone else sending from
   # the same address (another tenant) can present 10 bad grants a minute and
   # keep a valid grant from that address refused. Grants are 256-bit random,

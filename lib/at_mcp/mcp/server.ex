@@ -3647,7 +3647,9 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:approve_group_app, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        # A manage grant's alone, as approve_app_sign_in's: it signs an
+        # app in as the group, with this member's permissions there.
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true
       })
