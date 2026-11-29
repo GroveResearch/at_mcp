@@ -65,3 +65,15 @@ test('a proof that the record is absent says so', async () => {
 test('plain http is refused unless allowed', async () => {
   await assert.rejects(verifiedRecord({ ...args('did:key:x'), pds: 'http://pds.example' }), (e: { code: string }) => e.code === 'InsecureService')
 })
+
+// A host that answers there is no repository (deleted, deactivated, taken
+// down or suspended) has answered: there is no endorsement to be had, as
+// for a missing record. Anything else it refuses stays a refusal.
+test('a principal with no repository is a no, not a failure to read', async () => {
+  const answering = (status: number, error: string) =>
+    (async () => new Response(JSON.stringify({ error, message: error }), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+  for (const error of ['RecordNotFound', 'RepoNotFound', 'RepoDeactivated', 'RepoTakendown', 'RepoSuspended']) {
+    assert.deepEqual(await verifiedRecord(args('did:key:x'), false, answering(400, error)), { found: false }, error)
+  }
+  await assert.rejects(verifiedRecord(args('did:key:x'), false, answering(400, 'InvalidRequest')), (e: { code: string }) => e.code === 'InvalidRequest')
+})

@@ -3205,6 +3205,30 @@ defmodule AtMcp.SpacesSessionTest do
       assert login["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
     end
 
+    # A fresh login that still lacks the agent routes says why, so nobody is
+    # told to log in again where that can't help: an account with no
+    # rotation key isn't a principal; a principal's PDS withheld them.
+    test "an account without the agent routes after a fresh login is told why: not a principal, or not granted",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_principal, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert message =~ "rotation-key"
+      refute message =~ "reconnect"
+
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_agent_routes: true}))
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_granted, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert message =~ "is a principal"
+      refute message =~ "rotation-key"
+    end
+
     test "deletes an agent only with confirm, never this account itself, and retires its key",
          ctx do
       ctx.write_accounts.(@rotation)
