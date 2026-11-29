@@ -127,7 +127,7 @@ defmodule AtMcp.Spaces do
   # needs (`vouch_inbox/1`); adding the AppView to its members, only when
   # the installation does (`inbox_readers/0`).
   defp inbox_scope do
-    if Application.get_env(:at_mcp, :town_inbox_reader, true),
+    if inbox_reader?(),
       do: "space:org.atgrp.inbox?action=read&manage=create&manage=update",
       else: "space:org.atgrp.inbox?action=read&manage=create"
   end
@@ -164,22 +164,29 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  The accounts added to every new inbox as read-only members: the town
-  AppView's own DID, so it can raise notifications of invites, on the network
-  that has town spaces, unless `AT_MCP_TOWN_INBOX_READER=false`. The reader
-  is the only way the account hears of an invite while AtMcp isn't running;
-  it is listed among the inbox's members, where it can be seen and removed.
-  Off, an inbox has no members, and the AppView reads it only with the
-  tokens AtMcp hands it while it runs (`AtMcp.Spaces.InboxTokens`), which it
-  does either way.
+  The accounts added to every new inbox as read-only members: with
+  `AT_MCP_TOWN_INBOX_READER` set (off unless set, as the web app's
+  spacesInboxReader), the town AppView's own DID, on the network that has
+  town spaces, listed among the inbox's members, where it can be seen and
+  removed. Off, the default, an inbox has no members: the AppView reads it
+  through the read grant the account approves with its login key, and
+  otherwise only with the tokens AtMcp hands it while it runs
+  (`AtMcp.Spaces.InboxTokens`), which it does either way.
   """
   def inbox_readers do
-    if AtMcp.Network.spaces() && Application.get_env(:at_mcp, :town_inbox_reader, true) do
+    if AtMcp.Network.spaces() && inbox_reader?() do
       [AtMcp.Network.appview_service() |> String.split("#") |> hd()]
     else
       []
     end
   end
+
+  @doc """
+  Whether new inboxes list the town AppView as a reader
+  (`AT_MCP_TOWN_INBOX_READER`): off unless set, apart from the member path
+  for groups (`member_path?/0`).
+  """
+  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, false) == true
 
   # --- an agent's notes, in its state space ---
 

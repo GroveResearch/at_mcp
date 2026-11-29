@@ -13,14 +13,14 @@ defmodule AtMcp.Spaces.InboxTokens do
   Then, by how the AppView reads the inbox:
 
     * **The inbox lists the AppView as a reader** (`AT_MCP_TOWN_INBOX_READER`,
-      the default): the AppView reads it as a member, so it needs no client
+      off unless set): the AppView reads it as a member, so it needs no client
       tokens. AtMcp registers the inbox (`registerSpace` without a token)
       when it makes or finds it, again when the account's session is
       established anew (`renewed/1`), and otherwise every 30 minutes as a
       keep-alive. If the AppView answers anything but `registered`, the
       account falls back to client tokens, and the keep-alive tries the
       reader again later.
-    * **The reader is off, or the account removed it:** AtMcp hands the
+    * **The reader is off (the default), or the account removed it:** AtMcp hands the
       AppView a delegation token for the inbox at most every 8 minutes, as
       the web app does. The AppView holds a space credential for 600 seconds
       and takes a client's token only while it is under 50 seconds old, so
