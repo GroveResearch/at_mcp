@@ -1078,7 +1078,8 @@ defmodule AtMcp.MCP.Tools do
   """
   def without_group_posts({:ok, %{items: items} = page}, args) when is_list(items) do
     asked? =
-      Map.get(args, :include_group_posts) == true or
+      Map.get(args, :uris) not in [nil, []] or
+        Map.get(args, :include_group_posts) == true or
         "space-post" in (Map.get(args, :reasons) || [])
 
     if asked? do
@@ -1103,6 +1104,98 @@ defmodule AtMcp.MCP.Tools do
 
   defp group_post?(item), do: (item[:reason] || item["reason"]) == "space-post"
 
+  @uris_conflicts %{
+    reasons: "can't be given with reasons: uris names the notifications to read",
+    grouped: "can't be given with grouped: uris names notifications one at a time",
+    cursor: "can't be given with cursor: a read by uri reads in one go"
+  }
+
+  # get_notifications with uris: at most uris_max named, looked for among
+  # the newest uris_scan (AtMcp.MCP.Schemas), so a read by uri is bounded
+  # however old what it names is.
+
+  @doc """
+  The `uris` get_notifications was given: `{:ok, nil}` when none, `{:ok,
+  list}`, or a refusal for more than `AtMcp.MCP.Schemas.uris_max/0` or a combination that
+  means something else (reasons, grouped, cursor).
+  """
+  def notification_uris(args) do
+    case Map.get(args, :uris) do
+      none when none in [nil, []] ->
+        {:ok, nil}
+
+      uris when is_list(uris) ->
+        max = AtMcp.MCP.Schemas.uris_max()
+
+        conflict =
+          Enum.find(~w(reasons grouped cursor)a, fn key ->
+            Map.get(args, key) not in [nil, [], false]
+          end)
+
+        cond do
+          length(uris) > max ->
+            {:error,
+             {:invalid_argument, "uris",
+              "names more than one read takes: at most " <> Integer.to_string(max)}}
+
+          conflict ->
+            {:error, {:invalid_argument, "uris", Map.fetch!(@uris_conflicts, conflict)}}
+
+          true ->
+            {:ok, Enum.uniq(uris)}
+        end
+    end
+  end
+
+  @doc """
+  The account's notifications that `uris` names, newest first, from among
+  newest `AtMcp.MCP.Schemas.uris_scan/0`; `uris_missing` names those not found
+  there (older, or gone).
+  """
+  def notifications_by_uri(effects, uris) do
+    wanted = MapSet.new(uris)
+    max = AtMcp.Effects.page_limits().max
+
+    pages = div(AtMcp.MCP.Schemas.uris_scan(), max)
+
+    Enum.reduce_while(1..pages, {:start, nil, []}, fn _, {first, cursor, found} ->
+      case AtMcp.Effects.list_notifications(effects, limit: max, cursor: cursor) do
+        {:ok, %{items: items} = page} ->
+          first = if first == :start, do: page, else: first
+          found = found ++ Enum.filter(items, &MapSet.member?(wanted, &1[:uri] || &1["uri"]))
+          missing = MapSet.difference(wanted, MapSet.new(found, &(&1[:uri] || &1["uri"])))
+
+          if MapSet.size(missing) == 0 or is_nil(page[:cursor]),
+            do: {:halt, {:done, first, found, missing}},
+            else: {:cont, {first, page[:cursor], found}}
+
+        error ->
+          {:halt, {:error, error}}
+      end
+    end)
+    |> case do
+      {:done, first, found, missing} ->
+        by_uri(first, found, Enum.filter(uris, &MapSet.member?(missing, &1)))
+
+      {:error, error} ->
+        error
+
+      {first, _cursor, found} ->
+        names = MapSet.new(found, &(&1[:uri] || &1["uri"]))
+        by_uri(first, found, Enum.reject(uris, &MapSet.member?(names, &1)))
+    end
+  end
+
+  defp by_uri(first, found, missing),
+    do:
+      {:ok,
+       Map.merge(first, %{
+         items: found,
+         count: length(found),
+         cursor: nil,
+         uris_missing: if(missing != [], do: missing)
+       })}
+
   @doc """
   Whether the network's seen marker is the only read position for the
   notifications (`AT_MCP_NOTIFICATIONS_SEEN_MARKER`).
@@ -1112,7 +1205,8 @@ defmodule AtMcp.MCP.Tools do
   # The marker covers the whole list, so only an unfiltered read moves it.
   defp filtered?(args),
     do:
-      Map.get(args, :reasons) not in [nil, []] or
+      Map.get(args, :uris) not in [nil, []] or
+        Map.get(args, :reasons) not in [nil, []] or
         Map.get(args, :feed) not in [nil, "all"]
 
   # A filtered read asked to mark is refused before anything is sent.
@@ -1688,7 +1782,8 @@ defmodule AtMcp.MCP.Tools do
          |> Map.put(:write_quota, quota_view(quota))
          |> standing(effects)
          |> logged_out(effects)
-         |> oauth_sign_in()}
+         |> oauth_sign_in()
+         |> wake_health()}
     end
   end
 
@@ -1702,7 +1797,7 @@ defmodule AtMcp.MCP.Tools do
     identity =
       case identity_status(effects) do
         {:ok, s} ->
-          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in])
+          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in, :wake])
           |> Map.put(:network, AtMcp.Network.label())
           # The account's own host, which may not be the network's.
           |> Map.put(:host, AtMcp.Spaces.Host.host(s[:did]))
@@ -1770,6 +1865,7 @@ defmodule AtMcp.MCP.Tools do
      %{
        next: next,
        sign_in: sign_in,
+       wake: identity[:wake],
        spaces_host: if(no_host, do: "none"),
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
@@ -1916,6 +2012,17 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp oauth_sign_in(status), do: status
+
+  # When the account's wake command keeps running past its window
+  # (AtMcp.Wake.health/1): said where the agent and its operator look.
+  defp wake_health(%{did: did} = status) when is_binary(did) do
+    case AtMcp.Wake.health(did) do
+      nil -> status
+      sentence -> Map.put(status, :wake, sentence)
+    end
+  end
+
+  defp wake_health(status), do: status
 
   # The tool surface reports one time format. `AtMcp.WriteQuota` keeps unix
   # seconds for embedding hosts and its own ledger.

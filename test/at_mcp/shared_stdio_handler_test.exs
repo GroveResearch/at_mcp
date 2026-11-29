@@ -49,6 +49,45 @@ defmodule AtMcp.MCP.SharedStdioTest do
     {:ok, _, ^sb} = SharedStdio.handle_call_tool("identity_status", %{}, sb)
   end
 
+  test "the account's notifications resource is relayed: listed, read, subscribed and updated", %{
+    url: url,
+    did: did,
+    grant: grant
+  } do
+    client = start_connection(:res, url, did, grant)
+    {:ok, state} = SharedStdio.init(client: client)
+    own = AtMcp.Wake.uri(did)
+
+    {:ok, [resource], nil, ^state} = SharedStdio.handle_list_resources(nil, state)
+    assert resource["uri"] == own
+    {:ok, contents, ^state} = SharedStdio.handle_read_resource(own, state)
+    assert contents["uri"] == own and is_binary(contents["text"])
+    assert {:ok, _, ^state} = SharedStdio.handle_subscribe_resource(own, state)
+    other = AtMcp.Wake.uri("did:plc:someone-else")
+    assert {:error, _, ^state} = SharedStdio.handle_subscribe_resource(other, state)
+    assert {:error, _, ^state} = SharedStdio.handle_read_resource(other, state)
+
+    # The service's update reaches the stdio server, for this account only.
+    relay = SharedStdio.relay_updates(client, self(), did)
+    on_exit(fn -> Process.exit(relay, :kill) end)
+
+    # The relay's listen is acknowledged before updates are published to it.
+    Process.sleep(300)
+
+    for {who, reason} <- [{"did:plc:someone-else", "mention"}, {did, "like"}, {did, "mention"}] do
+      AtMcp.Listen.notify(%{
+        source: :notifications,
+        matched_did: who,
+        reason: reason,
+        uri: "at://did:plc:friend/app.bsky.feed.post/#{reason}",
+        indexed_at: "2026-11-28T10:00:00.000Z"
+      })
+    end
+
+    assert_receive {:"$gen_cast", {:notify_resource_update, ^own}}, 2_000
+    refute_receive {:"$gen_cast", {:notify_resource_update, _}}, 300
+  end
+
   test "wrong account fails initialization without granting tools", %{url: url, grant: grant} do
     assert {:error, _} = SharedStdio.connect(url, "did:plc:other", grant)
   end
@@ -95,7 +134,7 @@ defmodule AtMcp.MCP.SharedStdioTest do
     refute Jason.encode!(result) =~ "sentinel-secret"
   end
 
-  test "modern discovery advertises the same tools-only surface as legacy initialize" do
+  test "modern discovery advertises the same surface as legacy initialize: the tools and the notifications resource" do
     request = %{
       "jsonrpc" => "2.0",
       "id" => 1,
@@ -113,7 +152,8 @@ defmodule AtMcp.MCP.SharedStdioTest do
              ExMCP.Server.Dispatch.dispatch(request, SharedStdio, %{})
 
     assert result["capabilities"]["tools"] == %{}
-    refute Map.has_key?(result["capabilities"], "resources")
+    assert result["capabilities"]["resources"] == %{"subscribe" => true}
+    refute Map.has_key?(result["capabilities"], "prompts")
     assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "at_mcp"
   end
 
