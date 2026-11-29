@@ -9,7 +9,8 @@
     "@atproto/jwk-jose": "0.0.0-spaces-alpha-20261124235736",
     "@atproto/repo": "0.0.0-spaces-alpha-20261124235736",
     "@atproto/crypto": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto-labs/did-resolver": "0.0.0-spaces-alpha-20261124235736"
+    "@atproto-labs/did-resolver": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/syntax": "0.0.0-spaces-alpha-20261124235736"
   },
   "entries": {
     "@atproto/lex-space SpaceClient": "namespace SpaceClient { … }\nexport declare class SpaceClient<S extends Space = Space> extends SpaceReader<S> { … }",
@@ -135,6 +136,12 @@
     "@atproto/crypto P256Keypair.import": "static import(privKey: Uint8Array | string, opts?: Partial<P256KeypairOptions>): Promise<P256Keypair>;",
     "@atproto/crypto P256Keypair#did": "did(): string;",
     "@atproto/crypto Secp256k1Keypair.create": "static create(opts?: Partial<Secp256k1KeypairOptions>): Promise<Secp256k1Keypair>;",
-    "@atproto-labs/did-resolver createDidResolver": "export declare function createDidResolver(options?: CreateDidResolverOptions): DidResolver<AtprotoIdentityDidMethods>;"
+    "@atproto-labs/did-resolver createDidResolver": "export declare function createDidResolver(options?: CreateDidResolverOptions): DidResolver<AtprotoIdentityDidMethods>;",
+    "@atproto/syntax SpaceRef": "export declare class SpaceRef { … }",
+    "@atproto/syntax SpaceRef.parse": "static parse(uri: string): SpaceRef;",
+    "@atproto/syntax SpaceRef#toString": "toString(): SpaceRefString;",
+    "@atproto/syntax AtUri": "export declare class AtUri { … }",
+    "@atproto/syntax isSpaceRefString": "export declare function isSpaceRefString<I>(input: I, options?: Omit<ParseAtUriStringOptions, 'detailed'>): input is I & SpaceRefString;",
+    "@atproto/syntax SpaceRefString": "export type SpaceRefString = `at:space/${DidString}/${NsidString}/${string}`;"
   }
 }

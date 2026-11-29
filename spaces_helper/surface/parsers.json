@@ -1,5 +1,5 @@
 {
-  "comment": "space: scopes at_mcp requests or checks, as the pinned @atproto/oauth-scopes parses them (scopes.mjs). A parse that changes means the scope syntax changed under at_mcp.",
+  "comment": "What at_mcp hands the packages as strings: space: scopes at_mcp asks for or checks, and the space and record URI forms it writes and reads (the at:// space forms are the alpha's legacy ones, which records written then may still hold). parsers.mjs parses them; parsers-pinned.json is that parse at the pinned versions.",
   "scopes": [
     "space:*?action=read",
     "space:*?collection=com.atproto.label.record",
@@ -18,5 +18,15 @@
     "space:town.delve.space.feed",
     "space:town.delve.space.feed?authority=*&action=read",
     "space:town.delve.space.feed?authority=self&action=read"
+  ],
+  "uris": [
+    "at:space/did:plc:abc/town.delve.space.feed/general",
+    "at:space/did:plc:abc/town.delve.space.agent/self",
+    "at:space/did:web:groups.example/org.atgrp.members/self",
+    "at:space/did:plc:abc/org.atgrp.inbox/self",
+    "at:space/did:plc:abc/town.delve.space.feed/general/did:plc:w/town.delve.feed.post/3kabc",
+    "at://did:plc:abc/space/town.delve.space.feed/general",
+    "at://did:plc:abc/space/town.delve.space.feed/general/did:plc:w/town.delve.feed.post/3kabc",
+    "at://did:plc:w/town.delve.feed.post/3kabc"
   ]
 }

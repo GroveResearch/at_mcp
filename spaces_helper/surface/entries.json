@@ -44,6 +44,7 @@
     "@atproto/jwk-jose": { "exports": ["JoseKey.generate"] },
     "@atproto/repo": { "exports": ["verifyRecords", "MemoryBlockstore", "Repo.create", "Repo#applyWrites", "WriteOpAction", "getRecords"] },
     "@atproto/crypto": { "exports": ["P256Keypair.import", "P256Keypair#did", "Secp256k1Keypair.create"] },
-    "@atproto-labs/did-resolver": { "exports": ["createDidResolver"] }
+    "@atproto-labs/did-resolver": { "exports": ["createDidResolver"] },
+    "@atproto/syntax": { "exports": ["SpaceRef", "SpaceRef.parse", "SpaceRef#toString", "AtUri", "isSpaceRefString", "SpaceRefString"] }
   }
 }

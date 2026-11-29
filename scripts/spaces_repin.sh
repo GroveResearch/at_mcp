@@ -15,8 +15,8 @@
 #   helper    npm ci, the type check and the helper's tests
 #   surface   the declarations of every export the helper uses, and the
 #             lexicons of the space methods, compared with the snapshot of
-#             the old pins (spaces_helper/surface); then how the scope parser
-#             reads every `space:` scope at_mcp uses
+#             the old pins (spaces_helper/surface); then how the parsers
+#             read every `space:` scope and space URI form at_mcp uses
 #   bundle    priv/spaces_helper/at_mcp-spaces.mjs, as the release ships it
 #   mix       as CI's build and suite jobs run it: format, compile with
 #             warnings as errors, the release the tests run, the official
@@ -106,7 +106,7 @@ summary() {
   case $1 in
     helper-test) grep -E '^ℹ (tests|pass|fail|skipped) ' "$log" | awk '{printf "%s %s ", $2, $3}' ;;
     surface) grep -E '^surface:' "$log" | tail -n 1 ;;
-    scopes) grep -E '^scopes:' "$log" | tail -n 1 ;;
+    parsers) grep -E '^parsers:' "$log" | tail -n 1 ;;
     mix-test | e2e) grep -E '^[0-9]+ tests?, [0-9]+ failures?' "$log" | tail -n 1 ;;
     *) echo ;;
   esac
@@ -147,14 +147,14 @@ surface_step() {
   node "$surface/surface.mjs" --root "$helper" --entries "$surface/entries.json" \
     --compare "$surface/pinned.json" --out "$out/surface.new.json"
 }
-scopes_step() {
-  node "$surface/scopes.mjs" --root "$helper" --compare "$surface/scopes-pinned.json" --out "$out/scopes.new.json"
+parsers_step() {
+  node "$surface/parsers.mjs" --root "$helper" --compare "$surface/parsers-pinned.json" --out "$out/parsers.new.json"
 }
 step surface surface_step
-step scopes scopes_step
+step parsers parsers_step
 if [ "$accept" = 1 ]; then
   cp "$out/surface.new.json" "$surface/pinned.json"
-  cp "$out/scopes.new.json" "$surface/scopes-pinned.json"
+  cp "$out/parsers.new.json" "$surface/parsers-pinned.json"
   echo "   snapshots replaced (--accept-surface)"
 fi
 
@@ -250,7 +250,7 @@ fi
   echo '```'
   echo
   echo '```'
-  cat "$logs/scopes.log" 2>/dev/null
+  cat "$logs/parsers.log" 2>/dev/null
   echo '```'
 } >"$report"
 
