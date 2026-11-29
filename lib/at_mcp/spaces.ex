@@ -3588,6 +3588,26 @@ defmodule AtMcp.Spaces do
              "Nothing was deleted: this agent is the only admin of #{groups_named(invited)}, where this account isn't a member yet, so it was sent an invite instead. Accept it (accept_group_invite), then delete_agent again with make_principal_admin true: the admin role follows once you're a member."
          )}
 
+      # Asked to make the principal an admin, and that failed: deleted now,
+      # the agent could leave a group with nobody who can configure it.
+      %{made_admin_failed: why} when make? != false ->
+        {:error,
+         Failure.new(:refused,
+           detail: :made_admin_failed,
+           message:
+             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it an admin with add_group_admin (as_agent the agent), then delete_agent again; or give make_principal_admin false to delete it anyway, knowing those groups may be left with no admin."
+         )}
+
+      # Not read is not a no: a deletion can't be undone, so it waits until
+      # the check runs, or the principal says to go ahead without it.
+      %{checked: false, why: why} when make? != false ->
+        {:error,
+         Failure.new(:refused,
+           detail: :last_admin_unchecked,
+           message:
+             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). Where the check can't run, give make_principal_admin false to delete it anyway, knowing a group may be left with no admin."
+         )}
+
       last ->
         {:ok, last}
     end

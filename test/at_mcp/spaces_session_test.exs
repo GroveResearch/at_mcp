@@ -3063,8 +3063,15 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute_received {:agent_route, :delete, _}
 
-      assert {:ok, %{deleted: true}} =
+      # Not a direct agent, its groups can't be read as it: deleted only
+      # once the principal says so knowingly.
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:someagent", true])
+
+      refute_received {:agent_route, :delete, _}
+
+      assert {:ok, %{deleted: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:someagent", true, false])
 
       assert_received {:agent_route, :delete, %{"did" => "did:plc:someagent"}}
       refute File.exists?(key)
@@ -3235,6 +3242,64 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:sub", nil])
 
       assert why =~ "direct agents"
+    end
+
+    # Not read, or not made an admin, is not a no: a deletion can't be
+    # undone, so it waits unless the principal says false.
+    test "a deletion the last-admin check couldn't run for, or whose admin step failed, waits unless make_principal_admin is false",
+         ctx do
+      start_group_host(:last_admin_unchecked_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagent"
+      Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["admin"]}])
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
+
+      # Its key isn't here (as for an agent whose key no longer signs in):
+      # the check can't run, and the refusal says how to go on.
+      for make <- [nil, true] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, make])
+
+        assert message =~ "Nothing was deleted"
+        assert message =~ "couldn't run"
+        assert message =~ "login key isn't on this installation"
+        assert message =~ "start_agent"
+        assert message =~ "make_principal_admin false"
+      end
+
+      refute_received {:agent_route, :delete, _}
+
+      # Readable, and the principal a member, but the group host refuses to
+      # make them an admin: still nothing is deleted.
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:group",
+          space: "at:space/did:plc:group/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: "did:plc:oauthagent",
+          record: %{"$type" => "org.atgrp.membership", "roles" => ["member"]}
+        })
+
+      File.write!(ctx.fixture, Jason.encode!(%{group_refuse: "Forbidden"}))
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, true])
+
+      assert message =~ "Nothing was deleted"
+      assert message =~ "add_group_admin"
+      assert message =~ "make_principal_admin false"
+      refute_received {:agent_route, :delete, _}
+
+      # Said knowingly, false deletes it without the check.
+      File.rm!(AtMcp.Spaces.key_path(agent))
+
+      assert {:ok, %{deleted: true, last_admin: %{checked: false}}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, false])
+
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
     end
 
     test "add_group_admin makes a member an admin, and as_agent must be one of this account's agents",
