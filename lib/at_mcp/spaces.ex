@@ -884,7 +884,8 @@ defmodule AtMcp.Spaces do
   """
   def join_group(session, group, invite \\ nil, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         :ok <- can_confirm(session) do
+         :ok <- can_confirm(session),
+         :not_member <- already_member(session, group) do
       body =
         %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
@@ -907,6 +908,30 @@ defmodule AtMcp.Spaces do
             {:ok, joined}
         end
       end
+    else
+      {:member, group} ->
+        {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
+
+      other ->
+        other
+    end
+  end
+
+  # A member already, as the group host lists the account's groups: nothing
+  # to join, and not said as joining again. A host that can't be read now
+  # isn't taken for a yes.
+  defp already_member(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+           "actor" => Session.did(session),
+           "limit" => 100
+         }) do
+      {:ok, body} ->
+        if Enum.any?(body["groups"] || [], &(&1["did"] == group)),
+          do: {:member, group},
+          else: :not_member
+
+      _ ->
+        :not_member
     end
   end
 

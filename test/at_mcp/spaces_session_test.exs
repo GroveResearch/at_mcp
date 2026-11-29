@@ -1046,10 +1046,16 @@ defmodule AtMcp.SpacesSessionTest do
       json(conn, %{members: found})
     end
 
-    get("/xrpc/org.atgrp.internal.getActorGroups",
-      do:
-        json(conn, %{groups: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}]})
-    )
+    # The account is in the group unless a test says it isn't yet; joining
+    # makes it one.
+    get "/xrpc/org.atgrp.internal.getActorGroups" do
+      groups =
+        if Application.get_env(:at_mcp, :spaces_session_test_member, true),
+          do: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}],
+          else: []
+
+      json(conn, %{groups: groups})
+    end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
       json(conn, %{
@@ -1199,6 +1205,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       case Application.get_env(:at_mcp, :spaces_session_test_join, "admitted") do
         "admitted" ->
+          Application.put_env(:at_mcp, :spaces_session_test_member, true)
           json(conn, %{status: "admitted", membership: %{uri: "at:space/x", cid: "c"}})
 
         status ->
@@ -2205,6 +2212,9 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",
          ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2312,6 +2322,9 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     test "a group's handle that does not resolve is found among the account's invites", ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2358,6 +2371,9 @@ defmodule AtMcp.SpacesSessionTest do
     # group's members space, which the roster counts.
     test "joining writes this account's confirmation in the group's members space; leaving removes it first",
          ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2400,6 +2416,7 @@ defmodule AtMcp.SpacesSessionTest do
     # group can make someone a member who never asked.
     test "a membership this account never asked for gets no confirmation; one it asked for, admitted later, does",
          ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
       File.rm(AtMcp.Spaces.asked_path())
@@ -2425,11 +2442,14 @@ defmodule AtMcp.SpacesSessionTest do
       # It asks; the group decides later. Admitted, the next first sight of
       # the group confirms it, once.
       Application.put_env(:at_mcp, :spaces_session_test_join, "pending")
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
 
       assert {:ok, %{"status" => "pending"}} =
                AtMcp.Effects.spaces(ctx.effects, :join_group, ["did:plc:group"])
 
       assert puts.() == 0
+      # Admitted later.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
       {_, state} = InboxTokens.vouch_all(InboxTokens.initial(), [{:agent, ctx.effects}])
       assert puts.() == 1
       {_, _} = InboxTokens.vouch_all(InboxTokens.initial(), [{:agent, ctx.effects}])

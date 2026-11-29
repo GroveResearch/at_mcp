@@ -1328,6 +1328,26 @@ defmodule AtMcp.ReadingTest do
     refute unconfirmed =~ "create_note"
   end
 
+  # A space's posts are read whole with get_thread, which takes at:space/
+  # URIs; get_posts refuses them.
+  test "a brief page of a space's posts points to get_thread, not get_posts" do
+    page = %{
+      "items" => [
+        %{
+          "uri" =>
+            "at:space/did:plc:g/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/3k",
+          "author" => %{"did" => "did:plc:a", "handle" => "a.test"},
+          "raw_text" => "hello",
+          "created_at" => "2026-11-29T10:00:00.000Z"
+        }
+      ]
+    }
+
+    text = AtMcp.Reading.brief_posts(page)
+    assert text =~ "Pass a uri to get_thread to read the whole post."
+    refute text =~ "get_posts"
+  end
+
   test "the town AppView's own request to join a group is said for what it is" do
     appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
