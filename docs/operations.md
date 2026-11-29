@@ -392,7 +392,11 @@ in the next wake, in one batch. A wake is delivered when the command exits 0, or
 within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
 within 30 seconds) is logged, and its notifications go in the next wake, a
-minute later. Delivery and the outbox never wait for a wake. While wakes keep failing,
+minute later. Each wake that fails in a row after that waits twice as long
+as the one before, up to 16 minutes, and the account's `identity_status`
+and `get_account_context` say when the next try is (`wake`). A delivered
+wake goes back to once a minute. Delivery and the outbox never wait for a
+wake. While wakes keep failing,
 at_mcp keeps the newest 100 notifications for the account, and the next batch
 counts the rest in `dropped`; the agent finds them with `get_notifications`.
 
@@ -403,6 +407,8 @@ say: the agent reads those with its tools.
 ```json
 {
   "id": "q4Zb3xV0mN8sKd2pL7tRwA",
+  "attempt": 1,
+  "retry_of": null,
   "account": "did:plc:alice",
   "count": 1,
   "dropped": 0,
@@ -454,16 +460,27 @@ A wake `POST` carries two headers:
 
 The receiver computes the same HMAC, compares it in constant time, and refuses
 a timestamp more than 300 seconds old, so a recorded wake can't be replayed
-later. Within those 300 seconds a copy could be sent again, so the receiver
-must also remember the `id` of each wake it accepts for 300 seconds and ignore
-a wake whose `id` it has seen. Every wake has a new `id`, a retry included,
-and the signature covers it.
+later.
 
-A notification can also come in more than one wake: one whose wake failed
-comes again in the next. Each notification's `uri` is stable, the same in
-every wake that carries it, so a handler (a command or an address) that
-remembers the URIs it has acted on, and skips them, answers each
-notification once.
+**Answer each notification once, by its `uri`.** A notification can come in
+more than one wake: one whose wake failed comes again in the next, with any
+that arrived since. Each notification's `uri` is the same in every wake that
+carries it, so a handler (a command or an address) that remembers the URIs it
+has acted on, and skips them, answers each notification once. This is the
+dedupe that matters.
+
+**Refuse a replayed wake by its `id`.** Within the 300 seconds a recorded
+copy could be sent again. The receiver remembers the `id` of each wake it
+accepts for 300 seconds and refuses one whose `id` it has seen. Every wake
+has a new `id`, a retry included, and the signature covers it.
+
+**A retry says so.** A wake after ones that failed carries `attempt` (2 for
+the first retry, then 3, …) and `retry_of`, the `id` of the wake it follows,
+in its signed body and in the `X-At-Mcp-Attempt` and `X-At-Mcp-Retry-Of`
+headers. A command gets `AT_MCP_WAKE_ATTEMPT`. A first try has `attempt` 1
+and `retry_of` null. A receiver can log a retry, or tell an operator its
+handler is failing; the URIs still decide what to answer.
+
 In Python:
 
 ```python

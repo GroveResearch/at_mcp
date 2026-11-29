@@ -56,6 +56,11 @@ defmodule AtMcp.Wake do
   # After this many timeouts in a row, the account's own status says its
   # handler should detach (`health/1`), and the log says so once.
   @timeouts_noticed 3
+  # After wakes that failed in a row, the next waits the interval times 2,
+  # 4, 8, then 16 at most, so a handler that can never finish isn't started
+  # again every interval for as long as its notifications wait. A delivered
+  # wake goes back to the interval.
+  @backoff_max 16
   # How often each account's browser sign-in is looked at.
   @sign_in_check_ms 300_000
 
@@ -106,6 +111,9 @@ defmodule AtMcp.Wake do
        accounts: %{},
        # Consecutive timeouts of each account's command, by DID.
        timeouts: %{},
+       # Sign-in notices queued or on their way, not yet delivered: a look
+       # meanwhile doesn't queue them again.
+       sign_ins_queued: MapSet.new(),
        sign_in_check_ms: check_ms,
        # The accounts whose sign-ins are looked at: tests give their own.
        sign_in_dids: Keyword.get(opts, :sign_in_dids, &__MODULE__.configured_dids/0),
@@ -156,6 +164,8 @@ defmodule AtMcp.Wake do
     account = Map.fetch!(state.accounts, did)
     {batch, rest} = Enum.split(account.pending, @batch_max)
     dropped = account.dropped
+    # A wake after failed ones says so: which it follows, and how many.
+    retry = %{attempt: account.failures + 1, retry_of: account.failed_id}
     now = state.clock.()
     account = %{account | pending: rest, dropped: 0, timer: nil, last: now}
 
@@ -170,15 +180,17 @@ defmodule AtMcp.Wake do
         # another account's wake.
         run = state.run
 
+        sent = payload(did, batch, dropped, retry)
+
         Task.start(fn ->
           result =
             try do
-              run.(hook, payload(did, batch, dropped))
+              run.(hook, sent)
             catch
               kind, reason -> {:error, {kind, reason}}
             end
 
-          send(parent, {:fired, did, batch, dropped, result})
+          send(parent, {:fired, did, batch, dropped, result, sent.id})
         end)
 
         state = put_in(state.accounts[did], account)
@@ -186,14 +198,34 @@ defmodule AtMcp.Wake do
     end
   end
 
-  def handle_info({:fired, did, batch, dropped, result}, state) do
+  def handle_info({:fired, did, batch, dropped, result}, state),
+    do: handle_info({:fired, did, batch, dropped, result, nil}, state)
+
+  def handle_info({:fired, did, batch, dropped, result, id}, state) do
     state = count_timeouts(state, did, result)
+    account = Map.get(state.accounts, did, new_account())
+
+    state =
+      put_in(
+        state.accounts[did],
+        case result do
+          :ok -> %{account | failures: 0, failed_id: nil}
+          _ -> %{account | failures: account.failures + 1, failed_id: id}
+        end
+      )
 
     case result do
       :ok ->
         Logger.info("AtMcp wake for #{did} delivered #{length(batch)} notifications")
         # A sign-in's notice is sent once: delivered, it isn't again.
-        for %{sign_in: key} <- batch, do: mark_sent(state.sent_path, key)
+        keys = for %{sign_in: key} <- batch, do: key
+        Enum.each(keys, &mark_sent(state.sent_path, &1))
+
+        state = %{
+          state
+          | sign_ins_queued: Enum.reduce(keys, state.sign_ins_queued, &MapSet.delete(&2, &1))
+        }
+
         {:noreply, state}
 
       {:error, reason} ->
@@ -228,9 +260,11 @@ defmodule AtMcp.Wake do
         with %{status: status, until: until} when status in ["renew_soon", "ended"] <-
                state.sign_in_status.(did),
              key = Enum.join([did, until, status], " "),
-             false <- key in sent,
+             false <- key in sent or MapSet.member?(state.sign_ins_queued, key),
              hook when not is_nil(hook) <- state.hook.(did),
              text when is_binary(text) <- state.sign_in_notice.(did) do
+          state = %{state | sign_ins_queued: MapSet.put(state.sign_ins_queued, key)}
+
           queue(state, did, %{
             reason: "sign-in-" <> String.replace(status, "_", "-"),
             # The same in every wake that carries it, for a handler to act once.
@@ -259,13 +293,38 @@ defmodule AtMcp.Wake do
 
   @impl true
   def handle_call({:health, did}, _from, state) do
-    n = Map.get(state.timeouts, did, 0)
+    timeouts = Map.get(state.timeouts, did, 0)
+    account = Map.get(state.accounts, did, new_account())
+
+    timed_out =
+      if timeouts >= @timeouts_noticed,
+        do:
+          "Wake handler timed out #{timeouts} times in a row; start long work detached (setsid … &) and exit 0."
+
+    # Backing off (wakes failed twice or more in a row): when the next try is.
+    failing =
+      if account.failures >= 2 do
+        left =
+          case account.timer && Process.read_timer(account.timer) do
+            ms when is_integer(ms) ->
+              ms
+
+            _ ->
+              max(
+                0,
+                (account.last || 0) + state.interval_ms * backoff(account.failures) -
+                  state.clock.()
+              )
+          end
+
+        "Wake handler failing (#{account.failures} times in a row); next try in #{max(1, ceil(left / 60_000))} min."
+      end
 
     {:reply,
-     if(n >= @timeouts_noticed,
-       do:
-         "Wake handler timed out #{n} times in a row; start long work detached (setsid … &) and exit 0."
-     ), state}
+     case Enum.reject([timed_out, failing], &is_nil/1) do
+       [] -> nil
+       parts -> Enum.join(parts, " ")
+     end, state}
   end
 
   @doc """
@@ -351,7 +410,8 @@ defmodule AtMcp.Wake do
     schedule(state, did)
   end
 
-  defp new_account, do: %{pending: [], dropped: 0, timer: nil, last: nil}
+  defp new_account,
+    do: %{pending: [], dropped: 0, timer: nil, last: nil, failures: 0, failed_id: nil}
 
   # The newest @pending_max, oldest first; the rest counted as dropped.
   defp bounded(%{pending: pending} = account) when length(pending) > @pending_max do
@@ -371,16 +431,21 @@ defmodule AtMcp.Wake do
     else
       now = state.clock.()
 
+      wait = state.interval_ms * backoff(account.failures)
+
       delay =
         case account.last do
           nil -> 0
-          last -> max(0, last + state.interval_ms - now)
+          last -> max(0, last + wait - now)
         end
 
       timer = Process.send_after(self(), {:fire, did}, delay)
       put_in(state.accounts[did], %{account | timer: timer})
     end
   end
+
+  defp backoff(0), do: 1
+  defp backoff(failures), do: min(Integer.pow(2, min(failures, 4)), @backoff_max)
 
   # A notification names its author by DID (`author_did`) and by handle
   # (`author`, a string); a stream event by DID alone. Older shapes carry an
@@ -411,8 +476,13 @@ defmodule AtMcp.Wake do
   @doc false
   # What a wake sends: the account and what asks something of it. No
   # credential, and nothing of what the posts say.
-  def payload(did, batch, dropped \\ 0) do
+  def payload(did, batch, dropped \\ 0, retry \\ %{attempt: 1, retry_of: nil}) do
     %{
+      # 1 for a first try; after wakes that failed in a row, how many plus
+      # one, and the id of the last of them (retry_of). A retry carries the
+      # failed wake's notifications, and any that came since.
+      attempt: retry.attempt,
+      retry_of: retry.retry_of,
       # Unique to this wake (a retry is a new wake): a receiver that sees an id
       # again within the timestamp window ignores the copy.
       id: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
@@ -513,7 +583,9 @@ defmodule AtMcp.Wake do
               [
                 {~c"AT_MCP_WAKE_RUN", to_charlist(command)},
                 {~c"AT_MCP_WAKE_BATCH", to_charlist(file)},
-                {~c"AT_MCP_WAKE_ACCOUNT", to_charlist(payload.account)}
+                {~c"AT_MCP_WAKE_ACCOUNT", to_charlist(payload.account)},
+                {~c"AT_MCP_WAKE_ATTEMPT",
+                 to_charlist(Integer.to_string(Map.get(payload, :attempt, 1)))}
               ]
         ])
 
@@ -533,11 +605,16 @@ defmodule AtMcp.Wake do
 
       case Req.post(url,
              body: body,
-             headers: [
-               {"content-type", "application/json"},
-               {"x-at-mcp-timestamp", timestamp},
-               {"x-at-mcp-signature", "sha256=" <> signature(secret, timestamp, body)}
-             ],
+             headers:
+               [
+                 {"content-type", "application/json"},
+                 {"x-at-mcp-timestamp", timestamp},
+                 {"x-at-mcp-signature", "sha256=" <> signature(secret, timestamp, body)},
+                 # Also in the signed body; here so a receiver can log or
+                 # route a retry before it parses anything.
+                 {"x-at-mcp-attempt", Integer.to_string(Map.get(payload, :attempt, 1))}
+               ] ++
+                 if(payload[:retry_of], do: [{"x-at-mcp-retry-of", payload.retry_of}], else: []),
              retry: false,
              redirect: false,
              receive_timeout: @hook_timeout_ms

@@ -120,7 +120,7 @@ defmodule AtMcp.NotificationsResourceTest do
     capture.()
     on_exit(fn -> send(AtMcp.Wake, {:fired, did, [], 0, :ok}) end)
 
-    assert status.()["wake"] ==
+    assert status.()["wake"] =~
              "Wake handler timed out 3 times in a row; start long work detached (setsid … &) and exit 0."
 
     assert call(client, "get_account_context", %{}) =~

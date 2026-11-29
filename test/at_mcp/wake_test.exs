@@ -334,6 +334,8 @@ defmodule AtMcp.WakeTest do
          Plug.Conn.get_req_header(conn, "x-at-mcp-signature")}
       )
 
+      send(Application.fetch_env!(:at_mcp, :wake_test_owner), {:headers, conn.req_headers})
+
       send_resp(conn, Application.get_env(:at_mcp, :wake_test_status, 204), "")
     end
   end
@@ -581,8 +583,8 @@ defmodule AtMcp.WakeTest do
 
       capture_log(fn ->
         _pid = start_sign_in_wake(ctx)
-        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 1_000
-        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 1_000
+        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 2_000
+        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 2_000
         refute_receive {:woke, _}, 500
       end)
     end
@@ -622,22 +624,98 @@ defmodule AtMcp.WakeTest do
     log =
       capture_log(fn ->
         send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
-        for _ <- 1..2, do: assert_receive({:woke, _}, 1_000)
+        for _ <- 1..2, do: assert_receive({:woke, _}, 2_500)
         Process.sleep(50)
-        assert Wake.health("did:plc:agent", pid) == nil
-        assert_receive {:woke, _}, 1_000
+        refute Wake.health("did:plc:agent", pid) =~ "timed out"
+        assert_receive {:woke, _}, 2_500
         Process.sleep(50)
 
-        assert Wake.health("did:plc:agent", pid) ==
+        assert Wake.health("did:plc:agent", pid) =~
                  "Wake handler timed out 3 times in a row; start long work detached (setsid … &) and exit 0."
 
         # The fourth isn't logged again; the fifth answers, and the line goes.
-        assert_receive {:woke, _}, 1_000
-        assert_receive {:woke, _}, 1_000
+        assert_receive {:woke, _}, 2_500
+        assert_receive {:woke, _}, 2_500
         Process.sleep(50)
         assert Wake.health("did:plc:agent", pid) == nil
       end)
 
     assert length(String.split(log, "timed out 3 times in a row")) == 2
+  end
+
+  test "wakes that fail in a row back off: each waits twice the last, and the account's status says when the next is" do
+    test = self()
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 100,
+        hook: fn did -> {:test, did} end,
+        run: fn _hook, payload ->
+          send(test, {:woke, System.monotonic_time(:millisecond), payload})
+          {:error, {:status, 503}}
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    capture_log(fn ->
+      send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+
+      wakes =
+        for _ <- 1..4 do
+          assert_receive {:woke, at, payload}, 3_000
+          {at, payload}
+        end
+
+      # Attempts count up, each naming the wake it retries.
+      assert Enum.map(wakes, fn {_, p} -> p.attempt end) == [1, 2, 3, 4]
+      [{_, first} | _] = wakes
+      assert first.retry_of == nil
+
+      for [{_, before}, {_, next}] <- Enum.chunk_every(wakes, 2, 1, :discard),
+          do: assert(next.retry_of == before.id)
+
+      # 1 interval after the first failure would be 100 ms; it is 200, then 400, then 800.
+      gaps =
+        wakes
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.map(fn [a, b] -> b - a end)
+
+      for {gap, least} <- Enum.zip(gaps, [200, 400, 800]),
+          do: assert(gap >= least - 20, inspect(gaps))
+
+      assert Wake.health("did:plc:agent", pid) =~
+               ~r/^Wake handler failing \(4 times in a row\); next try in \d+ min\.$/
+    end)
+  end
+
+  test "a POST that retries says so in its headers too" do
+    {:ok, _} = Plug.Cowboy.http(Receiver, [], port: 0, ref: :wake_retry_receiver)
+    on_exit(fn -> Plug.Cowboy.shutdown(:wake_retry_receiver) end)
+    Application.put_env(:at_mcp, :wake_test_owner, self())
+    on_exit(fn -> Application.delete_env(:at_mcp, :wake_test_owner) end)
+    url = "http://localhost:#{:ranch.get_port(:wake_retry_receiver)}/wake"
+
+    secret_file =
+      Path.join(System.tmp_dir!(), "wake-secret-#{System.unique_integer([:positive])}")
+
+    File.write!(secret_file, "s3cret")
+    on_exit(fn -> File.rm(secret_file) end)
+
+    retry =
+      Wake.payload("did:plc:agent", [%{reason: "reply", uri: "at://x/y/2"}], 0, %{
+        attempt: 3,
+        retry_of: "previous-id"
+      })
+
+    assert :ok = Wake.run({:url, url, secret_file}, retry)
+    assert_receive {:posted, body, _ts, _sig}
+    assert_receive {:headers, headers}
+    assert %{"attempt" => 3, "retry_of" => "previous-id"} = Jason.decode!(body)
+    assert {"x-at-mcp-attempt", "3"} in headers
+    assert {"x-at-mcp-retry-of", "previous-id"} in headers
   end
 end
