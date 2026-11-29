@@ -202,6 +202,11 @@ jobs:
 
       - run: mix deps.get
 
+      # The Spaces helper's own packages: the fake helper the Spaces tests
+      # start reads scopes with the helper's scope parser, from its source.
+      # Without them those checks fail as if every scope were refused.
+      - run: npm ci --prefix spaces_helper --no-audit --no-fund --loglevel=error
+
       - run: rm -rf _build/*/lib/at_mcp _build/*/rel
 
       # The official client packages gate the independent MCP checks. Without
