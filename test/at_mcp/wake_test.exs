@@ -194,6 +194,69 @@ defmodule AtMcp.WakeTest do
     end)
   end
 
+  describe "a command's time" do
+    setup do
+      previous = Application.get_env(:at_mcp, :wake, [])
+      Application.put_env(:at_mcp, :wake, Keyword.put(previous, :timeout_ms, 600))
+      on_exit(fn -> Application.put_env(:at_mcp, :wake, previous) end)
+      dir = Path.join(System.tmp_dir!(), "wake-time-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      %{
+        dir: dir,
+        payload: Wake.payload("did:plc:agent", [%{reason: "mention", uri: "at://x/y/1"}])
+      }
+    end
+
+    test "a handler that starts its long work detached and exits has delivered the batch, and its work goes on",
+         %{dir: dir, payload: payload} do
+      started = System.monotonic_time(:millisecond)
+
+      assert :ok =
+               Wake.run(
+                 {:command,
+                  ~s(batch=$(cat\); setsid sh -c 'sleep 1; printf %s "$0" > "$1"' "$batch" "#{dir}/session" &)},
+                 payload
+               )
+
+      assert System.monotonic_time(:millisecond) - started < 500
+
+      wait_for = fn wait_for, n ->
+        if File.exists?("#{dir}/session") or n == 0,
+          do: :ok,
+          else:
+            (
+              Process.sleep(100)
+              wait_for.(wait_for, n - 1)
+            )
+      end
+
+      wait_for.(wait_for, 30)
+      assert %{"account" => "did:plc:agent"} = Jason.decode!(File.read!("#{dir}/session"))
+    end
+
+    test "a handler still running at the timeout is stopped with everything it started, and the log says to detach",
+         %{dir: dir, payload: payload} do
+      command = ~s(sleep 30 & echo $! > "#{dir}/child"; sleep 30)
+      assert {:error, :timeout} = Wake.run({:command, command}, payload)
+      child = File.read!("#{dir}/child") |> String.trim()
+      Process.sleep(100)
+      assert {_, 1} = System.cmd("kill", ["-0", child], stderr_to_stdout: true)
+
+      pid = start_wake_with(fn _ -> {:command, "sleep 30"} end)
+
+      log =
+        capture_log(fn ->
+          send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+          Process.sleep(1_200)
+        end)
+
+      assert log =~ "it was stopped with what it started"
+      assert log =~ "setsid"
+    end
+  end
+
   test "a command is given the batch as JSON on stdin, and the account in its environment" do
     out = Path.join(System.tmp_dir!(), "wake-out-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(out) end)
