@@ -211,6 +211,38 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
   end
 
+  test "a setup whose account can't be saved keeps the pending pairing; the same command saves it",
+       %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    # The agent's DID already saved under another name: the save fails.
+    {:ok, _} =
+      AtMcp.AccountConfig.add(path, %{
+        "id" => "other",
+        "did" => @agent,
+        "handle" => "other.example",
+        "password" => "fixture-password",
+        "service" => @service
+      })
+
+    assert {:error, {:not_saved, :duplicate_did}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
+
+    assert [pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*"))
+    refute File.exists?(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "other")
+
+    assert {:ok, %{account: %{"did" => @agent}, key_file: key_file}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
+
+    assert {:public, ^pending_key} = Enum.find(drain(), &match?({:public, _}, &1))
+    assert File.exists?(key_file)
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
+  end
+
   test "a pending pairing for other details is refused, and --cancel discards it", %{path: path} do
     args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
 

@@ -338,8 +338,6 @@ defmodule AtMcp.AccountSetup do
            end)
            |> unsettled(id),
          key_file = AtMcp.Spaces.key_path(paired.did),
-         :ok <- move_key(pending["key_file"], key_file),
-         :ok <- AtMcp.Pairing.Pending.finish(id),
          account = %{
            "id" => id,
            "handle" => paired.handle,
@@ -348,7 +346,11 @@ defmodule AtMcp.AccountSetup do
            "key_file" => key_file
          },
          :ok <- AccountConfig.validate(account),
-         {:ok, saved} <- AccountConfig.add(path(opts), account) do
+         :ok <- move_key(pending["key_file"], key_file),
+         # Saved before the pairing is forgotten: if the save fails, the
+         # key goes back to the pending pairing, and the same command resumes.
+         {:ok, saved} <- save_paired(path(opts), account, pending["key_file"]),
+         :ok <- AtMcp.Pairing.Pending.finish(id) do
       {:ok,
        %{
          account: public(saved),
@@ -828,6 +830,17 @@ defmodule AtMcp.AccountSetup do
     :exit, _ -> false
   end
 
+  defp save_paired(file, account, pending_key) do
+    case AccountConfig.add(file, account) do
+      {:ok, _} = saved ->
+        saved
+
+      {:error, reason} ->
+        _ = move_key(account["key_file"], pending_key)
+        {:error, {:not_saved, reason}}
+    end
+  end
+
   defp save_repaired(file, account, true) do
     with :ok <- AccountConfig.validate(account), do: AccountConfig.add(file, account)
   end
@@ -1073,6 +1086,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_unsettled),
     do:
       "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to discard it."
+
+  defp message({:not_saved, reason}),
+    do:
+      "#{message(reason)} The agent's account exists and its key signs in, but it wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same setup command again; it signs in with the same key and saves the account."
 
   defp message(:pairing_pending),
     do:
