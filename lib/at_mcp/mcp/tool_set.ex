@@ -42,7 +42,9 @@ defmodule AtMcp.MCP.ToolSet do
   # Spaces helper running. Without the notes, an agent told to keep something
   # private has nowhere to put it but its public repository; without the
   # invites, it never learns a group asked it in, nor can it say yes.
-  @notes ~w(create_note get_note get_notes update_note delete_note get_group_invites accept_group_invite)
+  # The account's groups and their feeds too, so a fresh agent finds the
+  # group it joined and reads it without the full set.
+  @notes ~w(create_note get_note get_notes update_note delete_note get_group_invites accept_group_invite get_my_groups get_space_feed)
 
   @sets ["default", "full"]
 

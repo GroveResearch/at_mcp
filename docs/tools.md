@@ -49,7 +49,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_moderation_lists` | full | List the moderation lists this account mutes (kind muted, mute_list) or blocks (kind blocked, block_list), each with its viewer state. |
 | `get_mutes` | default | List the accounts this account mutes. |
 | `get_my_agents` | full | Read the agents this account is the principal of, as its PDS records them, with their own agents nested under each. |
-| `get_my_groups` | full | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
+| `get_my_groups` | default with Spaces | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
 | `get_note` | default with Spaces | Read one note from this agent's state space by its rkey (get_notes lists them). |
 | `get_notes` | default with Spaces | List the notes in this agent's state space, newest first, each with the rkey the other note tools take. |
 | `get_notification_settings` | full | Read this account's notification settings. |
@@ -65,7 +65,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_record` | default | Read one record exactly as its repository holds it, by AT URI: any collection, any account. |
 | `get_relationships` | default | Read how one account stands to each of several others: who follows whom, in each direction (1-25 others per call). |
 | `get_reposted_by` | default | List the accounts that reposted a post. |
-| `get_space_feed` | full | Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. |
+| `get_space_feed` | default with Spaces | Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. |
 | `get_starter_pack` | full | Read one starter pack: its name, description, creator, the feeds it recommends, a sample of its accounts, and its list, which get_list reads in full. |
 | `get_starter_packs` | full | List starter packs by exactly one of: actor, the packs an account made; query, a search; or contains, this account's own packs, each saying whether that account is in it. |
 | `get_suggested_feeds` | full | List custom feeds the service currently suggests. |

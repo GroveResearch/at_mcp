@@ -21,7 +21,10 @@ defmodule AtMcp.ToolSetTest do
   # private place refused to write a private note publicly and had nowhere
   # else to put it, and without the invites never learned a group asked
   # them in.
-  @default_with_notes_bound 55_000
+  # 2026-11-29: + get_my_groups and get_space_feed (an outside review: a
+  # fresh agent couldn't find the group it joined, nor read it, without the
+  # full set) and get_account_context, the first view of the account.
+  @default_with_notes_bound 60_000
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
