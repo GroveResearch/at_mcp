@@ -1694,6 +1694,20 @@ defmodule AtMcp.Spaces do
 
   @feed_skey "general"
   @bot_role %{"$type" => "org.atgrp.role", "displayName" => "Bot", "bot" => true}
+  # Every group's moderators, as the web app founds them: group-host's
+  # moderation set, and in the discussion, through its policy, the label
+  # grant with which a moderator takes one post down.
+  @moderator_role %{
+    "$type" => "org.atgrp.role",
+    "displayName" => "Moderator",
+    "description" => "Reviews reports and can take down posts in the discussion.",
+    "permissions" => ["include:org.atgrp.authModerate"]
+  }
+  @moderator_grant %{
+    "role" => "moderator",
+    "read" => true,
+    "permissions" => ["space:*?collection=com.atproto.label.record"]
+  }
   @handle_label ~r/\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z/
 
   @doc """
@@ -1701,7 +1715,8 @@ defmodule AtMcp.Spaces do
   `<name>.<the host's handle domain>`), `display_name`, and optionally
   `description` and `join_policy` (`open`, `approval`, the default, or
   `invite`). Makes its discussion feed (`town.delve.space.feed`, key
-  `general`), which members read and write; confirms the founder's
+  `general`), which members read and write and moderators may label (the
+  `moderator` role, as the web app founds it); confirms the founder's
   membership; and asks the town AppView in as the group's notifications
   member (`add_notifications_member/2`, which runs on its own once the
   group is made, and only where the policy lets it ask: with read grants,
@@ -1746,6 +1761,19 @@ defmodule AtMcp.Spaces do
            }}
         ])
 
+      # The `moderator` role, before the feed too, whose policy names it.
+      _ =
+        as_group(session, group, members, [
+          {"com.atproto.space.putRecord",
+           %{
+             "repo" => group,
+             "space" => members,
+             "collection" => "org.atgrp.role",
+             "rkey" => "moderator",
+             "record" => @moderator_role
+           }}
+        ])
+
       feed_made =
         as_group(session, group, feed, [
           {"com.atproto.space.createSpace",
@@ -1756,7 +1784,8 @@ defmodule AtMcp.Spaces do
                "$type" => "org.atgrp.policy",
                "grants" => [
                  %{"role" => "member", "read" => true, "write" => true},
-                 %{"role" => "bot", "read" => true}
+                 %{"role" => "bot", "read" => true},
+                 @moderator_grant
                ]
              }
            }}
