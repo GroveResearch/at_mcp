@@ -267,16 +267,16 @@ test('an outside app signs in as the account: previewed, then approved with the 
 // An account with no login key here (one on any host) signs in once in a
 // browser: the link, then the address the browser ended on. Only that
 // address, from a sign-in begun here, is taken.
-async function personApproves(link: string) {
+async function personApproves(link: string, as = '1') {
   const at = new URL(link)
-  at.searchParams.set('as_person', '1')
+  at.searchParams.set('as_person', as)
   const res = await fetch(at, { redirect: 'manual' })
   return String(res.headers.get('location'))
 }
 
 test('a sign-in a person approves in a browser: begun here, finished from the address it ended on, and nothing else', async () => {
   await call('oauth.logout', { did: pds.did })
-  const begun = await call('oauth.begin', { account: pds.handle, scope: SCOPE })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
   assert.ifError(begun.error)
   assert.equal(begun.result.expiresInSeconds, 600)
   const consents = pds.consents
@@ -305,9 +305,23 @@ test('a sign-in a person approves in a browser: begun here, finished from the ad
 
 test('a browser sign-in turned down says so, and holds no session', async () => {
   await call('oauth.logout', { did: pds.did })
-  const begun = await call('oauth.begin', { account: pds.handle, scope: SCOPE })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
   const landed = new URL(await personApproves(begun.result.url + '&deny=1'))
   const out = await call('oauth.finish', { url: landed.toString() })
   assert.equal(out.error.data.code, 'denied')
   assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
+// The page prefills the account asked for, but a person may choose another
+// there. That sign-in's session is revoked, and no session another account
+// holds here is touched.
+test('a browser sign-in as another account than the one asked for keeps nothing, and leaves that account as it was', async () => {
+  const other = 'did:plc:otheraccountaaaaaaaaaaaa'
+  const before = (await call('oauth.status', { did: other })).result.held
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
+  const landed = await personApproves(begun.result.url, 'other')
+  const out = await call('oauth.finish', { url: landed })
+  assert.equal(out.error.data.code, 'wrong_account')
+  assert.match(out.error.message, /not did:plc:agenttest/)
+  assert.equal((await call('oauth.status', { did: other })).result.held, before)
 })

@@ -76,12 +76,8 @@ defmodule AtMcp.SignInsTest do
     # nothing.
     assert {:error, :account_identity_changed} =
              AtMcp.AccountSetup.execute(["--file", path, "login", "remote"],
-               browser_sign_in: fn _ -> {:ok, %{"did" => "did:plc:someone-else"}} end,
-               sign_out: fn did -> send(owner, {:signed_out, did}) end
+               browser_sign_in: fn _ -> {:ok, %{"did" => "did:plc:someone-else"}} end
              )
-
-    # The session it made is let go.
-    assert_received {:signed_out, "did:plc:someone-else"}
 
     assert {:error, :not_found} =
              AtMcp.AccountSetup.execute(["--file", path, "login", "nobody"],

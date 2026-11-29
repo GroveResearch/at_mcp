@@ -65,11 +65,13 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
-  #states = new Map<string, MemoryStore<NodeSavedState>>()
   // Sign-ins a person approves in a browser (`begin`), by their state, until
   // `finish` takes the address they ended on. In memory: a pending sign-in
   // lives only in the process that began it, for at most PENDING_MS.
-  #pending = new Map<string, { scope: string; account: string; url: URL; at: number }>()
+  #pending = new Map<
+    string,
+    { scope: string; did: string; url: URL; at: number; client: NodeOAuthClient; sessions: MemoryStore<NodeSavedSession> }
+  >()
 
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
@@ -79,6 +81,18 @@ export class OAuthSessions {
   client(scope: string): NodeOAuthClient {
     const known = this.#clients.get(scope)
     if (known) return known
+    const client = this.#make(scope, this.sessions, new MemoryStore<NodeSavedState>())
+    return client
+  }
+
+  // A client for `scope` keeping its sessions and pending requests in the
+  // stores given: the shared session file for logins, or stores of a single
+  // browser sign-in's own until it is known to be the account asked for.
+  #make(
+    scope: string,
+    sessionStore: { get(k: string): Promise<NodeSavedSession | undefined>; set(k: string, v: NodeSavedSession): Promise<void>; del(k: string): Promise<void> },
+    stateStore: MemoryStore<NodeSavedState>,
+  ): NodeOAuthClient {
     const clientId = buildAtprotoLoopbackClientId({
       scope,
       redirect_uris: [REDIRECT_URI],
@@ -94,8 +108,8 @@ export class OAuthSessions {
         application_type: 'native',
         dpop_bound_access_tokens: true,
       },
-      stateStore: this.#stateStore(scope),
-      sessionStore: this.sessions,
+      stateStore,
+      sessionStore,
       fetch: this.config.fetch,
       allowHttp: this.config.allowHttp,
       plcDirectoryUrl: this.config.plcDirectoryUrl,
@@ -121,14 +135,7 @@ export class OAuthSessions {
           createHash(algorithm.name).update(bytes).digest(),
       },
     } as ConstructorParameters<typeof NodeOAuthClient>[0])
-    this.#clients.set(scope, client)
     return client
-  }
-
-  #stateStore(scope: string) {
-    const store = new MemoryStore<NodeSavedState>()
-    this.#states.set(scope, store)
-    return store
   }
 
   /**
@@ -137,18 +144,19 @@ export class OAuthSessions {
    * browser ends on REDIRECT_URI, which loads nothing on a server; `finish`
    * takes that address.
    */
-  async begin({ account, scope }: { account: string; scope: string }) {
-    const client = this.client(scope)
+  async begin({ account, did, scope }: { account: string; did: string; scope: string }) {
     for (const [state, p] of this.#pending) {
       if (Date.now() - p.at > PENDING_MS) {
         this.#pending.delete(state)
-        await client.abortRequest(p.url).catch(() => {})
+        await p.client.abortRequest(p.url).catch(() => {})
       }
     }
-    // The client keeps each request by the state it made, which the
-    // redirect carries back: the one key its store gained is this request's.
-    const store = this.#states.get(scope)!
-    const before = new Set(await store.keys())
+    // A client of this sign-in's own: its session stays here until it is
+    // known to be `did`'s, so a person who chooses another account in the
+    // browser touches no session another account holds.
+    const sessions = new MemoryStore<NodeSavedSession>()
+    const states = new MemoryStore<NodeSavedState>()
+    const client = this.#make(scope, sessions, states)
     let url: URL
     try {
       url = await client.authorize(account, { scope })
@@ -156,13 +164,12 @@ export class OAuthSessions {
       const cause = (err as { cause?: Error }).cause
       throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
     }
-    const added = (await store.keys()).filter((k) => !before.has(k))
-    if (added.length !== 1) {
+    const [state, ...more] = await states.keys()
+    if (!state || more.length > 0) {
       await client.abortRequest(url).catch(() => {})
-      throw indeterminate('state_unknown', 'the sign-in could not be told apart from another started at the same moment: start it again')
+      throw indeterminate('state_unknown', 'the sign-in could not be started: start it again')
     }
-    const state = added[0]
-    this.#pending.set(state, { scope, account, url, at: Date.now() })
+    this.#pending.set(state, { scope, did, url, at: Date.now(), client, sessions })
     return { url: url.toString(), expiresInSeconds: PENDING_MS / 1000 }
   }
 
@@ -187,7 +194,7 @@ export class OAuthSessions {
     const pending = this.#pending.get(state)
     if (!state || !pending) throw refused('not_pending', 'that address is not from the sign-in started here: start it again')
     this.#pending.delete(state)
-    const client = this.client(pending.scope)
+    const { client } = pending
     if (Date.now() - pending.at > PENDING_MS) {
       await client.abortRequest(pending.url).catch(() => {})
       throw refused('expired', 'that sign-in was started more than 10 minutes ago: start it again')
@@ -203,6 +210,15 @@ export class OAuthSessions {
     } catch (err) {
       throw refused('callback_failed', `the sign-in couldn't be finished: ${(err as Error).message}`)
     }
+    // Another account than the one asked for: its new session is revoked,
+    // and nothing is kept.
+    if (session.did !== pending.did) {
+      await session.signOut().catch(() => {})
+      throw refused('wrong_account', `the browser signed in as ${session.did}, not ${pending.did}: nothing was kept; sign in again as the account asked for`)
+    }
+    const saved = await pending.sessions.get(session.did)
+    if (!saved) throw indeterminate('session_missing', 'the sign-in finished, but its session could not be read: start it again')
+    await this.sessions.set(session.did, saved)
     this.onNewSession(session.did)
     const info = await session.getTokenInfo(false)
     this.config.log('info', 'oauth sign-in approved in a browser', { did: session.did, scope: info.scope })

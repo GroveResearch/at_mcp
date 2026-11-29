@@ -604,26 +604,10 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # A browser sign-in as another account than the one named is refused, and
-  # the session it made is let go, so nothing signed in as someone else stays.
-  defp same_account(did, current, dependencies) do
-    if did == current["did"] do
-      :ok
-    else
-      logout = Keyword.get(dependencies, :sign_out, &sign_out/1)
-      _ = logout.(did)
-      {:error, :account_identity_changed}
-    end
-  end
-
-  defp sign_out(did) do
-    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
-
-    try do
-      AtMcp.Spaces.Helper.call("oauth.logout", %{did: did}, server: helper)
-    after
-      GenServer.stop(helper)
-    end
+  # The helper keeps a sign-in as another account than the one named
+  # nowhere (`oauth.finish`); checked here again all the same.
+  defp same_account(did, current, _dependencies) do
+    if did == current["did"], do: :ok, else: {:error, :account_identity_changed}
   end
 
   # By name, or by handle (with or without @).
@@ -648,6 +632,7 @@ defmodule AtMcp.AccountSetup do
       with {:ok, %{"url" => url}} <-
              call.("oauth.begin", %{
                account: account["did"] || account["handle"],
+               did: account["did"],
                scope: AtMcp.Spaces.scope_for(account["did"], account["service"])
              }) do
         IO.puts(:stderr, """

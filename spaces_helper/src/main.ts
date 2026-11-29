@@ -102,7 +102,7 @@ export class Helper {
     'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope }),
     // A sign-in a person approves in a browser, for an account with no
     // login key here: the link, then the address the browser ended on.
-    'oauth.begin': async (p) => this.#o.begin({ account: String(p.account), scope: String(p.scope) }),
+    'oauth.begin': async (p) => this.#o.begin({ account: String(p.account), did: String(p.did), scope: String(p.scope) }),
     'oauth.finish': async (p) => this.#o.finish({ url: String(p.url) }),
     // Another app's grant (the town AppView's read on the inbox), approved
     // with the account's key.
