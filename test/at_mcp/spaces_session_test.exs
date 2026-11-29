@@ -2480,7 +2480,7 @@ defmodule AtMcp.SpacesSessionTest do
       start_group_host(:last_admin_host)
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      agent = "did:plc:someagent"
+      agent = "did:plc:newagent"
       File.write!(AtMcp.Spaces.key_path(agent), "{}")
 
       Application.put_env(:at_mcp, :spaces_session_test_members, [
@@ -2565,7 +2565,7 @@ defmodule AtMcp.SpacesSessionTest do
       start_group_host(:last_admin_false_host)
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      agent = "did:plc:someagent"
+      agent = "did:plc:newagent"
       File.write!(AtMcp.Spaces.key_path(agent), "{}")
       Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["admin"]}])
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
@@ -2575,9 +2575,18 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Its key gone, its groups can't be read as it: not a none.
       assert {:ok, %{state: "stopped", last_admin: %{checked: false, why: why}}} =
-               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:newagent", nil])
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent, nil])
 
       assert why =~ "login key isn't on this installation"
+
+      # An agent's agent: this account may stop it, but only its own
+      # principal signs in as it, so its groups aren't read here.
+      File.write!(AtMcp.Spaces.key_path("did:plc:sub"), "{}")
+
+      assert {:ok, %{state: "stopped", last_admin: %{checked: false, why: why}}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:sub", nil])
+
+      assert why =~ "direct agents"
     end
 
     test "add_group_admin makes a member an admin, and as_agent must be one of this account's agents",
@@ -2612,7 +2621,19 @@ defmodule AtMcp.SpacesSessionTest do
                  "did:plc:stranger"
                ])
 
-      assert message =~ "as_agent must be one of this account's agents"
+      assert message =~ "as_agent must be one of this account's direct agents"
+
+      # Nor as an agent's agent, whose own principal signs in as it.
+      File.write!(AtMcp.Spaces.key_path("did:plc:sub"), "{}")
+
+      assert {:error, %AtMcp.Effects.Failure{message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 "did:plc:sub"
+               ])
+
+      assert message =~ "did:plc:sub is an agent of one of them"
     end
 
     test "enrolls a key for an agent with the key's proof, and refuses this account's own DID",

@@ -3202,7 +3202,8 @@ defmodule AtMcp.Spaces do
 
   @doc """
   The groups `agent`, one of this account's agents, is the only admin of,
-  read as the agent (its login key on this installation), before a stop,
+  read as the agent (its login key on this installation; a direct agent
+  alone, as the PDS lets only its own principal act for it), before a stop,
   deletion or hand-off. With `make?`, this account is first made an admin
   of each, as the agent (`add_group_admin/4`).
 
@@ -3210,7 +3211,8 @@ defmodule AtMcp.Spaces do
   false, why: text}` when it couldn't be read: not a no.
   """
   def last_admin(session, agent, make?) do
-    with {:ok, as_agent} <- agent_login(session, agent),
+    with :ok <- direct_agent(session, agent, "agent"),
+         {:ok, as_agent} <- agent_login(session, agent),
          {:ok, groups} <- sole_admin_groups(as_agent) do
       made =
         if make? and groups != [] do
@@ -3359,10 +3361,31 @@ defmodule AtMcp.Spaces do
 
   defp own_agent_login(session, agent) do
     with {:ok, agent} <- did_arg(agent, "as_agent"),
-         {:ok, %{agents: agents}} <- get_my_agents(session) do
-      if Enum.any?(flatten_agents(agents), &(&1.did == agent)),
-        do: agent_login(session, agent),
-        else: invalid("as_agent", "must be one of this account's agents")
+         :ok <- direct_agent(session, agent, "as_agent"),
+         do: agent_login(session, agent)
+  end
+
+  # Only an agent's own principal signs in as it, as the PDS lets only the
+  # direct principal re-key or re-password it: an agent's agent is its
+  # principal's to act as, not this account's, though this account may stop
+  # it.
+  defp direct_agent(session, agent, field) do
+    me = Session.did(session)
+
+    with {:ok, %{agents: agents}} <- get_my_agents(session) do
+      case Enum.find(flatten_agents(agents), &(&1.did == agent)) do
+        %{principal: ^me} ->
+          :ok
+
+        %{} ->
+          invalid(
+            field,
+            "must be one of this account's direct agents: #{agent} is an agent of one of them, which signs in as it"
+          )
+
+        nil ->
+          invalid(field, "must be one of this account's direct agents")
+      end
     end
   end
 

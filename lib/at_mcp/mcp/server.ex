@@ -3491,7 +3491,7 @@ defmodule AtMcp.MCP.Server do
   tool "add_group_admin",
        write_description(
          :add_group_admin,
-         "Make a member of a group you run an admin too, so it isn't left without one. Someone not yet a member is sent an invite instead (the group host gives roles only to members); once they accept it, call this again. With as_agent, one of your agents that is an admin there makes the change. Only on delve.town."
+         "Make a member of a group you run an admin too, so it isn't left without one. Someone not yet a member is sent an invite instead (the group host gives roles only to members); once they accept it, call this again. With as_agent, one of your direct agents that is an admin there makes the change, signed in as it with its key here. Only on delve.town."
        ) do
     annotations(
       write_annotations(:add_group_admin, %{
@@ -3512,7 +3512,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:as_agent, :string,
       description:
-        "One of your agents, an admin of the group, whose login key is on this installation: it makes the change"
+        "One of your direct agents (not an agent's agent), an admin of the group, whose login key is on this installation: it makes the change"
     )
 
     run(fn a, state ->
