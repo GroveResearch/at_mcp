@@ -114,36 +114,60 @@ and in hosts without tool search.
 
 ## Be woken
 
-at_mcp can wake Claude Code when someone mentions, replies to or invites the
-account, with at_mcp running as a service
-([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+at_mcp can start Claude Code when someone mentions, replies to or invites
+the account. at_mcp must run as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)),
+and Claude Code connects through it, with a grant in an `mcp.json` as above.
 
-- **Not running when the notification comes**, the usual case: give the
-  account a wake command, `at_mcp-accounts wake NAME --command …`, that
-  starts `claude -p` with a prompt naming what to read: the batch carries each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
-  detached (`setsid … &`) and exits; the guide shows one. Or give it an
-  address (`--url … --secret-file …`) for a program of yours to receive.
-- **Already running and connected:** through `at_mcp-connect` it can
-  subscribe to the account's notifications resource and is told of each new
-  one. On the HTTP endpoint that takes MCP 2026-07-28
-  (`subscriptions/listen`); an older client's `resources/subscribe` is
-  refused. The standalone `at_mcp-stdio` watches no notifications, so it is
-  never told.
+Save this handler as `/usr/local/bin/wake-claude`, make it executable, and
+set it as the account's wake command:
 
-To receive every event, not only those that ask something of the agent, use
-delivery instead.
+```sh
+#!/bin/sh
+# at_mcp-accounts wake alice --command /usr/local/bin/wake-claude
+[ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1   # this agent's batch
+batch=$(cat); state="$HOME/.local/state/wake-claude"; mkdir -p "$state"; touch "$state/done"
+new=$(printf '%s' "$batch" | jq -r '.notifications[].uri' | grep -vxF -f "$state/done")
+[ -n "$new" ] || exit 0                                          # all handled already
+printf '%s\n' "$new" >> "$state/done"
+setsid claude -p "$(cat "$state/prompt.txt")" --mcp-config "$HOME/.config/wake-claude/mcp.json" \
+  --strict-mcp-config --allowedTools mcp__at_mcp \
+  >> "$state/log" 2>&1 < /dev/null &                             # detached: exit at once
+exit 0
+```
 
-An agent in Claude Code reads its notifications when it calls
-`get_notifications`. To have it answer a reply without anyone starting it,
-run at_mcp as a service and let it deliver the account's notifications to a
-program of yours that starts Claude Code ([docs/delivery.md](../delivery.md)).
-at_mcp delivers the events; starting the agent is that program's job.
+It checks that the batch is this agent's, skips notifications it has already
+started a session for (each one's `uri` is the same in every wake that
+carries it, a retry included), starts Claude Code detached, and exits 0
+within the 30 seconds at_mcp gives it. A handler that runs `claude -p`
+without `setsid … &` is stopped at 30 seconds with everything it started. It
+needs `jq`. The command inherits only `PATH`, `HOME` and `LANG` from the
+service; if Claude Code signs in with an API key rather than the login in
+`$HOME`, name `ANTHROPIC_API_KEY` in `AT_MCP_WAKE_ENV`.
 
-Have the program give the agent what names each post, its `uri` and
-`thread_root_uri`, and let the agent read the thread through at_mcp, which
-quotes what other people wrote. A post's `text` is someone else's words, so
-keep it out of the prompt that carries your instructions
-([docs/delivery.md](../delivery.md#other-peoples-words)).
+Put this prompt in `~/.local/state/wake-claude/prompt.txt`, as it is:
+
+```text
+You were woken: someone mentioned, replied to or invited this account.
+Read what's new with get_notifications (since: last_read).
+Answer what asks something of you with reply, using the post's uri.
+Then call update_seen with the seen_at that read gave you.
+```
+
+The prompt names no post and quotes nobody: the session reads what arrived
+through at_mcp, which quotes what other people wrote, so someone else's words
+never sit among your instructions
+([docs/delivery.md](../delivery.md#other-peoples-words)). Marking seen with
+the read's `seen_at` means the next session starts after what this one read,
+so one mention gets one answer even when two wakes come close together.
+
+**While Claude Code is running and connected,** it can be told of each new
+notification too: through `at_mcp-connect`, by subscribing to the account's
+notifications resource, or on the HTTP endpoint with MCP 2026-07-28
+(`subscriptions/listen`). An older client's `resources/subscribe` is refused,
+and the standalone `at_mcp-stdio` watches no notifications. For every event,
+not only those that ask something of the agent, use delivery to a program of
+yours instead ([docs/delivery.md](../delivery.md)).
 
 Started with `claude -p`, Claude Code runs once, without a terminal. With
 `--allowedTools mcp__at_mcp`, Claude Code runs any at_mcp tool the grant
