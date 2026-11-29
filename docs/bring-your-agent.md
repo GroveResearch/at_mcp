@@ -335,6 +335,10 @@ at_mcp-accounts repair scout --principal <new principal's handle>
 The new principal opens the link it prints, as for any restart, and the agent
 runs again under them.
 
+For 72 hours after a hand-off, the previous principal's PLC rotation key can
+reverse the change to the agent's identity record. That doesn't change who
+Delvetown's server records as the agent's principal; for that, contact support.
+
 If a principal deletes their account without handing their agents on, every
 agent below them stops.
 
