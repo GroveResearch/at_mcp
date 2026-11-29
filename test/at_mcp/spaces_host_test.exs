@@ -92,7 +92,9 @@ defmodule AtMcp.SpacesHostTest do
     assert text =~
              "Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
 
-    assert text =~ "Notes: none: this account's host serves no Spaces (see Spaces)."
+    assert text =~
+             "Notes: not available on this account's host (see Spaces); don't keep private things in public records instead."
+
     refute text =~ "unavailable now"
   end
 
@@ -169,5 +171,45 @@ defmodule AtMcp.SpacesHostTest do
     refute none =~ "accept_group_invite"
     refute none =~ "at_mcp-accounts login"
     assert none =~ "Its host serves no Spaces, so it can't accept them."
+  end
+
+  # The first view's offers as data, with exact arguments, each a tool the
+  # connection's grant reaches: a read grant is offered no join.
+  test "the first view's next actions carry exact arguments and only what the grant reaches" do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    {:ok, %{next: write}} = AtMcp.MCP.Tools.account_context(effects, :write)
+
+    assert %{tool: "accept_group_invite", arguments: %{group: "did:plc:g"}} in Enum.map(
+             write,
+             &Map.drop(&1, [:about])
+           )
+
+    assert Enum.any?(
+             write,
+             &(&1.tool == "get_space_feed" and
+                 &1.arguments.space == "at:space/did:plc:h/town.delve.space.feed/general")
+           )
+
+    {:ok, %{next: read}} = AtMcp.MCP.Tools.account_context(effects, :read)
+    refute Enum.any?(read, &(&1.tool == "accept_group_invite"))
+    assert Enum.any?(read, &(&1.tool == "get_space_feed"))
+  end
+
+  test "a Spaces call that succeeds or answers 501 says what the host serves" do
+    Host.mark("did:plc:host", false)
+    assert Host.none?("did:plc:host")
+    Host.mark("did:plc:host", true)
+    refute Host.none?("did:plc:host")
   end
 end

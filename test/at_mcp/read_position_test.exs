@@ -461,6 +461,36 @@ defmodule AtMcp.ReadPositionTest do
       assert again =~ uri(1) and again =~ uri(2)
     end
 
+    # With only the stand-in, there is no previous marker to reach: a mark
+    # is offered only once the read has paged to the end of the list.
+    test "a never-marked account is offered a mark only after reading to the end", ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(3))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(3, at.(3), at.(3)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(2, at.(2), at.(2)), "isRead", true),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      first =
+        notifications(ctx.state, %{"since" => "last_read", "limit" => 2, "format" => "json"})
+
+      refute Map.has_key?(first.structuredContent, "mark_seen_at")
+      cursor = first.structuredContent["cursor"]
+      assert is_binary(cursor)
+
+      rest =
+        notifications(ctx.state, %{
+          "since" => "last_read",
+          "limit" => 2,
+          "cursor" => cursor,
+          "format" => "json"
+        })
+
+      assert rest.structuredContent["mark_seen_at"] == "2026-10-29T10:03:00.001Z"
+    end
+
     # As Slack marks read only what the reader saw: with no time, update_seen
     # marks up to the newest notification this connection read, not now, so
     # a mention that arrived since stays unread for the person too.

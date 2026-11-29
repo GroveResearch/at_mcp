@@ -55,6 +55,10 @@ defmodule AtMcp.Spaces.Host do
   @doc "Whether `did`'s host is known to serve no Spaces."
   def none?(did), do: spaces?(did) == false
 
+  @doc "Records what a Spaces call itself showed about `did`'s host."
+  def mark(did, spaces?) when is_binary(did) and is_boolean(spaces?),
+    do: :persistent_term.put({__MODULE__, did}, spaces?)
+
   @doc false
   def forget(did) do
     :persistent_term.erase({__MODULE__, did})

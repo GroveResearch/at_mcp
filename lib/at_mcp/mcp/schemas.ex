@@ -2117,6 +2117,19 @@ defmodule AtMcp.MCP.Schemas do
   defp account_context_schema,
     do:
       object(%{
+        "next" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "The calls this view offers, each with its exact arguments, only tools this connection's grant reaches",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "tool" => %{"type" => "string"},
+              "arguments" => any_object(),
+              "about" => nullable_string()
+            }
+          }
+        },
         "sign_in" =>
           nullable_string(
             "When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon"

@@ -1401,4 +1401,23 @@ defmodule AtMcp.ReadingTest do
     assert at_time =~ " 1 new since 2026-10-01T00:00:00.000Z."
     refute at_time =~ "update_seen"
   end
+
+  # A failed handle lookup isn't a person: the post's author reads as
+  # unverified, with its DID, as a principal already does.
+  test "a post by an author whose handle didn't verify names the DID, never @handle.invalid" do
+    text =
+      AtMcp.Reading.posts(%{
+        "items" => [
+          %{
+            "uri" => "at://did:plc:x/app.bsky.feed.post/3kabcdefghij2",
+            "author" => "handle.invalid",
+            "author_did" => "did:plc:x",
+            "text" => "hi"
+          }
+        ]
+      })
+
+    assert text =~ "(handle not verified) did:plc:x"
+    refute text =~ "@handle.invalid"
+  end
 end

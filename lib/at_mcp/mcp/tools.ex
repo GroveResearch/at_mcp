@@ -1171,11 +1171,22 @@ defmodule AtMcp.MCP.Tools do
   # (isRead: seenAt > indexedAt) though read in getUnreadCount.
   defp seen_positioned(page, args, state, fetch, started) do
     asked = Map.get(args, :since)
-    stand_in = Map.get(page, :seen_stand_in) == true or stand_in?(page)
+
+    stand_in =
+      Map.get(page, :seen_stand_in) == true or stand_in?(page) or
+        continuing_stand_in?(account(state), seen(page, "notifications"), Map.get(args, :cursor))
+
     page = Map.delete(page, :seen_stand_in)
     held = if stand_in, do: nil, else: seen(page, "notifications")
     since = if asked == "last_read", do: held, else: asked
-    reached? = reached?(page, held, "notifications")
+
+    # A mark is offered only after a read contiguous down to the previous
+    # marker. With only the stand-in there is none to reach: the read must
+    # page to the end of the list (no cursor left) before it offers one.
+    reached? =
+      if stand_in,
+        do: not is_binary(page[:cursor]),
+        else: reached?(page, held, "notifications")
 
     read =
       page
@@ -1283,6 +1294,23 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp stand_in?(_page), do: false
+
+  # A later page of a read that began at the stand-in: its first page held
+  # its newest time as pending under "seen-marker", the stand-in's own time,
+  # and this page's first item is no longer the newest to tell it by.
+  defp continuing_stand_in?(did, seen, cursor)
+       when is_binary(did) and is_binary(seen) and is_binary(cursor) do
+    with {:ok, %{pending: pending}} when is_binary(pending) <-
+           AtMcp.ReadPositions.get(did, "seen-marker"),
+         {:ok, p, _} <- DateTime.from_iso8601(pending),
+         {:ok, s, _} <- DateTime.from_iso8601(seen) do
+      DateTime.diff(p, s, :millisecond) in 0..1
+    else
+      _ -> false
+    end
+  end
+
+  defp continuing_stand_in?(_did, _seen, _cursor), do: false
 
   # A read-position failure in a word the reading can show: AtMcp's own
   # reason, else that the store failed in a way it did not name.
@@ -1736,8 +1764,11 @@ defmodule AtMcp.MCP.Tools do
           nil
       end
 
+    next = next_actions(unread, spaces, no_host, scope)
+
     {:ok,
      %{
+       next: next,
        sign_in: sign_in,
        spaces_host: if(no_host, do: "none"),
        # What this connection's grant lets it do, so the view offers only
@@ -1752,6 +1783,46 @@ defmodule AtMcp.MCP.Tools do
      }}
   catch
     :exit, _ -> {:error, :not_connected}
+  end
+
+  # The calls the first view offers, with their exact arguments, as data:
+  # each one a tool this connection's grant reaches (L49), and none that
+  # needs a host with Spaces where there is none.
+  defp next_actions(unread, spaces, no_host, scope) do
+    invites = get_in(spaces, [:invites, :items]) || []
+    groups = get_in(spaces, [:groups, :items]) || []
+
+    [
+      if(match?(%{unread: n} when n > 0, unread),
+        do: %{
+          tool: "get_notifications",
+          arguments: %{since: "last_read"},
+          about: "unread notifications"
+        }
+      )
+    ]
+    |> Kernel.++(
+      if no_host,
+        do: [],
+        else:
+          for(
+            %{did: did} = i <- invites,
+            is_binary(did),
+            do: %{tool: "accept_group_invite", arguments: %{group: did}, about: i[:handle] || did}
+          )
+    )
+    |> Kernel.++(
+      for %{feeds: [feed | _]} = g <- groups,
+          is_binary(feed),
+          (g[:new_posts] || 0) > 0,
+          do: %{
+            tool: "get_space_feed",
+            arguments: %{space: feed, since: "last_read"},
+            about: g[:handle] || g[:did]
+          }
+    )
+    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(&(is_nil(scope) or AtMcp.Grants.permits_scope?(scope, &1.tool)))
   end
 
   defp spaces_part(%{status: _} = why), do: why

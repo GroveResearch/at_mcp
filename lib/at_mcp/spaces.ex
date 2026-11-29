@@ -2318,7 +2318,7 @@ defmodule AtMcp.Spaces do
     do: %{
       "confirmed" => false,
       "confirmation_note" =>
-        "Joined, but this account's confirmation could not be written in the group's members space, so the group's roster may not list it yet; at_mcp tries again when it next starts.",
+        "Joined, but this account's confirmation could not be written in the group's members space, so the group's roster doesn't list it yet: confirm_group_membership writes it, once the account can.",
       # The service's words, apart from at_mcp's, so a reading quotes them.
       "confirmation_error" => to_failure(failure).message || "refused"
     }
@@ -4474,6 +4474,26 @@ defmodule AtMcp.Spaces do
   defp helper(session, method, params) do
     did = Session.did(session)
 
+    session
+    |> helper_call(did, method, params)
+    |> host_learned(did, method)
+  end
+
+  # What a space call says about the account's host: one that succeeded
+  # holds spaces; one answered 501 (not implemented) doesn't.
+  defp host_learned({:ok, _} = result, did, "space." <> _) do
+    if AtMcp.Spaces.Host.spaces?(did) == false, do: AtMcp.Spaces.Host.mark(did, true)
+    result
+  end
+
+  defp host_learned({:error, %Failure{status: 501}} = result, did, "space." <> _) do
+    AtMcp.Spaces.Host.mark(did, false)
+    result
+  end
+
+  defp host_learned(result, _did, _method), do: result
+
+  defp helper_call(session, did, method, params) do
     case Helper.call(method, Map.put(params, :did, did)) do
       {:error, %Failure{detail: code}}
       when code in ["no_session", "TokenRefreshError", "TokenRevokedError", "TokenInvalidError"] ->
@@ -4516,14 +4536,14 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "Groups, notes and the invite inbox need an OAuth sign-in for #{who}, and its sign-in ended at #{until}. Run at_mcp-accounts login #{who} on this installation to sign in again."
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Run at_mcp-accounts login #{who} on this installation to sign in again."
         )
 
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "Groups, notes and the invite inbox need an OAuth sign-in for #{who}; it signs in here with an app password. Run at_mcp-accounts login #{who} on this installation."
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}; it signs in here with an app password, and at_mcp-accounts login gives it one. Run at_mcp-accounts login #{who} on this installation."
         )
     end
   end

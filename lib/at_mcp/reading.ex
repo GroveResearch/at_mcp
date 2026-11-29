@@ -1673,7 +1673,11 @@ defmodule AtMcp.Reading do
             if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
             if(c["spaces_host"] == "none",
               do:
-                ~L"Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+                cat([
+                  ~L"Spaces: this account's host",
+                  if(is_binary(id["host"]), do: cat([~L" (", ident(id["host"]), ~L")"])),
+                  ~L" serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+                ])
             ),
             cat([
               ~L"Account: ",
@@ -1749,7 +1753,7 @@ defmodule AtMcp.Reading do
                   ~L"none on this network."
 
                 notes["status"] == "no_spaces_host" ->
-                  ~L"none: this account's host serves no Spaces (see Spaces)."
+                  ~L"not available on this account's host (see Spaces); don't keep private things in public records instead."
 
                 true ->
                   cat([~L"unavailable now", why(notes), ~L"."])
@@ -2931,7 +2935,12 @@ defmodule AtMcp.Reading do
     name = one_line(post["display_name"])
     you = if post["is_self"] == true, do: ~L" (you)"
     badges = badges(post)
-    at = cat([~L"@", ident(handle)])
+    # A handle the AppView couldn't verify both ways is no one's name: said
+    # as unverified, with the DID, never as @handle.invalid.
+    at =
+      if handle == "handle.invalid",
+        do: cat([~L"(handle not verified) ", ident(post["author_did"] || "unknown DID")]),
+        else: cat([~L"@", ident(handle)])
 
     if is_binary(name) and name != "" and name != handle,
       do: cat([literal(name), ~L" (", join([at | badges], :comma), ~L")", you]),

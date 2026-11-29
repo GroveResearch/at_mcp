@@ -754,6 +754,7 @@ Structured content:
 - `groups` (object)
 - `identity` (object)
 - `invites` (object)
+- `next` (array): The calls this view offers, each with its exact arguments, only tools this connection's grant reaches Fields: `about`, `arguments`, `tool`.
 - `notes` (object)
 - `notifications` (object)
 - `principal` (object)

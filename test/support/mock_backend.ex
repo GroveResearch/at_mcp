@@ -401,6 +401,24 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:deny_join_request, [group, member]),
     do: %{group: group, member: member, denied: true}
 
+  defp spaces_summary(:account_context, []),
+    do: %{
+      principal: %{status: "self"},
+      notes: %{status: "unavailable", why: "mock"},
+      invites: %{count: 1, items: [%{did: "did:plc:g", handle: "g.groups.test"}]},
+      groups: %{
+        count: 1,
+        items: [
+          %{
+            did: "did:plc:h",
+            handle: "h.groups.test",
+            new_posts: 2,
+            feeds: ["at:space/did:plc:h/town.delve.space.feed/general"]
+          }
+        ]
+      }
+    }
+
   defp spaces_summary(:get_my_groups, _),
     do: %{
       groups: [

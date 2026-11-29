@@ -118,7 +118,7 @@ defmodule AtMcp.SignInsTest do
              AtMcp.Spaces.sign_in_needed(session, helper_said)
 
     assert message ==
-             "Groups, notes and the invite inbox need an OAuth sign-in for @remote.example; it signs in here with an app password. Run at_mcp-accounts login @remote.example on this installation."
+             "Groups, notes and the invite inbox need an OAuth session with Spaces permission for @remote.example; it signs in here with an app password, and at_mcp-accounts login gives it one. Run at_mcp-accounts login @remote.example on this installation."
 
     # Its sign-in ended: said so, with when.
     SignIns.record("did:plc:remote", "remote.example", ~U[2026-01-01 00:00:00Z])
