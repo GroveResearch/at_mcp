@@ -452,6 +452,13 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_account_context" => :account_context
   }
 
+  # A host reads these results' text as a map until it moves those calls
+  # to structured content; every other write and the unread count say
+  # what they did in words.
+  test "only post, reply and identity_status keep their JSON text" do
+    assert Enum.sort(AtMcp.MCP.Output.json_text_writes()) == ~w(identity_status post reply)
+  end
+
   test "a write says what it did in words, and its JSON when asked for format json" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)

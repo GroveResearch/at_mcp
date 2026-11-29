@@ -1480,6 +1480,25 @@ defmodule AtMcp.Reading do
         ~L"."
       ])
 
+  defp written_line("update_seen", r),
+    do:
+      cat([
+        ~L"Marked the notifications seen in the app up to ",
+        time(r["seen_at"]),
+        ~L": the app counts those read, and get_notifications with since: last_read reads from there."
+      ])
+
+  defp written_line("get_unread_count", %{"count" => n}) when is_integer(n),
+    do:
+      if(n == 0,
+        do: ~L"No unread notifications.",
+        else:
+          cat([
+            count(n, ~L"unread notification", ~L"unread notifications"),
+            ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
+          ])
+      )
+
   defp written_line("delete_agent", r),
     do: cat([~L"Deleted ", ident(r["did"]), ~L": its account and repository.", last_admin(r)])
 

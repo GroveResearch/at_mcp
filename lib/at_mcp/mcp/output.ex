@@ -17,7 +17,7 @@ defmodule AtMcp.MCP.Output do
   A write returns its summary as structured content, and a sentence saying
   what it did as its text (`AtMcp.Reading.written/2`), as a read's text
   says what it found; with `format: "json"`, the summary's JSON is the text
-  too. `post`, `reply` and `update_seen` keep the JSON text for now
+  too. `post`, `reply` and `identity_status` keep the JSON text for now
   (`@json_text_writes`): a host depends on their results' shapes, and
   moves to their structured content first.
 
@@ -64,7 +64,9 @@ defmodule AtMcp.MCP.Output do
 
   # Writes whose text stays their JSON until the host that reads them has
   # moved to their structured content.
-  @json_text_writes ~w(post reply update_seen) ++ AtMcp.MCP.DSL.status()
+  # A host reads post's, reply's and identity_status's text as a map until
+  # it moves those calls to their structured content.
+  @json_text_writes ~w(post reply identity_status)
 
   @doc "The writes (and status tools) whose text stays their JSON."
   def json_text_writes, do: @json_text_writes
