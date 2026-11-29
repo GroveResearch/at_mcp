@@ -53,6 +53,8 @@ const methods = {
   },
   'oauth.login': (p) => {
     currentScope = expandSets(p.scope ?? currentScope)
+    // A PDS that withholds the agent routes asked for, where a test says so.
+    if (fixture().withhold_agent_routes) currentScope = currentScope.split(' ').filter((t) => !t.includes('town.delve.agent')).join(' ')
     return { did, scope: currentScope, expiresAt: null }
   },
   'oauth.status': () => ({ did, held: true }),
