@@ -4061,11 +4061,46 @@ defmodule AtMcp.Spaces do
     case Helper.call(method, Map.put(params, :did, did)) do
       {:error, %Failure{detail: code}}
       when code in ["no_session", "TokenRefreshError", "TokenRevokedError", "TokenInvalidError"] ->
-        with {:ok, _} <- AtMcp.Spaces.Login.credentials(did, refresh: false),
-             do: Helper.call(method, Map.put(params, :did, did))
+        case AtMcp.Spaces.Login.credentials(did, refresh: false) do
+          {:ok, _} -> Helper.call(method, Map.put(params, :did, did))
+          {:error, failure} -> {:error, sign_in_needed(session, failure)}
+        end
 
       other ->
         other
+    end
+  end
+
+  @doc """
+  What an account with no OAuth session here is told, in place of the
+  helper's refusal: an account with no login key (one that signs in with an
+  app password, on any host) gets one by a sign-in in a browser,
+  `at_mcp-accounts login`; one whose sign-in ended signs in again. An
+  account with a login key keeps the helper's own words.
+  """
+  def sign_in_needed(session, failure) do
+    did = Session.did(session)
+    who = "@" <> (Session.handle(session) || did)
+
+    cond do
+      match?({:ok, _}, AtMcp.AccountConfig.with_key(did)) or File.exists?(key_path(did)) ->
+        failure
+
+      match?(%{status: "ended"}, AtMcp.Spaces.SignIns.status(did)) ->
+        %{until: until} = AtMcp.Spaces.SignIns.status(did)
+
+        Failure.new(:refused,
+          detail: :sign_in_ended,
+          message:
+            "Groups, notes and the invite inbox need an OAuth sign-in for #{who}, and its sign-in ended at #{until}. Run at_mcp-accounts login #{who} on this installation to sign in again."
+        )
+
+      true ->
+        Failure.new(:refused,
+          detail: :sign_in_needed,
+          message:
+            "Groups, notes and the invite inbox need an OAuth sign-in for #{who}; it signs in here with an app password. Run at_mcp-accounts login #{who} on this installation."
+        )
     end
   end
 

@@ -120,6 +120,8 @@ export async function startMockPds(): Promise<MockPds> {
     if (!pending || pending.used) return send(400, { error: 'invalid_request', error_description: 'unknown or used request_uri' })
     const p = pending.params
     const auth = String(req.headers.authorization ?? '')
+    // A person approving in their browser, signed in at their PDS: no key.
+    if (url.searchParams.get('as_person') === '1') return consent(p, pending, url, res)
     if (!auth) {
       const accept = String(req.headers.accept ?? '')
       if (state.noExtension || !accept.includes('application/json')) {
@@ -155,6 +157,15 @@ export async function startMockPds(): Promise<MockPds> {
     if (jkt !== enrolled) return send(401, { error: 'invalid_token', error_description: 'key not enrolled' })
     const hint = p.get('login_hint')
     if (hint && hint !== handle && hint !== did) return send(403, { error: 'access_denied' })
+    return consent(p, pending, url, res)
+  }
+
+  function consent(
+    p: URLSearchParams,
+    pending: { used?: boolean },
+    url: URL,
+    res: import('node:http').ServerResponse,
+  ) {
     pending.used = true
     state.consents++
     const redirect = new URL(p.get('redirect_uri')!)

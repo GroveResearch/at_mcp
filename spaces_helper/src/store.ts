@@ -58,4 +58,5 @@ export class MemoryStore<V> {
   async get(key: string) { return this.#map.get(key) }
   async set(key: string, value: V) { this.#map.set(key, value) }
   async del(key: string) { this.#map.delete(key) }
+  async keys() { return [...this.#map.keys()] }
 }

@@ -29,6 +29,7 @@ import { withFileLock } from './lock.ts'
 import { join } from 'node:path'
 
 export const REDIRECT_URI = 'http://127.0.0.1/callback'
+const PENDING_MS = 10 * 60 * 1000
 
 export type OAuthConfig = {
   stateDir: string
@@ -64,6 +65,11 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  #states = new Map<string, MemoryStore<NodeSavedState>>()
+  // Sign-ins a person approves in a browser (`begin`), by their state, until
+  // `finish` takes the address they ended on. In memory: a pending sign-in
+  // lives only in the process that began it, for at most PENDING_MS.
+  #pending = new Map<string, { scope: string; account: string; url: URL; at: number }>()
 
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
@@ -88,7 +94,7 @@ export class OAuthSessions {
         application_type: 'native',
         dpop_bound_access_tokens: true,
       },
-      stateStore: new MemoryStore<NodeSavedState>(),
+      stateStore: this.#stateStore(scope),
       sessionStore: this.sessions,
       fetch: this.config.fetch,
       allowHttp: this.config.allowHttp,
@@ -117,6 +123,90 @@ export class OAuthSessions {
     } as ConstructorParameters<typeof NodeOAuthClient>[0])
     this.#clients.set(scope, client)
     return client
+  }
+
+  #stateStore(scope: string) {
+    const store = new MemoryStore<NodeSavedState>()
+    this.#states.set(scope, store)
+    return store
+  }
+
+  /**
+   * Starts a sign-in a person approves in a browser, for an account with no
+   * login key here (one on any host): the authorization URL to open. The
+   * browser ends on REDIRECT_URI, which loads nothing on a server; `finish`
+   * takes that address.
+   */
+  async begin({ account, scope }: { account: string; scope: string }) {
+    const client = this.client(scope)
+    for (const [state, p] of this.#pending) {
+      if (Date.now() - p.at > PENDING_MS) {
+        this.#pending.delete(state)
+        await client.abortRequest(p.url).catch(() => {})
+      }
+    }
+    // The client keeps each request by the state it made, which the
+    // redirect carries back: the one key its store gained is this request's.
+    const store = this.#states.get(scope)!
+    const before = new Set(await store.keys())
+    let url: URL
+    try {
+      url = await client.authorize(account, { scope })
+    } catch (err) {
+      const cause = (err as { cause?: Error }).cause
+      throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
+    }
+    const added = (await store.keys()).filter((k) => !before.has(k))
+    if (added.length !== 1) {
+      await client.abortRequest(url).catch(() => {})
+      throw indeterminate('state_unknown', 'the sign-in could not be told apart from another started at the same moment: start it again')
+    }
+    const state = added[0]
+    this.#pending.set(state, { scope, account, url, at: Date.now() })
+    return { url: url.toString(), expiresInSeconds: PENDING_MS / 1000 }
+  }
+
+  /**
+   * Finishes a sign-in `begin` started, from the address the browser ended
+   * on. Only REDIRECT_URI with the state of a pending sign-in from this
+   * process, under PENDING_MS old, is taken; anything else is refused and
+   * nothing is exchanged.
+   */
+  async finish({ url: given }: { url: string }) {
+    let url: URL
+    try {
+      url = new URL(String(given).trim())
+    } catch {
+      throw refused('not_a_redirect', 'that is not an address: paste the whole address the browser ended on')
+    }
+    const expected = new URL(REDIRECT_URI)
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+      throw refused('not_a_redirect', `that is not the address the sign-in ends on (${REDIRECT_URI}?...)`)
+    }
+    const state = url.searchParams.get('state') ?? ''
+    const pending = this.#pending.get(state)
+    if (!state || !pending) throw refused('not_pending', 'that address is not from the sign-in started here: start it again')
+    this.#pending.delete(state)
+    const client = this.client(pending.scope)
+    if (Date.now() - pending.at > PENDING_MS) {
+      await client.abortRequest(pending.url).catch(() => {})
+      throw refused('expired', 'that sign-in was started more than 10 minutes ago: start it again')
+    }
+    const error = url.searchParams.get('error')
+    if (error) {
+      await client.abortRequest(pending.url).catch(() => {})
+      throw refused('denied', `the sign-in wasn't approved (${error}${url.searchParams.get('error_description') ? `: ${url.searchParams.get('error_description')}` : ''})`)
+    }
+    let session: OAuthSession
+    try {
+      ;({ session } = await client.callback(url.searchParams, { redirect_uri: REDIRECT_URI }))
+    } catch (err) {
+      throw refused('callback_failed', `the sign-in couldn't be finished: ${(err as Error).message}`)
+    }
+    this.onNewSession(session.did)
+    const info = await session.getTokenInfo(false)
+    this.config.log('info', 'oauth sign-in approved in a browser', { did: session.did, scope: info.scope })
+    return { did: session.did, scope: info.scope, expiresAt: info.expiresAt?.toISOString() ?? null }
   }
 
   /** Logs `account` in with the key at `keyFile`, for `scope`. */

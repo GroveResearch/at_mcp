@@ -263,3 +263,51 @@ test('an outside app signs in as the account: previewed, then approved with the 
   const { session } = await app.callback(callback.searchParams)
   assert.equal(session.did, pds.did)
 })
+
+// An account with no login key here (one on any host) signs in once in a
+// browser: the link, then the address the browser ended on. Only that
+// address, from a sign-in begun here, is taken.
+async function personApproves(link: string) {
+  const at = new URL(link)
+  at.searchParams.set('as_person', '1')
+  const res = await fetch(at, { redirect: 'manual' })
+  return String(res.headers.get('location'))
+}
+
+test('a sign-in a person approves in a browser: begun here, finished from the address it ended on, and nothing else', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, scope: SCOPE })
+  assert.ifError(begun.error)
+  assert.equal(begun.result.expiresInSeconds, 600)
+  const consents = pds.consents
+  const landed = await personApproves(begun.result.url)
+  assert.ok(landed.startsWith('http://127.0.0.1/callback?'), landed)
+
+  // Not the sign-in's address, or a state no sign-in here began: refused,
+  // nothing exchanged.
+  const other = await call('oauth.finish', { url: 'https://evil.example/callback?' + new URL(landed).search.slice(1) })
+  assert.equal(other.error.data.code, 'not_a_redirect')
+  const forged = new URL(landed)
+  forged.searchParams.set('state', 'not-a-state-from-here')
+  assert.equal((await call('oauth.finish', { url: forged.toString() })).error.data.code, 'not_pending')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  const done = await call('oauth.finish', { url: landed })
+  assert.ifError(done.error)
+  assert.equal(done.result.did, pds.did)
+  assert.equal(pds.consents, consents + 1)
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, true)
+  assert.ok((await call('oauth.credentials', { did: pds.did })).result.accessToken)
+
+  // Spent: the same address again is not pending.
+  assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'not_pending')
+})
+
+test('a browser sign-in turned down says so, and holds no session', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, scope: SCOPE })
+  const landed = new URL(await personApproves(begun.result.url + '&deny=1'))
+  const out = await call('oauth.finish', { url: landed.toString() })
+  assert.equal(out.error.data.code, 'denied')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})

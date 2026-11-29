@@ -68,6 +68,35 @@ defmodule AtMcp.MCP.Output do
   # it moves those calls to their structured content.
   @json_text_writes ~w(post reply identity_status)
 
+  # The tools that use the account's OAuth session through the Spaces
+  # helper: groups, notes, invites, and the first view of the account.
+  @spaces_tools AtMcp.MCP.ToolSet.notes() ++
+                  ~w(get_account_context create_group join_group leave_group invite_to_group
+                     get_join_requests approve_join_request deny_join_request
+                     remove_group_member confirm_group_membership preview_group_app
+                     approve_group_app add_group_admin)
+
+  @doc """
+  A Spaces tool's result, with the account's browser sign-in notice
+  (`AtMcp.Spaces.SignIns.notice/1`) after its text from two days before the
+  sign-in ends: the agent sees it, and can tell its principal.
+  """
+  def sign_in_notice({:ok, response, state} = result, name, _state)
+      when name in @spaces_tools and is_map(response) do
+    with effects when not is_nil(effects) <- Map.get(state, :effects),
+         did when is_binary(did) <- AtMcp.Effects.session_did(effects),
+         text when is_binary(text) <- AtMcp.Spaces.SignIns.notice(did) do
+      content = Map.get(response, :content, []) ++ [%{type: "text", text: text}]
+      {:ok, Map.put(response, :content, content), state}
+    else
+      _ -> result
+    end
+  catch
+    :exit, _ -> result
+  end
+
+  def sign_in_notice(result, _name, _state), do: result
+
   @doc "The writes (and status tools) whose text stays their JSON."
   def json_text_writes, do: @json_text_writes
 

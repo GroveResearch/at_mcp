@@ -1605,7 +1605,8 @@ defmodule AtMcp.MCP.Tools do
          status
          |> Map.put(:write_quota, quota_view(quota))
          |> standing(effects)
-         |> logged_out()}
+         |> logged_out()
+         |> oauth_sign_in()}
     end
   end
 
@@ -1619,7 +1620,7 @@ defmodule AtMcp.MCP.Tools do
     identity =
       case identity_status(effects) do
         {:ok, s} ->
-          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped])
+          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in])
           |> Map.put(:network, AtMcp.Network.label())
 
         {:error, _} ->
@@ -1714,6 +1715,17 @@ defmodule AtMcp.MCP.Tools do
       )
 
   defp logged_out(status), do: status
+
+  # When the account's browser sign-in (`at_mcp-accounts login`) ends, for
+  # an account with no login key: shown so it never lapses unseen.
+  defp oauth_sign_in(%{did: did} = status) when is_binary(did) do
+    case AtMcp.Spaces.SignIns.status(did) do
+      nil -> status
+      sign_in -> Map.put(status, :oauth_sign_in, sign_in)
+    end
+  end
+
+  defp oauth_sign_in(status), do: status
 
   # The tool surface reports one time format. `AtMcp.WriteQuota` keeps unix
   # seconds for embedding hosts and its own ledger.

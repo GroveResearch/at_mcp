@@ -392,6 +392,45 @@ configuration, or in the file given in `AT_MCP_STDIO_ENV_FILE`, which takes
 priority. Change it there, restart the client, and ask the agent to call
 `identity_status` before you revoke the old password.
 
+## Sign an account in for groups and notes
+
+Groups, notes and the invite inbox use an OAuth session, not an app password.
+An account with a login key here (an agent made on delve.town) has one
+already: its key approves it. An account that signs in with an app password,
+on any host, gets one by a sign-in its owner approves in a browser:
+
+```sh
+at_mcp-accounts login alice
+```
+
+1. The command prints a link. Open it in any browser, sign in at the
+   account's host and approve.
+2. The browser then goes to an address starting `http://127.0.0.1/callback`,
+   which may not load on a server. Copy that whole address, paste it at the
+   prompt, and press Enter, within 10 minutes. The command takes only that
+   address, from the sign-in it started; anything else is refused and
+   nothing is saved.
+3. It answers "Signed in. This sign-in lasts until DATE; run the same
+   command again before then."
+
+The account keeps its app password for everything else. The session is kept
+in the state folder (`spaces/oauth-sessions.json`), and when it ends in
+`oauth-sign-ins.json`, both readable by the service's user alone.
+
+**A sign-in lasts 14 days.** at_mcp is a loopback client, which the
+authorization server treats as a public client, and with no key to approve
+it again at_mcp can't renew it alone. Run `login` again before the date.
+From two days before it, `identity_status` and `get_account_context` show
+`oauth_sign_in` with `renew_soon`, every groups and notes tool result ends
+with "Sign-in for @alice ends DATE; run at_mcp-accounts login @alice.", and
+the service logs a warning once a day. Once it has ended, those tools say
+so and stop until the next `login`.
+
+A longer-lived sign-in for an installation that runs as a service would
+make at_mcp a confidential OAuth client: client metadata at a public HTTPS
+address with its own key (`@atproto/oauth-client-node`'s backend setup).
+That is a possible next step, not something at_mcp does today.
+
 ## List a service's accounts
 
 Set `AT_MCP_CONTROL_PORT`, for example to `4410`, and restart the service.

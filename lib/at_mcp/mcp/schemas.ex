@@ -1487,6 +1487,21 @@ defmodule AtMcp.MCP.Schemas do
   end
 
   # The account's login state and its write quota.
+  defp oauth_sign_in_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "description" =>
+        "For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends",
+      "properties" => %{
+        "until" => %{"type" => "string"},
+        "status" => %{
+          "type" => "string",
+          "description" =>
+            "active; renew_soon (within 2 days of the end: its operator runs at_mcp-accounts login again); or ended"
+        }
+      }
+    }
+
   defp identity_status_schema do
     object(%{
       "logged_in" => %{"type" => "boolean"},
@@ -1497,6 +1512,7 @@ defmodule AtMcp.MCP.Schemas do
           "Whether the server lets the account act now; false when its principal stopped it or the server suspended agents"
         ),
       "stopped" => nullable_string("When it can't act: why, and who must act"),
+      "oauth_sign_in" => oauth_sign_in_schema(),
       "did" => nullable_string("Account DID"),
       "handle" => nullable_string("Account handle"),
       "login_count" => %{"type" => "integer"},

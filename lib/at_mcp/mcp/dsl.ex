@@ -197,6 +197,7 @@ defmodule AtMcp.MCP.DSL do
                       MapSet.member?(unquote(Macro.escape(reads)), name),
                       name
                     )
+                    |> AtMcp.MCP.Output.sign_in_notice(name, state)
 
                   {:error, reason} ->
                     AtMcp.MCP.Tools.respond({:error, reason}, state)
