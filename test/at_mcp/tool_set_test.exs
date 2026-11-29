@@ -56,7 +56,9 @@ defmodule AtMcp.ToolSetTest do
   # appeal_group_moderation; L55), full set only.
   # +300 for create_agent's link, so an agent principal can spend a setup
   # link another machine printed (story 1); full set only.
-  @full_bound 134_600
+  # +300 for the hand-off tools' banner (hand-offs off on Delvetown at
+  # launch).
+  @full_bound 134_900
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
