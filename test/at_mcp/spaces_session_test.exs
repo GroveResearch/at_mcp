@@ -753,6 +753,106 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
+  test "after a hand-off the agent copies its own records to its new principal's space, clears the old, then moves its binding",
+       ctx do
+    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :plc_url)
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagent"
+    old = AtMcp.Spaces.agent_space_uri("did:plc:oldp", agent)
+    new = AtMcp.Spaces.agent_space_uri("did:plc:newp", agent)
+
+    # Bound to its old principal; its identity now names the new one, whose
+    # endorsement its repository proves.
+    AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldp")
+    Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => ["did:plc:newp"]})
+
+    # Its own records in the old space, as its own PDS lists them: they stay
+    # readable after the old principal's account and space are gone.
+    own = fn rkey ->
+      %{
+        "uri" => "#{old}/#{agent}/town.delve.notes.note/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
+      }
+    end
+
+    fixture = fn existing, extra ->
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(
+          Map.merge(
+            %{
+              existing: existing,
+              verify: %{"did:plc:newp" => %{found: true, record: %{agent: agent}}},
+              own: %{old => [own.("3k1"), own.("3k2")]}
+            },
+            extra
+          )
+        )
+      )
+    end
+
+    of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
+    made_in_new = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
+    carry = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
+
+    # The new principal hasn't made its space yet: nothing is made there,
+    # nothing deleted, and the binding stays, to try again.
+    fixture.([old], %{})
+    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
+    assert of.("space.records.delete") == []
+    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:oldp"
+    # Not kept: the next note's look tries the copy again.
+    assert :persistent_term.get({AtMcp.Spaces, :principal_of, agent}, nil) == nil
+
+    # Q's space made, but the old space's host is down: each record is made
+    # in the new space once (created, never put) and the copy stays under way.
+    # (The stand-in logs each call, refused ones too: count from here.)
+    tried = length(made_in_new.())
+    fixture.([old, new], %{refuse_delete: true})
+    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
+    refute Enum.any?(of.("space.records.put"), &(&1["space"] == new))
+
+    # Meanwhile the agent edits a note there and deletes another: the next
+    # looks neither overwrite the edit nor bring the deleted one back.
+    assert {:error, _} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
+
+    # The old host back: what was carried is deleted from the old space, the
+    # rest copied once, and the binding moves. Nothing is cleared wholesale.
+    fixture.([old, new], %{})
+    assert {:ok, %{principal: "did:plc:newp"}} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1", "3k2"]
+
+    assert Enum.map(Enum.filter(of.("space.records.delete"), &(&1["space"] == old)), & &1["rkey"])
+           |> Enum.uniq() == ["3k1", "3k2"]
+
+    assert of.("space.records.clear") == []
+    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:newp"
+    # Read as its own repository, never through the old space's credential.
+    refute Enum.any?(of.("space.all"), &(&1["space"] == old))
+
+    # Done once; new notes go to the new space.
+    made = length(made_in_new.())
+    assert {:ok, _} = carry.()
+    assert length(made_in_new.()) == made
+    _ = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "after"}])
+    assert List.last(of.("space.records.create"))["space"] == new
+  end
+
   test "an endorsement is confirmed only as the principal's repository proves it, and a lookup that fails isn't a no",
        ctx do
     Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
@@ -2418,6 +2518,42 @@ defmodule AtMcp.SpacesSessionTest do
       json(conn, %{})
     end
 
+    post "/xrpc/town.delve.agent.offerTransfer" do
+      if Application.get_env(:at_mcp, :spaces_session_test_transfers_off) do
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          501,
+          Jason.encode!(%{error: "MethodNotImplemented", message: "Method Not Implemented"})
+        )
+      else
+        send(
+          Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+          {:agent_route, :offer, conn.body_params}
+        )
+
+        if conn.body_params["cancel"],
+          do: json(conn, %{}),
+          else: json(conn, %{expiresAt: "2026-12-05T00:00:00.000Z"})
+      end
+    end
+
+    post "/xrpc/town.delve.agent.acceptTransfer" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:agent_route, :accept, conn.body_params}
+      )
+
+      json(conn, %{
+        did: conn.body_params["did"],
+        principal: "did:plc:oauthagent",
+        password: "agent-secret-handed",
+        endorsed: false,
+        oldEndorsement:
+          "at://did:plc:oldprincipal/link.ident.endorsement/#{conn.body_params["did"]}"
+      })
+    end
+
     # This principal's agents, with their own: A (active, deactivated if a
     # test says so) and A's agent B, stopped.
     get "/xrpc/town.delve.agent.listAgents" do
@@ -2456,6 +2592,14 @@ defmodule AtMcp.SpacesSessionTest do
                 suspendedAt: "2026-11-28T12:00:00.000Z"
               }
             ]
+          }
+        ],
+        offers: [
+          %{
+            did: "did:plc:offered",
+            handle: "offered.test",
+            from: "did:plc:oldprincipal",
+            expiresAt: "2026-12-05T00:00:00.000Z"
           }
         ]
       })
@@ -2682,6 +2826,105 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :enroll, %{"did" => "did:plc:newagent"}}
       assert_received {:agent_account, :activate, _}
+    end
+
+    test "an agent is offered to another principal, withdrawn, and one offered here is listed and accepted",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # Its groups are read as it before the offer: its key isn't here, so
+      # that says it couldn't be read, not that there are none.
+      assert {:ok,
+              %{
+                to: "did:plc:next",
+                expires_at: "2026-12-05T00:00:00.000Z",
+                next: next,
+                last_admin: %{checked: false}
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
+                 "did:plc:mine",
+                 "did:plc:next",
+                 nil,
+                 nil
+               ])
+
+      assert next =~ "accept_agent_handoff" and next =~ "72 hours"
+      assert_received {:agent_route, :offer, %{"did" => "did:plc:mine", "to" => "did:plc:next"}}
+
+      assert {:ok, %{cancelled: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
+                 "did:plc:mine",
+                 nil,
+                 true,
+                 nil
+               ])
+
+      assert_received {:agent_route, :offer, %{"did" => "did:plc:mine", "cancel" => true}}
+
+      assert {:ok, %{offers: [%{did: "did:plc:offered", from: "did:plc:oldprincipal"}]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_agent_handoff_offers, [])
+
+      assert {:ok, accepted} =
+               AtMcp.Effects.spaces(ctx.effects, :accept_agent_handoff, ["did:plc:offered"])
+
+      # With this account's public rotation key, as at creation.
+      assert_received {:agent_route, :accept,
+                       %{"did" => "did:plc:offered", "recoveryKey" => @rotation}}
+
+      # The password the PDS gives once is kept nowhere, nor shown; the
+      # agent, stopped by the accept, is re-keyed when started here.
+      refute inspect(accepted) =~ "agent-secret-handed"
+      assert accepted.next =~ "at_mcp-accounts repair NAME --principal"
+      assert AtMcp.Spaces.AgentRevocations.revoked?("did:plc:oauthagent", "did:plc:offered")
+      assert accepted.previous_principal == "did:plc:oldprincipal"
+
+      # Its state space, made here with the agent as a member, for the agent
+      # to carry its records into.
+      [made] = Enum.filter(calls(ctx.log), &(&1["method"] == "space.create"))
+      assert made["params"]["skey"] == "did:plc:offered"
+
+      assert %{"did" => "did:plc:offered", "read" => true, "write" => true} in made["params"][
+               "members"
+             ]
+
+      assert accepted.agent_space ==
+               "at:space/did:plc:oauthagent/town.delve.space.agent/did:plc:offered"
+
+      assert accepted.next =~
+               "at:space/did:plc:oldprincipal/town.delve.space.agent/did:plc:offered"
+
+      # Each step as it is, and who acts next on each that's left.
+      assert accepted.principal_changed and accepted.state_space_ready
+      assert accepted.pairing_required and not accepted.records_carried
+      assert accepted.endorsement_confirmed in ["confirmed", "unconfirmed", "unavailable"]
+      who = Enum.map(accepted.next_steps, & &1.who)
+      assert "the agent's operator" in who and "the agent" in who
+      assert List.last(who) == "did:plc:oldprincipal"
+
+      text =
+        AtMcp.Reading.written("accept_agent_handoff", Jason.decode!(Jason.encode!(accepted)))
+
+      assert text =~ "This account is now the principal of did:plc:offered."
+      assert text =~ "The agent's state space under this account is ready."
+      assert text =~ ~s("the agent's operator": "pair it again where it runs)
+    end
+
+    test "the hand-off routes off at the PDS are said as such", ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_transfers_off, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_transfers_off) end)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
+                 "did:plc:mine",
+                 "did:plc:next",
+                 nil,
+                 nil
+               ])
+
+      assert message =~ "doesn't offer agent hand-offs"
     end
 
     test "revoking an agent's sessions says what the PDS says may outlive it, and what other services hold",

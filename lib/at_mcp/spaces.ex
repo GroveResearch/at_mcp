@@ -52,7 +52,7 @@ defmodule AtMcp.Spaces do
   # The town PDS counts the mutating agent routes as privileged: service auth
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
-  @agent_methods ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword listAgents)
+  @agent_methods ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword offerTransfer acceptTransfer listAgents)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -498,13 +498,33 @@ defmodule AtMcp.Spaces do
         error
 
       found ->
-        :persistent_term.put(key, {:resolved, found, now})
+        principal = with({:ok, p} <- found, do: p, else: (:none -> did))
 
-        case found do
-          {:ok, principal} -> AtMcp.Spaces.StateHome.bind(did, principal)
-          :none -> AtMcp.Spaces.StateHome.bind(did, did)
-        end
+        # Handed to another principal since: its records come along first,
+        # and the binding moves once they have. Until then the lookup isn't
+        # kept, so the next look tries the copy again.
+        carried =
+          case AtMcp.Spaces.StateHome.principal(did) do
+            previous when previous in [nil, principal] ->
+              AtMcp.Spaces.StateHome.bind(did, principal)
+              :ok
 
+            previous ->
+              case carry(session, previous, principal) do
+                :ok ->
+                  AtMcp.Spaces.StateHome.bind(did, principal)
+                  :ok
+
+                other ->
+                  Logger.warning(
+                    "carrying this agent's records from #{agent_space_uri(previous, did)} to #{agent_space_uri(principal, did)} didn't finish; tried again at the next look: #{inspect(other, limit: 8)}"
+                  )
+
+                  other
+              end
+          end
+
+        if carried == :ok, do: :persistent_term.put(key, {:resolved, found, now})
         found
     end
   end
@@ -3843,6 +3863,363 @@ defmodule AtMcp.Spaces do
                   }}
                ]),
              do: {:ok, %{group: group, member: member, admin: true, already: false}}
+    end
+  end
+
+  # --- handing an agent to another principal ---
+  #
+  # Two steps, each by its own account: this account, the agent's principal,
+  # offers it (`offerTransfer`, good for 7 days); the account offered accepts
+  # (`acceptTransfer`) with its own rotation key, and becomes the principal.
+  # Accepting suspends the agent's login key and ends its sessions, since the
+  # old principal's installation holds that key: the agent is paired again
+  # from where it runs (`at_mcp-accounts repair`), with a key the new
+  # principal enrolls. The new principal makes the agent's state space under
+  # itself, and the agent's at_mcp, once it runs again, carries its own
+  # records there and clears them from the old one (`principal_of/1`): only
+  # the agent can, since its records live in its own repository.
+
+  @doc """
+  Offers this account's agent `agent` to the account `to`, which becomes its
+  principal when it accepts within 7 days; with `cancel` true, withdraws the
+  offer. A new offer replaces an earlier one. Until it is accepted, this
+  account is still the agent's principal.
+  """
+  def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent) do
+      if cancel? == true do
+        with {:ok, _} <-
+               transfer_call(session, names, "offerTransfer", %{
+                 "did" => agent,
+                 "cancel" => true
+               }),
+             do: {:ok, %{did: agent, cancelled: true}}
+      else
+        with {:ok, to} <- did_arg(to, "to"),
+             # Read while the agent still signs in here: accepted, the
+             # hand-off stops it until it is paired again.
+             last = last_admin(session, agent, make_principal_admin == true),
+             {:ok, offered} <-
+               transfer_call(session, names, "offerTransfer", %{"did" => agent, "to" => to}) do
+          {:ok,
+           %{
+             did: agent,
+             to: to,
+             last_admin: last,
+             expires_at: offered["expiresAt"],
+             next:
+               "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account is still its principal; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: its state space here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
+           }}
+        end
+      end
+    end
+  end
+
+  @doc "The agents other principals have offered to this account (`listAgents`' `offers`)."
+  def get_agent_handoff_offers(session) do
+    with {:ok, names} <- names(),
+         {:ok, listed} <- transfer_call(session, names, "listAgents", nil) do
+      {:ok,
+       %{
+         offers:
+           for o <- listed["offers"] || [] do
+             %{did: o["did"], handle: o["handle"], from: o["from"], expires_at: o["expiresAt"]}
+           end
+       }}
+    end
+  end
+
+  @doc """
+  Accepts `agent`, offered to this account: this account becomes its
+  principal, with its rotation key on the agent's identity and `agent-of`
+  naming it. Writes the endorsement where the PDS didn't, and makes the
+  agent's state space under this account, which the agent fills from the old
+  one once it runs again. The password the PDS gives once isn't kept.
+  Accepting stops the agent (its login key suspended, its sessions ended):
+  it runs again once paired with a key this account enrolls. Safe to retry.
+  """
+  def accept_agent_handoff(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent),
+         {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
+         {:ok, accepted} <-
+           transfer_call(session, names, "acceptTransfer", %{
+             "did" => agent,
+             "recoveryKey" => rotation_key
+           }) do
+      principal = Session.did(session)
+
+      endorsement =
+        if accepted["endorsed"] == true do
+          %{uri: accepted["endorsement"], written_by: "the PDS"}
+        else
+          case endorse_agent(session, agent) do
+            {:ok, written} -> written
+            {:error, failure} -> %{error: failure.message}
+          end
+        end
+
+      state = make_agent_space(session, agent)
+      old = old_principal(accepted["oldEndorsement"])
+      # Its key is suspended: started again here, it gets a new one.
+      AtMcp.Spaces.AgentRevocations.mark(principal, agent)
+
+      # Each step as it is, read back rather than assumed, and who acts next.
+      confirmed = endorsement(session, principal, agent)
+      space_ready = is_binary(state)
+
+      {:ok,
+       %{
+         did: agent,
+         principal_changed: true,
+         endorsement_confirmed: confirmed,
+         state_space_ready: space_ready,
+         pairing_required: true,
+         records_carried: false,
+         next_steps: handoff_next_steps(agent, confirmed, space_ready, old),
+         principal: principal,
+         rotation_key: rotation_key,
+         endorsement: endorsement,
+         agent_space: state,
+         previous_principal: old,
+         password:
+           "not kept: at_mcp gets a fresh one from the PDS when this account must sign in as the agent",
+         next:
+           "The agent is stopped until it is paired again: where it runs, its operator runs at_mcp-accounts repair NAME --principal <this account's handle>, and this account enrolls the key that prints (or, to run it on this installation, enroll_agent_key and at_mcp-accounts add-agent NAME --did #{agent}). Once it runs, its at_mcp copies its notes into its new state space and clears them from the old one" <>
+             if(old,
+               do:
+                 " (#{agent_space_uri(old, agent)}), which goes when #{old}'s account is deleted. #{old} deletes its old endorsement of the agent.",
+               else: "."
+             )
+       }}
+    end
+  end
+
+  # Who acts next after an accepted hand-off, in order: this account for
+  # what it can finish here, the agent's operator to pair it, the agent to
+  # carry its records, the previous principal to retire its endorsement.
+  defp handoff_next_steps(agent, confirmed, space_ready, old) do
+    [
+      if(confirmed != "confirmed",
+        do: %{
+          who: "this account",
+          step:
+            if(confirmed == "unavailable",
+              do: "check the endorsement once its repository can be read (get_my_agents)",
+              else: "write the endorsement: endorse_agent (agent: #{agent})"
+            )
+        }
+      ),
+      if(not space_ready,
+        do: %{
+          who: "this account",
+          step: "make the agent's state space: accept_agent_handoff again (safe to retry)"
+        }
+      ),
+      %{
+        who: "the agent's operator",
+        step:
+          "pair it again where it runs (at_mcp-accounts repair NAME --principal <this account's handle>), then this account enrolls the key that prints"
+      },
+      %{
+        who: "the agent",
+        step:
+          "once it runs, its at_mcp carries its notes into the new state space and clears them from the old one"
+      },
+      if(old,
+        do: %{who: old, step: "delete its old endorsement of the agent"}
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  # The hand-off routes sit behind the PDS's PDS_AGENT_TRANSFERS: off, they
+  # answer MethodNotImplemented, said as such.
+  defp transfer_call(session, names, name, body) do
+    case agent_call(session, names, name, body) do
+      {:error, %Failure{detail: detail} = f}
+      when detail in ["MethodNotImplemented", "MethodNotSupported"] ->
+        {:error,
+         %{
+           f
+           | kind: :refused,
+             message:
+               "This PDS doesn't offer agent hand-offs (#{names.agent}.#{name} isn't served): its operator turns them on."
+         }}
+
+      other ->
+        other
+    end
+  end
+
+  # The account whose endorsement the PDS names as the old one
+  # (`at://<old principal>/link.ident.endorsement/<agent>`).
+  defp old_principal("at://" <> rest) do
+    case String.split(rest, "/") do
+      ["did:" <> _ = did | _] -> did
+      _ -> nil
+    end
+  end
+
+  defp old_principal(%{"uri" => uri}), do: old_principal(uri)
+  defp old_principal(_other), do: nil
+
+  @doc """
+  Looks again at who governs this account's notes, and carries its records
+  to a new principal's state space after a hand-off (`principal_of/1`).
+  Run by `AtMcp.Spaces.InboxTokens` on each pass, so an agent moves its
+  notes while it runs, not only at its next note. Answers the binding.
+  """
+  def carry_agent_state(session) do
+    did = Session.did(session)
+    :persistent_term.erase({__MODULE__, :principal_of, did})
+
+    principal =
+      case principal_of(session) do
+        {:ok, principal} -> {:ok, principal}
+        :none -> {:ok, did}
+        {:error, _} = error -> error
+      end
+
+    # Carried when the binding has moved to the principal now named; until
+    # then the records are still where they were.
+    with {:ok, p} <- principal do
+      case AtMcp.Spaces.StateHome.principal(did) do
+        ^p ->
+          {:ok, %{principal: p}}
+
+        bound ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :not_carried,
+             message:
+               "This agent's records are still in #{agent_space_uri(bound, did)}, not yet carried to #{agent_space_uri(p, did)}; at_mcp tries again."
+           )}
+      end
+    end
+  end
+
+  # After a hand-off: the agent's own records copied from `old`'s state space
+  # into `new`'s, under the same keys (so a copy cut short is finished by the
+  # next), then cleared from the old space (`clearRecords`), since the data
+  # follows the agent. `:ok` once done, or when the old space is gone;
+  # otherwise the binding stays and the next look tries again.
+  defp carry(session, old, new) do
+    did = Session.did(session)
+    from = agent_space_uri(old, did)
+    to = agent_space_uri(new, did)
+
+    # The agent's own records, read from its own repository through its own
+    # PDS (read_self): no space credential, so this holds after the old
+    # principal's account, and its space with it, is gone.
+    with {:ok, mine} <- own_records(session, from),
+         {:ok, there} <- own_records(session, to) do
+      {carried_from, carried} = AtMcp.Spaces.StateHome.carried(did)
+      carried = if carried_from == from, do: carried, else: MapSet.new()
+      present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
+
+      # Each record once: made in the new space only if neither carried
+      # before nor there already (a create, never a put, so nothing there is
+      # overwritten), then deleted from the old space. A record carried
+      # before and deleted since in the new space stays deleted.
+      outcome =
+        Enum.find_value(mine, fn r ->
+          key = "#{r.collection}/#{r.rkey}"
+
+          made =
+            if MapSet.member?(carried, key) or MapSet.member?(present, key) do
+              :ok
+            else
+              case helper(session, "space.records.create", %{
+                     space: to,
+                     collection: r.collection,
+                     rkey: r.rkey,
+                     record: r.value
+                   }) do
+                {:ok, _} ->
+                  :ok
+
+                # Made meanwhile, by an earlier look: there already.
+                {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
+                  :ok
+
+                {:error, reason} ->
+                  {:error, reason}
+              end
+            end
+
+          with :ok <- made,
+               :ok <- AtMcp.Spaces.StateHome.carried!(did, from, key),
+               {:ok, _} <-
+                 helper(session, "space.records.delete", %{
+                   space: from,
+                   collection: r.collection,
+                   rkey: r.rkey
+                 }) do
+            nil
+          else
+            {:error, %Failure{detail: "SpaceNotFound"} = missing} when made != :ok ->
+              {:missing, missing}
+
+            {:error, reason} ->
+              {:failed, key, reason}
+          end
+        end)
+
+      case outcome do
+        nil ->
+          Logger.info("carried #{length(mine)} records from #{from} to #{to}")
+          :ok
+
+        # The new principal hasn't made its space yet: the next look again.
+        {:missing, missing} ->
+          {:error, missing}
+
+        {:failed, key, reason} ->
+          {:error, {:not_carried, key, reason}}
+      end
+    else
+      {:error, reason} -> {:error, {:own_records_unreadable, reason}}
+    end
+  end
+
+  # Every record this account has in `space`, from its own repository there,
+  # a page at a time.
+  defp own_records(session, space, cursor \\ nil, acc \\ []) do
+    case helper(session, "space.records.list", %{space: space, limit: 100, cursor: cursor}) do
+      {:ok, %{"records" => records} = page} ->
+        acc =
+          acc ++
+            for r <- records,
+                {collection, rkey} = record_path(r),
+                is_binary(collection) and is_binary(rkey),
+                do: %{collection: collection, rkey: rkey, value: r["value"]}
+
+        case page["cursor"] do
+          c when is_binary(c) and c != "" and records != [] -> own_records(session, space, c, acc)
+          _ -> {:ok, acc}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # A listed record's collection and key: given, or from its URI
+  # (`at:space/<authority>/<type>/<skey>/<repo>/<collection>/<rkey>`).
+  defp record_path(r) do
+    case {r["collection"], r["rkey"]} do
+      {c, k} when is_binary(c) and is_binary(k) ->
+        {c, k}
+
+      _ ->
+        case String.split(r["uri"] || "", "/") |> Enum.take(-2) do
+          [c, k] -> {c, k}
+          _ -> {nil, nil}
+        end
     end
   end
 

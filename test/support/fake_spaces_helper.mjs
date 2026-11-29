@@ -81,7 +81,12 @@ const methods = {
   },
   'oauth.approveApp': (p) => ({ callbackUrl: `${p.redirectUri}?code=fake-code&iss=x` }),
   'space.get': (p) => {
-    if (spaces.has(p.space)) return { space: p.space, policy: {} }
+    // As lex-space's SpaceManager: only the space's authority opens it.
+    const authority = String(p.space).split('/')[1]
+    if (authority && authority !== did && (fixture().existing ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'TypeError', message: `Only the space authority (${authority}) can manage ${p.space}` }
+    }
+    if (spaces.has(p.space) || (fixture().existing ?? []).includes(p.space)) return { space: p.space, policy: {} }
     throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
   },
   'space.delegationToken': (p) => {
@@ -99,6 +104,12 @@ const methods = {
   },
   'space.records.create': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
+    // Another authority's state space a test describes: made, or not yet.
+    const known = fixture().existing
+    if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
+      if (!known.includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+      return { uri: `${space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafycopied' }
+    }
     // A space of its own (its own state space) exists once made.
     if (space.startsWith(`at:space/${did}/town.delve.space.agent/`) && !spaces.has(space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
@@ -111,6 +122,13 @@ const methods = {
   // that isn't the account's is refused for a missing scope.
   'space.records.list': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
+    // Another authority's state space a test describes: this account's own
+    // records there, from its own repository, which stay readable after the
+    // space is gone, as the Spaces proposal has it.
+    const known = fixture().existing
+    if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
+      return { records: (fixture().own ?? {})[space] ?? [] }
+    }
     // Its own spaces, and its state space under its principal.
     if (!space.startsWith(`at:space/${did}/`) && !space.endsWith(`/town.delve.space.agent/${did}`)) {
       throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${space}"` }
@@ -121,6 +139,10 @@ const methods = {
   // a group's members space, say. FAKE_REFUSE_PUT refuses every put.
   'space.records.put': (p) => {
     if (process.env.FAKE_REFUSE_PUT) throw { class: 'refused', code: 'Forbidden', status: 403, message: 'not a member' }
+    const known = fixture().existing
+    if (known && String(p.space).includes('/town.delve.space.agent/') && !String(p.space).startsWith(`at:space/${did}/`) && !known.includes(p.space)) {
+      throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+    }
     keyed.set(`${p.space} ${p.collection} ${p.rkey}`, p.record)
     return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed' }
   },
@@ -130,6 +152,8 @@ const methods = {
     return { uri: `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed', value: record }
   },
   'space.records.delete': (p) => {
+    // An old space's host that is down, where a test says so.
+    if (fixture().refuse_delete) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     keyed.delete(`${p.space} ${p.collection} ${p.rkey}`)
     return {}
   },
@@ -144,6 +168,7 @@ const methods = {
       })),
     }
   },
+  'space.records.clear': (p) => ({}),
   'space.all': (p) => {
     const given = (fixture().all ?? {})[p.space]
     if (given) return { records: given, more: false }

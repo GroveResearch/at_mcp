@@ -43,7 +43,12 @@ defmodule AtMcp.ToolSetTest do
   # stop or deletion doesn't leave a group without an admin; full set only.
   # +300 for approve_group_app's deliver, as the console delivers.
   # +300 for note cids and reply's again (L94-L95).
-  @full_bound 128_400
+  # And +2,000 for handing an agent to another principal
+  # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
+  # full set only. +400 for the offer's make_principal_admin.
+  # 2026-11-29: +300 for the hand-off tools' banner (hand-offs off on
+  # Delvetown at launch).
+  @full_bound 131_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

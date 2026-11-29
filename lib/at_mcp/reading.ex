@@ -1311,6 +1311,9 @@ defmodule AtMcp.Reading do
         )
       ])
 
+  # Its steps say what's next, each with who acts.
+  defp written_next("accept_agent_handoff", %{"next_steps" => [_ | _]}), do: nil
+
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
 
@@ -1548,6 +1551,55 @@ defmodule AtMcp.Reading do
             ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
           ])
       )
+
+  defp written_line("offer_agent_handoff", %{"cancelled" => true} = r),
+    do: cat([~L"Withdrew the offer of ", ident(r["did"]), ~L"."])
+
+  defp written_line("offer_agent_handoff", r),
+    do:
+      cat([
+        ~L"Offered ",
+        ident(r["did"]),
+        ~L" to ",
+        ident(r["to"]),
+        ~L"; this account is still its principal until it's accepted.",
+        last_admin(r)
+      ])
+
+  # Each step of an accepted hand-off as it is, then who acts next.
+  defp written_line("accept_agent_handoff", %{"principal_changed" => true} = r) do
+    cat([
+      ~L"This account is now the principal of ",
+      ident(r["did"]),
+      ~L".",
+      case r["endorsement_confirmed"] do
+        "confirmed" -> ~L" Its endorsement of the agent is confirmed in its repository."
+        "unavailable" -> ~L" Its endorsement of the agent couldn't be read back now."
+        _ -> ~L" Its endorsement of the agent isn't confirmed."
+      end,
+      if(r["state_space_ready"] == true,
+        do: ~L" The agent's state space under this account is ready.",
+        else: ~L" The agent's state space under this account wasn't made."
+      ),
+      ~L" The agent is stopped until it is paired again, and its notes aren't carried yet.",
+      case r["next_steps"] do
+        [_ | _] = steps ->
+          cat([
+            ~L" Next: ",
+            join(
+              Enum.map(steps, fn s ->
+                cat([literal(s["who"] || ""), ~L": ", literal(s["step"] || "")])
+              end),
+              :semi
+            ),
+            ~L"."
+          ])
+
+        _ ->
+          nil
+      end
+    ])
+  end
 
   defp written_line("delete_agent", r),
     do:
@@ -1947,6 +1999,44 @@ defmodule AtMcp.Reading do
 
     [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
   end
+
+  @doc "The agents offered to this account, to become their principal."
+  def agent_handoff_offers(%{"offers" => offers}) when is_list(offers) do
+    header =
+      if offers == [],
+        do: ~L"No agents are offered to this account.",
+        else:
+          cat([
+            count(length(offers), ~L"agent", ~L"agents"),
+            ~L" offered to this account, to become their principal:"
+          ])
+
+    blocks =
+      for {o, n} <- Enum.with_index(offers, 1) do
+        join(
+          [
+            cat([
+              numbered(n),
+              ~L" ",
+              join(
+                [
+                  person(o),
+                  cat([~L"offered by ", ident(o["from"])]),
+                  if(is_binary(o["expires_at"]), do: cat([~L"until ", time(o["expires_at"])]))
+                ],
+                :dot
+              )
+            ]),
+            cat([~L"Accept with accept_agent_handoff (agent: ", ident(o["did"]), ~L")."])
+          ],
+          :line
+        )
+      end
+
+    to_text(join([header | blocks], :blank))
+  end
+
+  def agent_handoff_offers(_other), do: nil
 
   # Someone, as the reads name people: display name, @handle, then the DID.
   # A handle the AppView couldn't verify both ways comes as handle.invalid:

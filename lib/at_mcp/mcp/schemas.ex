@@ -2015,7 +2015,65 @@ defmodule AtMcp.MCP.Schemas do
         "deleted" => nullable_boolean(),
         "last_admin" => last_admin_schema(),
         "next" => nullable_string("How to run the new agent"),
-        "status" => nullable_string()
+        "status" => nullable_string(),
+        "principal" => nullable_string("The agent's principal, after a hand-off"),
+        "principal_changed" =>
+          nullable_boolean("accept_agent_handoff: this account is now the agent's principal"),
+        "endorsement_confirmed" =>
+          nullable_string(
+            "accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)"
+          ),
+        "state_space_ready" =>
+          nullable_boolean(
+            "accept_agent_handoff: the agent's state space under this account exists"
+          ),
+        "pairing_required" =>
+          nullable_boolean(
+            "accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls"
+          ),
+        "records_carried" =>
+          nullable_boolean(
+            "accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them"
+          ),
+        "next_steps" => %{
+          "type" => ["array", "null"],
+          "description" => "accept_agent_handoff: what is left, in order, each with who acts",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{"who" => %{"type" => "string"}, "step" => %{"type" => "string"}}
+          }
+        },
+        "previous_principal" => nullable_string("Its principal before the hand-off"),
+        "agent_space" => %{"type" => ["string", "object", "null"]},
+        "password" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_handoff),
+    do:
+      object(%{
+        "did" => nullable_string(),
+        "to" => nullable_string(),
+        "expires_at" => nullable_string(),
+        "cancelled" => nullable_boolean(),
+        "last_admin" => last_admin_schema(),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_handoff_offers),
+    do:
+      object(%{
+        "offers" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string", "description" => "The offered agent"},
+              "handle" => nullable_string(),
+              "from" => nullable_string("Its principal, who offers it"),
+              "expires_at" => nullable_string()
+            }
+          }
+        }
       })
 
   defp spaces_schema(:account_context), do: account_context_schema()
