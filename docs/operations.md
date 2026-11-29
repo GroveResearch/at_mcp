@@ -350,7 +350,9 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   ```
 
   Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
-  the same.
+  the same. A command that times out 3 times in a row is still woken each
+  minute, but at_mcp logs it once, and the account's `identity_status` and
+  `get_account_context` say so (`wake`) until a wake is delivered again.
   It does run as the service's own user, though, so it can read whatever
   at_mcp can: the accounts file, the grants and the key folder. The
   environment keeps a handler from leaking a credential by accident (one
@@ -406,6 +408,30 @@ say: the agent reads those with its tools.
   "sent_at": "2026-11-28T10:00:01.204Z"
 }
 ```
+
+### An account's sign-in nearing its end
+
+An account with no login key here signs in for groups, notes and the invite
+inbox in a browser (`at_mcp-accounts login`), and that sign-in lasts 14 days.
+When an account has a wake, at_mcp wakes it twice for each sign-in: once
+when the sign-in has 2 days left, with reason `sign-in-renew-soon`, and
+once when it has ended, with reason `sign-in-ended`. Each comes as one entry
+in a batch, with the sentence to act on in its `text`:
+
+```json
+{
+  "reason": "sign-in-renew-soon",
+  "uri": "at-mcp://sign-in/did:plc:alice/2026-12-12T10:00:00Z/renew_soon",
+  "author": null,
+  "indexed_at": "2026-12-10T10:04:00Z",
+  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @alice.example."
+}
+```
+
+at_mcp looks every 5 minutes. A notice whose wake failed comes again in the
+next wake. Once one is delivered, it isn't sent again, after a restart
+either (`wake-sign-ins.json` in the state folder). A new sign-in starts
+over.
 
 ### Check a wake's signature
 

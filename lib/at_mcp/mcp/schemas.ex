@@ -1513,6 +1513,10 @@ defmodule AtMcp.MCP.Schemas do
         ),
       "stopped" => nullable_string("When it can't act: why, and who must act"),
       "oauth_sign_in" => oauth_sign_in_schema(),
+      "wake" =>
+        nullable_string(
+          "When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached"
+        ),
       "did" => nullable_string("Account DID"),
       "handle" => nullable_string("Account handle"),
       "login_count" => %{"type" => "integer"},
@@ -2137,6 +2141,10 @@ defmodule AtMcp.MCP.Schemas do
         "spaces_host" =>
           nullable_string(
             "none: this account's own host serves no Spaces, so no notes or groups here"
+          ),
+        "wake" =>
+          nullable_string(
+            "When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached"
           ),
         "can" =>
           nullable_string(
