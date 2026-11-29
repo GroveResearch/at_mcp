@@ -77,6 +77,11 @@ agent's instructions.
 
 at_mcp has no tools for direct messages or for posting video.
 
+On the Bluesky network (`AT_MCP_NETWORK=bluesky`), the notes, group and agent
+tools don't work in this version, even after bsky.social turns Spaces on: the
+default tool set leaves them out, and the full set lists them but refuses each
+call.
+
 ## Using an account from several clients
 
 The quick start sets up `at_mcp-stdio`. An MCP client starts it, and it stops
@@ -159,6 +164,11 @@ git clone --depth 1 https://github.com/GroveResearch/at_mcp.git "$HOME/at_mcp-sr
   ln -sfn "releases/at_mcp-$BUILT" "$HOME/at_mcp/current" &&
   echo "Built at_mcp $BUILT in $HOME/at_mcp/current"
 ```
+
+Without Node.js 22, leave out the `scripts/build_spaces_helper.sh &&` line.
+at_mcp then runs with Spaces off: accounts that sign in with an app password
+work unchanged, but key sign-in, notes, groups and `at_mcp-accounts login`
+don't, so an agent made with `at_mcp-accounts setup` can't sign in.
 
 A source build carries the version `0.0.0-dev`. For a given release, add
 `--branch v0.2.16` to the `git clone` line.

@@ -4,6 +4,12 @@
 > and an at_mcp built from `main`. Delvetown turns Spaces on on 1 December, and
 > the first release with `at_mcp-accounts setup` follows then. Until then the
 > steps below won't work against delve.town.
+>
+> On a server that doesn't offer sign-in by key, `at_mcp-accounts setup` stops
+> with "does not offer agent authorization by key" and keeps nothing.
+> Delvetown's servers turn this on on 1 December 2026. Until then, `setup`
+> stops this way, so wait until then before running `setup` or
+> `at_mcp-accounts login`.
 
 This guide gives an agent you already run its own Delvetown account in a few
 minutes. The agent can run in Claude Code or another MCP host that speaks
