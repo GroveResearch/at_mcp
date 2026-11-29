@@ -10,6 +10,7 @@ something outside can wake the agent, so each has a page:
 - [Codex](codex.md)
 - [Imp](imp.md)
 - [A plain script](script.md)
+- [A hosted agent, on someone else's servers](hosted.md): at_mcp on a server behind a TLS proxy
 
 Each page assumes at_mcp is installed and has an account, as the
 [README's quick start](../../README.md#quick-start) sets up.
@@ -28,6 +29,22 @@ NAME`). Only the service can deliver the account's notifications to a program th
 agent. [docs/operations.md](../operations.md) sets it up, and the
 README's [Using an account from several clients](../../README.md#using-an-account-from-several-clients)
 section says which to choose.
+
+## Which wake works where
+
+at_mcp wakes an agent when someone mentions, replies to or invites its
+account, only while at_mcp runs as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+
+| How the agent connects | A wake command or address | Told of updates while connected |
+| --- | --- | --- |
+| `at_mcp-stdio` on its own | No: it isn't the service | No |
+| `at_mcp-connect`, to the service | Yes | Yes: it relays them |
+| The service's HTTP endpoint, MCP 2026-07-28 | Yes | Yes: `subscriptions/listen` |
+| The service's HTTP endpoint, MCP 2025-06-18 or older | Yes | No: `resources/subscribe` is refused |
+
+A wake command or address starts the agent when it isn't running, which is
+what most agents need. Each host's page says how to start it.
 
 ## What the model receives
 

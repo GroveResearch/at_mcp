@@ -151,6 +151,10 @@ defmodule AtMcp.CallDeadlineTest do
     refute result["isError"], inspect(result)
     assert_received {:pds, "/xrpc/com.atproto.repo.createRecord", _}
 
+    # The duplicate-reply check read the same stuck thread: it gave up in
+    # its own budget, and the reply says it couldn't check.
+    assert result["structuredContent"]["note"] =~ "couldn't check for an earlier reply"
+
     send(held, :release)
     assert Task.await(reader, 5_000).status == 200
   end

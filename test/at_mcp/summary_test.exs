@@ -380,6 +380,8 @@ defmodule AtMcp.SummaryTest do
         if shape in [:post, :chain_post, :notification] do
           Map.merge(source, %{
             "uri" => "at://author.test/app.bsky.feed.post/1",
+            # In a group's feed: a post its moderators took down.
+            "removed_by" => "Garden Club",
             "embed" => %{
               "$type" => "app.bsky.embed.recordWithMedia#view",
               "record" => %{"record" => %{"uri" => "at://author.test/app.bsky.feed.post/q"}},

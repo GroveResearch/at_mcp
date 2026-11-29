@@ -112,6 +112,13 @@ jobs:
           restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
 
       - run: mix deps.get
+      # The Spaces helper, a Node program the release ships built
+      # (spaces_helper/, decisions.md "Spaces"): its type check and tests,
+      # then the bundle in priv/spaces_helper/ that `mix release` copies.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: scripts/build_spaces_helper.sh
 
       # AtMcp itself is always compiled whole, so `--warnings-as-errors` sees
       # every file and the native lock is built from this checkout.
@@ -194,6 +201,11 @@ jobs:
           restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
 
       - run: mix deps.get
+
+      # The Spaces helper's own packages: the fake helper the Spaces tests
+      # start reads scopes with the helper's scope parser, from its source.
+      # Without them those checks fail as if every scope were refused.
+      - run: npm ci --prefix spaces_helper --no-audit --no-fund --loglevel=error
 
       - run: rm -rf _build/*/lib/at_mcp _build/*/rel
 
@@ -538,6 +550,13 @@ jobs:
           fi
 
       - run: mix deps.get
+      # The Spaces helper, a Node program the release ships built
+      # (spaces_helper/, decisions.md "Spaces"): its type check and tests,
+      # then the bundle in priv/spaces_helper/ that `mix release` copies.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: scripts/build_spaces_helper.sh
 
       - run: mix release --overwrite
 

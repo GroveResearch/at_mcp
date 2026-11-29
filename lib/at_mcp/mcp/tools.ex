@@ -629,7 +629,7 @@ defmodule AtMcp.MCP.Tools do
       cat([
         ~L"error: ",
         upstream_detail(upstream),
-        ~L" The account's saved settings for who may reply to and quote a new post could not be read, so the post was not sent: without them it would be open to everyone. Nothing was counted against the write quota."
+        ~L" The account's saved settings for who may reply to and quote a new post could not be read, and at_mcp has not read them for this account before, so the post was not sent: without them it would be open to everyone, which could undo who may reply that the account chose. Nothing was counted against the write quota."
       ]),
       change_any(
         ~L"Pass reply_rule and quotes to post without the saved settings, or wait a short while and try again."
@@ -682,6 +682,29 @@ defmodule AtMcp.MCP.Tools do
 
     {code, guidance, advice} =
       cond do
+        # Nothing about the request is wrong: the account may not act now.
+        # Retrying won't help until a person does something; say who.
+        suspended?(upstream) ->
+          {"agents_suspended",
+           ~L"The server has suspended agents' sign-ins (its agent kill switch). Nothing was applied.",
+           stop(
+             ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
+           )}
+
+        stopped?(upstream) ->
+          {"agent_stopped",
+           ~L"This agent can't act now: its principal stopped it, revoked its sessions or replaced its key. Nothing was applied.",
+           stop(
+             ~L"Trying again will not help until its principal starts it again or enrolls a new key: tell the person who runs you."
+           )}
+
+        kind == :auth_refused ->
+          {"credentials_refused",
+           ~L"The account's service refused its credentials. Nothing was applied.",
+           stop(
+             ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
+           )}
+
         status == 501 ->
           {"upstream_not_implemented",
            ~L"The account's service does not implement this operation.",
@@ -764,7 +787,25 @@ defmodule AtMcp.MCP.Tools do
         }
       )
 
-  def respond(other, state), do: {:ok, encode(other), state}
+  def respond(%{} = summary, state), do: {:ok, encode(summary), state}
+
+  # Anything else is a fault of AtMcp's own (a value a handler didn't turn
+  # into a result): an error, never a raw Elixir term read as a success.
+  def respond(other, state) do
+    require Logger
+    Logger.error(["a tool answered an unexpected value: ", inspect(other, limit: 10)])
+
+    error(
+      state,
+      "failed",
+      ~L"error: at_mcp answered this call with something it should not have; nothing more can be said about whether it took effect.",
+      %{
+        retry: "unknown",
+        sentence: ~L"Check the account's records before trying again if the call was a write.",
+        fields: %{}
+      }
+    )
+  end
 
   @doc """
   `respond/2` for a read made of posts, accounts, lists, starter packs, feeds,
@@ -821,7 +862,7 @@ defmodule AtMcp.MCP.Tools do
     cursor = Map.get(args, :cursor)
     started = System.monotonic_time(:millisecond)
 
-    case valid_since(Map.get(args, :since), feed) do
+    case valid_since(Map.get(args, :since), feed) |> and_marker(args, feed) do
       :ok ->
         result = fetch.(Map.get(args, :limit), cursor)
 
@@ -1016,19 +1057,281 @@ defmodule AtMcp.MCP.Tools do
   # mark/5 when the read asks to move the position. If the page is all new
   # and more wait below it, mark/5 stores its newest time as pending. The
   # later read that gets back to the position commits it.
+  defp positioned({:ok, %{items: items} = page}, args, state, "notifications", fetch, started)
+       when is_list(items) do
+    if seen_marker?(),
+      do: seen_positioned(page, args, state, fetch, started),
+      else: local_positioned(page, args, state, "notifications", fetch, started)
+  end
+
   defp positioned({:ok, %{items: items} = page}, args, state, feed, fetch, started)
-       when is_binary(feed) and is_list(items) do
+       when is_binary(feed) and is_list(items),
+       do: local_positioned(page, args, state, feed, fetch, started)
+
+  defp positioned(result, _args, _state, _feed, _fetch, _started), do: result
+
+  @doc """
+  A notifications page without the posts made in the account's groups
+  (`space-post`), unless the read asks for them (`include_group_posts`, or
+  `reasons` naming them): a busy group would fill the list. Says how many
+  it left out (`group_posts_hidden`); `get_my_groups` counts them by group.
+  """
+  def without_group_posts({:ok, %{items: items} = page}, args) when is_list(items) do
+    asked? =
+      Map.get(args, :uris) not in [nil, []] or
+        Map.get(args, :include_group_posts) == true or
+        "space-post" in (Map.get(args, :reasons) || [])
+
+    if asked? do
+      {:ok, page}
+    else
+      {posts, rest} = Enum.split_with(items, &group_post?(&1))
+
+      # The AppView's stand-in marker sits at the newest notification, which
+      # may be a group post: told apart here, before that post leaves the
+      # page, or the read would take the stand-in for a real marker.
+      {:ok,
+       Map.merge(page, %{
+         items: rest,
+         count: length(rest),
+         group_posts_hidden: length(posts),
+         seen_stand_in: stand_in?(page)
+       })}
+    end
+  end
+
+  def without_group_posts(result, _args), do: result
+
+  defp group_post?(item), do: (item[:reason] || item["reason"]) == "space-post"
+
+  @uris_conflicts %{
+    reasons: "can't be given with reasons: uris names the notifications to read",
+    grouped: "can't be given with grouped: uris names notifications one at a time",
+    cursor: "can't be given with cursor: a read by uri reads in one go"
+  }
+
+  # get_notifications with uris: at most uris_max named, looked for among
+  # the newest uris_scan (AtMcp.MCP.Schemas), so a read by uri is bounded
+  # however old what it names is.
+
+  @doc """
+  The `uris` get_notifications was given: `{:ok, nil}` when none, `{:ok,
+  list}`, or a refusal for more than `AtMcp.MCP.Schemas.uris_max/0` or a combination that
+  means something else (reasons, grouped, cursor).
+  """
+  def notification_uris(args) do
+    case Map.get(args, :uris) do
+      none when none in [nil, []] ->
+        {:ok, nil}
+
+      uris when is_list(uris) ->
+        max = AtMcp.MCP.Schemas.uris_max()
+
+        conflict =
+          Enum.find(~w(reasons grouped cursor)a, fn key ->
+            Map.get(args, key) not in [nil, [], false]
+          end)
+
+        cond do
+          length(uris) > max ->
+            {:error,
+             {:invalid_argument, "uris",
+              "names more than one read takes: at most " <> Integer.to_string(max)}}
+
+          conflict ->
+            {:error, {:invalid_argument, "uris", Map.fetch!(@uris_conflicts, conflict)}}
+
+          true ->
+            {:ok, Enum.uniq(uris)}
+        end
+    end
+  end
+
+  @doc """
+  The account's notifications that `uris` names, newest first, from among
+  newest `AtMcp.MCP.Schemas.uris_scan/0`; `uris_missing` names those not found
+  there (older, or gone).
+  """
+  def notifications_by_uri(effects, uris) do
+    wanted = MapSet.new(uris)
+    max = AtMcp.Effects.page_limits().max
+
+    pages = div(AtMcp.MCP.Schemas.uris_scan(), max)
+
+    Enum.reduce_while(1..pages, {:start, nil, []}, fn _, {first, cursor, found} ->
+      case AtMcp.Effects.list_notifications(effects, limit: max, cursor: cursor) do
+        {:ok, %{items: items} = page} ->
+          first = if first == :start, do: page, else: first
+          found = found ++ Enum.filter(items, &MapSet.member?(wanted, &1[:uri] || &1["uri"]))
+          missing = MapSet.difference(wanted, MapSet.new(found, &(&1[:uri] || &1["uri"])))
+
+          if MapSet.size(missing) == 0 or is_nil(page[:cursor]),
+            do: {:halt, {:done, first, found, missing}},
+            else: {:cont, {first, page[:cursor], found}}
+
+        error ->
+          {:halt, {:error, error}}
+      end
+    end)
+    |> case do
+      {:done, first, found, missing} ->
+        by_uri(first, found, Enum.filter(uris, &MapSet.member?(missing, &1)))
+
+      {:error, error} ->
+        error
+
+      {first, _cursor, found} ->
+        names = MapSet.new(found, &(&1[:uri] || &1["uri"]))
+        by_uri(first, found, Enum.reject(uris, &MapSet.member?(names, &1)))
+    end
+  end
+
+  defp by_uri(first, found, missing),
+    do:
+      {:ok,
+       Map.merge(first, %{
+         items: found,
+         count: length(found),
+         cursor: nil,
+         uris_missing: if(missing != [], do: missing)
+       })}
+
+  @doc """
+  Whether the network's seen marker is the only read position for the
+  notifications (`AT_MCP_NOTIFICATIONS_SEEN_MARKER`).
+  """
+  def seen_marker?, do: Application.get_env(:at_mcp, :notifications_seen_marker, true) != false
+
+  # The marker covers the whole list, so only an unfiltered read moves it.
+  defp filtered?(args),
+    do:
+      Map.get(args, :uris) not in [nil, []] or
+        Map.get(args, :reasons) not in [nil, []] or
+        Map.get(args, :feed) not in [nil, "all"]
+
+  # A filtered read asked to mark is refused before anything is sent.
+  # A read never moves the app's shared seen marker: a read-only grant may
+  # read, and only update_seen, a write, marks seen. So mark_read true is
+  # refused on the notifications, before anything is sent.
+  defp and_marker(:ok, args, "notifications") do
+    if seen_marker?() and Map.get(args, :mark_read) == true,
+      do:
+        {:error,
+         {:invalid_argument, "mark_read",
+          "can't be true here: reading the notifications never marks them seen; update_seen does (with the mark_seen_at this read answers)"}},
+      else: :ok
+  end
+
+  defp and_marker(result, _args, _feed), do: result
+
+  # The newest notification this connection has read, whatever it asked
+  # for: update_seen with no time marks up to it, and no further.
+  defp note_read(did, state, newest) when is_binary(did) and is_binary(newest),
+    do: AtMcp.ReadPositions.advance(did, read_key(state), newest, true)
+
+  defp note_read(_did, _state, _newest), do: :ok
+
+  defp read_key(state), do: "read-by:" <> to_string(Map.get(state, :connection) || "local")
+
+  @doc """
+  Where update_seen with no time marks up to: just past the newest
+  notification this connection read (`{:ok, iso}`), or `:none` when it read
+  none, so nothing it never showed is marked seen, as Slack marks read only
+  what the reader saw.
+  """
+  def read_up_to(state) do
+    with did when is_binary(did) <- account(state),
+         {:ok, %{at: at}} when is_binary(at) <- AtMcp.ReadPositions.get(did, read_key(state)) do
+      {:ok, just_past(at)}
+    else
+      _ -> :none
+    end
+  end
+
+  defp just_past(at) do
+    {:ok, dt, _} = DateTime.from_iso8601(at)
+
+    dt
+    |> DateTime.add(1, :millisecond)
+    |> DateTime.truncate(:millisecond)
+    |> DateTime.to_iso8601()
+  end
+
+  # The seen marker as the read position: since it for last_read. The read
+  # moves nothing. Once a page has reached the marker (and isn't filtered),
+  # it answers where update_seen would mark these seen (`mark_seen_at`):
+  # just past the newest notification it returned, since the AppView counts
+  # an item at the marker's exact time as unread in listNotifications
+  # (isRead: seenAt > indexedAt) though read in getUnreadCount.
+  defp seen_positioned(page, args, state, fetch, started) do
+    asked = Map.get(args, :since)
+
+    stand_in =
+      Map.get(page, :seen_stand_in) == true or stand_in?(page) or
+        continuing_stand_in?(account(state), seen(page, "notifications"), Map.get(args, :cursor))
+
+    page = Map.delete(page, :seen_stand_in)
+    held = if stand_in, do: nil, else: seen(page, "notifications")
+    since = if asked == "last_read", do: held, else: asked
+
+    # A mark is offered only after a read contiguous down to the previous
+    # marker. With only the stand-in there is none to reach: the read must
+    # page to the end of the list (no cursor left) before it offers one.
+    reached? =
+      if stand_in,
+        do: not is_binary(page[:cursor]),
+        else: reached?(page, held, "notifications")
+
+    read =
+      page
+      |> newer(since, asked, fetch, started, "notifications", asked == "last_read")
+      # The marker is the app's, shared: no read here is a first one.
+      |> Map.delete(:first_read)
+      |> Map.put(:seen_marker, true)
+
+    newest =
+      read.items |> Enum.map(&when_listed(&1, "notifications")) |> Enum.reduce(nil, &newest/2)
+
+    did = account(state)
+    note_read(did, state, newest)
+
+    # A page that stops short of the marker holds its newest time (at_mcp's
+    # own record, under "seen-marker", not the app's); the page that reaches
+    # the marker offers the latest of them, so reading newest first down to
+    # the marker marks everything it returned.
+    cond do
+      is_nil(newest) or filtered?(args) or is_nil(did) ->
+        {:ok, read}
+
+      true ->
+        case AtMcp.ReadPositions.advance(did, "seen-marker", newest, reached?) do
+          {:ok, %{at: at, pending: nil}} when is_binary(at) and reached? ->
+            if is_binary(held) and not AtMcp.ReadPositions.later?(at, held),
+              do: {:ok, read},
+              else: {:ok, Map.put(read, :mark_seen_at, just_past(at))}
+
+          _ ->
+            {:ok, read}
+        end
+    end
+  end
+
+  defp local_positioned(page, args, state, feed, fetch, started) do
     did = account(state)
     asked = Map.get(args, :since)
 
     case did && AtMcp.ReadPositions.get(did, feed) do
-      {:ok, %{at: held}} ->
-        held = held || seen(page, feed)
+      {:ok, %{at: saved}} ->
+        held = saved || seen(page, feed)
         since = if asked == "last_read", do: held, else: asked
         reached? = reached?(page, held, feed)
+        # From the app's seen marker, new is what the app counts unread.
+        from_seen? = is_nil(saved) and is_binary(held) and asked == "last_read"
 
         page
-        |> newer(since, asked, fetch, started, feed)
+        |> Map.put(:own_did, did)
+        |> newer(since, asked, fetch, started, feed, from_seen?)
+        |> Map.delete(:own_did)
         |> mark(marks?(args) && reached?, marks?(args), did, feed)
 
       nil ->
@@ -1055,14 +1358,53 @@ defmodule AtMcp.MCP.Tools do
     end
   end
 
-  defp positioned(result, _args, _state, _feed, _fetch, _started), do: result
-
   # Where a feed with no position held starts. Notifications start where the
   # account last marked them seen, as the AppView's `seenAt` gives it, so the
-  # first read with last_read returns what the app shows as unread. A feed
-  # has no such marker, and starts from its newest item.
+  # first read with last_read returns what the app shows as unread. An
+  # account that never marked them seen gets the newest notification's time
+  # as its `seenAt`, with that notification unread (the AppView's
+  # listNotifications, "if there's no last-seen time, consider top
+  # notification unread"), so from there the notification at the marker
+  # that the app counts unread is new too. A feed has no such marker, and
+  # starts from its newest item.
   defp seen(page, "notifications"), do: if(is_binary(page[:seen_at]), do: page[:seen_at])
   defp seen(_page, _feed), do: nil
+
+  # Whether the page's seen marker is the AppView's stand-in for an account
+  # that never marked its notifications seen: the newest notification's own
+  # time (or, from 21faefd7f on, a millisecond before it), with that
+  # notification unread. It isn't a place the account read to, so a read
+  # from it is a first read, from the newest down, and the first update_seen
+  # makes a real marker.
+  defp stand_in?(%{seen_at: seen, items: [first | _]}) when is_binary(seen) do
+    with false <- Map.get(first, :is_read),
+         at when is_binary(at) <- when_listed(first, "notifications"),
+         {:ok, s, _} <- DateTime.from_iso8601(seen),
+         {:ok, t, _} <- DateTime.from_iso8601(at) do
+      DateTime.diff(t, s, :millisecond) in 0..1
+    else
+      _ -> false
+    end
+  end
+
+  defp stand_in?(_page), do: false
+
+  # A later page of a read that began at the stand-in: its first page held
+  # its newest time as pending under "seen-marker", the stand-in's own time,
+  # and this page's first item is no longer the newest to tell it by.
+  defp continuing_stand_in?(did, seen, cursor)
+       when is_binary(did) and is_binary(seen) and is_binary(cursor) do
+    with {:ok, %{pending: pending}} when is_binary(pending) <-
+           AtMcp.ReadPositions.get(did, "seen-marker"),
+         {:ok, p, _} <- DateTime.from_iso8601(pending),
+         {:ok, s, _} <- DateTime.from_iso8601(seen) do
+      DateTime.diff(p, s, :millisecond) in 0..1
+    else
+      _ -> false
+    end
+  end
+
+  defp continuing_stand_in?(_did, _seen, _cursor), do: false
 
   # A read-position failure in a word the reading can show: AtMcp's own
   # reason, else that the store failed in a way it did not name.
@@ -1094,16 +1436,28 @@ defmodule AtMcp.MCP.Tools do
   # newer/6 keeps the page's items newer than since. If every item is newer
   # and there is a cursor, it fetches up to four more pages to count the new
   # items and keeps the cursor for the caller.
-  defp newer(page, since, asked, fetch, started, feed) when is_binary(since) do
-    new = Enum.filter(page.items, &later?(&1, since, feed))
+  defp newer(page, since, asked, fetch, started, feed, from_seen? \\ false)
+
+  defp newer(page, since, asked, fetch, started, feed, from_seen?) when is_binary(since) do
+    # In a group's feed, the account's own posts aren't news to it, as
+    # get_my_groups counts them.
+    own = if String.starts_with?(feed, "space:"), do: page[:own_did]
+
+    new? = fn item ->
+      not (is_binary(own) and item[:author_did] == own) and
+        (later?(item, since, feed) or (from_seen? and unread_at?(item, since, feed)))
+    end
+
+    new = Enum.filter(page.items, new?)
     rest? = length(new) == length(page.items) and is_binary(page[:cursor])
 
     {more, exact?} =
       if rest?,
-        do: count_newer(fetch, page[:cursor], since, @count_pages, started, feed),
+        do: count_newer(fetch, page[:cursor], new?, @count_pages, started),
         else: {0, true}
 
-    Map.merge(page, %{
+    page
+    |> Map.merge(%{
       items: new,
       count: length(new),
       cursor: if(rest?, do: page[:cursor]),
@@ -1112,27 +1466,40 @@ defmodule AtMcp.MCP.Tools do
       new_total: length(new) + more,
       new_total_exact: exact?
     })
+    # The first read from the seen marker left older notifications out,
+    # which the app counts read but this account never read here.
+    |> then(fn result ->
+      if from_seen? and (length(new) < length(page.items) or is_binary(page[:cursor])),
+        do: Map.put(result, :first_read, true),
+        else: result
+    end)
   end
 
   # `last_read` with no position held: everything is new, and this is the
   # newest page.
-  defp newer(page, nil, "last_read", _fetch, _started, _feed),
+  defp newer(page, nil, "last_read", _fetch, _started, _feed, _from_seen?),
     do: Map.merge(page, %{since: nil, since_asked: "last_read"})
 
-  defp newer(page, _since, _asked, _fetch, _started, _feed), do: page
+  defp newer(page, _since, _asked, _fetch, _started, _feed, _from_seen?), do: page
 
-  defp count_newer(_fetch, _cursor, _at, 0, _started, _feed), do: {0, false}
+  # The notification the AppView put the seen marker on and counts unread.
+  defp unread_at?(item, at, feed) do
+    Map.get(item, :is_read) == false and is_binary(when_listed(item, feed)) and
+      not later?(item, at, feed) and not AtMcp.ReadPositions.later?(at, when_listed(item, feed))
+  end
 
-  defp count_newer(fetch, cursor, at, pages, started, feed) do
+  defp count_newer(_fetch, _cursor, _new?, 0, _started), do: {0, false}
+
+  defp count_newer(fetch, cursor, new?, pages, started) do
     with true <- time_left?(started),
          {:ok, %{items: items} = page} when is_list(items) <-
            fetch.(AtMcp.Effects.page_limits().max, cursor) do
-      new = Enum.count(items, &later?(&1, at, feed))
+      new = Enum.count(items, new?)
 
       if new < length(items) or not is_binary(page[:cursor]) do
         {new, true}
       else
-        {more, exact?} = count_newer(fetch, page[:cursor], at, pages - 1, started, feed)
+        {more, exact?} = count_newer(fetch, page[:cursor], new?, pages - 1, started)
         {new + more, exact?}
       end
     else
@@ -1412,9 +1779,250 @@ defmodule AtMcp.MCP.Tools do
       quota ->
         {:ok,
          status
-         |> Map.put(:write_quota, quota_view(quota))}
+         |> Map.put(:write_quota, quota_view(quota))
+         |> standing(effects)
+         |> logged_out(effects)
+         |> oauth_sign_in()
+         |> wake_health()}
     end
   end
+
+  @doc """
+  The first view of the account, for `get_account_context`: who it is, who
+  its principal is, its notes, its notifications and its groups. Read only:
+  nothing is marked read or seen. Each part answers on its own; one that
+  can't be read says so, never as nothing.
+  """
+  def account_context(effects, scope \\ nil) do
+    identity =
+      case identity_status(effects) do
+        {:ok, s} ->
+          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in, :wake])
+          |> Map.put(:network, AtMcp.Network.label())
+          # The account's own host, which may not be the network's.
+          |> Map.put(:host, AtMcp.Spaces.Host.host(s[:did]))
+
+        {:error, _} ->
+          %{status: "unavailable"}
+      end
+
+    unread =
+      case AtMcp.Effects.get_unread_count(effects) do
+        {:ok, %{count: n}} when is_integer(n) -> %{unread: n}
+        {:ok, %{"count" => n}} when is_integer(n) -> %{unread: n}
+        _ -> %{status: "unavailable"}
+      end
+
+    spaces =
+      cond do
+        AtMcp.Network.spaces() == nil ->
+          %{status: "not_here", why: "This network has no Spaces: no notes, groups or invites."}
+
+        true ->
+          case AtMcp.Effects.spaces(effects, :account_context, []) do
+            {:ok, parts} -> parts
+            {:error, f} -> %{status: "unavailable", why: Map.get(f, :message)}
+          end
+      end
+
+    # A host without Spaces: said once, in place of parts that need one.
+    no_host =
+      if AtMcp.Spaces.Host.none?(identity[:did]),
+        do: %{status: "no_spaces_host", why: AtMcp.Spaces.Host.none_sentence()}
+
+    spaces =
+      if no_host,
+        do: Map.merge(spaces, %{notes: no_host, groups: no_host}),
+        else: spaces
+
+    # A host with Spaces but no OAuth session here (an app-password account
+    # with no browser sign-in): said as a line of its own, so the agent sees
+    # it, not only the operator's log. The ending sign-in's notice too.
+    sign_in =
+      cond do
+        not is_nil(no_host) or AtMcp.Network.spaces() == nil or not is_binary(identity[:did]) ->
+          nil
+
+        is_binary(AtMcp.Spaces.SignIns.notice(identity[:did])) ->
+          AtMcp.Spaces.SignIns.notice(identity[:did])
+
+        AtMcp.Spaces.Login.key?(identity[:did]) ->
+          nil
+
+        match?(
+          {:ok, %{"held" => false}},
+          AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
+        ) ->
+          AtMcp.Spaces.SignIns.needed(identity[:handle] || identity[:did])
+
+        true ->
+          nil
+      end
+
+    next = next_actions(unread, spaces, no_host, scope)
+
+    {:ok,
+     %{
+       next: next,
+       sign_in: sign_in,
+       wake: identity[:wake],
+       spaces_host: if(no_host, do: "none"),
+       # What this connection's grant lets it do, so the view offers only
+       # those calls; a connection without a grant (stdio) may do all.
+       can: to_string(scope || :manage),
+       identity: identity,
+       notifications: unread,
+       principal: Map.get(spaces, :principal, spaces_part(spaces)),
+       notes: Map.get(spaces, :notes, spaces_part(spaces)),
+       invites: Map.get(spaces, :invites, spaces_part(spaces)),
+       groups: Map.get(spaces, :groups, spaces_part(spaces))
+     }}
+  catch
+    :exit, _ -> {:error, :not_connected}
+  end
+
+  # The calls the first view offers, with their exact arguments, as data:
+  # each one a tool this connection's grant reaches (L49), and none that
+  # needs a host with Spaces where there is none.
+  defp next_actions(unread, spaces, no_host, scope) do
+    invites = get_in(spaces, [:invites, :items]) || []
+    groups = get_in(spaces, [:groups, :items]) || []
+
+    [
+      if(match?(%{unread: n} when n > 0, unread),
+        do: %{
+          tool: "get_notifications",
+          arguments: %{since: "last_read"},
+          about: "unread notifications"
+        }
+      )
+    ]
+    |> Kernel.++(
+      if no_host,
+        do: [],
+        else:
+          for(
+            %{did: did} = i <- invites,
+            is_binary(did),
+            do: %{tool: "accept_group_invite", arguments: %{group: did}, about: i[:handle] || did}
+          )
+    )
+    |> Kernel.++(
+      for %{feeds: [feed | _]} = g <- groups,
+          is_binary(feed),
+          (g[:new_posts] || 0) > 0,
+          do: %{
+            tool: "get_space_feed",
+            arguments: %{space: feed, since: "last_read"},
+            about: g[:handle] || g[:did]
+          }
+    )
+    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(&(is_nil(scope) or AtMcp.Grants.permits_scope?(scope, &1.tool)))
+  end
+
+  defp spaces_part(%{status: _} = why), do: why
+  defp spaces_part(_), do: %{status: "unavailable"}
+
+  # Logged in here says nothing about whether the server lets the account
+  # act: its principal may have stopped it, or the server suspended agents.
+  # One cheap read asks the server (the unread count); only those two
+  # answers change what is said, so a service that is merely down doesn't
+  # read as a stopped account.
+  defp standing(%{logged_in: true} = status, effects) do
+    case AtMcp.Effects.get_unread_count(effects) do
+      {:error, %AtMcp.Effects.Failure{} = f} ->
+        cond do
+          suspended?(f) ->
+            %{status | logged_in: false}
+            |> Map.merge(%{
+              can_act: false,
+              stopped:
+                "The server has suspended agents' sign-ins (its agent kill switch): this account can't act until its operators turn agent authorization back on."
+            })
+
+          stopped?(f) ->
+            %{status | logged_in: false}
+            |> Map.merge(%{
+              can_act: false,
+              stopped:
+                "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
+            })
+
+          true ->
+            status
+        end
+
+      _ ->
+        Map.put(status, :can_act, true)
+    end
+  catch
+    :exit, _ -> status
+  end
+
+  defp standing(status, _effects), do: status
+
+  # Said plainly when the account is logged out, beside logged_in: false.
+  defp logged_out(%{stopped: _} = status), do: status
+
+  defp logged_out(%{logged_in: false} = status),
+    do:
+      Map.put(
+        status,
+        :logged_out,
+        "This account is logged out. The next call that needs it logs it in again; if that fails, its operator checks it with at_mcp-accounts status."
+      )
+
+  defp logged_out(status), do: status
+
+  defp logged_out(%{stopped: _} = status, _effects), do: status
+
+  defp logged_out(%{logged_in: false} = status, effects) do
+    case key_sign_in_blocked(effects) do
+      nil ->
+        logged_out(status)
+
+      reason ->
+        Map.put(status, :logged_out, AtMcp.Spaces.SignIns.helper_down(reason))
+    end
+  end
+
+  defp logged_out(status, _effects), do: status
+
+  # An account that signs in with its login key alone does so through the
+  # Spaces helper; when the helper can't run, nothing else can use the key.
+  defp key_sign_in_blocked(effects) do
+    with true <- AtMcp.Effects.signs_in_with_key?(effects),
+         {:error, reason} <- AtMcp.Spaces.Helper.can_sign_in() do
+      AtMcp.Spaces.Helper.why(reason)
+    else
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  # When the account's browser sign-in (`at_mcp-accounts login`) ends, for
+  # an account with no login key: shown so it never lapses unseen.
+  defp oauth_sign_in(%{did: did} = status) when is_binary(did) do
+    case AtMcp.Spaces.SignIns.status(did) do
+      nil -> status
+      sign_in -> Map.put(status, :oauth_sign_in, sign_in)
+    end
+  end
+
+  defp oauth_sign_in(status), do: status
+
+  # When the account's wake command keeps running past its window
+  # (AtMcp.Wake.health/1): said where the agent and its operator look.
+  defp wake_health(%{did: did} = status) when is_binary(did) do
+    case AtMcp.Wake.health(did) do
+      nil -> status
+      sentence -> Map.put(status, :wake, sentence)
+    end
+  end
+
+  defp wake_health(status), do: status
 
   # The tool surface reports one time format. `AtMcp.WriteQuota` keeps unix
   # seconds for embedding hosts and its own ledger.
@@ -1719,4 +2327,19 @@ defmodule AtMcp.MCP.Tools do
 
   def format_reason(%{__struct__: Peri.Error, message: message}), do: message
   def format_reason(reason), do: inspect(reason, limit: 20)
+
+  # The PDS's agent kill switch (AgentAuthorizationOff, 401).
+  defp suspended?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
+    detail == "AgentAuthorizationOff" or
+      (is_binary(message) and String.contains?(message, "Agent authorization is off"))
+  end
+
+  # The account's own way in refused: its login key, or the account
+  # deactivated or taken down.
+  @stopped ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+
+  defp stopped?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
+    detail in @stopped or
+      (is_binary(message) and String.contains?(message, "refused this account's login key"))
+  end
 end

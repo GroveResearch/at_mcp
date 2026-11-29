@@ -83,7 +83,9 @@ defmodule AtMcp.Network do
       # src/lib/constants.ts at 62b95002). `AtMcp.LinkCards`.
       card_service: "https://cardyb.bsky.app/v1/extract",
       app_pinned_feeds: [],
-      policies: %{}
+      policies: %{},
+      # Bluesky has no town space types or agent routes.
+      spaces: nil
     },
     delve: %{
       namespace: "town.delve",
@@ -125,6 +127,16 @@ defmodule AtMcp.Network do
         "terms" => "/support/tos",
         "privacy" => "/support/privacy",
         "reporting" => "/support/reporting"
+      },
+      # The town's space types and its agent routes (`AtMcp.Spaces`). The
+      # space types are proposed and not yet published under the town
+      # lexicon DID; the agent routes are the PDS patch's (`agent`, the
+      # prefix of each `town.delve.agent.*` method).
+      spaces: %{
+        state: "town.delve.space.agent",
+        note: "town.delve.notes.note",
+        feed: "town.delve.space.feed",
+        agent: "town.delve.agent"
       }
     }
   }
@@ -153,6 +165,11 @@ defmodule AtMcp.Network do
     link: "actor.link",
     content_visibility: "actor.contentVisibilityDeclaration",
     notification_declaration: "notification.declaration"
+  }
+
+  # Collections from lexicons outside any one network, the same NSID on all.
+  @shared_collections %{
+    endorsement: "link.ident.endorsement"
   }
 
   # The lexicon-defined types AtMcp reads off a record it did not write.
@@ -387,6 +404,12 @@ defmodule AtMcp.Network do
   def names, do: @names
 
   @doc """
+  The town's Spaces names on this network (`:state`, `:note`, `:feed`,
+  `:agent`), or nil on a network that has none.
+  """
+  def spaces, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:spaces)
+
+  @doc """
   The configured network's application namespace, e.g. `"app.bsky"`.
   """
   @spec namespace() :: String.t()
@@ -411,6 +434,9 @@ defmodule AtMcp.Network do
   def collection(kind) when is_map_key(@collections, kind),
     do: nsid(Map.fetch!(@collections, kind))
 
+  def collection(kind) when is_map_key(@shared_collections, kind),
+    do: Map.fetch!(@shared_collections, kind)
+
   @doc "The identity record collection for one account's verified authority."
   def identity_collection(kind, activated) when kind in [:profile, :follow, :block] do
     if activated,
@@ -427,6 +453,9 @@ defmodule AtMcp.Network do
 
   @doc "Whether a collection names this record kind on any supported network."
   @spec collection?(String.t(), atom()) :: boolean()
+  def collection?(collection, kind) when is_map_key(@shared_collections, kind),
+    do: collection == Map.fetch!(@shared_collections, kind)
+
   def collection?(collection, kind) when is_map_key(@collections, kind) do
     Enum.any?(@networks, fn {_name, network} ->
       collection == network.namespace <> "." <> Map.fetch!(@collections, kind)

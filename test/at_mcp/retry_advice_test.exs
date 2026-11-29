@@ -36,7 +36,8 @@ defmodule AtMcp.RetryAdviceTest do
   test "each failure kind ends with the sentence its advice gives" do
     cases = [
       {Failure.new(:refused, status: 400, message: "Invalid cursor"), "change_argument"},
-      {Failure.new(:auth_refused, status: 401, message: "Bad token"), "change_argument"},
+      # Credentials refused: nothing about the request is wrong.
+      {Failure.new(:auth_refused, status: 401, message: "Bad token"), "no"},
       {Failure.new(:refused, status: 501, message: "Not here"), "no"},
       {Failure.new(:indeterminate, status: 503, message: "Down"), "after"},
       {Failure.new(:indeterminate, status: 429, message: "Slow down"), "after"},

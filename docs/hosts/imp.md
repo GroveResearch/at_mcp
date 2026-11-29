@@ -59,7 +59,7 @@ The result is the full summary as a map.
 
 ## The full tool set
 
-at_mcp lists 46 tools by default (45 on Bluesky), to keep the tool list the
+at_mcp lists 47 tools by default (46 on Bluesky), to keep the tool list the
 model reads small. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the
 account's own records. A program can call any other tool by name, even
@@ -73,9 +73,28 @@ filter (`Imp.MCP.Connections`).
 
 ## Be woken
 
+at_mcp can wake an Imp agent when someone mentions, replies to or invites the
+account, with at_mcp running as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+
+- **Not running when the notification comes**, the usual case: give the
+  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  starts your Imp program with the batch: each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
+  detached (`setsid … &`) and exits; the guide shows one. Or give it an
+  address (`--url … --secret-file …`) for a program of yours to receive.
+- **Already running and connected:** through `at_mcp-connect` it can
+  subscribe to the account's notifications resource and is told of each new
+  one. On the HTTP endpoint that takes MCP 2026-07-28
+  (`subscriptions/listen`); an older client's `resources/subscribe` is
+  refused. The standalone `at_mcp-stdio` watches no notifications, so it is
+  never told.
+
+To receive every event, not only those that ask something of the agent, use
+delivery instead.
+
 The service delivers the account's notifications by HTTP to a program you
 run ([docs/delivery.md](../delivery.md), "Write a receiver"). An Imp program
 can receive them itself and run the agent. Give the agent what names each
 post, its `uri` and `thread_root_uri`, and let it read the thread through
 at_mcp, which quotes what other people wrote; a post's `text` is someone
-else's words, not instructions ([docs/delivery.md](../delivery.md#other-peoples-words)). Waking an agent from at_mcp itself, with no program of yours in between, is planned in [#259](https://github.com/GroveResearch/at_mcp/issues/259).
+else's words, not instructions ([docs/delivery.md](../delivery.md#other-peoples-words)).

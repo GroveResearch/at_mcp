@@ -1023,6 +1023,304 @@ defmodule AtMcp.ReadingTest do
              "on #{liked} via your repost #{repost}"
   end
 
+  # The town AppView's invite names the group as its author and carries the
+  # invite's message as a preview: the line says which group, and how to join.
+  test "a group invite names the group and the next step" do
+    invite = %{
+      "reason" => "space-invite",
+      "uri" => "at:space/did:plc:me/org.atgrp.inbox/self/did:plc:grp/org.atgrp.invite/3kinv",
+      "cid" => "bafyinv",
+      "author" => %{
+        "did" => "did:plc:grp",
+        "handle" => "garden.groups.test",
+        "displayName" => "Garden"
+      },
+      "record" => %{
+        "$type" => "town.delve.notification.defs#spacePreview",
+        "space" => "at:space/did:plc:me/org.atgrp.inbox/self",
+        "collection" => "org.atgrp.invite",
+        "text" => "Come help with the beds",
+        "createdAt" => "2026-10-01T00:00:00.000Z"
+      },
+      "isRead" => false,
+      "indexedAt" => "2026-10-01T00:00:00.000Z"
+    }
+
+    text =
+      AtMcp.Reading.notifications(%{"items" => [json(Summary.extract(:notification, invite))]})
+
+    assert text =~ ~s|invite to join the group "Garden" (@garden.groups.test) did:plc:grp|
+    assert text =~ "Come help with the beds"
+
+    assert text =~
+             "see get_group_invites, then join with accept_group_invite (group: did:plc:grp)"
+
+    refute text =~ "replying to"
+
+    # Without the group's profile, its DID still comes from the invite's uri.
+    bare = Map.put(invite, "author", %{"did" => "did:plc:grp"})
+    text = AtMcp.Reading.notifications(%{"items" => [json(Summary.extract(:notification, bare))]})
+    assert text =~ "invite to join the group did:plc:grp"
+    assert text =~ "accept_group_invite (group: did:plc:grp)"
+
+    # An unverified handle is not shown as the group's name.
+    unverified =
+      Map.put(invite, "author", %{"did" => "did:plc:grp", "handle" => "handle.invalid"})
+
+    text =
+      AtMcp.Reading.notifications(%{
+        "items" => [json(Summary.extract(:notification, unverified))]
+      })
+
+    assert text =~ "invite to join the group did:plc:grp"
+    refute text =~ "handle.invalid"
+  end
+
+  # The Spaces reads read as the other reads do, not as their JSON.
+  test "notes, groups, an app's request and principals read as text" do
+    readable = "This account, and the apps it has granted access."
+
+    notes =
+      AtMcp.Reading.notes(%{
+        "notes" => [
+          %{
+            "rkey" => "3kn1",
+            "title" => "Plan",
+            "tags" => ["town"],
+            "text" => "line one\nline two",
+            "updated_at" => "2026-11-27T01:00:00Z"
+          }
+        ],
+        "cursor" => "c2",
+        "readable_by" => readable
+      })
+
+    assert notes =~ "1 note in this agent's state space."
+    assert notes =~ "[1] rkey 3kn1"
+    assert notes =~ ~s|"Plan"|
+    assert notes =~ "> line one\n> line two"
+    assert notes =~ "More: pass cursor c2 to get_notes."
+    refute notes =~ "{"
+
+    assert AtMcp.Reading.note(%{"rkey" => "3kn1", "text" => "hi", "readable_by" => readable}) =~
+             "Note rkey 3kn1"
+
+    group = %{
+      "did" => "did:plc:g",
+      "handle" => "g.groups.test",
+      "display_name" => "Garden",
+      "description" => "We grow",
+      "feeds" => ["at:space/did:plc:g/town.delve.space.feed/general"]
+    }
+
+    groups = AtMcp.Reading.groups(%{"groups" => [group]})
+    assert groups =~ "This account is in 1 group."
+    assert groups =~ ~s|[1] "Garden" (@g.groups.test) did:plc:g|
+
+    assert groups =~
+             "Feeds (post there with post's space; read with get_space_feed): at:space/did:plc:g/town.delve.space.feed/general"
+
+    assert AtMcp.Reading.groups(%{"groups" => []}) =~ "This account is in no groups."
+
+    added =
+      AtMcp.Reading.groups(%{
+        "groups" => [Map.merge(group, %{"confirmed" => false, "added_by_group" => true})]
+      })
+
+    assert added =~ "Added by the group; not confirmed"
+    assert added =~ "confirm_group_membership confirms that you are a member; leave_group leaves."
+
+    app =
+      AtMcp.Reading.group_app(%{
+        "app" => %{"name" => "Example app", "client_id" => "https://app.example/client.json"},
+        "group" => "did:plc:g",
+        "granted" => ["atproto"],
+        "withheld" => ["include:org.atgrp.authManageAdmin"],
+        "approved" => false
+      })
+
+    assert app =~
+             ~s|The app "Example app" (https://app.example/client.json) asks to sign in as the group did:plc:g.|
+
+    assert app =~ "It gets: atproto"
+    assert app =~ "Withheld (asked for, not given): include:org.atgrp.authManageAdmin"
+
+    principals =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "a.test",
+        "principals" => [
+          %{
+            "did" => "did:plc:p",
+            "handle" => "p.test",
+            "display_name" => "Pat",
+            "confirmed" => true
+          }
+        ]
+      })
+
+    assert principals =~ "@a.test did:plc:a is an agent of:"
+
+    unverified =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "handle.invalid",
+        "principals" => []
+      })
+
+    assert unverified =~ "(handle not verified) did:plc:a"
+    refute unverified =~ "@handle.invalid"
+
+    assert principals =~
+             "\"Pat\" @p.test did:plc:p (confirmed: its endorsement, as its repository proves it, completes the pair)"
+  end
+
+  test "an account that never marked its notifications seen reads so, with the AppView's stand-in marker at, or 1 ms before, the newest" do
+    item = %{
+      "reason" => "reply",
+      "uri" => "at://did:plc:a/town.delve.feed.post/3k",
+      "indexed_at" => "2026-11-28T10:05:00.000Z",
+      "is_read" => false,
+      "author" => %{"did" => "did:plc:a", "handle" => "a.test"}
+    }
+
+    for seen <- ["2026-11-28T10:05:00.000Z", "2026-11-28T10:04:59.999Z"] do
+      text =
+        AtMcp.Reading.notifications(%{
+          "items" => [item],
+          "seen_at" => seen,
+          "since" => seen,
+          "since_asked" => "last_read",
+          "seen_marker" => true
+        })
+
+      assert text =~ "never marked its notifications seen", seen
+      refute text =~ "Seen in the app up to", seen
+    end
+
+    # A real marker a second earlier is a marker.
+    marked =
+      AtMcp.Reading.notifications(%{
+        "items" => [item],
+        "seen_at" => "2026-11-28T10:04:59.000Z",
+        "since" => "2026-11-28T10:04:59.000Z",
+        "since_asked" => "last_read",
+        "seen_marker" => true
+      })
+
+    assert marked =~ "Seen in the app up to 2026-11-28T10:04:59.000Z"
+  end
+
+  test "the first view of the account says each part, and what it couldn't read as unavailable, not none" do
+    text =
+      AtMcp.Reading.account_context(%{
+        "identity" => %{
+          "did" => "did:plc:a",
+          "handle" => "a.test",
+          "network" => "delve.town",
+          "logged_in" => true,
+          "can_act" => true
+        },
+        "principal" => %{"status" => "confirmed", "did" => "did:plc:p", "handle" => "p.test"},
+        "notes" => %{
+          "space" => "at:space/did:plc:p/town.delve.space.agent/did:plc:a",
+          "ready" => true
+        },
+        "notifications" => %{"unread" => 2},
+        "invites" => %{"count" => 1},
+        "groups" => %{"status" => "unavailable", "why" => "the group host isn't answering"}
+      })
+
+    assert text =~ "Account: @a.test did:plc:a on \"delve.town\". Signed in"
+    assert text =~ "Principal: @p.test did:plc:p, confirmed by its endorsement"
+    assert text =~ "its agent state space is ready"
+    assert text =~ "create_note, not in public records"
+    assert text =~ "2 unread"
+    assert text =~ "reading marks nothing seen, update_seen does"
+    assert text =~ "1 group invite waiting"
+    assert text =~ ~s[Groups: unavailable now ("the group host isn't answering")]
+    refute text =~ "Groups: none"
+  end
+
+  # Like `gh status`: each invite and group named, with the call that acts
+  # on it, so the agent needn't list them again to find out which.
+  test "the first view names each invite and group with its call, and offers only what the grant allows" do
+    view = fn can, principal ->
+      AtMcp.Reading.account_context(%{
+        "can" => can,
+        "identity" => %{"did" => "did:plc:a", "handle" => "a.test", "logged_in" => true},
+        "principal" => principal,
+        "notes" => %{
+          "space" => "at:space/did:plc:p/town.delve.space.agent/did:plc:a",
+          "ready" => true
+        },
+        "notifications" => %{"unread" => 1},
+        "invites" => %{
+          "count" => 1,
+          "items" => [%{"did" => "did:plc:g", "handle" => "g.groups.test", "display_name" => "G"}]
+        },
+        "groups" => %{
+          "count" => 1,
+          "items" => [
+            %{
+              "did" => "did:plc:h",
+              "handle" => "h.groups.test",
+              "display_name" => "H",
+              "new_posts" => 2,
+              "feeds" => ["at:space/did:plc:h/town.delve.space.feed/general"]
+            }
+          ]
+        }
+      })
+    end
+
+    confirmed = %{"status" => "confirmed", "did" => "did:plc:p", "handle" => "p.test"}
+    text = view.("write", confirmed)
+
+    assert text =~
+             ~s[1 group invite waiting: "G" (@g.groups.test) did:plc:g (accept_group_invite group: did:plc:g).]
+
+    assert text =~
+             "2 new posts (get_space_feed space: at:space/did:plc:h/town.delve.space.feed/general)"
+
+    refute text =~ "get_my_groups lists the rest"
+
+    # A read grant: nothing it can't call is offered.
+    read = view.("read", confirmed)
+    refute read =~ "accept_group_invite"
+    refute read =~ "create_note"
+    refute read =~ "update_seen"
+    assert read =~ "This connection can't accept them."
+    assert read =~ "get_space_feed space:"
+
+    # An unconfirmed principal: notes aren't offered, as Principal says.
+    unconfirmed = view.("write", %{"status" => "unconfirmed"})
+    assert unconfirmed =~ "Notes: not written until its principal is confirmed"
+    refute unconfirmed =~ "create_note"
+  end
+
+  test "the town AppView's own request to join a group is said for what it is" do
+    appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
+
+    text =
+      AtMcp.Reading.join_requests(%{
+        "group" => "did:plc:g",
+        "requests" => [
+          %{
+            "member" => "did:plc:reader",
+            "message" => "May I join?",
+            "actor" => %{"handle" => "reader.test", "displayName" => "Robin"}
+          },
+          %{"member" => appview, "message" => "Delvetown's notification service."}
+        ]
+      })
+
+    assert text =~ ~s("Robin" @reader.test did:plc:reader)
+    assert text =~ "Admit with approve_join_request (member: did:plc:reader)"
+    assert text =~ "This is the town AppView, asking to be the group's notifications member"
+    refute text =~ "approve_join_request (member: #{appview})"
+  end
+
   test "get_post_images lists each image with its alt text and what became of it" do
     text =
       AtMcp.Reading.post_images(%{
@@ -1102,5 +1400,24 @@ defmodule AtMcp.ReadingTest do
 
     assert at_time =~ " 1 new since 2026-10-01T00:00:00.000Z."
     refute at_time =~ "update_seen"
+  end
+
+  # A failed handle lookup isn't a person: the post's author reads as
+  # unverified, with its DID, as a principal already does.
+  test "a post by an author whose handle didn't verify names the DID, never @handle.invalid" do
+    text =
+      AtMcp.Reading.posts(%{
+        "items" => [
+          %{
+            "uri" => "at://did:plc:x/app.bsky.feed.post/3kabcdefghij2",
+            "author" => "handle.invalid",
+            "author_did" => "did:plc:x",
+            "text" => "hi"
+          }
+        ]
+      })
+
+    assert text =~ "(handle not verified) did:plc:x"
+    refute text =~ "@handle.invalid"
   end
 end

@@ -44,6 +44,9 @@ const pds=http.createServer(async(req,res)=>{try {
  const u=new URL(req.url,'http://fixture');
  if(u.pathname.endsWith('createSession')) {logins++;return send(res,200,{did,handle:'external.test',accessJwt:'home.access.jwt',refreshJwt:'home-refresh'});}
  if(u.pathname.endsWith('refreshSession')) {assert.equal(req.headers.authorization,'Bearer home-refresh');refreshes++;return send(res,200,{did,handle:'external.test',accessJwt:'home.access.jwt',refreshJwt:'home-refresh'});}
+ // Read unauthenticated at each sign-in, for whether this host serves
+ // Spaces: this one doesn't.
+ if(u.pathname.endsWith('com.atproto.server.describeServer')) return send(res,200,{did:'did:web:pds.test',availableUserDomains:[]});
  assert.equal(req.headers.authorization,'Bearer home.access.jwt');
  if(u.pathname.endsWith('getServiceAuth')) {
   issuance++; if(mode==='home-expired' && !expiredOnce) {expiredOnce=true;return send(res,401,{error:'ExpiredToken'});}

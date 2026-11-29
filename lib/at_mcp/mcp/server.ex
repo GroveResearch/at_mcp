@@ -34,8 +34,89 @@ defmodule AtMcp.MCP.Server do
        effects: effects,
        scope: Keyword.get(args, :scope),
        format: Keyword.get(args, :format),
-       tools: Keyword.get(args, :tools)
+       tools: Keyword.get(args, :tools),
+       # Which connection this is (its grant), for what it has read: HTTP
+       # requests keep no state between them.
+       connection: Keyword.get(args, :connection) || "local"
      }}
+  end
+
+  @no_stream "resources/subscribe can't tell this connection of updates: over HTTP it would need a stream this endpoint doesn't serve, and at_mcp-stdio watches no notifications. Reading the resource works. To be told when a notification arrives, with at_mcp running as a service: name the resource in subscriptions/listen (MCP 2026-07-28) on its HTTP endpoint, connect through at_mcp-connect, or have it run a wake command or POST (AT_MCP_WAKE_COMMAND, AT_MCP_WAKE_URL, at_mcp-accounts wake)."
+
+  # --- the account's notifications, as an MCP resource (AtMcp.Wake) ---
+  #
+  # One resource per connection: its account's notifications,
+  # `at-mcp://notifications/<did>`. Reading it answers what get_notifications
+  # answers by default, in text. A client subscribed to it gets
+  # `notifications/resources/updated` once a notification arrives that asks
+  # something of the agent (a mention, a reply, a quote, a group invite), so
+  # an agent can be woken without reading in a loop. Another account's URI
+  # is not found here.
+  #
+  # Over this HTTP endpoint the update reaches only a connection that holds
+  # a stream for it: MCP 2026-07-28's `subscriptions/listen`, whose POST
+  # stays open. An older session's `resources/subscribe` would wait on the
+  # standalone GET stream, which this endpoint doesn't serve
+  # (`legacy_http_sse: false` in AtMcp.MCP.HTTP), so it is refused, naming
+  # what does work, rather than accepted and never answered. The standalone
+  # at_mcp-stdio (AtMcp.Stdio) serves this handler too, with no notifications
+  # poller, so it is refused there as well. at_mcp-connect, a client of the
+  # service, answers its own clients' subscriptions (AtMcp.MCP.SharedStdio).
+
+  @impl true
+  def handle_list_resources(_cursor, state) do
+    case own_resource(state) do
+      nil ->
+        {:ok, [], nil, state}
+
+      uri ->
+        {:ok,
+         [
+           %{
+             uri: uri,
+             name: "notifications",
+             description:
+               "This account's notifications: invites, mentions and replies, as get_notifications reads them. To be told when one arrives that asks something of you, name it in subscriptions/listen (MCP 2026-07-28) on the service's HTTP endpoint, or connect through at_mcp-connect.",
+             mimeType: "text/plain"
+           }
+         ], nil, state}
+    end
+  end
+
+  @impl true
+  def handle_read_resource(uri, state) do
+    with ^uri <- own_resource(state),
+         {:ok, %{content: content}, _} <- handle_call_tool("get_notifications", %{}, state) do
+      text = content |> Enum.filter(&(&1[:type] == "text")) |> Enum.map_join("\n", & &1.text)
+      {:ok, %{uri: uri, mimeType: "text/plain", text: text}, state}
+    else
+      _ -> {:error, "Resource not found: #{uri}", state}
+    end
+  end
+
+  @impl true
+  def handle_subscribe_resource(uri, state) do
+    # As protocol errors, so ExMCP passes the words on rather than its own
+    # "Subscribe failed" (and logs no handler failure for a refusal).
+    if uri == own_resource(state),
+      do:
+        {:error,
+         ExMCP.Error.protocol_error(-32000, @no_stream, %{"reason" => "no_server_stream"}), state},
+      else:
+        {:error,
+         ExMCP.Error.protocol_error(-32002, "Resource not found: #{uri}", %{"uri" => uri}), state}
+  end
+
+  @impl true
+  def handle_unsubscribe_resource(_uri, state), do: {:ok, %{}, state}
+
+  defp own_resource(state) do
+    case state[:effects] && AtMcp.Effects.account_did(state.effects) do
+      did when is_binary(did) -> AtMcp.Wake.uri(did)
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
   end
 
   # The MCP log levels (RFC 5424 names), as the spec lists them.
@@ -77,33 +158,58 @@ defmodule AtMcp.MCP.Server do
     param(:since, :string, AtMcp.MCP.Schemas.since())
     param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
 
+    param(:include_group_posts, :boolean,
+      description: "true also lists posts in this account's groups (space-post)"
+    )
+
+    param(:uris, {:array, :string}, AtMcp.MCP.Schemas.notification_uris())
+
     run(fn a, state ->
       e = state.effects
 
-      AtMcp.MCP.Tools.page(
-        fn limit, cursor ->
-          AtMcp.Effects.list_notifications(e,
-            limit: limit,
-            cursor: cursor,
-            reasons: AtMcp.MCP.Tools.optional(Map.get(a, :reasons)),
-            grouped: Map.get(a, :grouped),
-            feed: AtMcp.MCP.Tools.optional(Map.get(a, :feed))
-          )
-          |> case do
-            # A network without grouped notifications still serves the plain list.
-            {:error, {:not_served, nsid, evidence}} when a.grouped == true ->
-              {:error, {:not_served, nsid, evidence, :ungrouped_notifications}}
+      case AtMcp.MCP.Tools.notification_uris(a) do
+        {:error, _} = refused ->
+          AtMcp.MCP.Tools.respond(refused, state)
 
-            result ->
-              result
-          end
-        end,
-        a,
-        state,
-        :notifications,
-        AtMcp.ReadPositions.key(:notifications, nil)
-      )
+        {:ok, nil} ->
+          notifications_page(e, a, state)
+
+        {:ok, uris} ->
+          AtMcp.MCP.Tools.page(
+            fn _limit, _cursor -> AtMcp.MCP.Tools.notifications_by_uri(e, uris) end,
+            a,
+            state,
+            :notifications,
+            AtMcp.ReadPositions.key(:notifications, nil)
+          )
+      end
     end)
+  end
+
+  defp notifications_page(e, a, state) do
+    AtMcp.MCP.Tools.page(
+      fn limit, cursor ->
+        AtMcp.Effects.list_notifications(e,
+          limit: limit,
+          cursor: cursor,
+          reasons: AtMcp.MCP.Tools.optional(Map.get(a, :reasons)),
+          grouped: Map.get(a, :grouped),
+          feed: AtMcp.MCP.Tools.optional(Map.get(a, :feed))
+        )
+        |> case do
+          # A network without grouped notifications still serves the plain list.
+          {:error, {:not_served, nsid, evidence}} when a.grouped == true ->
+            {:error, {:not_served, nsid, evidence, :ungrouped_notifications}}
+
+          result ->
+            AtMcp.MCP.Tools.without_group_posts(result, a)
+        end
+      end,
+      a,
+      state,
+      :notifications,
+      AtMcp.ReadPositions.key(:notifications, nil)
+    )
   end
 
   tool "get_unread_count", "Count unread notifications on this network." do
@@ -1459,11 +1565,17 @@ defmodule AtMcp.MCP.Server do
       )
     )
 
+    param(:space, :string,
+      description:
+        "An at:space/ URI, such as a group's feed: post there instead of publicly. Its posts are private to its members: don't repost them publicly. Text and langs only"
+    )
+
     run(fn a, state ->
       e = state.effects
 
       AtMcp.MCP.Tools.respond(
         with {:ok, opts} <- AtMcp.MCP.Tools.post_options(a) do
+          opts = if a[:space], do: Keyword.put(opts, :space, a[:space]), else: opts
           AtMcp.Effects.post(e, Map.fetch!(a, :text), opts)
         end,
         state
@@ -1523,12 +1635,19 @@ defmodule AtMcp.MCP.Server do
       )
     )
 
+    param(:again, :boolean, description: "For operators' own scripts (docs/operations.md)")
+
     run(fn a, state ->
       e = state.effects
 
       AtMcp.MCP.Tools.respond(
         with {:ok, opts} <- AtMcp.MCP.Tools.post_options(a) do
-          AtMcp.Effects.reply(e, Map.fetch!(a, :uri), Map.fetch!(a, :text), opts)
+          AtMcp.Effects.reply(
+            e,
+            Map.fetch!(a, :uri),
+            Map.fetch!(a, :text),
+            if(a[:again] == true, do: Keyword.put(opts, :again, true), else: opts)
+          )
         end,
         state
       )
@@ -1977,13 +2096,31 @@ defmodule AtMcp.MCP.Server do
 
     param(:seen_at, :string,
       description:
-        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, now. One that does not parse is refused and nothing is sent. One after now is sent as given, so notifications that arrive before it read as seen; the result's note says so"
+        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one after now is sent as given, and the result's note says so"
     )
 
     run(fn a, state ->
       e = state.effects
-      seen_at = AtMcp.MCP.Tools.optional(Map.get(a, :seen_at))
-      AtMcp.MCP.Tools.respond(AtMcp.Effects.update_seen(e, seen_at), state)
+
+      # With no time: up to what this connection read, never past it.
+      seen_at =
+        case AtMcp.MCP.Tools.optional(Map.get(a, :seen_at)) do
+          nil -> AtMcp.MCP.Tools.read_up_to(state)
+          given -> {:ok, given}
+        end
+
+      case seen_at do
+        {:ok, at} ->
+          AtMcp.MCP.Tools.respond(AtMcp.Effects.update_seen(e, at), state)
+
+        :none ->
+          AtMcp.MCP.Tools.respond(
+            {:error,
+             {:invalid_argument, "seen_at",
+              "is needed: this connection has read no notifications yet, and update_seen with no time marks only up to what it read. Read get_notifications first, or give seen_at"}},
+            state
+          )
+      end
     end)
   end
 
@@ -3121,6 +3258,20 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "get_account_context",
+       "Start here: who this account is and where it stands, in one read. Its handle and DID; its principal, confirmed or not; its notes (the agent state space, and who can read it); unread notifications and group invites waiting; and its groups. Reads only: nothing is marked read or seen. Each part that can't be read now says so." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.account_context())
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.MCP.Tools.account_context(state.effects, Map.get(state, :scope)),
+        state,
+        :account_context
+      )
+    end)
+  end
+
   tool "identity_status",
        "Report login status, DID, the network this account acts on, and the write quota." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
@@ -3129,6 +3280,994 @@ defmodule AtMcp.MCP.Server do
     run(fn _a, state ->
       e = state.effects
       AtMcp.MCP.Tools.respond(AtMcp.MCP.Tools.identity_status(e), state)
+    end)
+  end
+
+  # --- Spaces: an agent's notes, in its state space (AtMcp.Spaces) ---
+
+  tool "create_note",
+       write_description(
+         :create_note,
+         "Keep a private note: write it in this agent's state space, which its principal holds, not its public repository. Only this agent, its principal, and the apps they grant can read it. Notes are not encrypted, though: the operators of the server holding them can read them, so keep no secrets in them. Returns the note with its rkey. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:create_note, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:note))
+    param(:text, :string, required: true, description: "The note's text, up to 30000 characters")
+    param(:title, :string, description: "A title, up to 300 characters")
+    param(:tags, {:array, :string}, description: "Up to 16 tags")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :create_note, [Map.take(a, [:text, :title, :tags])]),
+        state
+      )
+    end)
+  end
+
+  tool "get_note",
+       "Read one note from this agent's state space by its rkey (get_notes lists them). Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:note))
+
+    param(:rkey, :string,
+      required: true,
+      description: "The note's key, as create_note or get_notes gave it"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_note, [Map.fetch!(a, :rkey)]),
+        state,
+        :note
+      )
+    end)
+  end
+
+  tool "get_notes",
+       "List the notes in this agent's state space, newest first, each with the rkey the other note tools take. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:notes))
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("notes"))
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :list_notes, [a[:limit], a[:cursor]]),
+        state,
+        :notes
+      )
+    end)
+  end
+
+  tool "update_note",
+       write_description(
+         :update_note,
+         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. The agent state space controls who can read them, but it isn't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:update_note, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:note))
+    param(:rkey, :string, required: true, description: "The note's key")
+    param(:text, :string, description: "The new text")
+    param(:title, :string, description: "The new title; empty to remove it")
+    param(:tags, {:array, :string}, description: "The new tags; empty to remove them")
+
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :update_note, [
+          Map.fetch!(a, :rkey),
+          Map.take(a, [:text, :title, :tags, :cid])
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "delete_note",
+       write_description(
+         :delete_note,
+         "Delete a note from this agent's state space. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:delete_note, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:deleted))
+    param(:rkey, :string, required: true, description: "The note's key")
+
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey), a[:cid]]),
+        state
+      )
+    end)
+  end
+
+  # --- Spaces: groups ---
+
+  tool "get_group_invites",
+       "List the invites groups have sent this account, waiting to be accepted, each with the group to pass to accept_group_invite. at_mcp makes the account's invite inbox when it starts; until then the invites are still listed, from the group host. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:invites))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :list_group_invites, []),
+        state,
+        :invites
+      )
+    end)
+  end
+
+  tool "accept_group_invite",
+       write_description(
+         :accept_group_invite,
+         "Accept a group's invite and join it. The group sees that you joined. Returns the group with its spaces, and its feeds: post there with post's space, and read them with get_space_feed. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:accept_group_invite, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:joined))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(
+          state.effects,
+          :join_group,
+          [Map.fetch!(a, :group)],
+          :accept_group_invite
+        ),
+        state
+      )
+    end)
+  end
+
+  tool "join_group",
+       write_description(
+         :join_group,
+         "Ask to join a group without an invite. An open group admits you at once, and the answer has its spaces and feeds; otherwise the request waits for its admins. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:join_group, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:joined))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+    param(:message, :string, description: "A message for the group with the request")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :join_group, [Map.fetch!(a, :group), nil, a[:message]]),
+        state
+      )
+    end)
+  end
+
+  tool "leave_group",
+       write_description(:leave_group, "Leave a group. Only on delve.town.") do
+    annotations(
+      write_annotations(:leave_group, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:left))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :leave_group, [Map.fetch!(a, :group)]),
+        state
+      )
+    end)
+  end
+
+  tool "create_group",
+       write_description(
+         :create_group,
+         "Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). Makes its feed, where members post, and adds the town AppView as a bot member so members get notifications (an admin can remove it). Then invite people with invite_to_group. Only on delve.town, for its members."
+       ) do
+    annotations(
+      write_annotations(:create_group, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_made))
+    param(:name, :string, required: true, description: "The group's handle label, as garden-club")
+
+    param(:display_name, :string,
+      required: true,
+      description: "The group's name, as people see it (at most 64 characters)"
+    )
+
+    param(:description, :string, description: "What the group is for (at most 2000 characters)")
+
+    param(:join_policy, :string,
+      description:
+        "Who may join: open (anyone), approval (asks, an admin approves; the default) or invite (by invite only)",
+      schema: %{type: "string", enum: ["open", "approval", "invite"]}
+    )
+
+    param(:town_notifications, :boolean,
+      description:
+        "Let the town AppView (client https://api.delve.town/oauth/client-metadata.json) read the group's members space and feed, read only (space:org.atgrp.members and space:town.delve.space.feed, action=read), to send its members their notifications. Default true; false grants nothing"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :create_group, [
+          Map.take(a, [:name, :display_name, :description, :join_policy, :town_notifications])
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "invite_to_group",
+       write_description(
+         :invite_to_group,
+         "Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. Needs a role there that may invite (an admin's does). Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:invite_to_group, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:invited))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+    param(:who, :string, required: true, description: "Who to invite: their handle or DID")
+
+    param(:message, :string,
+      description: "A word to them with the invite (at most 2000 characters)"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :invite_to_group, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :who),
+          a[:message]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_join_requests",
+       "List the requests to join a group you run, waiting for an admin: who asks, when, and their message. Admit one with approve_join_request, or turn it down with deny_join_request. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:join_requests))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_join_requests, [Map.fetch!(a, :group)]),
+        state,
+        :join_requests
+      )
+    end)
+  end
+
+  tool "approve_join_request",
+       write_description(
+         :approve_join_request,
+         "Admit someone who asked to join a group you run, as a member. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:approve_join_request, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:join_decided))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+    param(:member, :string, required: true, description: "Who asked: their DID or handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :approve_join_request, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :member)
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "add_group_admin",
+       write_description(
+         :add_group_admin,
+         "Make a member of a group you run an admin too, so it isn't left without one. Someone not yet a member is sent an invite instead (the group host gives roles only to members); once they accept it, call this again. With as_agent, one of your direct agents that is an admin there makes the change, signed in as it with its key here. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:add_group_admin, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_admin))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:member, :string,
+      required: true,
+      description: "Who becomes an admin: their DID or handle"
+    )
+
+    param(:as_agent, :string,
+      description:
+        "One of your direct agents (not an agent's agent), an admin of the group, whose login key is on this installation: it makes the change"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :add_group_admin, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :member),
+          a[:as_agent]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "remove_group_member",
+       write_description(
+         :remove_group_member,
+         "Put a member out of a group you run: their membership is deleted, and they can no longer read or post there. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:remove_group_member, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:join_decided))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+    param(:member, :string, required: true, description: "The member: their DID or handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :remove_group_member, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :member)
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "deny_join_request",
+       write_description(
+         :deny_join_request,
+         "Turn down someone's request to join a group you run. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:deny_join_request, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:join_decided))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+    param(:member, :string, required: true, description: "Who asked: their DID or handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :deny_join_request, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :member)
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "confirm_group_membership",
+       write_description(
+         :confirm_group,
+         "Confirm your membership in a group that added you without your asking, so its roster lists you (get_my_groups says which: added_by_group). Writes your confirmation in the group's members space; the group sees it. Groups you asked to join are confirmed for you. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:confirm_group, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:membership_confirmed))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(
+          state.effects,
+          :confirm_group,
+          [Map.fetch!(a, :group)],
+          :confirm_group_membership
+        ),
+        state
+      )
+    end)
+  end
+
+  tool "preview_app_sign_in",
+       "See what an app asks before it signs in as this account: give the authorize URL the app showed you (at this account's PDS). Shows the app (its client_id, which for a local app is a localhost address), where it returns to, and each thing it would be able to do, in plain words. Signs nothing. Approve or deny it after, with approve_app_sign_in." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:app_sign_in))
+
+    param(:url, :string,
+      required: true,
+      description: "The app's authorize URL, as the app gave it"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :preview_app_sign_in, [Map.fetch!(a, :url)]),
+        state,
+        :app_sign_in
+      )
+    end)
+  end
+
+  tool "approve_app_sign_in",
+       write_description(
+         :approve_app_sign_in,
+         "Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. Refused unless that url was previewed in this session. Approved, it answers the callback URL to hand back to the app."
+       ) do
+    annotations(
+      # A manage grant's alone: the app it signs in may get more than a
+      # write grant could do (transition:generic, agent control).
+      write_annotations(:approve_app_sign_in, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:app_sign_in))
+    param(:url, :string, required: true, description: "The app's authorize URL, as previewed")
+    param(:deny, :boolean, description: "true turns the app down: nothing is signed")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :approve_app_sign_in, [
+          Map.fetch!(a, :url),
+          a[:deny] == true
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "preview_group_app",
+       "See an app's request to sign in as a group you are in, before approving or turning it away: which app it is (its client_id, which for a local app is a localhost address), which group, and what it would get there (granted) and not (withheld). Approves nothing. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_app))
+
+    param(:request_uri, :string,
+      required: true,
+      description: "The request_uri in the app's sign-in link"
+    )
+
+    param(:group, :string,
+      description:
+        "The group: its DID, or its handle. Leave it out for the group the app asked to sign in as, or the only one it offers"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :preview_group_app, [
+          Map.fetch!(a, :request_uri),
+          a[:group]
+        ]),
+        state,
+        :group_app
+      )
+    end)
+  end
+
+  tool "approve_group_app",
+       write_description(
+         :approve_group_app,
+         "Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. Preview the request first with preview_group_app: an approval can't be taken back from here, only by the group's admins, who can sign the app out. Returns which app, what it got in the group (granted) and didn't (withheld), and the redirect_url to give back to the app. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:approve_group_app, %{
+        readOnlyHint: false,
+        # A manage grant's alone, as approve_app_sign_in's: it signs an
+        # app in as the group, with this member's permissions there.
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_app))
+
+    param(:request_uri, :string,
+      required: true,
+      description: "The request_uri in the app's sign-in link"
+    )
+
+    param(:group, :string,
+      description:
+        "The group: its DID, or its handle. Leave it out for the group the app asked to sign in as, or the only one it offers"
+    )
+
+    param(:deny, :boolean,
+      description:
+        "true to turn the app away; it then gets an access_denied answer at redirect_url"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :approve_group_app, [
+          Map.fetch!(a, :request_uri),
+          a[:group],
+          a[:deny] != true
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_my_groups",
+       "List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:groups))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_my_groups, [true]),
+        state,
+        :groups
+      )
+    end)
+  end
+
+  tool "get_space_feed",
+       "Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. Only the space's members can read it, and its posts are private to them: don't repost or quote them publicly, or repeat them in public posts without their authors' say. Reply, like and repost with the posts' at:space/ URIs, and post there with post's space. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.post_page())
+
+    param(:space, :string,
+      required: true,
+      description: "The space, an at:space/<authority>/<type>/<key> URI"
+    )
+
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("posts"))
+    param(:detail, :string, AtMcp.MCP.Schemas.post_detail())
+    param(:since, :string, AtMcp.MCP.Schemas.since())
+    param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.page(
+        fn limit, _cursor ->
+          AtMcp.Effects.spaces(state.effects, :space_feed, [Map.fetch!(a, :space), limit])
+        end,
+        a,
+        state,
+        :posts,
+        # Each group feed keeps its own read position: get_my_groups counts
+        # the posts after it.
+        AtMcp.ReadPositions.key(:space_feed, Map.fetch!(a, :space))
+      )
+    end)
+  end
+
+  # --- principal: this account's agents ---
+
+  tool "create_agent",
+       write_description(
+         :create_agent,
+         "Create a new agent account with one of this account's invite codes, with this account as its principal. The agent gets a login key of its own, kept by at_mcp, and no email or password. This account's rotation key goes on top of the agent's identity, and its identity names this account as its principal (ident.link agent-of). at_mcp then writes this account's endorsement of the agent, which completes the public link. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:create_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+
+    param(:handle, :string,
+      description:
+        "The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)"
+    )
+
+    param(:invite_code, :string,
+      required: true,
+      description: "One of this account's invite codes (get_invite_codes)"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :create_agent, [
+          a[:handle],
+          Map.fetch!(a, :invite_code)
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_my_agents",
+       "Read the agents this account is the principal of, as its PDS records them, with their own agents nested under each: each one's handle, whether it is active, stopped (its key suspended) or deactivated, when its key was enrolled or suspended, its open sessions, and when it was last active. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:my_agents))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_my_agents, []),
+        state,
+        :my_agents
+      )
+    end)
+  end
+
+  tool "enroll_agent_key",
+       write_description(
+         :enroll_agent_key,
+         "Give one of this account's agents a new login key, replacing its old one: the way back for an agent that lost its key, or whose key may have leaked. Its old key stops working. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:enroll_agent_key, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :enroll_agent_key, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "revoke_agent_sessions",
+       write_description(
+         :revoke_agent_sessions,
+         "Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:revoke_agent_sessions, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :revoke_agent_sessions, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "stop_agent",
+       write_description(
+         :stop_agent,
+         "Stop one of this account's agents, as the web's Stop does: every session and app password ends and its login key is suspended, so it can't act until start_agent starts it again. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:stop_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the stop still happens, and the result names those groups."
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :stop_agent, [
+          Map.fetch!(a, :agent),
+          a[:make_principal_admin]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "start_agent",
+       write_description(
+         :start_agent,
+         "Start one of this account's agents again, as the web's Start again does: a new login key is enrolled, kept on this installation, which it signs in with. For an agent that runs elsewhere, its operator pairs it again instead (at_mcp-accounts repair). Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:start_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :start_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "set_agent_status",
+       write_description(
+         :set_agent_status,
+         "Replaced by stop_agent and start_agent; served until 2027-02-26. Stop one of this account's agents, or start it again. deactivated deactivates its account and ends its sessions, so it can't act; active reactivates it, with a new login key if its sessions were revoked, and it logs in again. Signs in as the agent with a password the PDS gives this account for it then (rotatePassword), kept nowhere. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:set_agent_status, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:status, :string,
+      required: true,
+      description: "active or deactivated",
+      schema: %{type: "string", enum: ["active", "deactivated"]}
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :set_agent_status, [
+          Map.fetch!(a, :agent),
+          Map.fetch!(a, :status)
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "delete_agent",
+       write_description(
+         :delete_agent,
+         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:delete_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:confirm, :boolean,
+      required: true,
+      description: "true, to confirm: deleting an agent can't be undone"
+    )
+
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused."
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :delete_agent, [
+          Map.fetch!(a, :agent),
+          a[:confirm],
+          a[:make_principal_admin]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "offer_agent_handoff",
+       write_description(
+         :offer_agent_handoff,
+         "Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again; keep this account until the agent has carried its notes over. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:offer_agent_handoff, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:to, :string,
+      description: "The DID of the account to offer it to, a did:plc; not needed with cancel"
+    )
+
+    param(:cancel, :boolean, description: "true withdraws this agent's offer")
+
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the offer still goes, and the result names those groups."
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :offer_agent_handoff, [
+          Map.fetch!(a, :agent),
+          a[:to],
+          a[:cancel],
+          a[:make_principal_admin]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_agent_handoff_offers",
+       "Read the agents other accounts have offered to this account, to become their principal: each agent, who offers it and until when. Accept one with accept_agent_handoff. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff_offers))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_agent_handoff_offers, []),
+        state,
+        :agent_handoff_offers
+      )
+    end)
+  end
+
+  tool "accept_agent_handoff",
+       write_description(
+         :accept_agent_handoff,
+         "Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes the agent's state space here, which the agent fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:accept_agent_handoff, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The offered agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :accept_agent_handoff, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "endorse_agent",
+       write_description(
+         :endorse_agent,
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:endorse_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:endorsement))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :endorse_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "get_principals",
+       "Read who an account's principals are, as ident.link pairs them: each principal its identity names (agent-of), and whether that principal endorses it. Only a confirmed pair says who is responsible for an agent." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:principals))
+    param(:account, :string, required: true, description: "The account: its handle or DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_principals, [Map.fetch!(a, :account)]),
+        state,
+        :principals
+      )
     end)
   end
 end

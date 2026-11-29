@@ -54,13 +54,43 @@ defmodule AtMcp.PublishingQuotaTest do
   end
 
   test "only publishing counts" do
-    assert AtMcp.Effects.publishing() == [:post, :reply, :repost, :put_record, :delete_record]
+    assert AtMcp.Effects.publishing() ==
+             [:post, :reply, :repost, :put_record, :delete_record]
   end
 
   # Every mutating tool, called through the MCP surface with no writes left:
   # the tools that the classification says publish are refused, the rest are
   # not, and each description carries the sentence the classification gives it.
   @arguments %{
+    "create_note" => %{"text" => "remember this"},
+    "update_note" => %{"rkey" => "3k3333333333n", "text" => "changed"},
+    "delete_note" => %{"rkey" => "3k3333333333n"},
+    "accept_group_invite" => %{"group" => "did:plc:group"},
+    "join_group" => %{"group" => "did:plc:group"},
+    "leave_group" => %{"group" => "did:plc:group"},
+    "confirm_group_membership" => %{"group" => "did:plc:group"},
+    "set_agent_status" => %{"agent" => "did:plc:agent", "status" => "active"},
+    "create_group" => %{"name" => "garden", "display_name" => "Garden"},
+    "invite_to_group" => %{"group" => "did:plc:group", "who" => "did:plc:friend"},
+    "approve_join_request" => %{"group" => "did:plc:group", "member" => "did:plc:friend"},
+    "deny_join_request" => %{"group" => "did:plc:group", "member" => "did:plc:friend"},
+    "remove_group_member" => %{"group" => "did:plc:group", "member" => "did:plc:friend"},
+    "add_group_admin" => %{"group" => "did:plc:group", "member" => "did:plc:friend"},
+    "approve_app_sign_in" => %{"url" => "https://pds.example/oauth/authorize?request_uri=x"},
+    "approve_group_app" => %{
+      "request_uri" => "urn:x",
+      "group" => "did:plc:group",
+      "deny" => false
+    },
+    "create_agent" => %{"handle" => "helper.test", "invite_code" => "town-abc"},
+    "enroll_agent_key" => %{"agent" => "did:plc:agent"},
+    "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
+    "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},
+    "endorse_agent" => %{"agent" => "did:plc:agent"},
+    "stop_agent" => %{"agent" => "did:plc:agent"},
+    "start_agent" => %{"agent" => "did:plc:agent"},
+    "offer_agent_handoff" => %{"agent" => "did:plc:agent", "to" => "did:plc:next"},
+    "accept_agent_handoff" => %{"agent" => "did:plc:agent"},
     "post" => %{"text" => "t"},
     "reply" => %{"uri" => "at://did:plc:x/app.bsky.feed.post/3k22222222222", "text" => "t"},
     "like" => %{"uri" => "at://u", "cid" => "c"},

@@ -10,10 +10,20 @@ defmodule AtMcp.AccountSetup do
     scope: :string,
     format: :string,
     tools: :string,
+    expires_in: :integer,
     password_stdin: :boolean,
+    did: :string,
+    key_file: :string,
+    did_key: :string,
+    principal: :string,
+    cancel: :boolean,
+    name: :string,
+    wait_minutes: :integer,
     transport: :string,
     url: :string,
     token_file: :string,
+    secret_file: :string,
+    command: :string,
     disable: :boolean,
     limit: :integer,
     window_seconds: :integer,
@@ -67,7 +77,13 @@ defmodule AtMcp.AccountSetup do
            descriptor(
              account,
              opts[:transport] || "http",
-             [scope: scope, format: format, tools: tools, path: grants_path(opts)] ++
+             [
+               scope: scope,
+               format: format,
+               tools: tools,
+               path: grants_path(opts),
+               expires_in_days: lifetime(opts)
+             ] ++
                dependencies
            ) do
       {:ok,
@@ -75,7 +91,10 @@ defmodule AtMcp.AccountSetup do
          account: public(account),
          mcp: descriptor,
          grant:
-           Map.reject(%{scope: scope, format: format, tools: tools}, fn {_, v} -> is_nil(v) end),
+           Map.reject(
+             %{scope: scope, format: format, tools: tools, expires_in_days: lifetime(opts)},
+             fn {_, v} -> is_nil(v) end
+           ),
          service_configuration: %{AT_MCP_ACCOUNTS_FILE: path(opts)}
        }}
     end
@@ -115,6 +134,37 @@ defmodule AtMcp.AccountSetup do
     with {:ok, destination} <- delivery,
          {:ok, account} <- AccountConfig.set_delivery(path(opts), id, destination) do
       {:ok, %{account: public(account), next: reload_message()}}
+    end
+  end
+
+  # How the account's agent is woken: a command, a signed POST, or not at all
+  # (--disable, whatever the installation's).
+  defp dispatch(["wake", id], opts, _) do
+    wake =
+      case {opts[:disable], opts[:command], opts[:url], opts[:secret_file]} do
+        {true, nil, nil, nil} ->
+          {:ok, nil}
+
+        {disabled, command, nil, nil} when disabled in [nil, false] and is_binary(command) ->
+          {:ok, %{"command" => command}}
+
+        {disabled, nil, url, file}
+        when disabled in [nil, false] and is_binary(url) and is_binary(file) ->
+          {:ok, %{"url" => url, "secret_file" => Path.expand(file)}}
+
+        _ ->
+          {:error, :usage}
+      end
+
+    with {:ok, wake} <- wake,
+         {:ok, account} <- AccountConfig.set_wake(path(opts), id, wake) do
+      # Read at each wake: nothing to reload.
+      {:ok,
+       %{
+         account: public(account),
+         wake: wake_said(wake),
+         next: "Takes effect at the account's next wake."
+       }}
     end
   end
 
@@ -176,6 +226,222 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # An account with a login key and no app password: an agent this
+  # installation created (`create_agent` keeps its key in the key folder,
+  # under its DID), or one whose key file the operator gives.
+  defp dispatch(["add-agent", id], opts, dependencies) do
+    with "did:" <> _ = did <- opts[:did] || :usage,
+         key_file = Path.expand(opts[:key_file] || AtMcp.Spaces.key_path(did)),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         false <- Enum.any?(accounts, &(&1["id"] == id)),
+         :ok <-
+           unless(Enum.any?(accounts, &(&1["did"] == did)),
+             do: :ok,
+             else: {:error, :duplicate_did}
+           ),
+         :ok <- key_file_present(key_file),
+         {:ok, verified} <- key_login(did, key_file, dependencies),
+         account = %{
+           "id" => id,
+           "handle" => opts[:handle] || verified.handle || did,
+           "did" => did,
+           "service" => opts[:service] || verified.service,
+           "key_file" => key_file
+         },
+         :ok <- AccountConfig.validate(account),
+         {:ok, saved} <- AccountConfig.add(path(opts), account) do
+      {:ok,
+       %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}}
+    else
+      true -> {:error, :duplicate_id}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # An OAuth sign-in a person approves in a browser, for an account with no
+  # login key here (one on any host): groups, notes and the invite inbox
+  # need one. The link is printed; the person approves at their own PDS and
+  # pastes back the address the browser ended on.
+  defp dispatch(["login", who], opts, dependencies) do
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find_account(accounts, who),
+         :ok <-
+           if(is_binary(current["key_file"]),
+             do: {:error, :signs_in_with_key},
+             else: :ok
+           ),
+         sign_in = Keyword.get(dependencies, :browser_sign_in, &browser_sign_in/1),
+         {:ok, %{"did" => did}} <- sign_in.(current),
+         :ok <- same_account(did, current, dependencies) do
+      until = AtMcp.Spaces.SignIns.record(did, current["handle"])
+      date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
+
+      {:ok,
+       %{
+         account: public(current),
+         signed_in: true,
+         until: DateTime.to_iso8601(until),
+         message:
+           "Signed in. This sign-in lasts until #{date}; run the same command again before then.",
+         next: reload_message()
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # An agent paired with its principal on the web: a new login key here, a
+  # link for the principal to create the account with, and the account saved
+  # once the key signs in to it (`AtMcp.Pairing`). The handle is NAME under
+  # the PDS's first handle domain, or --handle.
+  # `setup --name NAME` is the same as `setup NAME`.
+  defp dispatch(["setup"], opts, dependencies) do
+    case opts[:name] do
+      name when is_binary(name) -> dispatch(["setup", name], opts, dependencies)
+      _ -> {:error, :usage}
+    end
+  end
+
+  defp dispatch(["setup", id], opts, dependencies) do
+    with :ok <- if(opts[:cancel], do: :cancel, else: :ok),
+         principal when is_binary(principal) <- opts[:principal] || :usage,
+         :ok <- wait_valid(opts),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         false <- Enum.any?(accounts, &(&1["id"] == id)),
+         :ok <- name_valid(id, opts[:handle]),
+         service = opts[:service] || AtMcp.Network.default_service(),
+         wanted = %{
+           "kind" => "setup",
+           "principal" => principal,
+           "handle" => opts[:handle],
+           "service" => service
+         },
+         {:ok, pending, resume} <- pending_pairing(id, wanted),
+         {:ok, paired} <-
+           pairing(dependencies, fn deps ->
+             AtMcp.Pairing.setup(
+               %{
+                 principal: principal,
+                 name: id,
+                 handle: opts[:handle],
+                 service: service,
+                 key_file: pending["key_file"],
+                 resume: resume,
+                 scope: AtMcp.Spaces.scope_for(nil, service),
+                 web_origin: AtMcp.Network.web_origin(),
+                 wait_ms: wait_ms(opts)
+               },
+               deps
+             )
+           end)
+           |> unsettled(id),
+         key_file = AtMcp.Spaces.key_path(paired.did),
+         account = %{
+           "id" => id,
+           "handle" => paired.handle,
+           "did" => paired.did,
+           "service" => service,
+           "key_file" => key_file
+         },
+         :ok <- AccountConfig.validate(account),
+         :ok <- move_key(pending["key_file"], key_file),
+         # Saved before the pairing is forgotten: if the save fails, the
+         # key goes back to the pending pairing, and the same command resumes.
+         {:ok, saved} <- save_paired(path(opts), account, pending["key_file"]),
+         :ok <- AtMcp.Pairing.Pending.finish(id) do
+      {:ok,
+       %{
+         account: public(saved),
+         principal: paired.principal,
+         principal_confirmed: paired.confirmed,
+         fingerprint: paired.fingerprint,
+         file: path(opts),
+         key_file: key_file,
+         next:
+           reload_message() <>
+             " Then connect your MCP client: at_mcp-accounts connection #{id}." <>
+             if(paired.confirmed,
+               do: "",
+               else:
+                 " ident.link does not confirm the principal yet: its endorsement of the agent is missing. The principal can write it (endorse_agent), or the agents page will offer to."
+             )
+       }}
+    else
+      :cancel -> cancel_pairing(id)
+      true -> {:error, :duplicate_id}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # A stopped agent's way back: a new login key here, a link for its
+  # principal to enroll it with, and the account's key file replaced once
+  # the new key signs in. On a machine with no entry for NAME, --did names
+  # the agent: its PDS and handle come from its DID document, and the
+  # account is saved once the new key signs in.
+  defp dispatch(["repair", id], opts, dependencies) do
+    with :ok <- if(opts[:cancel], do: :cancel, else: :ok),
+         :ok <- wait_valid(opts),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
+         service = current["service"],
+         wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
+         {:ok, pending, resume} <- pending_pairing(id, wanted),
+         {:ok, paired} <-
+           pairing(dependencies, fn deps ->
+             AtMcp.Pairing.repair(
+               %{
+                 did: current["did"],
+                 principal: opts[:principal],
+                 service: service,
+                 key_file: pending["key_file"],
+                 resume: resume,
+                 scope: AtMcp.Spaces.scope_for(current["did"], service),
+                 web_origin: AtMcp.Network.web_origin(),
+                 wait_ms: wait_ms(opts)
+               },
+               deps
+             )
+           end)
+           |> unsettled(id),
+         key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
+         :ok <- move_key(pending["key_file"], key_file),
+         :ok <- AtMcp.Pairing.Pending.finish(id),
+         {:ok, saved} <- save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) do
+      {:ok,
+       %{
+         account: public(saved),
+         key_file: key_file,
+         fingerprint: paired.fingerprint,
+         next: reload_message() <> " The agent signs in with its new key from then on."
+       }}
+    else
+      :cancel -> cancel_pairing(id)
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # Gives an existing account a login key, beside its app password.
+  defp dispatch(["key", id], opts, dependencies) do
+    with key when is_binary(key) <- opts[:key_file] || :usage,
+         key_file = Path.expand(key),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         :ok <- key_file_present(key_file),
+         {:ok, _verified} <- key_login(current["did"], key_file, dependencies),
+         {:ok, saved} <-
+           AccountConfig.update(path(opts), id, Map.put(current, "key_file", key_file)) do
+      {:ok,
+       %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
   defp dispatch(["update", id], opts, dependencies) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find(accounts, id),
@@ -201,7 +467,7 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp dispatch(["remove", id], opts, _) do
+  defp dispatch(["remove", id], opts, dependencies) do
     with {:ok, removed} <- AccountConfig.remove(path(opts), id) do
       # A grant names an account. Leaving one behind for an account that no
       # longer exists leaves a credential that would start working again the
@@ -212,20 +478,56 @@ defmodule AtMcp.AccountSetup do
           _ -> 0
         end
 
+      # Its OAuth session ends too, at its server where it answers: said as
+      # it happened, never assumed.
+      session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
+
       {:ok,
        %{
          account: public(removed),
          file: path(opts),
          removed: true,
          grants_revoked: revoked,
+         session_revoked: session_revoked,
          next:
            reload_message() <>
-             " This removes saved credentials; it does not revoke the app password at the PDS."
+             " This removes saved credentials; it does not revoke the app password at the PDS." <>
+             if(session_revoked,
+               do: " Its sign-in session was revoked at its server.",
+               else:
+                 " Its sign-in session, if this installation held one, was not revoked at its server: it ends when it expires."
+             )
        }}
     end
   end
 
+  # Makes an account a principal: its public PLC rotation key. The private
+  # half is never given here.
+  defp dispatch(["rotation-key", id], opts, _dependencies) do
+    with key when is_binary(key) <- opts[:did_key] || :usage,
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         candidate = Map.put(current, "rotation_key", key),
+         :ok <- AccountConfig.validate(candidate) |> rotation_key_valid(),
+         {:ok, saved} <- AccountConfig.update(path(opts), id, candidate) do
+      {:ok,
+       %{
+         account: public(saved),
+         rotation_key: key,
+         next:
+           reload_message() <>
+             " Keep the private half of this key offline: it is what takes an agent's identity back. at_mcp never holds it."
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
   defp dispatch(_, _, _), do: {:error, :usage}
+
+  defp rotation_key_valid(:ok), do: :ok
+  defp rotation_key_valid(_), do: {:error, :invalid_rotation_key}
 
   @doc """
   Write an accounts file for an installation that has only account variables set.
@@ -336,6 +638,260 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  defp key_file_present(path),
+    do: if(File.regular?(path), do: :ok, else: {:error, :key_file_missing})
+
+  # A key is saved only once it has logged its account in. The check runs on
+  # a helper of its own, with a state folder of its own, so it never touches
+  # the running service's sessions, and it signs its session out after.
+  defp key_login(did, key_file, dependencies) do
+    check = Keyword.get(dependencies, :key_login, &check_key/2)
+
+    case check.(did, key_file) do
+      {:ok, %{did: ^did} = verified} ->
+        {:ok, verified}
+
+      {:ok, _other} ->
+        {:error, :account_identity_changed}
+
+      {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} ->
+        {:error, :key_refused}
+
+      {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} ->
+        {:error, :spaces_unavailable}
+
+      _ ->
+        {:error, :key_login_failed}
+    end
+  end
+
+  defp check_key(did, key_file) do
+    # Random, not unique_integer/1: two fresh nodes would pick the same one.
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "at_mcp-key-check-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+      )
+
+    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil, state_dir: dir)
+    call = &AtMcp.Spaces.Helper.call(&1, &2, server: helper)
+
+    try do
+      with {:ok, %{"did" => ^did}} <-
+             call.("oauth.login", %{
+               account: did,
+               keyFile: key_file,
+               scope: AtMcp.Spaces.scope_for(did)
+             }),
+           {:ok, creds} <- call.("oauth.credentials", %{did: did}) do
+        _ = call.("oauth.logout", %{did: did})
+        {:ok, %{did: did, service: creds["serviceUrl"], handle: handle_of(did)}}
+      else
+        {:ok, %{"did" => other}} -> {:ok, %{did: other}}
+        error -> error
+      end
+    after
+      GenServer.stop(helper)
+      File.rm_rf(dir)
+    end
+  end
+
+  # Pairing runs on a helper of its own, with a state folder of its own, as
+  # the key check does, so it never touches the running service's sessions.
+  defp pairing(dependencies, fun) do
+    case Keyword.fetch(dependencies, :pairing) do
+      {:ok, deps} ->
+        fun.(deps)
+
+      :error ->
+        dir =
+          Path.join(
+            System.tmp_dir!(),
+            "at_mcp-pairing-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+          )
+
+        {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil, state_dir: dir)
+
+        try do
+          fun.(%{
+            helper: &AtMcp.Spaces.Helper.call(&1, &2, server: helper),
+            get_json: &AtMcp.Pairing.get_json/1
+          })
+        after
+          GenServer.stop(helper)
+          File.rm_rf(dir)
+        end
+    end
+  end
+
+  # The pending pairing for NAME: resumed (same key) when it was for the
+  # same thing, started otherwise. One for something else is refused, so a
+  # typo can't silently drop a key whose agent may exist.
+  defp pending_pairing(id, wanted) do
+    case AtMcp.Pairing.Pending.load(id) do
+      {:ok, pending} ->
+        if Map.take(pending, Map.keys(wanted)) == wanted,
+          do: {:ok, pending, true},
+          else: {:error, :pairing_pending}
+
+      :none ->
+        with {:ok, pending} <- AtMcp.Pairing.Pending.start(id, wanted),
+             do: {:ok, pending, false}
+
+      error ->
+        error
+    end
+  end
+
+  # Waiting ran out, or something failed after the key was made: whether the
+  # principal acted is unknown, so the key stays for a resume or a cancel.
+  defp unsettled(result, id) do
+    case result do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, :pairing_timeout} ->
+        {:error, :pairing_unsettled}
+
+      # Refused before any link was shown: nothing can exist for this key.
+      {:error, {:before_link, failure}} ->
+        _ = AtMcp.Pairing.Pending.cancel(id)
+        {:error, failure}
+
+      error ->
+        error
+    end
+  end
+
+  defp cancel_pairing(id) do
+    with :ok <- AtMcp.Pairing.Pending.cancel(id) do
+      {:ok,
+       %{
+         cancelled: id,
+         next:
+           "The pending pairing and its key are gone. If the principal already created the agent (or enrolled the key), the account stays: they can delete it on the web, or run repair to give it a new key."
+       }}
+    end
+  end
+
+  defp repair_target(accounts, id, opts, dependencies) do
+    case find(accounts, id) do
+      {:ok, %{"key_file" => k} = current} when is_binary(k) ->
+        if opts[:did] in [nil, current["did"]],
+          do: {:ok, current, false},
+          else: {:error, :account_identity_changed}
+
+      {:ok, _} ->
+        {:error, :no_login_key}
+
+      _ ->
+        with "did:" <> _ = did <- opts[:did] || {:error, :not_found},
+             :ok <- name_valid(id, "given"),
+             :ok <-
+               if(Enum.any?(accounts, &(&1["did"] == did)),
+                 do: {:error, :duplicate_did},
+                 else: :ok
+               ),
+             {:ok, %{service: service, handle: handle}} <-
+               pairing(dependencies, &AtMcp.Pairing.service_of(did, &1)) do
+          {:ok,
+           %{
+             "id" => id,
+             "did" => did,
+             "handle" => handle || did,
+             "service" => opts[:service] || service
+           }, true}
+        end
+    end
+  end
+
+  # The account's OAuth session, revoked with the helper on this
+  # installation's state folder, where the running service's helper keeps it.
+  defp logout(did, dependencies) do
+    result =
+      case Keyword.fetch(dependencies, :logout) do
+        {:ok, logout} ->
+          logout.(did)
+
+        :error ->
+          {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+
+          try do
+            AtMcp.Spaces.Helper.call("oauth.logout", %{did: did}, server: helper)
+          after
+            GenServer.stop(helper)
+          end
+      end
+
+    match?({:ok, %{"revoked" => true}}, result)
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
+  end
+
+  defp save_paired(file, account, pending_key) do
+    case AccountConfig.add(file, account) do
+      {:ok, _} = saved ->
+        saved
+
+      {:error, reason} ->
+        _ = move_key(account["key_file"], pending_key)
+        {:error, {:not_saved, reason}}
+    end
+  end
+
+  defp save_repaired(file, account, true) do
+    with :ok <- AccountConfig.validate(account), do: AccountConfig.add(file, account)
+  end
+
+  defp save_repaired(_file, account, false), do: {:ok, account}
+
+  defp move_key(from, to) do
+    with :ok <- File.rename(from, to), :ok <- File.chmod(to, 0o600), do: :ok
+  end
+
+  defp wait_valid(opts) do
+    case opts[:wait_minutes] do
+      nil -> :ok
+      n when is_integer(n) and n > 0 and n <= 24 * 60 -> :ok
+      _ -> {:error, :invalid_wait}
+    end
+  end
+
+  defp wait_ms(opts), do: (opts[:wait_minutes] || 30) * 60_000
+
+  # NAME is the account's name here, and, without --handle, the first label
+  # of the agent's handle, so it must be both.
+  defp name_valid(id, handle) do
+    cond do
+      not Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/, id) ->
+        {:error, :invalid_account}
+
+      is_nil(handle) and not Regex.match?(~r/\A[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z/, id) ->
+        {:error, :invalid_agent_name}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The handle the DID document names, if the directory answers.
+  defp handle_of("did:plc:" <> _ = did) do
+    plc = Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
+
+    with {:ok, %{status: 200, body: body}} <-
+           Req.get(String.trim_trailing(plc, "/") <> "/" <> did, retry: false, decode_body: false),
+         {:ok, %{"alsoKnownAs" => aka}} <- Jason.decode(body),
+         "at://" <> handle <- Enum.find(aka, &String.starts_with?(&1, "at://")) do
+      handle
+    else
+      _ -> nil
+    end
+  end
+
+  defp handle_of(_did), do: nil
+
   defp password(opts, dependencies) do
     read =
       Keyword.get(dependencies, :password, fn ->
@@ -361,9 +917,21 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # A connection's grant ends after 90 days unless the command or the
+  # installation (`AT_MCP_GRANT_LIFETIME_DAYS`) says otherwise: a grant that
+  # leaks, or outlives the client it was for, stops working by itself.
+  @connection_days 90
+
+  defp lifetime(opts),
+    do:
+      opts[:expires_in] || Application.get_env(:at_mcp, :grant_lifetime_days) ||
+        @connection_days
+
+  # `write` unless asked: `manage` reaches agent control, app sign-ins and
+  # deletions, which a client gets only when its operator chooses it.
   defp scope(opts) do
     case opts[:scope] do
-      nil -> {:ok, :manage}
+      nil -> {:ok, :write}
       "read" -> {:ok, :read}
       "write" -> {:ok, :write}
       "manage" -> {:ok, :manage}
@@ -395,6 +963,59 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The helper keeps a sign-in as another account than the one named
+  # nowhere (`oauth.finish`); checked here again all the same.
+  defp same_account(did, current, _dependencies) do
+    if did == current["did"], do: :ok, else: {:error, :account_identity_changed}
+  end
+
+  # By name, or by handle (with or without @).
+  defp find_account(accounts, who) do
+    handle = String.trim_leading(who, "@")
+
+    case Enum.find(accounts, &(&1["id"] == who)) ||
+           Enum.find(accounts, &(&1["handle"] == handle)) do
+      nil -> {:error, :not_found}
+      account -> {:ok, account}
+    end
+  end
+
+  # The sign-in itself, with the helper on this installation's state folder,
+  # where the running service's helper finds the session it makes. The
+  # pending sign-in lives only in this process.
+  defp browser_sign_in(account) do
+    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+    call = &AtMcp.Spaces.Helper.call(&1, &2, server: helper)
+
+    try do
+      with {:ok, %{"url" => url}} <-
+             call.("oauth.begin", %{
+               account: account["did"] || account["handle"],
+               did: account["did"],
+               scope: AtMcp.Spaces.scope_for(account["did"], account["service"])
+             }) do
+        IO.puts(:stderr, """
+        Open this link in a browser and approve the sign-in as @#{account["handle"]}:
+
+          #{url}
+
+        The browser then goes to an address starting http://127.0.0.1/callback,
+        which may not load. Copy that whole address and paste it here within
+        10 minutes.
+        """)
+
+        IO.write(:stderr, "Address: ")
+
+        case IO.read(:stdio, :line) do
+          line when is_binary(line) -> call.("oauth.finish", %{url: String.trim(line)})
+          _ -> {:error, :no_address}
+        end
+      end
+    after
+      GenServer.stop(helper)
+    end
+  end
+
   defp find(accounts, id) do
     case Enum.find(accounts, &(&1["id"] == id)) do
       nil -> {:error, :not_found}
@@ -411,6 +1032,11 @@ defmodule AtMcp.AccountSetup do
   defp descriptor(account, transport, deps),
     do: AccountConfig.descriptor(account, transport, deps)
 
+  # What the account's wake is now, without the secret's path.
+  defp wake_said(nil), do: "disabled"
+  defp wake_said(%{"command" => _}), do: "command"
+  defp wake_said(%{"url" => url}), do: url
+
   defp path(opts), do: Path.expand(opts[:file] || AccountConfig.path())
 
   # Grants belong to the accounts file they name accounts in, so `--file` moves
@@ -425,20 +1051,82 @@ defmodule AtMcp.AccountSetup do
                                 [--password-stdin]
       update NAME [--handle HANDLE] [--service URL]
                   [--password-stdin]
+      add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
+                     [--service URL]
+      key NAME --key-file ABSOLUTE_PATH
+      login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
+      setup NAME | --name NAME --principal HANDLE [--handle HANDLE] [--service URL]
+                 [--wait-minutes N] [--cancel]
+      repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N] [--cancel]
+      rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
+      wake NAME --command CMD | --url URL --secret-file PATH | --disable
       delivery NAME --disable
       write-quota NAME [--limit N] [--window-seconds SECONDS]
       write-quota NAME --default
       list
       connection NAME [--transport http|stdio]
                       [--scope read|write|manage] [--format text|json]
-                      [--tools default|full]
+                      [--tools default|full] [--expires-in DAYS]
+                      (write and 90 days unless given)
       grants
       revoke GRANT_ID
 
     Running service: status | reload | disconnect NAME | reconnect NAME
     """
+
+  defp message(:signs_in_with_key),
+    do:
+      "This account signs in with its login key, which approves its OAuth sessions itself. Nothing was changed."
+
+  defp message(:no_address),
+    do: "No address was pasted. Nothing was saved; run the command again to sign in."
+
+  defp message(:pairing_unsettled),
+    do:
+      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to discard it."
+
+  defp message({:not_saved, reason}),
+    do:
+      "#{message(reason)} The agent's account exists and its key signs in, but it wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same setup command again; it signs in with the same key and saves the account."
+
+  defp message(:pairing_pending),
+    do:
+      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or discard it with --cancel."
+
+  defp message(:no_pending_pairing), do: "No pairing is pending for this name."
+
+  defp message(:pairing_state_unreadable),
+    do:
+      "The pending pairing's record in the key folder can't be read. Check the folder's permissions."
+
+  defp message(:unresolvable_did),
+    do: "That DID's document names no PDS. Check the DID, or give --service."
+
+  defp message(:principal_not_found),
+    do: "That principal's handle does not resolve. Check it, or give its DID."
+
+  defp message(:unreadable_server),
+    do: "The PDS did not say its DID (describeServer). Check --service."
+
+  defp message(:no_handle_domain),
+    do: "The PDS lists no handle domain. Give the agent's full handle with --handle."
+
+  defp message(:no_confirmed_principal),
+    do: "ident.link confirms no principal for this agent. Give the principal with --principal."
+
+  defp message(:no_login_key),
+    do:
+      "This account has no login key, so it has nothing to repair. Use key NAME --key-file to give it one."
+
+  defp message(:invalid_agent_name),
+    do:
+      "Without --handle, NAME is the start of the agent's handle: letters, digits and inner hyphens, at most 63."
+
+  defp message(:invalid_wait), do: "--wait-minutes is a whole number from 1 to 1440."
+
+  defp message(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
 
   defp message(:authentication_failed),
     do: "Login failed. Check the handle, app password and PDS URL. No account was saved."
@@ -461,6 +1149,26 @@ defmodule AtMcp.AccountSetup do
       "Use a simple account name and a valid PDS URL; a write limit and window are positive integers."
 
   defp message(:invalid_scope), do: "Choose --scope read, write or manage."
+
+  defp message(:invalid_rotation_key),
+    do:
+      "Give the public rotation key as a did:key (did:key:z...). Only the public half: its private half stays offline."
+
+  defp message(:key_file_missing),
+    do:
+      "No login key at that path. For an agent this installation created, leave --key-file out: its key is in the key folder under its DID."
+
+  defp message(:key_refused),
+    do:
+      "The account's PDS refused this login key: it was never enrolled, or its principal revoked or replaced it. No account was changed."
+
+  defp message(:key_login_failed),
+    do:
+      "The login key did not log the account in (the PDS may not offer agent authorization by key). No account was changed."
+
+  defp message(:spaces_unavailable),
+    do:
+      "Logging in with a key needs the Spaces helper and Node 22 or later (docs/settings.md). No account was changed."
 
   defp message(:invalid_tools),
     do:

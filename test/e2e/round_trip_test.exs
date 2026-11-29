@@ -942,6 +942,13 @@ defmodule AtMcp.E2E.RoundTripTest do
       sync(net)
       assert call!(me, "get_unread_count", %{})["count"] > 0
 
+      # With no time it marks just past the newest notification this
+      # connection has read, never up to now: read them first.
+      assert Enum.any?(
+               call!(me, "get_notifications", %{})["items"],
+               &(&1["uri"] == follow["uri"])
+             )
+
       through_bsync!(net, me, "update_seen", %{})
       assert call!(me, "get_unread_count", %{})["count"] == 0
 
@@ -1549,7 +1556,8 @@ defmodule AtMcp.E2E.RoundTripTest do
       # In a thread, the reply goes under "Show more replies".
       root = post!(me, "what fruit?")
       call!(them, "reply", %{"uri" => root["uri"], "text" => "kumquat, always"})
-      call!(them, "reply", %{"uri" => root["uri"], "text" => "pears"})
+      # A second reply by the same account to the same post, meant: again.
+      call!(them, "reply", %{"uri" => root["uri"], "text" => "pears", "again" => true})
       sync(net)
 
       thread = call(me, "get_thread", %{"uri" => root["uri"]})

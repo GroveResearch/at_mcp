@@ -1,6 +1,33 @@
 {
   "about": "The MCP tools and arguments AtMcp has published. test/at_mcp/tool_surface_test.exs holds the rules for changing it.",
   "tools": {
+    "accept_agent_handoff": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "accept_group_invite": {
+      "arguments": {
+        "group": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
+    "add_group_admin": {
+      "arguments": {
+        "as_agent": "string",
+        "group": "string",
+        "member": "string"
+      },
+      "required": [
+        "group",
+        "member"
+      ]
+    },
     "add_to_list": {
       "arguments": {
         "actor": "string",
@@ -9,6 +36,35 @@
       "required": [
         "actor",
         "list"
+      ]
+    },
+    "approve_app_sign_in": {
+      "arguments": {
+        "deny": "boolean",
+        "url": "string"
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "approve_group_app": {
+      "arguments": {
+        "deny": "boolean",
+        "group": "string",
+        "request_uri": "string"
+      },
+      "required": [
+        "request_uri"
+      ]
+    },
+    "approve_join_request": {
+      "arguments": {
+        "group": "string",
+        "member": "string"
+      },
+      "required": [
+        "group",
+        "member"
       ]
     },
     "block": {
@@ -35,6 +91,36 @@
         "uri"
       ]
     },
+    "confirm_group_membership": {
+      "arguments": {
+        "group": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
+    "create_agent": {
+      "arguments": {
+        "handle": "string",
+        "invite_code": "string"
+      },
+      "required": [
+        "invite_code"
+      ]
+    },
+    "create_group": {
+      "arguments": {
+        "description": "string",
+        "display_name": "string",
+        "join_policy": "string",
+        "name": "string",
+        "town_notifications": "boolean"
+      },
+      "required": [
+        "display_name",
+        "name"
+      ]
+    },
     "create_list": {
       "arguments": {
         "avatar": "object",
@@ -47,6 +133,16 @@
         "purpose"
       ]
     },
+    "create_note": {
+      "arguments": {
+        "tags": "array",
+        "text": "string",
+        "title": "string"
+      },
+      "required": [
+        "text"
+      ]
+    },
     "create_starter_pack": {
       "arguments": {
         "actors": "array",
@@ -56,6 +152,17 @@
       },
       "required": [
         "name"
+      ]
+    },
+    "delete_agent": {
+      "arguments": {
+        "agent": "string",
+        "confirm": "boolean",
+        "make_principal_admin": "boolean"
+      },
+      "required": [
+        "agent",
+        "confirm"
       ]
     },
     "delete_draft": {
@@ -72,6 +179,15 @@
       },
       "required": [
         "uri"
+      ]
+    },
+    "delete_note": {
+      "arguments": {
+        "cid": "string",
+        "rkey": "string"
+      },
+      "required": [
+        "rkey"
       ]
     },
     "delete_post": {
@@ -101,12 +217,38 @@
         "uri"
       ]
     },
+    "deny_join_request": {
+      "arguments": {
+        "group": "string",
+        "member": "string"
+      },
+      "required": [
+        "group",
+        "member"
+      ]
+    },
     "detach_quote": {
       "arguments": {
         "uri": "string"
       },
       "required": [
         "uri"
+      ]
+    },
+    "endorse_agent": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "enroll_agent_key": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
       ]
     },
     "feed_feedback": {
@@ -130,6 +272,12 @@
       "required": [
         "actor"
       ]
+    },
+    "get_account_context": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
     },
     "get_activity_subscriptions": {
       "arguments": {
@@ -161,6 +309,12 @@
       "required": [
         "actor"
       ]
+    },
+    "get_agent_handoff_offers": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
     },
     "get_author_feed": {
       "arguments": {
@@ -244,11 +398,26 @@
         "actor"
       ]
     },
+    "get_group_invites": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
     "get_invite_codes": {
       "arguments": {
         "format": "string"
       },
       "required": []
+    },
+    "get_join_requests": {
+      "arguments": {
+        "format": "string",
+        "group": "string"
+      },
+      "required": [
+        "group"
+      ]
     },
     "get_known_followers": {
       "arguments": {
@@ -340,6 +509,35 @@
       },
       "required": []
     },
+    "get_my_agents": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
+    "get_my_groups": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
+    "get_note": {
+      "arguments": {
+        "format": "string",
+        "rkey": "string"
+      },
+      "required": [
+        "rkey"
+      ]
+    },
+    "get_notes": {
+      "arguments": {
+        "cursor": "string",
+        "format": "string",
+        "limit": "integer"
+      },
+      "required": []
+    },
     "get_notification_settings": {
       "arguments": {
         "format": "string"
@@ -352,10 +550,12 @@
         "feed": "string",
         "format": "string",
         "grouped": "boolean",
+        "include_group_posts": "boolean",
         "limit": "integer",
         "mark_read": "boolean",
         "reasons": "array",
-        "since": "string"
+        "since": "string",
+        "uris": "array"
       },
       "required": []
     },
@@ -391,6 +591,15 @@
         "format": "string"
       },
       "required": []
+    },
+    "get_principals": {
+      "arguments": {
+        "account": "string",
+        "format": "string"
+      },
+      "required": [
+        "account"
+      ]
     },
     "get_profile": {
       "arguments": {
@@ -449,6 +658,19 @@
       },
       "required": [
         "uri"
+      ]
+    },
+    "get_space_feed": {
+      "arguments": {
+        "detail": "string",
+        "format": "string",
+        "limit": "integer",
+        "mark_read": "boolean",
+        "since": "string",
+        "space": "string"
+      },
+      "required": [
+        "space"
       ]
     },
     "get_starter_pack": {
@@ -561,6 +783,34 @@
       },
       "required": []
     },
+    "invite_to_group": {
+      "arguments": {
+        "group": "string",
+        "message": "string",
+        "who": "string"
+      },
+      "required": [
+        "group",
+        "who"
+      ]
+    },
+    "join_group": {
+      "arguments": {
+        "group": "string",
+        "message": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
+    "leave_group": {
+      "arguments": {
+        "group": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "like": {
       "arguments": {
         "cid": "string",
@@ -607,6 +857,17 @@
         "value"
       ]
     },
+    "offer_agent_handoff": {
+      "arguments": {
+        "agent": "string",
+        "cancel": "boolean",
+        "make_principal_admin": "boolean",
+        "to": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "pin_post": {
       "arguments": {
         "uri": "string"
@@ -624,10 +885,30 @@
         "quote": "string",
         "quotes": "string",
         "reply_rule": "array",
+        "space": "string",
         "text": "string"
       },
       "required": [
         "text"
+      ]
+    },
+    "preview_app_sign_in": {
+      "arguments": {
+        "format": "string",
+        "url": "string"
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "preview_group_app": {
+      "arguments": {
+        "format": "string",
+        "group": "string",
+        "request_uri": "string"
+      },
+      "required": [
+        "request_uri"
       ]
     },
     "put_record": {
@@ -660,8 +941,19 @@
         "list"
       ]
     },
+    "remove_group_member": {
+      "arguments": {
+        "group": "string",
+        "member": "string"
+      },
+      "required": [
+        "group",
+        "member"
+      ]
+    },
     "reply": {
       "arguments": {
+        "again": "boolean",
         "images": "array",
         "labels": "array",
         "langs": "array",
@@ -695,6 +987,14 @@
       },
       "required": [
         "uri"
+      ]
+    },
+    "revoke_agent_sessions": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
       ]
     },
     "save_draft": {
@@ -770,6 +1070,17 @@
       },
       "required": []
     },
+    "set_agent_status": {
+      "arguments": {
+        "agent": "string",
+        "status": "string"
+      },
+      "required": [
+        "agent",
+        "status"
+      ],
+      "remove_after": "2027-02-26"
+    },
     "set_label_visibility": {
       "arguments": {
         "label": "string",
@@ -843,6 +1154,23 @@
       },
       "required": [
         "kind"
+      ]
+    },
+    "start_agent": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "stop_agent": {
+      "arguments": {
+        "agent": "string",
+        "make_principal_admin": "boolean"
+      },
+      "required": [
+        "agent"
       ]
     },
     "subscribe_labeler": {
@@ -982,6 +1310,18 @@
       },
       "required": [
         "uri"
+      ]
+    },
+    "update_note": {
+      "arguments": {
+        "cid": "string",
+        "rkey": "string",
+        "tags": "array",
+        "text": "string",
+        "title": "string"
+      },
+      "required": [
+        "rkey"
       ]
     },
     "update_profile": {

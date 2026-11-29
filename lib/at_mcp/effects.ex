@@ -118,9 +118,15 @@ defmodule AtMcp.Effects do
     logged_in? = Keyword.get(opts, :logged_in, not is_nil(backend_state))
 
     credentials =
-      case {Keyword.get(opts, :handle), Keyword.get(opts, :password)} do
-        {h, p} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
+      case {Keyword.get(opts, :handle), Keyword.get(opts, :password),
+            Keyword.get(opts, :key_file)} do
+        {h, p, _} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
           %{handle: h, password: p}
+
+        # No app password: the account's login key logs it in to an OAuth
+        # session through the Spaces helper (`AtMcp.Spaces.Login`).
+        {h, _, k} when is_binary(h) and h != "" and is_binary(k) and k != "" ->
+          %{handle: h, key_file: k, did: Keyword.get(opts, :expected_did)}
 
         _ ->
           nil
@@ -222,6 +228,14 @@ defmodule AtMcp.Effects do
   @doc "Whether Effects currently holds a live backend session."
   def logged_in?(effects), do: state(effects).logged_in?
 
+  @doc "Whether the account signs in with its login key alone, through the Spaces helper."
+  def signs_in_with_key?(effects) do
+    case state(effects).credentials do
+      %{key_file: k} = c when is_binary(k) -> not is_binary(Map.get(c, :password))
+      _ -> false
+    end
+  end
+
   @doc "Whether Effects has identity credentials for eager login."
   def credentials?(effects), do: has_credentials?(state(effects))
 
@@ -285,9 +299,68 @@ defmodule AtMcp.Effects do
              ),
            {:ok, opts} <- page_options(opts) do
         with_session(effects, fn backend, session ->
-          backend.list_notifications(session, opts)
+          with {:ok, page} <- backend.list_notifications(session, opts),
+               do: {:ok, page |> name_invite_groups(backend, session) |> inbox_notice(session)}
         end)
       end
+    end
+  end
+
+  # A group's invite names the group as its author, from the AppView's view
+  # of the group's account, which may have no name or handle: the group host
+  # names it, as get_group_invites shows it. Without the group host the
+  # notification stays as the AppView gave it.
+  # The one-time notice about the account's inbox's reader, owed since
+  # AtMcp made the inbox (`AtMcp.Spaces.prepare_inbox/1`): said by the first
+  # get_notifications or get_group_invites after it.
+  defp inbox_notice(%{} = page, session) do
+    with %{} <- AtMcp.Network.spaces(),
+         %{did: did} when is_binary(did) <- session,
+         notice when is_binary(notice) <- AtMcp.Spaces.take_notice(did) do
+      Map.put(page, :notice, notice)
+    else
+      _ -> page
+    end
+  end
+
+  defp inbox_notice(page, _session), do: page
+
+  defp name_invite_groups(%{items: items} = page, backend, session) when is_list(items) do
+    dids =
+      for %{reason: "space-invite"} = item <- items,
+          did = invite_group_did(item),
+          uniq: true,
+          do: did
+
+    with [_ | _] <- dids,
+         %{} <- AtMcp.Network.spaces(),
+         {:ok, %{} = named} <- backend.spaces(session, :invite_groups, [dids]) do
+      %{
+        page
+        | items:
+            Enum.map(items, fn item ->
+              case {item[:reason], named[invite_group_did(item)]} do
+                {"space-invite", %{} = group} ->
+                  item
+                  |> Map.put(:author, group.handle || item[:author])
+                  |> Map.put(:display_name, group.display_name || item[:display_name])
+
+                _ ->
+                  item
+              end
+            end)
+      }
+    else
+      _ -> page
+    end
+  end
+
+  defp name_invite_groups(page, _backend, _session), do: page
+
+  defp invite_group_did(item) do
+    case String.split(item[:uri] || "", "/") do
+      ["at:space", _me, "org.atgrp.inbox", _skey, "did:" <> _ = group | _] -> group
+      _ -> item[:author_did]
     end
   end
 
@@ -323,7 +396,16 @@ defmodule AtMcp.Effects do
   failed read of them leaves the thread as read and says why in
   `hidden_replies_unread`.
   """
-  def get_thread(effects, uri, opts \\ []) when is_binary(uri) do
+  def get_thread(effects, uri, opts \\ [])
+
+  # A post in a space (`at:space/` URI) is read from the space's own records.
+  def get_thread(effects, "at:space/" <> _ = uri, _opts),
+    do:
+      with_session(effects, fn backend, session ->
+        backend.spaces(session, :space_thread, [uri])
+      end)
+
+  def get_thread(effects, uri, opts) when is_binary(uri) do
     with :ok <- post_key_of(uri, "uri") do
       read_thread(effects, uri, opts)
     end
@@ -884,6 +966,56 @@ defmodule AtMcp.Effects do
     with_session(effects, fn backend, session -> backend.get_invite_codes(session) end)
   end
 
+  # The `AtMcp.Spaces` operations that change nothing.
+  @spaces_reads [
+    :account_context,
+    # at_mcp's housekeeping at an agent's start, not the agent's writing.
+    :automation_label_if_agent,
+    :get_my_agents,
+    :get_agent_handoff_offers,
+    # Copies the agent's own records once after a hand-off: at_mcp's
+    # housekeeping, not the agent's writing, so no quota.
+    :carry_agent_state,
+    :preview_app_sign_in,
+    :registration,
+    :get_join_requests,
+    :ensure_confirmed,
+    :group_spaces,
+    :vouch_space,
+    :register_inbox_now,
+    :invite_groups,
+    :get_note,
+    :list_notes,
+    :list_group_invites,
+    :get_my_groups,
+    :preview_group_app,
+    :space_feed,
+    :get_principals
+  ]
+
+  @doc """
+  One of `AtMcp.Spaces`' operations on this account: a read with the
+  session, or a write in the account's write lane. Posts in a space go
+  through `post` and `reply`, and count against the write quota as any post.
+  `verb` names the write for the quota when the
+  tool's name differs from the operation (`accept_group_invite` is
+  `join_group` with an invite).
+  """
+  def spaces(effects, op, args, verb \\ nil) when is_atom(op) and is_list(args) do
+    # What can be refused from the arguments alone is refused before a slot
+    # is reserved, as a post's text is.
+    with :ok <- AtMcp.Spaces.check(op, args), do: spaces_call(effects, op, args, verb)
+  end
+
+  defp spaces_call(effects, op, args, verb) do
+    if op in @spaces_reads,
+      do: with_session(effects, fn backend, session -> backend.spaces(session, op, args) end),
+      else:
+        take_and_write(effects, verb || op, fn backend, session ->
+          backend.spaces(session, op, args)
+        end)
+  end
+
   @doc "One of the network's published policy pages (`AtMcp.Network.policy_url/1`)."
   def get_policy(effects, page) when is_binary(page) do
     with_session(effects, fn backend, session -> backend.get_policy(session, page) end)
@@ -950,18 +1082,144 @@ defmodule AtMcp.Effects do
   posts, as in the app; pass `reply_rule: ["everyone"], quotes: "allowed"` to
   post open whatever is saved.
   """
-  def post(effects, text, opts \\ []) when is_binary(text) and is_list(opts),
-    do: publish(effects, :post, text, opts)
+  def post(effects, text, opts \\ [])
+
+  # With `space`, the post goes to that space (`AtMcp.Spaces`): read by its
+  # members only, and counted as any post.
+  def post(effects, text, opts) when is_binary(text) and is_list(opts) do
+    case Keyword.get(opts, :space) do
+      nil -> publish(effects, :post, text, opts)
+      space -> publish_in_space(effects, :post, space, text, opts)
+    end
+  end
 
   @doc """
   Reply to a post. A reply is a post with a parent, so it is the same write
   with the same options, `facets: :none` included; only the tool surface names
   it separately.
   """
-  def reply(effects, uri, text, opts \\ []) when is_binary(uri) and is_binary(text),
+  def reply(effects, uri, text, opts \\ [])
+
+  # A reply to a post in a space goes in the same space.
+  def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text),
+    do: space_reply(effects, uri, text, opts)
+
+  def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text),
     do: publish(effects, :reply, text, Keyword.put(opts, :reply, uri))
 
+  # A second reply by this account to the same post is the duplicate answer
+  # people see, whether two sessions, two wakes or a retried handler sent
+  # it: asked first, before a slot is taken, from the parent's thread, unless
+  # `again: true`. A thread that can't be read doesn't stop the reply.
+  defp not_replied(_backend, _session, nil, _again), do: {:ok, :checked}
+  defp not_replied(_backend, _session, _uri, true), do: {:ok, :checked}
+
+  defp not_replied(backend, session, uri, _again) do
+    me = did_of(session)
+
+    # Its own short budget, on its own process, so a stuck read elsewhere
+    # can't make the reply miss its deadline: a thread that doesn't answer
+    # in time is a check not made, and the reply goes ahead, saying so.
+    read = fn ->
+      if String.starts_with?(uri, "at:space/"),
+        do: backend.spaces(session, :space_thread, [uri]),
+        else: backend.get_thread(session, uri, [])
+    end
+
+    # A backend without thread reads, or one that fails, is a check not
+    # made: never a crash of the account's process.
+    task =
+      Task.async(fn ->
+        try do
+          read.()
+        rescue
+          _ -> :unread
+        catch
+          _, _ -> :unread
+        end
+      end)
+
+    thread = Task.yield(task, reply_check_ms()) || Task.shutdown(task, :brutal_kill)
+
+    thread =
+      case thread do
+        {:ok, answer} -> answer
+        _ -> :unread
+      end
+
+    if thread == :unread, do: throw(:unchecked)
+
+    with true <- is_binary(me),
+         {:ok, %{replies: replies}} when is_list(replies) <- thread,
+         %{} = mine <- Enum.find(replies, &(Map.get(&1, :author_did) == me)) do
+      at = Map.get(mine, :indexed_at)
+
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to this post (#{Map.get(mine, :uri)}#{if is_binary(at), do: ", at " <> at, else: ""}), as far as its thread shows; nothing was sent."
+       )}
+    else
+      _ -> {:ok, :checked}
+    end
+  rescue
+    _ -> {:ok, :unchecked}
+  catch
+    :unchecked -> {:ok, :unchecked}
+  end
+
+  # A reply sent without the duplicate check (its thread didn't answer in
+  # time) says so.
+  defp unchecked_note({:ok, %{} = result}, :unchecked),
+    do:
+      {:ok,
+       Map.put(result, :note, "couldn't check for an earlier reply by this account to this post")}
+
+  defp unchecked_note(result, _checked), do: result
+
+  # The duplicate-reply check's own budget: 2 seconds, or a quarter of the
+  # call's deadline when that is shorter, so the reply keeps its deadline.
+  defp reply_check_ms, do: min(2_000, div(call_deadline(), 4))
+
+  defp space_reply(effects, uri, text, opts) do
+    case AtMcp.Spaces.space_uri(uri) do
+      {:record, space, _, _, _} ->
+        if Keyword.get(opts, :space) in [nil, space],
+          do: publish_in_space(effects, :reply, space, text, Keyword.put(opts, :reply_to, uri)),
+          else: invalid("space", "must be the space the post replied to is in (#{space})")
+
+      _ ->
+        invalid("uri", "must be a post in a space")
+    end
+  end
+
+  defp publish_in_space(effects, verb, space, text, opts) do
+    {again, opts} = Keyword.pop(opts, :again)
+
+    with :ok <- validate_post_text(text),
+         :ok <- AtMcp.Spaces.check(:post, [space, text, opts]) do
+      take_and_write(
+        effects,
+        verb,
+        fn backend, session ->
+          with {:ok, prepared} <-
+                 backend.spaces(session, :prepare_space_post, [space, text, opts]),
+               {:ok, checked} <- not_replied(backend, session, opts[:reply_to], again),
+               do: {:ok, {prepared, checked}}
+        end,
+        fn {prepared, checked} ->
+          fn backend, session ->
+            backend.spaces(session, :write_space_post, [prepared]) |> unchecked_note(checked)
+          end
+        end
+      )
+    end
+  end
+
   defp publish(effects, verb, text, opts) do
+    {again, opts} = Keyword.pop(opts, :again)
+
     with :ok <- validate_post_text(text),
          :ok <- reference(opts[:reply], &post_uri(&1, "uri")),
          :ok <- reference(opts[:quote], &quotable(&1)),
@@ -970,11 +1228,19 @@ defmodule AtMcp.Effects do
       # or marking dispatch. A deleted parent or a local rich-text/record
       # error must not claim a post may have landed or consume publishing
       # capacity. Sent writes are never refunded — see `take_and_write/4`.
+      # The duplicate-reply check comes after the record is built, so what
+      # the arguments alone refuse is refused before anything is read.
       take_and_write(
         effects,
         verb,
-        fn backend, session -> backend.prepare_post(session, text, opts) end,
-        fn opts -> fn backend, session -> backend.post(session, text, opts) end end
+        fn backend, session ->
+          with {:ok, prepared} <- backend.prepare_post(session, text, opts),
+               {:ok, checked} <- not_replied(backend, session, opts[:reply], again),
+               do: {:ok, {prepared, checked}}
+        end,
+        fn {opts, checked} ->
+          fn backend, session -> backend.post(session, text, opts) |> unchecked_note(checked) end
+        end
       )
     end
   end
@@ -1030,7 +1296,16 @@ defmodule AtMcp.Effects do
   `cid` may be nil: the subject's current CID is then taken from the same
   AppView read that finds an existing like. See `subject_cid/3`.
   """
-  def like(effects, uri, cid \\ nil) when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
+  def like(effects, uri, cid \\ nil)
+
+  # A like of a post in a space is written in that space.
+  def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
+    do:
+      take_and_write(effects, :like, fn backend, session ->
+        backend.spaces(session, :space_subject, [:like, uri, cid])
+      end)
+
+  def like(effects, uri, cid) when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
     with {:ok, _} <-
            record_argument(
              uri,
@@ -1052,6 +1327,15 @@ defmodule AtMcp.Effects do
   # A repost, like a like, names its subject by DID: the AppView counts a
   # repost whose subject is a handle-form AT URI nowhere.
   def repost(effects, uri, cid \\ nil)
+
+  # A repost of a post in a space is written in that space: its members see it.
+  def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
+    do:
+      take_and_write(effects, :repost, fn backend, session ->
+        backend.spaces(session, :space_subject, [:repost, uri, cid])
+      end)
+
+  def repost(effects, uri, cid)
       when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
     with {:ok, _} <- at_uri_argument(uri, "uri"),
          :ok <- post_key_of(uri, "uri") do
@@ -1248,8 +1532,14 @@ defmodule AtMcp.Effects do
     postgate: ~w(set_post_interactions),
     status: ~w(set_status),
     content_visibility: ~w(set_preference),
-    notification_declaration: ~w(set_preference)
+    notification_declaration: ~w(set_preference),
+    endorsement: ~w(endorse_agent)
   ]
+
+  @doc false
+  # For the test that every collection a tool beyond a write grant writes is
+  # refused here: put_record is a write tool and mustn't reach past it.
+  def own_tools, do: @own_tools
 
   @doc """
   Creates or replaces a record in this account's own repository. Collections
@@ -3185,6 +3475,11 @@ defmodule AtMcp.Effects do
       {:error, :call_deadline_exceeded} = late ->
         late
 
+      # The account's login key itself was refused (a principal revoked the
+      # agent or replaced its key): say so.
+      {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} = refused ->
+        refused
+
       # Recovery failed, so the credential is refused and the account is now
       # logged out. Reporting the service's original complaint would send an
       # agent to edit its request when the request was never the problem.
@@ -3212,6 +3507,9 @@ defmodule AtMcp.Effects do
           case recover_session(session) do
             {:ok, backend, session} -> fun.(backend, session)
             {:error, :account_identity_changed} = mismatch -> mismatch
+            # The account's login key itself was refused: that, not the
+            # request's complaint, is what the agent needs to know.
+            {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} = refused -> refused
             {:error, _} -> err
           end
         else
@@ -3440,9 +3738,18 @@ defmodule AtMcp.Effects do
         {:reply, {:error, :account_identity_changed}, state}
 
       %{logged_in?: true, backend_state: session, backend: backend} when not is_nil(session) ->
-        if identity_matches?(state, session),
-          do: {:reply, {:ok, backend, session}, state},
-          else: {:reply, {:error, :account_identity_changed}, reject_identity(state)}
+        cond do
+          not identity_matches?(state, session) ->
+            {:reply, {:error, :account_identity_changed}, reject_identity(state)}
+
+          # An OAuth access token is never used past the expiry the helper
+          # gave it: the call waits for a fresh one.
+          AtMcp.Spaces.Login.expiring?(session) ->
+            {:noreply, session_work(state, {:recover, session}, {from, :session})}
+
+          true ->
+            {:reply, {:ok, backend, session}, state}
+        end
 
       state ->
         if has_credentials?(state),
@@ -4063,6 +4370,10 @@ defmodule AtMcp.Effects do
 
   defp has_credentials?(%{credentials: %{handle: h, password: p}})
        when is_binary(h) and h != "" and is_binary(p) and p != "",
+       do: true
+
+  defp has_credentials?(%{credentials: %{handle: h, key_file: k}})
+       when is_binary(h) and h != "" and is_binary(k) and k != "",
        do: true
 
   defp has_credentials?(_state), do: false

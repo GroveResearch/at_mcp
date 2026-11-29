@@ -119,6 +119,43 @@ defmodule AtMcp.AccountEditTest do
     assert File.read!(path) == before
   end
 
+  # The account's OAuth session is revoked too, and the result says whether
+  # its server confirmed it, never assumed.
+  test "remove revokes the account's sign-in session and says whether that worked", %{
+    path: path,
+    account: account
+  } do
+    me = self()
+
+    assert {:ok, result} =
+             AccountSetup.execute(["--file", path, "remove", "owner"],
+               logout: fn did ->
+                 send(me, {:logout, did})
+                 {:ok, %{"did" => did, "held" => false, "revoked" => true}}
+               end
+             )
+
+    assert_received {:logout, "did:plc:owner"}
+    assert result.session_revoked
+    assert result.next =~ "was revoked at its server"
+
+    for answer <- [
+          {:ok, %{"did" => "did:plc:owner", "held" => false, "revoked" => false}},
+          {:error, :spaces_unavailable}
+        ] do
+      {:ok, _} = AccountConfig.add(path, account)
+
+      assert {:ok, result} =
+               AccountSetup.execute(["--file", path, "remove", "owner"],
+                 logout: fn _ -> answer end
+               )
+
+      refute result.session_revoked
+      assert result.next =~ "was not revoked at its server"
+      assert {:ok, []} = AccountConfig.load(path)
+    end
+  end
+
   test "low-level replacement cannot rename or rebind a saved account", %{
     path: path,
     account: account

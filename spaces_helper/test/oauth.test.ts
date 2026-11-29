@@ -1,0 +1,386 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, stat, writeFile, chmod } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Helper } from '../src/main.ts'
+import { startMockPds, type MockPds } from './mock-pds.ts'
+
+const SCOPE = 'atproto transition:generic'
+
+let pds: MockPds
+let dir: string
+let helper: Helper
+const logs: string[] = []
+
+async function call(method: string, params: Record<string, unknown>) {
+  const out = JSON.parse((await helper.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
+  return out
+}
+
+before(async () => {
+  pds = await startMockPds()
+  dir = await mkdtemp(join(tmpdir(), 'spaces-helper-'))
+  helper = new Helper((level, message) => logs.push(`${level} ${message}`))
+  const init = await call('init', {
+    stateDir: dir,
+    userAgent: 'at_mcp/9.9.9',
+    plcDirectoryUrl: pds.url,
+    handleResolver: pds.url,
+    allowHttp: true,
+  })
+  assert.equal(init.result.protocol, 1)
+})
+
+after(() => pds.close())
+
+test('a new key file is 0600 and answers only its public parts', async () => {
+  const keyFile = join(dir, 'gen.json')
+  const out = await call('key.generate', { keyFile })
+  assert.match(out.result.didKey, /^did:key:zDn/)
+  assert.deepEqual(Object.keys(out.result).sort(), ['didKey', 'jkt'])
+  assert.equal((await stat(keyFile)).mode & 0o777, 0o600)
+  const again = await call('key.generate', { keyFile })
+  assert.equal(again.error.data.class, 'indeterminate')
+  assert.deepEqual((await call('key.public', { keyFile })).result, out.result)
+})
+
+test('a key file others may read is refused before anything is signed', async () => {
+  const keyFile = join(dir, 'loose.json')
+  await call('key.generate', { keyFile })
+  await chmod(keyFile, 0o644)
+  const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+  assert.equal(out.error.data.class, 'refused')
+  assert.equal(out.error.data.code, 'file_insecure')
+  assert.equal(pds.consents, 0)
+})
+
+test('the account key approves a login: preview, check, signed consent, code, tokens', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+  const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+  assert.ifError(out.error)
+  assert.equal(out.result.did, pds.did)
+  assert.equal(pds.previews, 1)
+  assert.equal(pds.consents, 1)
+
+  const creds = await call('oauth.credentials', { did: pds.did })
+  assert.equal(creds.result.accessToken, pds.lastAccessToken)
+  assert.equal(creds.result.serviceUrl, pds.url)
+  assert.equal(creds.result.dpopJwk.kty, 'EC')
+  assert.ok(creds.result.dpopJwk.d, 'the session DPoP key, which at_mcp signs requests with')
+  // P-256, though the server lists ES256K first: proto_rune signs ES256 only.
+  assert.equal(creds.result.dpopJwk.crv, 'P-256')
+  // The login key is not the session's DPoP key.
+  assert.notEqual(creds.result.dpopJwk.x, key.jkt)
+  assert.equal((await stat(join(dir, 'oauth-sessions.json'))).mode & 0o777, 0o600)
+  assert.ok(pds.userAgents.every((ua) => ua === 'at_mcp/9.9.9'), pds.userAgents.join(','))
+})
+
+test('credentials asked with refresh get a new token; the old one is not answered again', async () => {
+  const before = (await call('oauth.credentials', { did: pds.did })).result.accessToken
+  const fresh = await call('oauth.credentials', { did: pds.did, refresh: true })
+  assert.notEqual(fresh.result.accessToken, before)
+  assert.equal(fresh.result.accessToken, pds.lastAccessToken)
+})
+
+test('a preview that is not the request this helper made is never signed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const consents = pds.consents
+  for (const change of [
+    (p: Record<string, unknown>) => ({ ...p, scope: `${p.scope} account:email` }),
+    (p: Record<string, unknown>) => ({ ...p, client_id: 'https://evil.example/client.json' }),
+    (p: Record<string, unknown>) => ({ ...p, redirect_uri: 'https://evil.example/cb' }),
+    (p: Record<string, unknown>) => ({ ...p, login_hint: 'someone.else' }),
+  ]) {
+    pds.previewOverride = change
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(out.error.data.code, 'preview_mismatch')
+    assert.equal(out.error.data.class, 'refused')
+  }
+  pds.previewOverride = undefined
+  assert.equal(pds.consents, consents)
+})
+
+test('a session that can no longer refresh logs in again with the key, quietly', async () => {
+  const keyFile = join(dir, 'agent.json')
+  // The server forgets every refresh token: the next refresh fails.
+  const { result: key } = await call('key.public', { keyFile })
+  pds.revokeKey()
+  pds.enroll(key.jkt)
+  const consents = pds.consents
+  const out = await call('oauth.credentials', {
+    did: pds.did,
+    refresh: true,
+    relogin: { account: pds.handle, keyFile, scope: SCOPE },
+  })
+  assert.ifError(out.error)
+  assert.equal(out.result.accessToken, pds.lastAccessToken)
+  assert.equal(pds.consents, consents + 1)
+  assert.ok(logs.some((l) => l.startsWith('info oauth session could not be refreshed')))
+})
+
+test('a key the PDS refuses is auth_refused, and says a principal may have replaced it', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.revokeKey()
+  const out = await call('oauth.credentials', {
+    did: pds.did,
+    refresh: true,
+    relogin: { account: pds.handle, keyFile, scope: SCOPE },
+  })
+  assert.equal(out.error.data.class, 'auth_refused')
+  assert.equal(out.error.data.code, 'key_refused')
+  assert.match(out.error.message, /principal may have revoked the agent or replaced its key/)
+})
+
+test('without a key to log in again, a lost session is auth_refused', async () => {
+  const out = await call('oauth.credentials', { did: pds.did, refresh: true })
+  assert.equal(out.error.data.class, 'auth_refused')
+})
+
+test('an authorization server with no JSON preview is refused as not offering agent authorization', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const { result: key } = await call('key.public', { keyFile })
+  pds.enroll(key.jkt)
+  pds.noExtension = true
+  const consents = pds.consents
+  const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+  pds.noExtension = false
+  assert.equal(out.error.data.code, 'signed_authorize_unsupported')
+  assert.equal(pds.consents, consents)
+})
+
+// Another app's read grant on the account (the town AppView's on its
+// inbox): pushed by the app, approved with the account's key, and its
+// redirect delivered to the app's callback.
+test("another app's grant is approved with the account's key only when it is exactly that app's, for exactly that scope", async () => {
+  const { createServer } = await import('node:http')
+  const hits: string[] = []
+  const app = createServer((req, res) => {
+    hits.push(req.url ?? '')
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('done')
+  })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+  const origin = `http://127.0.0.1:${(app.address() as { port: number }).port}`
+  const clientId = `${origin}/oauth/client-metadata.json`
+  const scope = `atproto space:org.atgrp.inbox?authority=self&action=read`
+  const keyFile = join(dir, 'grant-key.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+
+  const push = async (params: Record<string, string>) => {
+    const res = await fetch(`${pds.url}/oauth/par`, { method: 'POST', body: new URLSearchParams(params) })
+    const { request_uri } = (await res.json()) as { request_uri: string }
+    const url = new URL(`${pds.url}/oauth/authorize`)
+    url.searchParams.set('client_id', params.client_id)
+    url.searchParams.set('request_uri', request_uri)
+    return url.toString()
+  }
+  const request = { client_id: clientId, scope, redirect_uri: `${origin}/oauth/callback`, login_hint: pds.did, state: 's1' }
+
+  try {
+    // Another app: refused, nothing signed.
+    const before = pds.consents
+    const other = await call('oauth.approveFor', {
+      keyFile, account: pds.did, clientId: 'https://other.example/client.json', scope, authorizationUrl: await push(request),
+    })
+    assert.equal(other.error?.data?.code, 'preview_mismatch')
+    // A broader scope than the grant at_mcp approves: refused.
+    const broad = await call('oauth.approveFor', {
+      keyFile, account: pds.did, clientId, scope, authorizationUrl: await push({ ...request, scope: `${scope} transition:generic` }),
+    })
+    assert.equal(broad.error?.data?.code, 'preview_mismatch')
+    // A redirect off the app's own origin: refused.
+    const elsewhere = await call('oauth.approveFor', {
+      keyFile, account: pds.did, clientId, scope, authorizationUrl: await push({ ...request, redirect_uri: 'https://evil.example/cb' }),
+    })
+    assert.equal(elsewhere.error?.data?.code, 'preview_mismatch')
+    assert.equal(pds.consents, before)
+
+    // Exactly the app and scope: approved, and the app's callback gets the code.
+    const ok = await call('oauth.approveFor', { keyFile, account: pds.did, clientId, scope, authorizationUrl: await push(request) })
+    assert.ifError(ok.error)
+    assert.deepEqual(ok.result, { approved: true, delivered: true, status: 200 })
+    assert.equal(pds.consents, before + 1)
+    const [hit] = hits
+    assert.ok(hit.startsWith('/oauth/callback?'), hit)
+    assert.ok(new URLSearchParams(hit.split('?')[1]).get('code'))
+  } finally {
+    app.close()
+  }
+})
+
+// An outside app, a stock @atproto/oauth-client-node client that isn't
+// at_mcp's own, signs in as the account: the helper shows what it asks,
+// then approves exactly that with the account's key, and the app finishes
+// its session from the callback URL it is handed.
+test('an outside app signs in as the account: previewed, then approved with the key, and its session made', async () => {
+  const { NodeOAuthClient, buildAtprotoLoopbackClientMetadata } = await import('@atproto/oauth-client-node')
+  const store = () => {
+    const m = new Map()
+    return { set: async (k: string, v: unknown) => void m.set(k, v), get: async (k: string) => m.get(k), del: async (k: string) => void m.delete(k) }
+  }
+  const scope = 'atproto transition:generic'
+  const app = new NodeOAuthClient({
+    clientMetadata: buildAtprotoLoopbackClientMetadata({ scope, redirect_uris: ['http://127.0.0.1/app-callback'] }),
+    stateStore: store() as never,
+    sessionStore: store() as never,
+    allowHttp: true,
+    plcDirectoryUrl: pds.url,
+    handleResolver: pds.url,
+    requestLock: async (_n: string, fn: () => Promise<unknown>) => fn(),
+  } as never)
+  const keyFile = join(dir, 'app-key.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+
+  const url = (await app.authorize(pds.handle, { scope })).toString()
+  const preview = await call('oauth.previewApp', { authorizationUrl: url })
+  assert.ifError(preview.error)
+  assert.equal(preview.result.scope, scope)
+  assert.equal(preview.result.redirectUri, 'http://127.0.0.1/app-callback')
+  assert.ok(String(preview.result.clientId).startsWith('http://localhost'))
+
+  // Approved only as previewed: a different scope signs nothing.
+  const before = pds.consents
+  const wrong = await call('oauth.approveApp', {
+    keyFile, account: pds.handle, authorizationUrl: url,
+    clientId: preview.result.clientId, scope: 'atproto', redirectUri: preview.result.redirectUri,
+  })
+  assert.equal(wrong.error?.data?.code, 'preview_mismatch')
+  assert.equal(pds.consents, before)
+
+  const ok = await call('oauth.approveApp', {
+    keyFile, account: pds.handle, authorizationUrl: url,
+    clientId: preview.result.clientId, scope: preview.result.scope, redirectUri: preview.result.redirectUri,
+  })
+  assert.ifError(ok.error)
+  const callback = new URL(ok.result.callbackUrl)
+  assert.equal(callback.origin + callback.pathname, 'http://127.0.0.1/app-callback')
+  // The app finishes its own session from it.
+  const { session } = await app.callback(callback.searchParams)
+  assert.equal(session.did, pds.did)
+})
+
+// A logout says whether the server confirmed the revoke, and drops the
+// session here either way.
+test('a logout says whether its server revoked the session', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const login = async () => {
+    pds.enroll((await call('key.public', { keyFile })).result.jkt)
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+  }
+
+  await login()
+  assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: true })
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+  // None held: nothing was revoked.
+  assert.equal((await call('oauth.logout', { did: pds.did })).result.revoked, false)
+
+  await login()
+  pds.refuseRevoke = true
+  try {
+    assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: false })
+  } finally {
+    pds.refuseRevoke = false
+  }
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
+// An account with no login key here (one on any host) signs in once in a
+// browser: the link, then the address the browser ended on. Only that
+// address, from a sign-in begun here, is taken.
+async function personApproves(link: string, as = '1') {
+  const at = new URL(link)
+  at.searchParams.set('as_person', as)
+  const res = await fetch(at, { redirect: 'manual' })
+  return String(res.headers.get('location'))
+}
+
+test('a sign-in a person approves in a browser: begun here, finished from the address it ended on, and nothing else', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
+  assert.ifError(begun.error)
+  assert.equal(begun.result.expiresInSeconds, 600)
+  const consents = pds.consents
+  const landed = await personApproves(begun.result.url)
+  assert.ok(landed.startsWith('http://127.0.0.1/callback?'), landed)
+
+  // Not the sign-in's address, or a state no sign-in here began: refused,
+  // nothing exchanged.
+  const other = await call('oauth.finish', { url: 'https://evil.example/callback?' + new URL(landed).search.slice(1) })
+  assert.equal(other.error.data.code, 'not_a_redirect')
+  const forged = new URL(landed)
+  forged.searchParams.set('state', 'not-a-state-from-here')
+  assert.equal((await call('oauth.finish', { url: forged.toString() })).error.data.code, 'not_pending')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  const done = await call('oauth.finish', { url: landed })
+  assert.ifError(done.error)
+  assert.equal(done.result.did, pds.did)
+  assert.equal(pds.consents, consents + 1)
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, true)
+  assert.ok((await call('oauth.credentials', { did: pds.did })).result.accessToken)
+
+  // Spent: the same address again is not pending.
+  assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'not_pending')
+})
+
+test('a browser sign-in turned down says so, and holds no session', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
+  const landed = new URL(await personApproves(begun.result.url + '&deny=1'))
+  const out = await call('oauth.finish', { url: landed.toString() })
+  assert.equal(out.error.data.code, 'denied')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
+// The page prefills the account asked for, but a person may choose another
+// there. That sign-in's session is revoked, and no session another account
+// holds here is touched.
+test('a browser sign-in as another account than the one asked for keeps nothing, and leaves that account as it was', async () => {
+  const other = 'did:plc:otheraccountaaaaaaaaaaaa'
+  const before = (await call('oauth.status', { did: other })).result.held
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE })
+  const landed = await personApproves(begun.result.url, 'other')
+  const out = await call('oauth.finish', { url: landed })
+  assert.equal(out.error.data.code, 'wrong_account')
+  assert.match(out.error.message, /not did:plc:agenttest/)
+  assert.equal((await call('oauth.status', { did: other })).result.held, before)
+})
+
+test('a key alone signs in at the PDS URL, with no account named, and the DID comes back', async () => {
+  const keyFile = join(dir, 'paired.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  // Before the principal has created the account, the key is unknown: refused, nothing saved.
+  const early = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(early.error.data.code, 'key_refused')
+  pds.enroll(key.jkt)
+  const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.ifError(out.error)
+  assert.equal(out.result.did, pds.did)
+})
+
+test('signing in by key alone refuses a preview that names any account', async () => {
+  const keyFile = join(dir, 'paired.json')
+  const consents = pds.consents
+  for (const hint of [pds.handle, pds.did, 'someone.else']) {
+    pds.previewOverride = (p: Record<string, unknown>) => ({ ...p, login_hint: hint })
+    const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+    assert.equal(out.error.data.code, 'preview_mismatch', hint)
+  }
+  pds.previewOverride = undefined
+  assert.equal(pds.consents, consents)
+})
+
+test('a sign-in the PDS limits is rate_limited, with how long to wait, never a missing extension', async () => {
+  const keyFile = join(dir, 'paired.json')
+  pds.limitAuthorize = 1
+  const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(out.error.data.code, 'rate_limited')
+  assert.equal(out.error.data.retryAfter, 42)
+  pds.limitAuthorize = 0
+})
+

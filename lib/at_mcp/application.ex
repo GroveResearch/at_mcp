@@ -8,6 +8,7 @@ defmodule AtMcp.Application do
   @impl true
   def start(_type, _args) do
     :ok = AtMcp.MCP.Input.load_validator()
+    :ok = AtMcp.UserAgent.install()
     # An installation configured only by AT_MCP_HANDLE / AT_MCP_APP_PASSWORD
     # writes itself the accounts file it is missing, then runs the one
     # configured path like any other.
@@ -22,6 +23,9 @@ defmodule AtMcp.Application do
 
     with {:ok, dirs} <-
            AtMcp.StateLock.acquire_all([AtMcp.Inbound.Store.default_dir(), quota_dir]) do
+      # No agent's password is kept any more: an earlier file of them goes.
+      :ok = AtMcp.Spaces.AgentRevocations.migrate()
+
       case start_runtime() do
         {:ok, pid} ->
           {:ok, pid, dirs}
@@ -79,17 +83,26 @@ defmodule AtMcp.Application do
         {Registry, keys: :unique, name: AtMcp.Identity.Registry},
         {Registry, keys: :duplicate, name: AtMcp.Listen.Registry},
         {AtMcp.Inbound.Store, []},
+        # Wakes an account's agent when a notification needs it: before the
+        # identities whose notifications it hears.
+        {AtMcp.Wake, []},
+        # The Spaces helper, before the identities whose OAuth sessions it holds.
+        {AtMcp.Spaces.Helper, []},
         {AtMcp.WriteQuota, Application.get_env(:at_mcp, :write_quota, [])},
         # Which labelers each account's reads ask the AppView for.
         AtMcp.AcceptLabelers,
         # Each account's saved settings for a new post's gates, kept briefly.
         AtMcp.PostDefaults,
+        AtMcp.MCP.GrantAttempts,
+        AtMcp.Spaces.Previews,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
         {AtMcp.Inbound, name: AtMcp.Inbound},
         # N identities (Effects + Listen + optional MCP) — never communal login.
         {AtMcp.Identities, []},
         {Task.Supervisor, name: AtMcp.Accounts.TaskSupervisor},
-        {AtMcp.Accounts, []}
+        {AtMcp.Accounts, []},
+        # The town AppView's inbox tokens, while the accounts run.
+        {AtMcp.Spaces.InboxTokens, []}
       ] ++
         mcp_children() ++ control_children(Application.get_env(:at_mcp, :control_port))
 

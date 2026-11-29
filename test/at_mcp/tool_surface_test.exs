@@ -101,6 +101,13 @@ defmodule AtMcp.ToolSurfaceTest do
     end
   end
 
+  test "docs/contract.md is what `mix at_mcp.contract_doc` writes from the declared tools" do
+    path = Path.join(File.cwd!(), Mix.Tasks.AtMcp.ContractDoc.path())
+
+    assert File.read!(path) == Mix.Tasks.AtMcp.ContractDoc.render(),
+           "docs/contract.md is out of date: run mix at_mcp.contract_doc"
+  end
+
   test "docs/tools.md is what `mix at_mcp.tools_doc` writes from the served tools" do
     path = Mix.Tasks.AtMcp.ToolsDoc.path()
 

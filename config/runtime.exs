@@ -37,6 +37,32 @@ if config_env() != :test do
     end
   end
 
+  # Environment variable names, separated by commas or spaces, for the wake
+  # command to inherit: never one where at_mcp keeps a credential (its own
+  # settings, the deprecated BLUESKY_ names, the release's cookie).
+  names = fn name, value ->
+    list = String.split(value, [",", " "], trim: true)
+
+    credential? =
+      &(String.starts_with?(&1, ["AT_MCP_", "BLUESKY_", "RELEASE_"]) and
+          not String.starts_with?(&1, "AT_MCP_WAKE_"))
+
+    cond do
+      not Enum.all?(list, &Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, &1)) ->
+        invalid.(name, value, "environment variable names, separated by commas")
+
+      Enum.any?(list, credential?) ->
+        invalid.(
+          name,
+          value,
+          "names other than at_mcp's own settings (AT_MCP_, BLUESKY_, RELEASE_)"
+        )
+
+      true ->
+        list
+    end
+  end
+
   one_of = fn choices ->
     fn name, value ->
       Enum.find(choices, &(Atom.to_string(&1) == value)) ||
@@ -82,6 +108,44 @@ if config_env() != :test do
     # Which tools a client is offered unless its grant names a set
     # (AtMcp.MCP.ToolSet).
     {"AT_MCP_TOOLS", one_of.([:default, :full]), :default},
+    # Each tool's output schema in tools/list, and structured content on
+    # every result, reads included (AtMcp.MCP.DSL): off, as the list is
+    # large, until a client asks for it.
+    {"AT_MCP_OUTPUT_SCHEMAS", flag, false},
+    # Spaces, groups and agent keys, through the Spaces helper
+    # (AtMcp.Spaces.Helper): off with false, or with no Node 22 to run it.
+    {"AT_MCP_SPACES", flag, true},
+    {"AT_MCP_NODE", text, nil},
+    {"AT_MCP_PLC_URL", url, nil},
+    {"AT_MCP_GROUP_HOST", url, nil},
+    {"AT_MCP_KEYS_DIR", text, nil},
+    {"AT_MCP_SPACES_ALLOW_HTTP", flag, false},
+    # Whether a new inbox gets the town AppView as a standing read-only
+    # member (AtMcp.Spaces.inbox_readers/0), so invites reach the
+    # notifications while AtMcp isn't running. Either way AtMcp also hands
+    # the AppView tokens for each inbox while it runs (AtMcp.Spaces.InboxTokens).
+    {"AT_MCP_TOWN_INBOX_READER", flag, true},
+    {"AT_MCP_NOTIFICATIONS_SEEN_MARKER", flag, true},
+    {"AT_MCP_AGENT_SCOPE", one_of.([:include, :rpc]), :include},
+    # The town AppView's OAuth client_id, whose read grants on an inbox or a
+    # group at_mcp approves (AtMcp.Spaces.appview_client_id/0).
+    {"AT_MCP_APPVIEW_CLIENT_ID", url, nil},
+    # A PEM bundle of certificate authorities to trust in place of the
+    # system's, for a test network's own TLS (AtMcp.UserAgent.ca_options/0).
+    {"AT_MCP_CA_FILE", text, nil},
+    # How many days a newly issued grant lasts (AtMcp.Grants); unset, grants
+    # last until revoked, as on one person's machine.
+    {"AT_MCP_GRANT_LIFETIME_DAYS", positive, nil},
+    # Failed grant presentations allowed from one source a minute before it
+    # is refused for a while (AtMcp.MCP.GrantAttempts).
+    {"AT_MCP_GRANT_FAILURES_PER_MINUTE", positive, 10},
+    # Waking an account's agent when something needs it (AtMcp.Wake): a
+    # command given the batch on stdin, or an address given a signed POST.
+    {"AT_MCP_WAKE_COMMAND", text, nil},
+    {"AT_MCP_WAKE_URL", url, nil},
+    {"AT_MCP_WAKE_SECRET_FILE", text, nil},
+    {"AT_MCP_WAKE_INTERVAL_SECONDS", positive, 60},
+    {"AT_MCP_WAKE_ENV", names, []},
     {"AT_MCP_DELIVERY_URL", url, nil},
     {"AT_MCP_DELIVERY_TOKEN", text, nil},
     {"AT_MCP_DELIVERY_TOKEN_FILE", text, nil},
@@ -167,6 +231,8 @@ if config_env() != :test do
         cond do
           name in secrets -> if(value, do: "set", else: "unset")
           is_nil(value) -> "unset"
+          value == [] -> "none"
+          is_list(value) -> Enum.join(value, ",")
           true -> to_string(value)
         end
 
@@ -197,6 +263,27 @@ if config_env() != :test do
     ],
     media_dir: value["AT_MCP_MEDIA_DIR"],
     tool_set: value["AT_MCP_TOOLS"],
+    output_schemas: value["AT_MCP_OUTPUT_SCHEMAS"],
+    spaces_enabled: value["AT_MCP_SPACES"],
+    spaces_node: value["AT_MCP_NODE"],
+    plc_url: value["AT_MCP_PLC_URL"],
+    group_host: value["AT_MCP_GROUP_HOST"],
+    keys_dir: value["AT_MCP_KEYS_DIR"],
+    spaces_allow_http: value["AT_MCP_SPACES_ALLOW_HTTP"],
+    town_inbox_reader: value["AT_MCP_TOWN_INBOX_READER"],
+    notifications_seen_marker: value["AT_MCP_NOTIFICATIONS_SEEN_MARKER"],
+    agent_scope: value["AT_MCP_AGENT_SCOPE"],
+    appview_client_id: value["AT_MCP_APPVIEW_CLIENT_ID"],
+    ca_file: value["AT_MCP_CA_FILE"],
+    grant_lifetime_days: value["AT_MCP_GRANT_LIFETIME_DAYS"],
+    grant_failures_per_minute: value["AT_MCP_GRANT_FAILURES_PER_MINUTE"],
+    wake: [
+      command: value["AT_MCP_WAKE_COMMAND"],
+      url: value["AT_MCP_WAKE_URL"],
+      secret_file: value["AT_MCP_WAKE_SECRET_FILE"],
+      interval_ms: value["AT_MCP_WAKE_INTERVAL_SECONDS"] * 1000,
+      env: value["AT_MCP_WAKE_ENV"]
+    ],
     delivery: [
       url: value["AT_MCP_DELIVERY_URL"],
       token: value["AT_MCP_DELIVERY_TOKEN"],

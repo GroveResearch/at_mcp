@@ -14,7 +14,12 @@ defmodule AtMcp.MCP.Output do
   passes `format: "json"`, or holds a grant with a json default, gets the
   summary in both halves, so it gets JSON from either kind of host.
 
-  A write returns its summary in both halves.
+  A write returns its summary as structured content, and a sentence saying
+  what it did as its text (`AtMcp.Reading.written/2`), as a read's text
+  says what it found; with `format: "json"`, the summary's JSON is the text
+  too. `post`, `reply` and `identity_status` keep the JSON text for now
+  (`@json_text_writes`): a host depends on their results' shapes, and
+  moves to their structured content first.
 
   `tools/list` lists no output schema for any tool (`AtMcp.MCP.DSL`, #220),
   because MCP requires a tool with a listed schema to return structured
@@ -39,6 +44,10 @@ defmodule AtMcp.MCP.Output do
 
     response =
       cond do
+        # A listed output schema obliges structured content on every result.
+        format != "json" and AtMcp.MCP.DSL.output_schemas?() ->
+          response
+
         format != "json" ->
           Map.delete(response, :structuredContent)
 
@@ -56,6 +65,78 @@ defmodule AtMcp.MCP.Output do
   end
 
   def shape(result, _format, _read?), do: result
+
+  # Writes whose text stays their JSON until the host that reads them has
+  # moved to their structured content.
+  # A host reads post's, reply's and identity_status's text as a map until
+  # it moves those calls to their structured content.
+  @json_text_writes ~w(post reply identity_status)
+
+  # The tools that use the account's OAuth session through the Spaces
+  # helper: groups, notes, invites, and the first view of the account.
+  @spaces_tools AtMcp.MCP.ToolSet.notes() ++
+                  ~w(get_account_context create_group join_group leave_group invite_to_group
+                     get_join_requests approve_join_request deny_join_request
+                     remove_group_member confirm_group_membership preview_group_app
+                     approve_group_app add_group_admin)
+
+  @doc """
+  A Spaces tool's result, with the account's browser sign-in notice
+  (`AtMcp.Spaces.SignIns.notice/1`) after its text from two days before the
+  sign-in ends: the agent sees it, and can tell its principal.
+  """
+  def sign_in_notice({:ok, response, state} = result, name, _state)
+      when name in @spaces_tools and is_map(response) do
+    with effects when not is_nil(effects) <- Map.get(state, :effects),
+         did when is_binary(did) <- AtMcp.Effects.session_did(effects),
+         text when is_binary(text) <- AtMcp.Spaces.SignIns.notice(did) do
+      content = Map.get(response, :content, []) ++ [%{type: "text", text: text}]
+      {:ok, Map.put(response, :content, content), state}
+    else
+      _ -> result
+    end
+  catch
+    :exit, _ -> result
+  end
+
+  def sign_in_notice(result, _name, _state), do: result
+
+  @doc "The writes (and status tools) whose text stays their JSON."
+  def json_text_writes, do: @json_text_writes
+
+  @doc "As `shape/3`, with the tool's name, which a write's sentence needs."
+  def shape(result, format, true, _name), do: shape(result, format, true)
+
+  def shape({:ok, response, state} = result, format, false, name) when is_map(response) do
+    structured = Map.get(response, :structuredContent)
+
+    cond do
+      format == "json" or name in @json_text_writes or Map.get(response, :isError) == true or
+          not is_map(structured) ->
+        result
+
+      true ->
+        data = structured |> SchemaPolicy.json_compatible() |> Jason.encode!() |> Jason.decode!()
+
+        case AtMcp.Reading.written(name, data) do
+          text when is_binary(text) ->
+            # Only the summary's JSON is replaced; notes added after it (a web
+            # link resolved, say) stay.
+            {content, _} =
+              Enum.map_reduce(Map.get(response, :content, []), false, fn
+                %{type: "text"}, false -> {%{type: "text", text: text}, true}
+                item, done -> {item, done}
+              end)
+
+            {:ok, %{response | content: content}, state}
+
+          nil ->
+            result
+        end
+    end
+  end
+
+  def shape(result, _format, _read?, _name), do: result
 
   # The backend has already acted. A contract check must never turn that
   # result into a claim that it failed, even when the check times out or finds

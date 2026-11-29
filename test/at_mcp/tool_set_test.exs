@@ -13,10 +13,45 @@ defmodule AtMcp.ToolSetTest do
   # get_policy. 0.2.18 listed every tool with its output schema in 994,426.
   # A host that loads tool definitions into the model's context pays this
   # on every request; raise it only for a tool or argument agents use.
-  @default_bound 51_000
-  # Every tool, for a client that asks for the full set: 99,487 on
-  # Delvetown and 101,914 on Bluesky.
-  @full_bound 104_000
+  # 2026-11-28: +100 for get_notifications' include_group_posts, which an
+  # agent needs to see the group posts the list now leaves out.
+  # 2026-11-29: +600 for get_account_context, the first view of the account
+  # an outside review asked for, which every session's instructions name.
+  # 2026-11-29: +100 for reply's again, so a second reply to the same post
+  # is asked first (L94).
+  # 2026-11-29: +200 for get_notifications' uris, so a woken agent reads
+  # exactly the notifications its wake names, and update_seen with no time
+  # marks just those (L97).
+  @default_bound 52_000
+  # With the five note tools, get_group_invites and accept_group_invite,
+  # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
+  # private place refused to write a private note publicly and had nowhere
+  # else to put it, and without the invites never learned a group asked
+  # them in.
+  # 2026-11-29: + get_my_groups and get_space_feed (an outside review: a
+  # fresh agent couldn't find the group it joined, nor read it, without the
+  # full set) and get_account_context, the first view of the account.
+  @default_with_notes_bound 60_000
+  # Every tool, for a client that asks for the full set: about 118,000 on
+  # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
+  # identity tools, and founding and running a group (create_group,
+  # invite_to_group, the join requests: about 4,600), of which only the
+  # notes and the invites are in the default set. Agents start
+  # communities too, so the founding tools count against the full set's
+  # room, not the default's.
+  # 2026-11-28: +1,500 for the web's names for a principal's agents
+  # (get_my_agents, stop_agent, start_agent, with set_agent_status kept
+  # until 2027-02-26), full set only.
+  # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
+  # stop or deletion doesn't leave a group without an admin; full set only.
+  # +300 for approve_group_app's deliver, as the console delivers.
+  # +300 for note cids and reply's again (L94-L95).
+  # And +2,000 for handing an agent to another principal
+  # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
+  # full set only. +400 for the offer's make_principal_admin.
+  # 2026-11-29: +300 for get_notifications' uris (L97), as in the default set.
+  # In the release candidate, +200 for the wake tools and resources.
+  @full_bound 131_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
@@ -103,6 +138,28 @@ defmodule AtMcp.ToolSetTest do
 
   test "no tool's output schema is listed" do
     for tool <- listed(%{tools: "full"}), do: refute(Map.has_key?(tool, :outputSchema), tool.name)
+  end
+
+  # Opted in, the contract goes where models read it: each tool lists its
+  # output schema, and a read keeps its structured content, as MCP requires
+  # of a tool with a listed schema.
+  test "with AT_MCP_OUTPUT_SCHEMAS on, every tool lists its schema and a read keeps its structured content" do
+    Application.put_env(:at_mcp, :output_schemas, true)
+    on_exit(fn -> Application.delete_env(:at_mcp, :output_schemas) end)
+
+    schemas = AtMcp.MCP.Server.__output_schemas__()
+
+    for tool <- listed(%{tools: "full"}),
+        do: assert(tool.outputSchema == schemas[tool.name], tool.name)
+
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    {:ok, read, _} =
+      AtMcp.MCP.Server.handle_call_tool("get_timeline", %{}, %{effects: effects})
+
+    assert is_map(read.structuredContent)
+    assert AtMcp.Test.Schema.valid?(read.structuredContent, schemas["get_timeline"])
   end
 
   # Most hosts let a model call only the tools listed to it, so what a
@@ -241,5 +298,86 @@ defmodule AtMcp.ToolSetTest do
              AtMcp.Grants.issue("acct", tools: "full", path: path)
 
     assert {:ok, %{tools: "full"}} = AtMcp.Grants.request(token, path: path)
+  end
+
+  test "where Spaces work, the default set holds the note tools and the group invites" do
+    Application.put_env(:at_mcp, :network, :delve)
+    refute AtMcp.MCP.ToolSet.notes?()
+    refute "create_note" in names(listed(%{}))
+
+    :ok = Supervisor.terminate_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+
+    {:ok, helper} =
+      AtMcp.Spaces.Helper.start_link(
+        script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__),
+        enabled: true
+      )
+
+    on_exit(fn ->
+      # Linked to the test, the helper may already be stopping with it.
+      try do
+        GenServer.stop(helper)
+      catch
+        :exit, _ -> :ok
+      end
+
+      Supervisor.restart_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+    end)
+
+    assert AtMcp.MCP.ToolSet.notes?()
+    tools = listed(%{})
+    assert Enum.all?(AtMcp.MCP.ToolSet.notes(), &(&1 in names(tools)))
+    assert "get_group_invites" in names(tools)
+    assert "accept_group_invite" in names(tools)
+    assert AtMcp.MCP.ToolSet.offers?(%{}, "create_note")
+
+    size = String.length(Jason.encode!(%{tools: tools}))
+
+    assert size <= @default_with_notes_bound,
+           "the default tools/list with notes is #{size} characters"
+
+    # Bluesky has no town spaces, so no notes.
+    Application.put_env(:at_mcp, :network, :bluesky)
+    refute "create_note" in names(listed(%{}))
+  end
+
+  test "a session on the default set is told what the full set adds, where the town tools exist" do
+    init = fn state ->
+      {:ok, result, _} =
+        AtMcp.MCP.Server.handle_initialize(
+          %{
+            "protocolVersion" => "2025-06-18",
+            "capabilities" => %{},
+            "clientInfo" => %{"name" => "t", "version" => "1"}
+          },
+          state
+        )
+
+      result["instructions"]
+    end
+
+    # Every session is pointed to its first view of the account.
+    start = "Start with get_account_context"
+
+    Application.put_env(:at_mcp, :network, :delve)
+    assert init.(%{}) =~ "need the full tool set (AT_MCP_TOOLS=full); ask the person running you"
+    assert init.(%{}) =~ start
+    assert init.(%{tools: "full"}) =~ start
+    refute init.(%{tools: "full"}) =~ "AT_MCP_TOOLS=full"
+
+    Application.put_env(:at_mcp, :network, :bluesky)
+    assert init.(%{}) =~ start
+    refute init.(%{}) =~ "AT_MCP_TOOLS=full"
+  end
+
+  test "a group's posts are said to be private to it where they are written and read" do
+    {:ok, tools, nil, _} = AtMcp.MCP.Server.handle_list_tools(nil, %{tools: "full"})
+    by_name = Map.new(tools, &{&1.name, &1})
+
+    assert by_name["get_space_feed"].description =~
+             "private to them: don't repost or quote them publicly"
+
+    assert inspect(by_name["post"].inputSchema[:properties][:space]) =~
+             "private to its members: don't repost them publicly"
   end
 end
