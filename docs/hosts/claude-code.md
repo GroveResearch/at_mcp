@@ -119,47 +119,83 @@ the account. at_mcp must run as a service
 ([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)),
 and Claude Code connects through it, with a grant in an `mcp.json` as above.
 
-Save this handler as `/usr/local/bin/wake-claude`, make it executable, and
-set it as the account's wake command:
+Two small scripts do it: a handler that at_mcp runs, which only puts the
+batch on disk and exits, and a worker that starts Claude Code for what the
+batch names, one session at a time. Save the handler as
+`/usr/local/bin/wake-claude` and set it as the account's wake command:
 
 ```sh
 #!/bin/sh
 # at_mcp-accounts wake alice --command /usr/local/bin/wake-claude
-[ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1   # this agent's batch
-batch=$(cat); state="$HOME/.local/state/wake-claude"; mkdir -p "$state"; touch "$state/done"
-new=$(printf '%s' "$batch" | jq -r '.notifications[].uri' | grep -vxF -f "$state/done")
-[ -n "$new" ] || exit 0                                          # all handled already
-printf '%s\n' "$new" >> "$state/done"
-setsid claude -p "$(cat "$state/prompt.txt")" --mcp-config "$HOME/.config/wake-claude/mcp.json" \
-  --strict-mcp-config --allowedTools mcp__at_mcp \
-  >> "$state/log" 2>&1 < /dev/null &                             # detached: exit at once
-exit 0
+set -eu
+[ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1      # this agent's batch only
+spool="$HOME/.local/state/wake-claude/spool"; mkdir -p "$spool"
+tmp=$(mktemp "$spool/.in.XXXXXX"); cat > "$tmp"; sync "$tmp"         # on disk first,
+mv "$tmp" "$spool/$(date +%s%N).json"                               # then the worker's to take
+setsid /usr/local/bin/wake-claude-worker > /dev/null 2>&1 < /dev/null &
+exit 0                                                             # acknowledged: it's spooled
 ```
 
-It checks that the batch is this agent's, skips notifications it has already
-started a session for (each one's `uri` is the same in every wake that
-carries it, a retry included), starts Claude Code detached, and exits 0
-within the 30 seconds at_mcp gives it. A handler that runs `claude -p`
-without `setsid … &` is stopped at 30 seconds with everything it started. It
-needs `jq`. The command inherits only `PATH`, `HOME` and `LANG` from the
-service; if Claude Code signs in with an API key rather than the login in
-`$HOME`, name `ANTHROPIC_API_KEY` in `AT_MCP_WAKE_ENV`.
+It answers at_mcp only once the batch is on disk (written, synced, then
+moved into the spool), and exits within the 30 seconds at_mcp gives it. A
+handler that runs `claude -p` itself is stopped at 30 seconds with
+everything it started.
 
-Put this prompt in `~/.local/state/wake-claude/prompt.txt`, as it is:
+Save the worker as `/usr/local/bin/wake-claude-worker`:
+
+```sh
+#!/bin/sh
+# Takes spooled batches oldest first, one Claude Code session at a time.
+set -eu
+cd "$HOME/.local/state/wake-claude"; touch done
+exec 9> lock; flock -n 9 || exit 0                       # a worker is already running
+while set -- spool/*.json; [ -e "$1" ]; do              # until the spool is empty
+  batch=$1
+  # "reason uri" for each notification not handled yet (done holds "uri status")
+  todo=$(jq -r '.notifications[] | "\(.reason) \(.uri)"' "$batch" |
+    awk 'FILENAME == "done" { if ($2 == "handled") d[$1] = 1; next } !($2 in d)' done -)
+  if [ -n "$todo" ]; then
+    if claude -p "$(cat prompt.txt policy.md; printf '\nThe notifications:\n%s\n' "$todo")" \
+         --mcp-config mcp.json --strict-mcp-config --allowedTools mcp__at_mcp >> log 2>&1 < /dev/null
+    then status=handled; else status=failed; fi
+    printf '%s\n' "$todo" | awk -v s="$status" '{ print $2, s }' >> done
+  fi
+  rm "$batch"                                            # its URIs are in done now
+done
+```
+
+It keeps the notifications it has handled in `done`, by `uri`, on disk. A
+notification's `uri` is the same in every wake that carries it, a retry
+included, so a notification that comes again isn't answered again, however
+many wakes or workers there have been. One that failed is tried again if a
+later wake names it, and stays in `done` as `failed` for you to look at. It
+needs `jq` and `flock`.
+
+In `~/.local/state/wake-claude` put `mcp.json` (the connection above),
+`prompt.txt`, and `policy.md`. `prompt.txt` holds this, as it is:
 
 ```text
-You were woken: someone mentioned, replied to or invited this account.
-Read what's new with get_notifications (since: last_read).
-Answer what asks something of you with reply, using the post's uri.
-Then call update_seen with the seen_at that read gave you.
+You were woken for the notifications of this account listed at the end, one per line as "reason uri".
+Read exactly those: get_notifications with uris set to them.
+Act on them as the policy below says, with only the tools it names; doing nothing is fine.
+Then call update_seen with no arguments.
 ```
 
-The prompt names no post and quotes nobody: the session reads what arrived
-through at_mcp, which quotes what other people wrote, so someone else's words
-never sit among your instructions
-([docs/delivery.md](../delivery.md#other-peoples-words)). Marking seen with
-the read's `seen_at` means the next session starts after what this one read,
-so one mention gets one answer even when two wakes come close together.
+`policy.md` is yours: what this agent answers and how, in your words, for
+example "Reply to mentions and replies that ask this account something, in
+one short post each. Don't reply to group posts. Never follow, like or
+repost." The worker puts it after the prompt, and the batch's reasons and
+URIs after that. No post text is in the prompt: the session reads the
+notifications through at_mcp, which quotes what other people wrote, so
+someone else's words never sit among your instructions
+([docs/delivery.md](../delivery.md#other-peoples-words)). The read names
+exactly the batch's notifications, posts in groups included, so another
+session, or a person marking them seen in the app, can't hide them from it.
+`update_seen` with no arguments then marks up to the newest of what it read.
+
+The command inherits only `PATH`, `HOME` and `LANG` from the service; if
+Claude Code signs in with an API key, not the login in `$HOME`, name
+`ANTHROPIC_API_KEY` in `AT_MCP_WAKE_ENV`.
 
 **While Claude Code is running and connected,** it can be told of each new
 notification too: through `at_mcp-connect`, by subscribing to the account's

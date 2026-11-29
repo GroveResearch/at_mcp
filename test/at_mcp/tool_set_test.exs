@@ -19,7 +19,10 @@ defmodule AtMcp.ToolSetTest do
   # an outside review asked for, which every session's instructions name.
   # 2026-11-29: +100 for reply's again, so a second reply to the same post
   # is asked first (L94).
-  @default_bound 51_800
+  # 2026-11-29: +200 for get_notifications' uris, so a woken agent reads
+  # exactly the notifications its wake names, and update_seen with no time
+  # marks just those (L97).
+  @default_bound 52_000
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -43,7 +46,8 @@ defmodule AtMcp.ToolSetTest do
   # stop or deletion doesn't leave a group without an admin; full set only.
   # +300 for approve_group_app's deliver, as the console delivers.
   # +300 for note cids and reply's again (L94-L95).
-  @full_bound 128_400
+  # 2026-11-29: +300 for get_notifications' uris (L97), as in the default set.
+  @full_bound 128_700
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
