@@ -264,6 +264,31 @@ test('an outside app signs in as the account: previewed, then approved with the 
   assert.equal(session.did, pds.did)
 })
 
+// A logout says whether the server confirmed the revoke, and drops the
+// session here either way.
+test('a logout says whether its server revoked the session', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const login = async () => {
+    pds.enroll((await call('key.public', { keyFile })).result.jkt)
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+  }
+
+  await login()
+  assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: true })
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+  // None held: nothing was revoked.
+  assert.equal((await call('oauth.logout', { did: pds.did })).result.revoked, false)
+
+  await login()
+  pds.refuseRevoke = true
+  try {
+    assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: false })
+  } finally {
+    pds.refuseRevoke = false
+  }
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
 // An account with no login key here (one on any host) signs in once in a
 // browser: the link, then the address the browser ended on. Only that
 // address, from a sign-in begun here, is taken.

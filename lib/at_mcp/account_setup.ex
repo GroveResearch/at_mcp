@@ -465,7 +465,7 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp dispatch(["remove", id], opts, _) do
+  defp dispatch(["remove", id], opts, dependencies) do
     with {:ok, removed} <- AccountConfig.remove(path(opts), id) do
       # A grant names an account. Leaving one behind for an account that no
       # longer exists leaves a credential that would start working again the
@@ -476,15 +476,25 @@ defmodule AtMcp.AccountSetup do
           _ -> 0
         end
 
+      # Its OAuth session ends too, at its server where it answers: said as
+      # it happened, never assumed.
+      session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
+
       {:ok,
        %{
          account: public(removed),
          file: path(opts),
          removed: true,
          grants_revoked: revoked,
+         session_revoked: session_revoked,
          next:
            reload_message() <>
-             " This removes saved credentials; it does not revoke the app password at the PDS."
+             " This removes saved credentials; it does not revoke the app password at the PDS." <>
+             if(session_revoked,
+               do: " Its sign-in session was revoked at its server.",
+               else:
+                 " Its sign-in session, if this installation held one, was not revoked at its server: it ends when it expires."
+             )
        }}
     end
   end
@@ -791,6 +801,31 @@ defmodule AtMcp.AccountSetup do
            }, true}
         end
     end
+  end
+
+  # The account's OAuth session, revoked with the helper on this
+  # installation's state folder, where the running service's helper keeps it.
+  defp logout(did, dependencies) do
+    result =
+      case Keyword.fetch(dependencies, :logout) do
+        {:ok, logout} ->
+          logout.(did)
+
+        :error ->
+          {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+
+          try do
+            AtMcp.Spaces.Helper.call("oauth.logout", %{did: did}, server: helper)
+          after
+            GenServer.stop(helper)
+          end
+      end
+
+    match?({:ok, %{"revoked" => true}}, result)
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
   end
 
   defp save_repaired(file, account, true) do

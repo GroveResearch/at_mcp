@@ -494,19 +494,32 @@ export class OAuthSessions {
     }
   }
 
+  /**
+   * Ends the session, dropped here either way. `revoked` says whether its
+   * server confirmed the revoke: the client's own revoke ignores the
+   * server's answer, so it is asked here first.
+   */
   async logout(did: string) {
     const saved = await this.sessions.get(did)
-    if (!saved) return { did, held: false }
+    if (!saved) return { did, held: false, revoked: false }
+    const client = this.client(saved.tokenSet.scope)
+    let revoked = false
     try {
-      await this.client(saved.tokenSet.scope).revoke(did)
+      const session = await client.restore(did, false)
+      await session.server.request('revocation', { token: saved.tokenSet.access_token })
+      revoked = true
     } catch (err) {
       this.config.log('warning', 'revoking the session at its server failed; dropped locally', {
         did,
         cause: (err as Error).message,
       })
+    }
+    try {
+      await client.revoke(did)
+    } catch {
       await this.sessions.del(did)
     }
-    return { did, held: false }
+    return { did, held: false, revoked }
   }
 
   /** The session itself, for the Spaces calls. */

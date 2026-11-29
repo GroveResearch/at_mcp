@@ -25,6 +25,8 @@ export type MockPds = {
   limitAuthorize?: number
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
   accessTokenTtl: number
+  /** Answer a revoke 503, as a server that is down does. */
+  refuseRevoke?: boolean
   userAgents: string[]
   lastAccessToken?: string
   close(): Promise<void>
@@ -97,7 +99,7 @@ export async function startMockPds(): Promise<MockPds> {
         }
         return send(400, { error: 'unsupported_grant_type' })
       }
-      if (url.pathname === '/oauth/revoke') return send(200, {})
+      if (url.pathname === '/oauth/revoke') return state.refuseRevoke ? send(503, { error: 'temporarily_unavailable' }) : send(200, {})
       send(404, { error: 'NotFound' })
     } catch (err) {
       // A fixed body: the error itself goes to this test's own log only.
