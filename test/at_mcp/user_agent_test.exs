@@ -46,4 +46,31 @@ defmodule AtMcp.UserAgentTest do
 
     assert Req.default_options()[:user_agent] == AtMcp.UserAgent.value()
   end
+
+  # Set before boot, a test's adapter (or anything else at_mcp doesn't set)
+  # stays: only the user agent and the CA bundle are at_mcp's.
+  test "install keeps Req defaults it doesn't set, and drops a CA bundle no longer named" do
+    previous = Req.default_options()
+    ca = Application.get_env(:at_mcp, :ca_file)
+
+    on_exit(fn ->
+      Req.default_options(previous)
+
+      if ca,
+        do: Application.put_env(:at_mcp, :ca_file, ca),
+        else: Application.delete_env(:at_mcp, :ca_file)
+    end)
+
+    Application.put_env(:at_mcp, :ca_file, "/stack/bundle.pem")
+    Req.default_options(adapter: AtMcp.TestDirectRouteAdapter)
+    :ok = AtMcp.UserAgent.install()
+    assert Req.default_options()[:adapter] == AtMcp.TestDirectRouteAdapter
+    assert Req.default_options()[:connect_options][:transport_opts][:cacertfile]
+
+    Application.delete_env(:at_mcp, :ca_file)
+    :ok = AtMcp.UserAgent.install()
+    assert Req.default_options()[:adapter] == AtMcp.TestDirectRouteAdapter
+    assert Req.default_options()[:user_agent] == AtMcp.UserAgent.value()
+    refute Keyword.has_key?(Req.default_options(), :connect_options)
+  end
 end

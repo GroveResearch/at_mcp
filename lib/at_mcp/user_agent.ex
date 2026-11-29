@@ -18,10 +18,16 @@ defmodule AtMcp.UserAgent do
   @doc """
   Makes it Req's default for every request in this node, with the
   certificate authorities `AT_MCP_CA_FILE` names when it is set
-  (`ca_options/0`).
+  (`ca_options/0`), keeping any other default already set.
   """
   def install do
-    Req.default_options([user_agent: value()] ++ ca_options())
+    # Only the options it sets are replaced: others given before boot (a
+    # test's adapter, say) stay.
+    Req.default_options()
+    |> Keyword.drop([:user_agent, :connect_options])
+    |> Keyword.merge([user_agent: value()] ++ ca_options())
+    |> Req.default_options()
+
     :ok
   end
 
