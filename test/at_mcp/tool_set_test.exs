@@ -46,7 +46,9 @@ defmodule AtMcp.ToolSetTest do
   # And +2,000 for handing an agent to another principal
   # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
   # full set only. +400 for the offer's make_principal_admin.
-  @full_bound 130_800
+  # 2026-11-29: +300 for the hand-off tools' banner (hand-offs off on
+  # Delvetown at launch).
+  @full_bound 131_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
