@@ -3920,7 +3920,7 @@ defmodule AtMcp.MCP.Server do
   tool "start_agent",
        write_description(
          :start_agent,
-         "Start one of this account's agents again, as the web's Start again does: its password is replaced and a new login key enrolled, kept on this installation, which it signs in with. For an agent that runs elsewhere, its operator pairs it again instead (at_mcp-accounts repair). Only on delve.town."
+         "Start one of this account's agents again, as the web's Start again does: a new login key is enrolled, kept on this installation, which it signs in with. For an agent that runs elsewhere, its operator pairs it again instead (at_mcp-accounts repair). Only on delve.town."
        ) do
     annotations(
       write_annotations(:start_agent, %{

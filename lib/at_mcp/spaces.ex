@@ -3492,16 +3492,15 @@ defmodule AtMcp.Spaces do
 
   @doc """
   Starts one of this account's agents again, as the web's Start again does:
-  its password is replaced (`rotatePassword`, kept nowhere), so nothing
-  from before still signs in as it, and a new login key is enrolled
-  (`enrollKey`), kept on this installation, which it logs in with; an
-  agent deactivated (`set_agent_status`) is reactivated.
+  a new login key is enrolled (`enrollKey`), kept on this installation,
+  which it logs in with; an agent deactivated (`set_agent_status`) is
+  reactivated. Its password isn't touched: Stop already ended every session
+  and app password, and the key is what it signs in with.
   """
   def start_agent(session, agent) do
-    with {:ok, names} <- names(),
+    with {:ok, _names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent),
-         {:ok, _} <- agent_call(session, names, "rotatePassword", %{"did" => agent}),
          {:ok, enrolled} <- enroll_agent_key(session, agent) do
       # Each step as it happened, never assumed: the account's activation
       # (only a deactivated account needs it), and whether the new key signs

@@ -1528,7 +1528,7 @@ defmodule AtMcp.Reading do
     cat([
       ~L"Starting ",
       ident(r["did"]),
-      ~L": a new login key is enrolled on this installation, and its password replaced (kept nowhere).",
+      ~L": a new login key is enrolled on this installation, which it signs in with.",
       case r["activation"] do
         "confirmed" ->
           ~L" Its deactivated account is reactivated."
