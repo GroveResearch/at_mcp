@@ -1095,7 +1095,26 @@ defmodule AtMcp.ReadingTest do
         "readable_by" => readable
       })
 
-    assert notes =~ "1 note in this agent's state space."
+    # A page with a cursor after it isn't the count of notes (story 3 run 1).
+    assert notes =~ "Showing 1 note from this agent's state space, newest first; there are more"
+    refute notes =~ "1 note in this agent's state space."
+
+    assert AtMcp.Reading.notes(%{"notes" => [], "cursor" => nil, "readable_by" => readable}) =~
+             "0 notes in this agent's state space."
+
+    # Five 30,000-character notes read as a page near 40,000 characters.
+    long = String.duplicate("a", 30_000)
+
+    page =
+      AtMcp.Reading.notes(%{
+        "notes" => for(n <- 1..5, do: %{"rkey" => "3kl#{n}", "text" => long}),
+        "cursor" => nil,
+        "readable_by" => readable
+      })
+
+    assert String.length(page) < 42_000
+    assert page =~ "more characters: get_note with rkey 3kl1 reads it whole"
+
     assert notes =~ "[1] rkey 3kn1"
     assert notes =~ ~s|"Plan"|
     assert notes =~ "> line one\n> line two"

@@ -266,7 +266,7 @@ defmodule AtMcp.MCP.HTTP do
           {:ok, tool} ->
             if AtMcp.Grants.permits_scope?(scope, tool),
               do: dispatch(assign(conn, :raw_body, body), opts),
-              else: json(conn, 403, %{error: "out_of_scope", tool: tool})
+              else: json(conn, 403, out_of_scope(scope, tool))
 
           :none ->
             dispatch(assign(conn, :raw_body, body), opts)
@@ -291,6 +291,21 @@ defmodule AtMcp.MCP.HTTP do
       _ ->
         :none
     end
+  end
+
+  # A refusal a person can read: which tool, the grant it needs and the one
+  # this connection has, and that nothing was done. It names no command that
+  # widens the grant: that's the operator's choice, not the agent's.
+  defp out_of_scope(scope, tool) do
+    needs = Map.get(AtMcp.Grants.tool_scopes(), tool)
+
+    message =
+      if needs,
+        do:
+          "#{tool} needs a #{needs} grant, and this connection's grant is #{scope}; nothing was done. Its tools/list shows what this grant can call.",
+        else: "#{tool} isn't a tool this connection can call; nothing was done."
+
+    %{error: "out_of_scope", tool: tool, needs: needs, grant: scope, message: message}
   end
 
   defp dispatch(conn, opts), do: ExMCP.HttpPlug.call(conn, opts.mcp)

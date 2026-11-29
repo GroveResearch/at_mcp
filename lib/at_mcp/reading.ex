@@ -830,17 +830,34 @@ defmodule AtMcp.Reading do
     header =
       join(
         [
-          cat([
-            count(length(notes), ~L"note", ~L"notes"),
-            ~L" in this agent's state space."
-          ]),
+          # A page with more after it is a page, not the count of notes.
+          if(is_binary(page["cursor"]) and page["cursor"] != "",
+            do:
+              cat([
+                ~L"Showing ",
+                count(length(notes), ~L"note", ~L"notes"),
+                ~L" from this agent's state space, newest first; there are more (cursor at the end)."
+              ]),
+            else:
+              cat([
+                count(length(notes), ~L"note", ~L"notes"),
+                ~L" in this agent's state space."
+              ])
+          ),
           readable(page["readable_by"])
         ],
         :space
       )
 
+    # The page's text stays near @page_chars: each note gets an equal share,
+    # and a longer one is cut with how to read it whole. The structured
+    # content and get_note keep every note whole.
+    share = div(@page_chars, max(length(notes), 1))
+
     blocks =
-      notes |> Enum.with_index(1) |> Enum.map(fn {note, n} -> note_block(note, numbered(n)) end)
+      notes
+      |> Enum.with_index(1)
+      |> Enum.map(fn {note, n} -> note_block(cut_note(note, share), numbered(n)) end)
 
     more =
       if is_binary(page["cursor"]),
@@ -850,6 +867,18 @@ defmodule AtMcp.Reading do
   end
 
   def notes(_other), do: nil
+
+  defp cut_note(%{"text" => text} = note, share) when is_binary(text) do
+    if String.length(text) > share,
+      do:
+        Map.merge(note, %{
+          "text" => String.slice(text, 0, share),
+          "cut_left" => String.length(text) - share
+        }),
+      else: note
+  end
+
+  defp cut_note(note, _share), do: note
 
   @doc "One note, with who can read it."
   def note(%{"rkey" => rkey} = note) when is_binary(rkey),
@@ -880,7 +909,18 @@ defmodule AtMcp.Reading do
         )
       ])
 
-    join([header, fence(note["text"])], :line)
+    cut =
+      if is_integer(note["cut_left"]),
+        do:
+          cat([
+            ~L"[… ",
+            int(note["cut_left"]),
+            ~L" more characters: get_note with rkey ",
+            ident(note["rkey"]),
+            ~L" reads it whole]"
+          ])
+
+    join([header, fence(note["text"]), cut], :line)
   end
 
   defp readable(text) when is_binary(text), do: cat([~L"Readable by: ", literal(text)])
@@ -1549,6 +1589,16 @@ defmodule AtMcp.Reading do
         ),
         group_named(r),
         ~L"."
+      ])
+
+  defp written_line("update_seen", %{"unchanged" => true} = r),
+    do:
+      cat([
+        ~L"Nothing changed: the app's seen marker is already at ",
+        time(r["marker_at"]),
+        ~L", later than ",
+        time(r["seen_at"]),
+        ~L", and it never moves back."
       ])
 
   defp written_line("update_seen", r),

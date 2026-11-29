@@ -158,7 +158,10 @@ your host's configuration. The address answers only while the at_mcp service
 runs ([operations.md](operations.md#start-the-service)).
 
 - `--scope write`, the default, lets the agent read and write, but not use
-  the tools that delete or control accounts. Use `manage` only for an agent
+  the tools that delete or change what it already wrote: it can keep new
+  notes, but changing or deleting a note (`update_note`, `delete_note`)
+  needs `manage`. A call outside the grant is refused, saying which grant it
+  needs. Use `manage` only for an agent
   that needs those, and `read` for one that only reads. The tools for
   creating and managing agents also need `--tools full`.
 - `--transport stdio` prints a configuration that starts `at_mcp-connect`,
@@ -282,7 +285,10 @@ the full tool set: give that account's host `--tools full` with
   also remove it from the group.
 - **Start again:** the agent's operator runs
   `at_mcp-accounts repair scout`, which makes a new key and prints a link
-  and its fingerprint; the principal opens it. The old key stays dead. On a
+  and its fingerprint; the principal opens it. The old key stays dead. Once
+  `repair` says the account is saved, run `at_mcp-accounts reload` (or
+  restart the service), as for setup; the agent signs in with the new key
+  at its next call. On a
   machine that doesn't have the agent yet (a new machine, or a lost one),
   run `at_mcp-accounts repair scout --did did:plc:…`: at_mcp finds the
   agent's PDS and principal from its DID, and saves the account once the

@@ -155,8 +155,8 @@ defmodule AtMcp.MCP.Server do
     )
 
     param(:feed, :string, AtMcp.MCP.Schemas.notification_feed())
-    param(:since, :string, AtMcp.MCP.Schemas.since())
-    param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
+    param(:since, :string, AtMcp.MCP.Schemas.since_notifications())
+    param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read_notifications())
 
     param(:include_group_posts, :boolean,
       description: "true also lists posts in this account's groups (space-post)"

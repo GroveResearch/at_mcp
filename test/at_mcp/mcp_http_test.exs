@@ -188,7 +188,12 @@ defmodule AtMcp.MCP.HTTPTest do
 
     refused = post(read, "post", %{"text" => "not in scope"})
     assert refused.status == 403
-    assert refused.body == %{"error" => "out_of_scope", "tool" => "post"}
+
+    assert %{"error" => "out_of_scope", "tool" => "post", "needs" => "write", "grant" => "read"} =
+             refused.body
+
+    assert refused.body["message"] =~ "post needs a write grant"
+    assert refused.body["message"] =~ "nothing was done"
 
     assert post(write, "post", %{"text" => "mock only"}).status == 200
 
