@@ -482,6 +482,30 @@ defmodule AtMcp.SpacesSessionTest do
       assert write["params"]["record"]["text"] == "hello group"
       assert AtMcp.Effects.quota_status(ctx.effects).used == 1
     end
+
+    # Not a member, no post: refused before a slot, with nothing sent and
+    # nothing counted. A group it is in still takes the post.
+    test "post with a space refuses a group this account isn't in, before writing or counting",
+         ctx do
+      start_group_host(:post_member_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      elsewhere = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/town.delve.space.feed/general"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member, message: message}} =
+               AtMcp.Effects.post(ctx.effects, "hello", space: elsewhere)
+
+      assert message =~ "isn't a member"
+      assert message =~ "nothing counted"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+
+      assert {:ok, _} =
+               AtMcp.Effects.post(ctx.effects, "hello group",
+                 space: "at:space/did:plc:group/town.delve.space.feed/general"
+               )
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 1
+    end
   end
 
   describe "an inbox without a standing reader" do

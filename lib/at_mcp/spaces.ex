@@ -2779,7 +2779,8 @@ defmodule AtMcp.Spaces do
         do: {%{text: text, facets: []}, []},
         else: AtMcp.RichText.build(text, session)
 
-    with {:ok, reply, parent_langs} <- space_reply_ref(session, Keyword.get(opts, :reply_to)) do
+    with :ok <- may_post_in(session, space),
+         {:ok, reply, parent_langs} <- space_reply_ref(session, Keyword.get(opts, :reply_to)) do
       record =
         AtMcp.ATProto.post_record(
           text: rich.text,
@@ -2796,6 +2797,43 @@ defmodule AtMcp.Spaces do
          unresolved: unresolved,
          reply: Keyword.get(opts, :reply_to)
        }}
+    end
+  end
+
+  # A post in another account's space goes only where this account is a
+  # member: asked before a write slot is taken, so a post to a group it
+  # isn't in is refused with nothing sent and nothing counted. Its own
+  # spaces need no asking; a group host that can't be read now isn't taken
+  # for a no.
+  defp may_post_in(session, space) do
+    me = Session.did(session)
+
+    case String.split(String.replace_prefix(space, "at:space/", ""), "/") do
+      [^me | _] ->
+        :ok
+
+      [authority | _] ->
+        case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+               "actor" => me,
+               "limit" => 100
+             }) do
+          {:ok, body} ->
+            if Enum.any?(body["groups"] || [], &(&1["did"] == authority)),
+              do: :ok,
+              else:
+                {:error,
+                 Failure.new(:refused,
+                   detail: :not_a_member,
+                   message:
+                     "This account isn't a member of #{authority}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. Join it first (join_group, or accept_group_invite for an invite)."
+                 )}
+
+          _ ->
+            :ok
+        end
+
+      _ ->
+        :ok
     end
   end
 
