@@ -60,6 +60,7 @@ defmodule AtMcp.Pairing do
   """
   def setup(opts, deps) do
     deps = defaults(deps)
+    deps.say.("Contacting #{opts.service}, the server the agent's account is made on.")
 
     with {:ok, server} <- describe(opts.service, deps),
          {:ok, handle} <- agent_handle(opts, server),
@@ -124,7 +125,7 @@ defmodule AtMcp.Pairing do
       announce(opts, key, deps)
 
       intro =
-        "Open this link signed in as the agent's principal (#{principal}) to start it again:"
+        "Open this link signed in as the agent's principal (#{given_or(opts, principal)}) to start it again:"
 
       with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.did, deps) do
         {:ok,
@@ -190,9 +191,7 @@ defmodule AtMcp.Pairing do
       do: deps.say.("Resuming the pairing started earlier, with the same key."),
       else: deps.say.("Made the agent's login key. It stays on this machine.")
 
-    deps.say.(
-      "Key fingerprint: #{fingerprint(key["didKey"])}. The page shows it too: the principal checks they match."
-    )
+    deps.say.("Key fingerprint: #{fingerprint(key["didKey"])}. Enter this code on the page.")
   end
 
   @doc """
@@ -324,6 +323,10 @@ defmodule AtMcp.Pairing do
   rescue
     _ -> nil
   end
+
+  # The principal as given (a handle, say), else the DID it resolved to.
+  defp given_or(%{principal: p}, _did) when is_binary(p), do: p
+  defp given_or(_opts, did), do: did
 
   defp repair_principal(%{principal: p} = opts, deps) when is_binary(p),
     do: resolve(p, opts.service, deps)

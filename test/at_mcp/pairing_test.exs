@@ -422,6 +422,55 @@ defmodule AtMcp.PairingTest do
     refute File.read!(key_file) == "old"
   end
 
+  test "setup says the server before contacting it and asks for the code on the page; repair names the given principal",
+       %{path: path} do
+    test = self()
+    base = fakes()
+
+    get_json = fn url ->
+      send(test, {:get, url})
+      base.get_json.(url)
+    end
+
+    args = [
+      "--file",
+      path,
+      "setup",
+      "scout",
+      "--principal",
+      "boss.example",
+      "--service",
+      @service
+    ]
+
+    {:ok, _} = AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
+
+    [first | _] = msgs = Enum.filter(drain(), &match?({tag, _} when tag in [:said, :get], &1))
+    assert {:said, "Contacting " <> contacting} = first
+    assert contacting =~ @service
+
+    assert {:said, "Key fingerprint: " <> code} =
+             Enum.find(msgs, &match?({:said, "Key" <> _}, &1))
+
+    assert code =~ "Enter this code on the page."
+
+    File.write!(AtMcp.Spaces.key_path(@agent), "old")
+
+    {:ok, _} =
+      AtMcp.AccountSetup.execute(
+        ["--file", path, "repair", "scout", "--principal", "boss.example"],
+        pairing: fakes()
+      )
+
+    assert Enum.any?(
+             drain(),
+             &match?(
+               {:said, "Open this link signed in as the agent's principal (boss.example)" <> _},
+               &1
+             )
+           )
+  end
+
   test "a principal's handle the PDS can't resolve is looked up at the AppView" do
     base = fakes()
     appview = AtMcp.Network.appview_url() |> String.trim_trailing("/xrpc")
