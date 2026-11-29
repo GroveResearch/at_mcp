@@ -1101,7 +1101,13 @@ defmodule AtMcp.SpacesSessionTest do
           joinPolicy:
             Application.get_env(:at_mcp, :spaces_session_test_policy) ||
               Application.get_env(:at_mcp, :spaces_session_test_founded_policy),
-          viewer: %{member: true, accepted: true}
+          # This account's place, as the host sees it; a test says when it
+          # isn't a member.
+          viewer:
+            Application.get_env(:at_mcp, :spaces_session_test_viewer, %{
+              member: true,
+              accepted: true
+            })
         },
         spaces: [
           %{uri: "at:space/did:plc:group/org.atgrp.members/self", spaceType: "org.atgrp.members"},
@@ -2805,6 +2811,25 @@ defmodule AtMcp.SpacesSessionTest do
                  :confirm_group_membership
                )
 
+      assert puts.() == 2
+
+      # One that isn't a member (never was, or left) has no membership to
+      # confirm: refused in words, and nothing is written.
+      Application.put_env(:at_mcp, :spaces_session_test_viewer, %{member: false})
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_viewer) end)
+      state = %{effects: ctx.effects, tools: "full"}
+
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(
+                 "confirm_group_membership",
+                 %{"group" => "did:plc:group"},
+                 state
+               )
+
+      [%{text: text}] = refused.content
+      assert text =~ "isn't a member of"
+      assert text =~ "nothing was written"
+      refute text =~ "Done"
       assert puts.() == 2
     end
 

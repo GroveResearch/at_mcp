@@ -2802,9 +2802,38 @@ defmodule AtMcp.Spaces do
   """
   def confirm_group(session, group) do
     with {:ok, group} <- group_arg(session, group),
+         :ok <- member_now(session, group),
          {:ok, _} <- confirm_membership(session, group) do
       forget_asked(session, group)
       {:ok, %{group: group, confirmed: true}}
+    end
+  end
+
+  # A confirmation is a member's consent to its roster: one written by an
+  # account that isn't a member (never was, left, or was removed) would sit
+  # in the members space confirming nothing. So the group host is asked
+  # first (`getGroup`'s viewer), and nothing is written unless it says this
+  # account is a member; where it can't say, nothing is written either.
+  defp member_now(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{"viewer" => %{"member" => true}}}} ->
+        :ok
+
+      {:ok, _} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :not_a_member,
+           message:
+             "This account isn't a member of #{group_name(session, group)}, so there is no membership to confirm, and nothing was written. Join it with join_group, or accept its invite with accept_group_invite."
+         )}
+
+      {:error, failure} ->
+        {:error,
+         %{
+           to_failure(failure)
+           | message:
+               "The group host couldn't say whether this account is a member of #{group}, so nothing was written: #{to_failure(failure).message}"
+         }}
     end
   end
 
