@@ -759,6 +759,7 @@ Structured content:
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own host serves no Spaces, so no notes or groups here
+- `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 
 ## `get_activity_subscriptions`
 
@@ -1912,6 +1913,7 @@ Structured content:
 - `network` (object): The AT Protocol network this account acts on, and the limits its record lexicons declare. Fields: `label`, `name`, `namespace`, `post_limits`.
 - `oauth_sign_in` (object): For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends Fields: `status`, `until`.
 - `stopped` (string): When it can't act: why, and who must act
+- `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 - `write_quota` (object): The account's write quota: how many attempted writes the account may make per window, shared by every client, when one is in force. Fields: `limit`, `resets_at`, `used`, `window_seconds`.
 
 ## `invite_to_group`
