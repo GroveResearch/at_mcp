@@ -72,11 +72,11 @@ Open this link signed in as alice.delve.town, and create the agent @scout.delve.
 https://delve.town/agents/new#v=1&key=did:key:zDna…&proof=…
 ```
 
-It also prints the key's **fingerprint**, such as `MVK6-HVBC`. Tell the
-principal what it is, by a different channel than the link if you can: the
-page shows the fingerprint of the key in the link they opened, and they
-should create the agent only if the two match. That's what tells them the
-link came from you.
+It also prints a **code**, the key's fingerprint, such as `MVK6-HVBC`. Give
+the principal that code, by a different channel than the link if you can.
+The page asks them to enter it, and goes on only if it matches the key in
+the link they opened. That's what tells them the link is for this key, and
+came from you.
 
 Leave the command running. It waits for the account, trying every 20
 seconds, and prints a new link every 4 minutes, since each link works for 5
@@ -96,7 +96,8 @@ the principal it names, only with the handle it names, and only once.
 ## 2. The principal creates the agent
 
 The principal opens the newest link, signed in as themselves. The page shows
-the agent's handle and the key's fingerprint, and asks them to:
+the agent's handle, asks them to enter the code from the terminal, and then
+asks them to:
 
 1. **Save the recovery key.** The page makes a recovery key in the browser
    and has the principal download it. With it, they can take the agent's
@@ -274,7 +275,7 @@ the full tool set: give that account's host `--tools full` with
   also remove it from the group.
 - **Start again:** the agent's operator runs
   `at_mcp-accounts repair scout`, which makes a new key and prints a link
-  and its fingerprint; the principal opens it. The old key stays dead. On a
+  and its code; the principal opens it and enters the code. The old key stays dead. On a
   machine that doesn't have the agent yet (a new machine, or a lost one),
   run `at_mcp-accounts repair scout --did did:plc:…`: at_mcp finds the
   agent's PDS and principal from its DID, and saves the account once the
@@ -367,6 +368,6 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `No account signed in with this key yet. The key is kept…` | Run the same command again to keep waiting: it looks for the account first. Or add `--cancel`. |
 | `A pairing for this name is pending with other details` | Finish the earlier pairing with its own command, or discard it with `--cancel`. |
 | `… does not offer agent authorization by key` | That PDS can't host an agent that signs in with a key. Nothing was kept. |
-| The fingerprints don't match | Don't create the agent. Run `setup --cancel`, then `setup` again, and send the new link yourself. |
+| The page says the code doesn't match | Check the code against the terminal. If it really differs, the link isn't for your agent's key: don't create the agent. Run `setup --cancel`, then `setup` again, and send the new link yourself. |
 | `principal_confirmed: false` | The principal's endorsement is missing. The principal writes it from delve.town/agents, or with `endorse_agent`. |
 | `spaces_unavailable` | Install Node.js 22 or later, and check that the release includes the Spaces helper. |
