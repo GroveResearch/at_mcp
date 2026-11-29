@@ -275,7 +275,7 @@ defmodule AtMcp.Spaces do
              collection: names.note,
              rkey: rkey
            }),
-         :ok <- same_version(cid, got, session, space, names, rkey),
+         :ok <- same_version(cid, got, session, space, names, rkey, fields),
          {:ok, record} <- note_record(fields, got["value"] || %{}) do
       helper(session, "space.records.put", %{
         space: space,
@@ -302,7 +302,7 @@ defmodule AtMcp.Spaces do
                      collection: names.note,
                      rkey: rkey
                    }),
-                 do: same_version(cid, got, session, space, names, rkey)
+                 do: same_version(cid, got, session, space, names, rkey, %{})
                )
            ),
          {:ok, _} <-
@@ -320,17 +320,27 @@ defmodule AtMcp.Spaces do
   # contents API idiom. It narrows the window to between this read and the
   # write, without closing it: `com.atproto.space.putRecord` takes no
   # swapRecord, so it can't be atomic until upstream adds one.
-  defp same_version(nil, _got, _session, _space, _names, _rkey), do: :ok
+  defp same_version(nil, _got, _session, _space, _names, _rkey, _draft), do: :ok
 
-  defp same_version(cid, %{"cid" => cid}, _session, _space, _names, _rkey) when is_binary(cid),
-    do: :ok
+  defp same_version(cid, %{"cid" => cid}, _session, _space, _names, _rkey, _draft)
+       when is_binary(cid),
+       do: :ok
 
-  defp same_version(cid, got, _session, _space, _names, _rkey) when is_binary(cid) do
+  # Best-effort: the note as it is now and the change as drafted, side by
+  # side, for the agent to decide whether to apply its change; nothing is
+  # written meanwhile.
+  defp same_version(cid, got, _session, _space, _names, _rkey, draft) when is_binary(cid) do
+    now = (got["value"] || %{})["text"]
+    wanted = draft[:text] || draft["text"]
+
     {:error,
      Failure.new(:refused,
        detail: :note_changed,
        message:
-         "The note changed since it was read (its cid is now #{got["cid"]}, not #{cid}); nothing was written. Read it again with get_note and apply the change to what it says now."
+         "The note changed since it was read (its cid is now #{got["cid"]}, not #{cid}); nothing was written. " <>
+           "Its text now: #{inspect(now)}. " <>
+           if(is_binary(wanted), do: "Your draft: #{inspect(wanted)}. ", else: "") <>
+           "Decide whether to apply your change, with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
      )}
   end
 

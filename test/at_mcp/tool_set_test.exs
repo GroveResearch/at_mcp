@@ -132,6 +132,28 @@ defmodule AtMcp.ToolSetTest do
     for tool <- listed(%{tools: "full"}), do: refute(Map.has_key?(tool, :outputSchema), tool.name)
   end
 
+  # Opted in, the contract goes where models read it: each tool lists its
+  # output schema, and a read keeps its structured content, as MCP requires
+  # of a tool with a listed schema.
+  test "with AT_MCP_OUTPUT_SCHEMAS on, every tool lists its schema and a read keeps its structured content" do
+    Application.put_env(:at_mcp, :output_schemas, true)
+    on_exit(fn -> Application.delete_env(:at_mcp, :output_schemas) end)
+
+    schemas = AtMcp.MCP.Server.__output_schemas__()
+
+    for tool <- listed(%{tools: "full"}),
+        do: assert(tool.outputSchema == schemas[tool.name], tool.name)
+
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    {:ok, read, _} =
+      AtMcp.MCP.Server.handle_call_tool("get_timeline", %{}, %{effects: effects})
+
+    assert is_map(read.structuredContent)
+    assert AtMcp.Test.Schema.valid?(read.structuredContent, schemas["get_timeline"])
+  end
+
   # Most hosts let a model call only the tools listed to it, so what a
   # result points to must be on the list.
   test "a put_record refusal says whether this connection lists the tools that write the record" do

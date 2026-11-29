@@ -29,6 +29,9 @@ defmodule AtMcp.MCP.DSL do
   @doc false
   def status, do: @status
 
+  @doc "Whether tools/list carries each tool's output schema (`AT_MCP_OUTPUT_SCHEMAS`)."
+  def output_schemas?, do: Application.get_env(:at_mcp, :output_schemas, false) == true
+
   # Keep output schemas beside their tools, but do not pass them to ExMCP's
   # post-handler validation. Upstream 1.5.0 converts a validation timeout into
   # isError after a write has already completed. AtMcp validates results itself
@@ -166,6 +169,14 @@ defmodule AtMcp.MCP.DSL do
         # the output schemas would make a list of about 338 KB, 243 KB of it
         # write schemas (#220). `AtMcp.MCP.Output` validates every result
         # against its schema (`__output_schemas__/0`).
+        # With AT_MCP_OUTPUT_SCHEMAS=true the schemas are listed, and every
+        # result keeps its structured content (`AtMcp.MCP.Output.shape/3`),
+        # as MCP then requires.
+        tools =
+          if AtMcp.MCP.DSL.output_schemas?(),
+            do: Enum.map(tools, &Map.put(&1, :outputSchema, __output_schemas__()[&1.name])),
+            else: tools
+
         {:ok, AtMcp.MCP.DSL.offered(tools, state), next, state}
       end
 

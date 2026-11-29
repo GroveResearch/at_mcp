@@ -82,6 +82,10 @@ if config_env() != :test do
     # Which tools a client is offered unless its grant names a set
     # (AtMcp.MCP.ToolSet).
     {"AT_MCP_TOOLS", one_of.([:default, :full]), :default},
+    # Each tool's output schema in tools/list, and structured content on
+    # every result, reads included (AtMcp.MCP.DSL): off, as the list is
+    # large, until a client asks for it.
+    {"AT_MCP_OUTPUT_SCHEMAS", flag, false},
     # Spaces, groups and agent keys, through the Spaces helper
     # (AtMcp.Spaces.Helper): off with false, or with no Node 22 to run it.
     {"AT_MCP_SPACES", flag, true},
@@ -224,6 +228,7 @@ if config_env() != :test do
     ],
     media_dir: value["AT_MCP_MEDIA_DIR"],
     tool_set: value["AT_MCP_TOOLS"],
+    output_schemas: value["AT_MCP_OUTPUT_SCHEMAS"],
     spaces_enabled: value["AT_MCP_SPACES"],
     spaces_node: value["AT_MCP_NODE"],
     plc_url: value["AT_MCP_PLC_URL"],

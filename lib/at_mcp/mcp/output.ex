@@ -44,6 +44,10 @@ defmodule AtMcp.MCP.Output do
 
     response =
       cond do
+        # A listed output schema obliges structured content on every result.
+        format != "json" and AtMcp.MCP.DSL.output_schemas?() ->
+          response
+
         format != "json" ->
           Map.delete(response, :structuredContent)
 
