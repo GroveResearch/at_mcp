@@ -48,7 +48,10 @@ defmodule AtMcp.Wake do
   # At most this many wait for an account whose hook keeps failing: the
   # newest are kept, and the next batch counts the rest (`dropped`).
   @pending_max 100
-  # A hook that hasn't answered by then has failed.
+  # A hook that hasn't answered by then has failed: a command that hasn't
+  # exited is stopped, with every process it started that hasn't detached,
+  # and its batch goes in the next wake. A handler with longer work (a model
+  # session) starts it detached and exits, which delivers the batch.
   @hook_timeout_ms 30_000
 
   @doc "The reasons that wake an agent."
@@ -357,7 +360,12 @@ defmodule AtMcp.Wake do
           :binary,
           :exit_status,
           :stderr_to_stdout,
-          args: ["-c", ~S(exec /bin/sh -c "$AT_MCP_WAKE_RUN" < "$AT_MCP_WAKE_BATCH")],
+          # Its output goes nowhere, so work it leaves running in the
+          # background holds nothing open here: its exit is its answer.
+          args: [
+            "-c",
+            ~S(exec /bin/sh -c "$AT_MCP_WAKE_RUN" < "$AT_MCP_WAKE_BATCH" > /dev/null 2>&1)
+          ],
           env:
             withheld_env() ++
               [
@@ -367,7 +375,7 @@ defmodule AtMcp.Wake do
               ]
         ])
 
-      await_exit(port, System.monotonic_time(:millisecond) + @hook_timeout_ms)
+      await_exit(port, System.monotonic_time(:millisecond) + hook_timeout_ms())
     after
       File.rm(file)
     end
@@ -450,16 +458,44 @@ defmodule AtMcp.Wake do
         {:error, {:exit, status}}
     after
       max(0, deadline - System.monotonic_time(:millisecond)) ->
-        Port.close(port)
+        stop_group(port)
         {:error, :timeout}
     end
   end
+
+  # Each port's process leads its own process group (and session), so the
+  # command and everything it started that didn't detach (`setsid`) stop
+  # together: a timed-out handler can't go on answering a wake that will
+  # come again. Closing the port alone would leave them running.
+  defp stop_group(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} ->
+        _ = System.cmd("kill", ["-TERM", "--", "-#{pid}"], stderr_to_stdout: true)
+        Process.sleep(200)
+        _ = System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
+
+      nil ->
+        :ok
+    end
+
+    Port.close(port)
+  catch
+    _, _ -> :ok
+  end
+
+  # Tests set a shorter one.
+  defp hook_timeout_ms,
+    do: Keyword.get(Application.get_env(:at_mcp, :wake, []), :timeout_ms, @hook_timeout_ms)
 
   # How a failure is said in the log: its kind, never a secret or a body.
   defp describe({:status, status}), do: "the address answered #{status}"
   defp describe({:transport, message}), do: "the address couldn't be reached: #{message}"
   defp describe({:exit, status}), do: "the command exited #{status}"
-  defp describe(:timeout), do: "no answer within #{div(@hook_timeout_ms, 1000)} s"
+
+  defp describe(:timeout),
+    do:
+      "no answer within #{div(hook_timeout_ms(), 1000)} s, so it was stopped with what it started; a handler with longer work should start it detached (setsid … &) and exit 0"
+
   defp describe(:insecure_address), do: "a wake address must be https, or http on this machine"
   defp describe(:no_secret), do: "a wake address needs a secret file"
   defp describe(:secret_unreadable), do: "its secret file couldn't be read"
