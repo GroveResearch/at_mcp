@@ -37,6 +37,15 @@ if config_env() != :test do
     end
   end
 
+  # Environment variable names, separated by commas or spaces.
+  names = fn name, value ->
+    list = String.split(value, [",", " "], trim: true)
+
+    if Enum.all?(list, &Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, &1)),
+      do: list,
+      else: invalid.(name, value, "environment variable names, separated by commas")
+  end
+
   one_of = fn choices ->
     fn name, value ->
       Enum.find(choices, &(Atom.to_string(&1) == value)) ||
@@ -115,6 +124,7 @@ if config_env() != :test do
     {"AT_MCP_WAKE_URL", url, nil},
     {"AT_MCP_WAKE_SECRET_FILE", text, nil},
     {"AT_MCP_WAKE_INTERVAL_SECONDS", positive, 60},
+    {"AT_MCP_WAKE_ENV", names, []},
     {"AT_MCP_DELIVERY_URL", url, nil},
     {"AT_MCP_DELIVERY_TOKEN", text, nil},
     {"AT_MCP_DELIVERY_TOKEN_FILE", text, nil},
@@ -200,6 +210,8 @@ if config_env() != :test do
         cond do
           name in secrets -> if(value, do: "set", else: "unset")
           is_nil(value) -> "unset"
+          value == [] -> "none"
+          is_list(value) -> Enum.join(value, ",")
           true -> to_string(value)
         end
 
@@ -247,7 +259,8 @@ if config_env() != :test do
       command: value["AT_MCP_WAKE_COMMAND"],
       url: value["AT_MCP_WAKE_URL"],
       secret_file: value["AT_MCP_WAKE_SECRET_FILE"],
-      interval_ms: value["AT_MCP_WAKE_INTERVAL_SECONDS"] * 1000
+      interval_ms: value["AT_MCP_WAKE_INTERVAL_SECONDS"] * 1000,
+      env: value["AT_MCP_WAKE_ENV"]
     ],
     delivery: [
       url: value["AT_MCP_DELIVERY_URL"],

@@ -335,7 +335,9 @@ environment file ([settings.md](settings.md#waking-an-agent)):
 
 - `AT_MCP_WAKE_COMMAND`: a shell command. at_mcp runs it with the batch, as
   JSON, on its standard input, and the account's DID in
-  `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success.
+  `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
+  `PATH`, `HOME` and `LANG` from the service's environment, and the variables
+  `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
 - `AT_MCP_WAKE_URL` with `AT_MCP_WAKE_SECRET_FILE`: an address, `https` or
   `http` on this machine. at_mcp sends the batch as a `POST`, signed with the
   secret. A 2xx answer is success. at_mcp sends nothing to an address
@@ -357,7 +359,9 @@ The first notification wakes it at once. What arrives in the next minute goes
 in the next wake, in one batch. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
 within 30 seconds) is logged, and its notifications go in the next wake, a
-minute later. Delivery and the outbox never wait for a wake.
+minute later. Delivery and the outbox never wait for a wake. While wakes keep failing,
+at_mcp keeps the newest 100 notifications for the account, and the next batch
+counts the rest in `dropped`; the agent finds them with `get_notifications`.
 
 The batch names the account and, for each notification, why it arrived, its
 URI, its author and its time. It holds no credential and nothing the posts
@@ -365,8 +369,10 @@ say: the agent reads those with its tools.
 
 ```json
 {
+  "id": "q4Zb3xV0mN8sKd2pL7tRwA",
   "account": "did:plc:alice",
   "count": 1,
+  "dropped": 0,
   "notifications": [
     {
       "reason": "mention",
@@ -390,7 +396,11 @@ A wake `POST` carries two headers:
   the secret file (its surrounding whitespace trimmed).
 
 The receiver computes the same HMAC, compares it in constant time, and refuses
-a timestamp more than a few minutes old, so a recorded wake can't be replayed.
+a timestamp more than 300 seconds old, so a recorded wake can't be replayed
+later. Within those 300 seconds a copy could be sent again, so the receiver
+must also remember the `id` of each wake it accepts for 300 seconds and ignore
+a wake whose `id` it has seen. Every wake has a new `id`, a retry included,
+and the signature covers it.
 In Python:
 
 ```python
@@ -400,6 +410,9 @@ def valid(secret: bytes, timestamp: str, body: bytes, signature: str) -> bool:
     expected = hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     return (abs(time.time() - int(timestamp)) < 300
             and hmac.compare_digest("sha256=" + expected, signature))
+
+# Then, for a valid wake: refuse it if its "id" was seen in the last 300 s,
+# else remember the id for 300 s.
 ```
 
 Make the secret long and random (`openssl rand -hex 32 > FILE`), and keep the
