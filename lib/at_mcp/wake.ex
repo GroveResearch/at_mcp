@@ -21,7 +21,11 @@ defmodule AtMcp.Wake do
   A hook fires at most once a minute for an account
   (`AT_MCP_WAKE_INTERVAL_SECONDS`), with everything that arrived meanwhile
   in one batch. A wake that fails is logged and its batch goes into the
-  next one, a minute later; delivery and the outbox never wait for it. The
+  next one, a minute later; delivery and the outbox never wait for it. While
+  wakes keep failing, the newest 100 wait and the next batch counts the rest
+  as `dropped`. A command inherits only `PATH`, `HOME`, `LANG` and the names
+  in `AT_MCP_WAKE_ENV` from the service, never its credentials. Each wake has
+  its own `id`, signed with the rest, for a receiver to deduplicate by. The
   batch names the account and each notification's reason, URI, author and
   time: never a credential, nor what the posts say. The secret is never
   logged.
@@ -41,6 +45,9 @@ defmodule AtMcp.Wake do
   @interval_ms 60_000
   # At most this many notifications in one batch; the rest stay for the next.
   @batch_max 50
+  # At most this many wait for an account whose hook keeps failing: the
+  # newest are kept, and the next batch counts the rest (`dropped`).
+  @pending_max 100
   # A hook that hasn't answered by then has failed.
   @hook_timeout_ms 30_000
 
@@ -130,8 +137,9 @@ defmodule AtMcp.Wake do
   def handle_info({:fire, did}, state) do
     account = Map.fetch!(state.accounts, did)
     {batch, rest} = Enum.split(account.pending, @batch_max)
+    dropped = account.dropped
     now = state.clock.()
-    account = %{account | pending: rest, timer: nil, last: now}
+    account = %{account | pending: rest, dropped: 0, timer: nil, last: now}
 
     case state.hook.(did) do
       nil ->
@@ -147,12 +155,12 @@ defmodule AtMcp.Wake do
         Task.start(fn ->
           result =
             try do
-              run.(hook, payload(did, batch))
+              run.(hook, payload(did, batch, dropped))
             catch
               kind, reason -> {:error, {kind, reason}}
             end
 
-          send(parent, {:fired, did, batch, result})
+          send(parent, {:fired, did, batch, dropped, result})
         end)
 
         state = put_in(state.accounts[did], account)
@@ -160,7 +168,7 @@ defmodule AtMcp.Wake do
     end
   end
 
-  def handle_info({:fired, did, batch, result}, state) do
+  def handle_info({:fired, did, batch, dropped, result}, state) do
     case result do
       :ok ->
         {:noreply, state}
@@ -172,8 +180,15 @@ defmodule AtMcp.Wake do
         )
 
         account = state.accounts[did]
-        pending = Enum.uniq_by(batch ++ account.pending, & &1.uri)
-        state = put_in(state.accounts[did], %{account | pending: pending})
+
+        account =
+          bounded(%{
+            account
+            | pending: Enum.uniq_by(batch ++ account.pending, & &1.uri),
+              dropped: account.dropped + dropped
+          })
+
+        state = put_in(state.accounts[did], account)
         {:noreply, schedule(state, did)}
     end
   end
@@ -182,16 +197,24 @@ defmodule AtMcp.Wake do
 
   defp queue(state, did, item) do
     account =
-      Map.get(state.accounts, did, %{pending: [], timer: nil, last: nil})
+      Map.get(state.accounts, did, %{pending: [], dropped: 0, timer: nil, last: nil})
 
     pending =
       if Enum.any?(account.pending, &(&1.uri == item.uri)),
         do: account.pending,
         else: account.pending ++ [item]
 
-    state = put_in(state.accounts[did], %{account | pending: pending})
+    state = put_in(state.accounts[did], bounded(%{account | pending: pending}))
     schedule(state, did)
   end
+
+  # The newest @pending_max, oldest first; the rest counted as dropped.
+  defp bounded(%{pending: pending} = account) when length(pending) > @pending_max do
+    over = length(pending) - @pending_max
+    %{account | pending: Enum.drop(pending, over), dropped: account.dropped + over}
+  end
+
+  defp bounded(account), do: account
 
   # Once a minute at most: at once when the last wake is that old, else
   # when it will be. One timer per account; a batch fills while it waits.
@@ -243,8 +266,14 @@ defmodule AtMcp.Wake do
   @doc false
   # What a wake sends: the account and what asks something of it. No
   # credential, and nothing of what the posts say.
-  def payload(did, batch) do
+  def payload(did, batch, dropped \\ 0) do
     %{
+      # Unique to this wake (a retry is a new wake): a receiver that sees an id
+      # again within the timestamp window ignores the copy.
+      id: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+      # Notifications that waited too long behind failed wakes and were
+      # let go: the agent finds them with get_notifications.
+      dropped: dropped,
       account: did,
       sent_at: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601(),
       count: length(batch),
@@ -259,7 +288,7 @@ defmodule AtMcp.Wake do
   """
   def hook_for(did) do
     own =
-      with {:ok, accounts} <- AtMcp.AccountConfig.load(AtMcp.AccountConfig.path()),
+      with {:ok, accounts} <- accounts(),
            %{} = account <- Enum.find(accounts, &(&1["did"] == did)),
            true <- Map.has_key?(account, "wake") do
         {:own, account["wake"]}
@@ -272,6 +301,32 @@ defmodule AtMcp.Wake do
       {:own, %{"command" => command}} -> {:command, command}
       {:own, %{"url" => url, "secret_file" => file}} -> {:url, url, file}
       _ -> installation_hook()
+    end
+  end
+
+  # The accounts file, read again only when it has changed: every save
+  # renames a new file into place (AtMcp.PrivateFile), so its inode, size and
+  # time say whether it has. A waking event costs a stat, not a read.
+  defp accounts do
+    path = AtMcp.AccountConfig.path()
+
+    case File.stat(path, time: :posix) do
+      {:ok, stat} ->
+        key = {path, stat.inode, stat.size, stat.mtime}
+
+        case Process.get(:at_mcp_wake_accounts) do
+          {^key, accounts} ->
+            {:ok, accounts}
+
+          _ ->
+            with {:ok, accounts} <- AtMcp.AccountConfig.load(path) do
+              Process.put(:at_mcp_wake_accounts, {key, accounts})
+              {:ok, accounts}
+            end
+        end
+
+      error ->
+        error
     end
   end
 
@@ -353,11 +408,17 @@ defmodule AtMcp.Wake do
     do:
       :crypto.mac(:hmac, :sha256, secret, timestamp <> "." <> body) |> Base.encode16(case: :lower)
 
-  # The command doesn't inherit at_mcp's own settings, where the app
-  # password, the delivery token and the release cookie live.
+  # What the command inherits: these, and the names the operator lists in
+  # AT_MCP_WAKE_ENV, alone. Nothing else of the service's environment, where
+  # its app passwords live under every name at_mcp reads, the delivery token
+  # and the release cookie.
+  @inherited ~w(PATH HOME LANG)
+
   defp withheld_env do
+    inherited = @inherited ++ Keyword.get(Application.get_env(:at_mcp, :wake, []), :env, [])
+
     for {name, _value} <- System.get_env(),
-        String.starts_with?(name, ["AT_MCP_", "RELEASE_"]),
+        name not in inherited and not String.starts_with?(name, "AT_MCP_WAKE_"),
         do: {to_charlist(name), false}
   end
 
