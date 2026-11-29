@@ -523,11 +523,12 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since
 - `rkey` (string): The note's key
 
 Structured content:
 
+- `already_deleted` (boolean)
 - `deleted` (boolean)
 - `rkey` (string)
 
@@ -3915,7 +3916,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since
 - `rkey` (string): The note's key
 - `tags` (array): The new tags; empty to remove them
 - `text` (string): The new text

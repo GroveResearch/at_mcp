@@ -224,12 +224,7 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
          {:ok, space} <- notes_space(session),
-         {:ok, got} <-
-           helper(session, "space.records.get", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }) do
+         {:ok, got} <- get_note_record(session, space, names, rkey) do
       {:ok,
        note_summary(
          note_uri(space, session, names, got["uri"], rkey),
@@ -276,13 +271,9 @@ defmodule AtMcp.Spaces do
 
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
+         :ok <- cid_arg(cid, "change"),
          {:ok, space} <- notes_space(session),
-         {:ok, got} <-
-           helper(session, "space.records.get", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }),
+         {:ok, got} <- get_note_record(session, space, names, rkey),
          :ok <- same_version(cid, got, session, space, names, rkey, fields),
          {:ok, record} <- note_record(fields, got["value"] || %{}) do
       helper(session, "space.records.put", %{
@@ -298,28 +289,61 @@ defmodule AtMcp.Spaces do
   def delete_note(session, rkey, cid \\ nil) do
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
-         {:ok, space} <- notes_space(session),
-         :ok <-
-           if(is_nil(cid),
-             do: :ok,
-             else:
-               with(
-                 {:ok, got} <-
-                   helper(session, "space.records.get", %{
-                     space: space,
-                     collection: names.note,
-                     rkey: rkey
-                   }),
-                 do: same_version(cid, got, session, space, names, rkey, %{})
-               )
-           ),
-         {:ok, _} <-
-           helper(session, "space.records.delete", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }) do
-      {:ok, %{deleted: true, rkey: rkey}}
+         :ok <- cid_arg(cid, "delete"),
+         {:ok, space} <- notes_space(session) do
+      case get_note_record(session, space, names, rkey) do
+        # Already gone: the outcome asked for, said as it is.
+        {:error, %Failure{detail: :note_not_found}} ->
+          {:ok, %{deleted: false, already_deleted: true, rkey: rkey}}
+
+        {:error, _} = error ->
+          error
+
+        {:ok, got} ->
+          with :ok <- same_version(cid, got, session, space, names, rkey, %{}),
+               {:ok, _} <-
+                 helper(session, "space.records.delete", %{
+                   space: space,
+                   collection: names.note,
+                   rkey: rkey
+                 }) do
+            {:ok, %{deleted: true, rkey: rkey}}
+          end
+      end
+    end
+  end
+
+  # A change or delete names the version it was read at (L95): without it,
+  # an edit another session made since would be silently overwritten.
+  defp cid_arg(cid, _verb) when is_binary(cid) and cid != "", do: :ok
+
+  defp cid_arg(_cid, verb),
+    do:
+      invalid(
+        "cid",
+        "is required. Read the note first with get_note (or get_notes), and pass the cid it gives for this note: a #{verb} made from an old read would otherwise overwrite what another session changed since. If the note changed after your read, the #{verb} is refused with its current version"
+      )
+
+  # One note by its rkey; a note that isn't there says so plainly.
+  defp get_note_record(session, space, names, rkey) do
+    case helper(session, "space.records.get", %{
+           space: space,
+           collection: names.note,
+           rkey: rkey
+         }) do
+      {:ok, got} ->
+        {:ok, got}
+
+      {:error, reason} = error ->
+        if not_found?(reason),
+          do:
+            {:error,
+             Failure.new(:refused,
+               detail: :note_not_found,
+               message:
+                 "There's no note with rkey #{rkey} in this agent's state space: it was deleted, or never written. get_notes lists the notes there."
+             )},
+          else: error
     end
   end
 

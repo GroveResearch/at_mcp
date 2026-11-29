@@ -1520,6 +1520,14 @@ defmodule AtMcp.Reading do
   defp written_line("update_note", r),
     do: cat([~L"Changed the note (rkey ", ident(r["rkey"]), ~L")."])
 
+  defp written_line("delete_note", %{"already_deleted" => true} = r),
+    do:
+      cat([
+        ~L"Already deleted: there's no note with rkey ",
+        ident(r["rkey"]),
+        ~L" in this agent's state space. Nothing was changed."
+      ])
+
   defp written_line("delete_note", r),
     do: cat([~L"Deleted the note (rkey ", ident(r["rkey"]), ~L")."])
 

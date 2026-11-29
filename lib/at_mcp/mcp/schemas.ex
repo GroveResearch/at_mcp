@@ -1816,7 +1816,12 @@ defmodule AtMcp.MCP.Schemas do
       })
 
   defp spaces_schema(:deleted),
-    do: object(%{"deleted" => nullable_boolean(), "rkey" => nullable_string()})
+    do:
+      object(%{
+        "deleted" => nullable_boolean(),
+        "already_deleted" => nullable_boolean(),
+        "rkey" => nullable_string()
+      })
 
   defp spaces_schema(:invites),
     do:

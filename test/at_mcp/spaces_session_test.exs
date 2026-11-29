@@ -406,6 +406,60 @@ defmodule AtMcp.SpacesSessionTest do
       assert puts.() == before + 1
     end
 
+    # A change without the version it was read at would overwrite another
+    # session's edit unseen (L95; story 3 acceptance run 1).
+    test "update_note and delete_note need the cid, and a missing note says so", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      space = AtMcp.Spaces.agent_space_uri("did:plc:principal", "did:plc:oauthagent")
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:oauthagent",
+          space: space,
+          collection: "town.delve.notes.note",
+          rkey: "3knote2",
+          record: %{"text" => "first", "createdAt" => "2026-11-29T00:00:00.000Z"}
+        })
+
+      writes = fn ->
+        Enum.count(
+          calls(ctx.log),
+          &(&1["method"] in ["space.records.put", "space.records.delete"])
+        )
+      end
+
+      before = writes.()
+
+      for {verb, args} <- [
+            update_note: ["3knote2", %{text: "second"}],
+            delete_note: ["3knote2", nil]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, verb, args)
+
+        assert message =~ "cid"
+        assert message =~ "Read the note first with get_note"
+      end
+
+      assert writes.() == before
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_not_found, message: missing}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_note, ["3knever"])
+
+      assert missing =~ "There's no note with rkey 3knever"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knever",
+                 %{text: "x", cid: "bafy"}
+               ])
+
+      assert {:ok, %{deleted: false, already_deleted: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_note, ["3knever", "bafy"])
+
+      assert writes.() == before
+    end
+
     test "a listed note has its rkey and its URI, so it can be updated after", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 

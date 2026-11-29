@@ -3367,7 +3367,11 @@ defmodule AtMcp.MCP.Server do
     param(:title, :string, description: "The new title; empty to remove it")
     param(:tags, {:array, :string}, description: "The new tags; empty to remove them")
 
-    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+    param(:cid, :string,
+      required: true,
+      description:
+        "The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since"
+    )
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
@@ -3397,7 +3401,11 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:deleted))
     param(:rkey, :string, required: true, description: "The note's key")
 
-    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+    param(:cid, :string,
+      required: true,
+      description:
+        "The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since"
+    )
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
