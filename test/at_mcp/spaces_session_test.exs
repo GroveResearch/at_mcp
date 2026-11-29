@@ -1410,6 +1410,27 @@ defmodule AtMcp.SpacesSessionTest do
         })
       )
 
+      # Hermetic: no read position for this feed from another test.
+      key = AtMcp.ReadPositions.key(:space_feed, feed)
+
+      case AtMcp.PrivateFile.read(AtMcp.ReadPositions.path()) do
+        {:ok, _} ->
+          {:ok, _} =
+            AtMcp.PrivateFile.mutate(AtMcp.ReadPositions.path(), fn current ->
+              data = Jason.decode!(current)
+
+              data =
+                update_in(data, ["accounts"], fn accounts ->
+                  Map.new(accounts || %{}, fn {did, feeds} -> {did, Map.delete(feeds, key)} end)
+                end)
+
+              {:ok, Jason.encode!(data), :ok}
+            end)
+
+        _ ->
+          :ok
+      end
+
       assert {:ok, %{groups: [fresh]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
       assert fresh.new_posts == 2 and fresh.new_posts_since == "never read here"
 
