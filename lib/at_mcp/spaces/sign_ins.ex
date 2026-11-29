@@ -100,6 +100,11 @@ defmodule AtMcp.Spaces.SignIns do
     end
   end
 
+  @doc "What a key-login account is told when the helper it signs in through can't run."
+  def helper_down(why) when is_binary(why),
+    do:
+      "This account signs in with its login key, through at_mcp's Spaces helper, which can't run here (#{why}), so it can't sign in. Its operator fixes that, or gives the account an app password too (at_mcp-accounts update)."
+
   @doc "What an account with no sign-in yet is told it needs, for its first view."
   def needed(who) when is_binary(who),
     do:

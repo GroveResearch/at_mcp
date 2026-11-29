@@ -228,6 +228,14 @@ defmodule AtMcp.Effects do
   @doc "Whether Effects currently holds a live backend session."
   def logged_in?(effects), do: state(effects).logged_in?
 
+  @doc "Whether the account signs in with its login key alone, through the Spaces helper."
+  def signs_in_with_key?(effects) do
+    case state(effects).credentials do
+      %{key_file: k} = c when is_binary(k) -> not is_binary(Map.get(c, :password))
+      _ -> false
+    end
+  end
+
   @doc "Whether Effects has identity credentials for eager login."
   def credentials?(effects), do: has_credentials?(state(effects))
 

@@ -1649,7 +1649,7 @@ defmodule AtMcp.MCP.Tools do
          status
          |> Map.put(:write_quota, quota_view(quota))
          |> standing(effects)
-         |> logged_out()
+         |> logged_out(effects)
          |> oauth_sign_in()}
     end
   end
@@ -1800,6 +1800,33 @@ defmodule AtMcp.MCP.Tools do
       )
 
   defp logged_out(status), do: status
+
+  defp logged_out(%{stopped: _} = status, _effects), do: status
+
+  defp logged_out(%{logged_in: false} = status, effects) do
+    case key_sign_in_blocked(effects) do
+      nil ->
+        logged_out(status)
+
+      reason ->
+        Map.put(status, :logged_out, AtMcp.Spaces.SignIns.helper_down(reason))
+    end
+  end
+
+  defp logged_out(status, _effects), do: status
+
+  # An account that signs in with its login key alone does so through the
+  # Spaces helper; when the helper can't run, nothing else can use the key.
+  defp key_sign_in_blocked(effects) do
+    with true <- AtMcp.Effects.signs_in_with_key?(effects),
+         {:error, reason} <- AtMcp.Spaces.Helper.can_sign_in() do
+      AtMcp.Spaces.Helper.why(reason)
+    else
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
 
   # When the account's browser sign-in (`at_mcp-accounts login`) ends, for
   # an account with no login key: shown so it never lapses unseen.
