@@ -14,6 +14,49 @@ write may or may not have been applied), `ignored` (arguments it doesn't
 take), `resolved` (web links read as AT URIs or DIDs) and `problems` (with
 `invalid_arguments`, each argument that failed).
 
+## `accept_agent_handoff`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The offered agent's DID
+
+Structured content:
+
+- `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
+- `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
+- `automation_label_error` (string): Why the label wasn't set, as the service said
+- `deleted` (boolean)
+- `did` (string)
+- `elsewhere` (string): What other services hold, which no PDS ends
+- `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
+- `enrolled` (boolean)
+- `handle` (string)
+- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
+- `login_key` (string): The agent's public login key, a did:key
+- `new_login_key` (boolean)
+- `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
+- `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
+- `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
+- `revocation_complete_at` (string): When the PDS says nothing it issued works any more
+- `revoked` (boolean)
+- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `signed_in` (boolean): start_agent: the new key signs in as the agent here
+- `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
+- `status` (string)
+
 ## `accept_group_invite`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -259,12 +302,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -272,13 +317,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `create_group`
@@ -395,12 +448,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -408,13 +463,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `delete_draft`
@@ -648,12 +711,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -661,13 +726,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `feed_feedback`
@@ -825,6 +898,18 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+
+## `get_agent_handoff_offers`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+
+Structured content:
+
+- `offers` (array) Fields: `did`, `expires_at`, `from`, `handle`.
 
 ## `get_author_feed`
 
@@ -2150,6 +2235,26 @@ Structured content:
 - `uri` (string): block_list, unblock_list: the list block record written, kept or deleted
 - `value` (string): mute_word, unmute_word: the word, as stored
 
+## `offer_agent_handoff`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `cancel` (boolean): true withdraws this agent's offer
+- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the offer still goes, and the result names those groups.
+- `to` (string): The DID of the account to offer it to, a did:plc; not needed with cancel
+
+Structured content:
+
+- `cancelled` (boolean)
+- `did` (string)
+- `expires_at` (string)
+- `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
+- `next` (string)
+- `to` (string)
+
 ## `pin_post`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2474,12 +2579,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -2487,13 +2594,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `save_draft`
@@ -2664,12 +2779,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -2677,13 +2794,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `set_label_visibility`
@@ -2970,12 +3095,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -2983,13 +3110,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `stop_agent`
@@ -3004,12 +3139,14 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
+- `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
 - `deleted` (boolean)
 - `did` (string)
 - `elsewhere` (string): What other services hold, which no PDS ends
 - `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
 - `key_enrolled` (boolean): start_agent: the new login key is enrolled
@@ -3017,13 +3154,21 @@ Structured content:
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
 - `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on top of the agent's
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
 ## `subscribe_labeler`
