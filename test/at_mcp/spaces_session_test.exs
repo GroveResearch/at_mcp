@@ -2240,8 +2240,20 @@ defmodule AtMcp.SpacesSessionTest do
       # deactivated account reactivated.
       Application.put_env(:at_mcp, :spaces_session_test_agent_status, "deactivated")
 
-      assert {:ok, %{state: "active", new_login_key: true, reactivated: true}} =
+      # Each step as it happened: the key, the reactivation, the sign-in.
+      assert {:ok,
+              %{state: "active", key_enrolled: true, activation: "confirmed", signed_in: true}} =
                AtMcp.Effects.spaces(ctx.effects, :start_agent, ["did:plc:newagent"])
+
+      # An active account needs no reactivation, and says so.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_status, "active")
+
+      assert {:ok, %{activation: "not_needed", state: "active"}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, ["did:plc:newagent"])
+
+      # An agent the PDS doesn't list: its activation unknown, so not started.
+      assert {:ok, %{activation: "unknown", state: "not_started"}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, ["did:plc:unlisted"])
 
       assert_received {:agent_route, :rotate, %{"did" => "did:plc:newagent"}}
       assert_received {:agent_route, :enroll, %{"did" => "did:plc:newagent"}}

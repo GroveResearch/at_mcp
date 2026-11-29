@@ -1428,14 +1428,32 @@ defmodule AtMcp.Reading do
         )
       ])
 
-  defp written_line("start_agent", r),
-    do:
-      cat([
-        ~L"Started ",
-        ident(r["did"]),
-        ~L" again: a new password nobody keeps, and a new login key on this installation, which it signs in with",
-        if(r["reactivated"] == true, do: ~L"; its account is reactivated.", else: ~L".")
-      ])
+  defp written_line("start_agent", r) do
+    cat([
+      ~L"Starting ",
+      ident(r["did"]),
+      ~L": a new login key is enrolled on this installation, and its password replaced (kept nowhere).",
+      case r["activation"] do
+        "confirmed" ->
+          ~L" Its deactivated account is reactivated."
+
+        "not_needed" ->
+          ~L" Its account was active; nothing to reactivate."
+
+        "failed" ->
+          ~L" Reactivating its deactivated account failed: it can't act until that succeeds (start_agent again)."
+
+        _ ->
+          ~L" Whether its account needed reactivating couldn't be read: get_my_agents shows its state."
+      end,
+      if(r["signed_in"] == true,
+        do: ~L" The new key signs in as it here.",
+        else:
+          ~L" The new key didn't sign in as it here yet: its at_mcp signs in with it when it starts."
+      ),
+      if(r["state"] == "active", do: ~L" It's started.", else: ~L" It isn't started yet.")
+    ])
+  end
 
   defp written_line("endorse_agent", r),
     do:

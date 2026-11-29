@@ -471,6 +471,21 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{"member" => "did:plc:friend"} = Jason.decode!(hd(json.content).text)
   end
 
+  test "start_agent says each step as it happened, and that it isn't started when one didn't" do
+    failed =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "key_enrolled" => true,
+        "activation" => "failed",
+        "signed_in" => true,
+        "state" => "not_started"
+      })
+
+    assert failed =~ "Reactivating its deactivated account failed"
+    assert failed =~ "It isn't started yet."
+    refute failed =~ "It's started."
+  end
+
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
     plain =
       AtMcp.Reading.written("create_agent", %{

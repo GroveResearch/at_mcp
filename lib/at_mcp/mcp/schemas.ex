@@ -1913,7 +1913,16 @@ defmodule AtMcp.MCP.Schemas do
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
-        "state" => nullable_string("active or stopped, after the call"),
+        "state" =>
+          nullable_string(
+            "active or stopped, after the call; not_started when a step of start_agent didn't happen"
+          ),
+        "key_enrolled" => nullable_boolean("start_agent: the new login key is enrolled"),
+        "activation" =>
+          nullable_string(
+            "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
+          ),
+        "signed_in" => nullable_boolean("start_agent: the new key signs in as the agent here"),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),
         "automation_label" =>

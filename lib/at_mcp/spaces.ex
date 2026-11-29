@@ -3092,22 +3092,49 @@ defmodule AtMcp.Spaces do
          :ok <- not_self(session, agent),
          {:ok, _} <- agent_call(session, names, "rotatePassword", %{"did" => agent}),
          {:ok, enrolled} <- enroll_agent_key(session, agent) do
-      reactivated =
+      # Each step as it happened, never assumed: the account's activation
+      # (only a deactivated account needs it), and whether the new key signs
+      # in here.
+      {activation, handle} =
         case get_my_agents(session) do
           {:ok, %{agents: agents}} ->
-            if Enum.any?(
-                 flatten_agents(agents),
-                 &(&1.did == agent and &1.state == "deactivated")
-               ),
-               do: match?({:ok, _}, set_agent_status(session, agent, "active"))
+            case Enum.find(flatten_agents(agents), &(&1.did == agent)) do
+              %{state: "deactivated", handle: h} ->
+                case set_agent_status(session, agent, "active") do
+                  {:ok, _} -> {"confirmed", h}
+                  {:error, _} -> {"failed", h}
+                end
+
+              %{handle: h} ->
+                {"not_needed", h}
+
+              nil ->
+                {"unknown", nil}
+            end
 
           _ ->
-            nil
+            {"unknown", nil}
+        end
+
+      signed_in =
+        case AtMcp.Spaces.Login.login(%{did: agent, handle: handle, key_file: key_path(agent)}) do
+          {:ok, _} -> true
+          _ -> false
         end
 
       {:ok,
-       %{did: agent, state: "active", new_login_key: true, login_key: enrolled[:login_key]}
-       |> put_present(:reactivated, reactivated)}
+       %{
+         did: agent,
+         key_enrolled: true,
+         login_key: enrolled[:login_key],
+         activation: activation,
+         signed_in: signed_in,
+         state:
+           if(activation in ["confirmed", "not_needed"] and signed_in,
+             do: "active",
+             else: "not_started"
+           )
+       }}
     end
   end
 

@@ -3209,7 +3209,7 @@ defmodule AtMcp.MCP.Server do
   tool "update_note",
        write_description(
          :update_note,
-         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. Personal spaces control who can read them, but they are not encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
+         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. The agent state space controls who can read them, but it isn't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
        ) do
     annotations(
       write_annotations(:update_note, %{
