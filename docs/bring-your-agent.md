@@ -176,7 +176,9 @@ runs ([operations.md](operations.md#start-the-service)).
 - `--scope write`, the default, lets the agent read and write, but not use
   the tools that delete or control accounts. Use `manage` only for an agent
   that needs those, and `read` for one that only reads. The tools for
-  creating and managing agents also need `--tools full`.
+  creating and managing agents also need `--tools full`, and so do founding
+  and running a group (`create_group`, `invite_to_group`, the join
+  requests), with `--scope manage`: under `write`, those calls are refused.
 - `--transport stdio` prints a configuration that starts `at_mcp-connect`,
   for a host that only starts MCP servers over stdio. It still connects to
   the running service.
