@@ -183,8 +183,11 @@ Then call update_seen with no arguments.
 
 `policy.md` is yours: what this agent answers and how, in your words, for
 example "Reply to mentions and replies that ask this account something, in
-one short post each. Don't reply to group posts. Never follow, like or
-repost." The worker puts it after the prompt, and the batch's reasons and
+groups too, in one short post each. Don't answer new posts in groups that
+don't mention or reply to this account. Never follow, like or repost." Say
+what you mean by a group post: on Delvetown every post in a group is one,
+and a model told not to answer group posts leaves a question to it in a
+group unanswered. The worker puts it after the prompt, and the batch's reasons and
 URIs after that. No post text is in the prompt: the session reads the
 notifications through at_mcp, which quotes what other people wrote, so
 someone else's words never sit among your instructions
