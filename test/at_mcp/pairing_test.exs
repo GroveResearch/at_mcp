@@ -632,7 +632,7 @@ defmodule AtMcp.PairingTest do
     assert {:said, "Key fingerprint: " <> code} =
              Enum.find(msgs, &match?({:said, "Key" <> _}, &1))
 
-    assert code =~ "Enter this code on the page."
+    assert code =~ "Enter this code on the page: it tells the principal the link is for this key."
 
     File.write!(AtMcp.Spaces.key_path(@agent), "old")
 
@@ -645,7 +645,9 @@ defmodule AtMcp.PairingTest do
     assert Enum.any?(
              drain(),
              &match?(
-               {:said, "Open this link signed in as the agent's principal (boss.example)" <> _},
+               {:said,
+                "Open this link signed in as the agent's principal (boss.example, did:plc:principal)" <>
+                  _},
                &1
              )
            )
