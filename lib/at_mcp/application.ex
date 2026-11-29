@@ -85,7 +85,7 @@ defmodule AtMcp.Application do
         {AtMcp.Inbound.Store, []},
         # Wakes an account's agent when a notification needs it: before the
         # identities whose notifications it hears.
-        {AtMcp.Wake, []},
+        {AtMcp.Wake, [pending_path: :default]},
         # The Spaces helper, before the identities whose OAuth sessions it holds.
         {AtMcp.Spaces.Helper, []},
         {AtMcp.WriteQuota, Application.get_env(:at_mcp, :write_quota, [])},

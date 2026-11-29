@@ -755,4 +755,105 @@ defmodule AtMcp.WakeTest do
     assert {"x-at-mcp-attempt", "3"} in headers
     assert {"x-at-mcp-retry-of", "previous-id"} in headers
   end
+
+  describe "a stop mid-wake (L50)" do
+    # Story 3's acceptance run 1: the service stopped while a handler was
+    # still running, the handler went on orphaned, and the mention was
+    # never woken again.
+    setup do
+      dir = Path.join(System.tmp_dir!(), "wake-restart-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      %{dir: dir, path: Path.join(dir, "wake-pending.json")}
+    end
+
+    defp start_kept(path, run) do
+      {:ok, pid} =
+        Wake.start_link(
+          name: :"wake_#{System.unique_integer([:positive])}",
+          interval_ms: 60_000,
+          hook: fn did -> {:test, did} end,
+          run: run,
+          notify: fn _ -> :ok end,
+          pending_path: path
+        )
+
+      # It stops with the test (it traps exits, as the service's does).
+      on_exit(fn ->
+        try do
+          if Process.alive?(pid), do: GenServer.stop(pid)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      pid
+    end
+
+    test "a wake not answered when the service stops is sent again once after the restart, with the same URIs",
+         %{path: path} do
+      test = self()
+
+      first =
+        start_kept(path, fn _hook, payload ->
+          send(test, {:started, payload})
+          Process.sleep(:infinity)
+        end)
+
+      capture_log(fn ->
+        send(first, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+        assert_receive {:started, %{attempt: 1, id: id, notifications: [%{uri: uri}]}}, 1_000
+        GenServer.stop(first)
+
+        _second = start_kept(path, fn _hook, payload -> send(test, {:woke, payload}) && :ok end)
+
+        assert_receive {:woke, %{attempt: 2, retry_of: ^id, notifications: [%{uri: ^uri}]}}, 1_000
+        refute_receive {:woke, _}, 300
+      end)
+
+      # Delivered: nothing is left to send after another restart.
+      assert %{"accounts" => accounts} = Jason.decode!(File.read!(path))
+      assert accounts == %{}
+    end
+
+    test "a stop stops a command still running, with what it started", %{dir: dir, path: path} do
+      previous = Application.get_env(:at_mcp, :wake, [])
+      Application.put_env(:at_mcp, :wake, Keyword.put(previous, :timeout_ms, 20_000))
+      on_exit(fn -> Application.put_env(:at_mcp, :wake, previous) end)
+
+      command = ~s(sleep 30 & echo $! > "#{dir}/child"; sleep 30)
+
+      {:ok, pid} =
+        Wake.start_link(
+          name: :"wake_#{System.unique_integer([:positive])}",
+          interval_ms: 60_000,
+          hook: fn _ -> {:command, command} end,
+          notify: fn _ -> :ok end,
+          pending_path: path
+        )
+
+      capture_log(fn ->
+        send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+
+        wait_for = fn wait_for, n ->
+          if File.exists?("#{dir}/child") or n == 0,
+            do: :ok,
+            else:
+              (
+                Process.sleep(100)
+                wait_for.(wait_for, n - 1)
+              )
+        end
+
+        wait_for.(wait_for, 30)
+        child = File.read!("#{dir}/child") |> String.trim()
+        GenServer.stop(pid)
+        Process.sleep(100)
+        assert {_, 1} = System.cmd("kill", ["-0", child], stderr_to_stdout: true)
+      end)
+
+      assert %{"accounts" => %{"did:plc:agent" => %{"failures" => 1, "pending" => [_]}}} =
+               Jason.decode!(File.read!(path))
+    end
+  end
 end

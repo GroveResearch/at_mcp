@@ -30,6 +30,18 @@ defmodule AtMcp.Wake do
   time: never a credential, nor what the posts say. The secret is never
   logged.
 
+  A wake is delivered only when the command exits 0, or the address answers
+  2xx, within 30 seconds. What hasn't been delivered (the batch of a wake
+  still running, and what waits for the next) is kept in the state folder
+  (`wake-pending.json`), so a restart doesn't lose it: when the service
+  stops, a command still running is stopped with every process it started
+  that didn't detach, as at the timeout, and after the restart its batch is
+  sent again at once, as a retry (`attempt`, `retry_of`) with the same
+  notification URIs. A handler with longer work (a model session of 90
+  seconds, say) is still stopped at 30 seconds and retried: it starts that
+  work detached (`setsid … &`) and exits 0, which delivers the batch, and the
+  detached work is its own, left alone by a stop.
+
   An agent that runs only in sessions needs none of this: what arrived while
   it was away is in its first `get_notifications`.
   """
@@ -102,6 +114,17 @@ defmodule AtMcp.Wake do
 
   @impl true
   def init(opts) do
+    # So a stop reaches terminate/2, which stops the commands still running:
+    # the service's own wake keeps what hasn't been delivered (a path), and
+    # stops them.
+    if Keyword.get(opts, :pending_path) do
+      Process.flag(:trap_exit, true)
+      # A batch file a stopped service left behind (a command still reading
+      # it when the service stopped) is kept in wake-pending.json instead.
+      clear_batch_files()
+    end
+
+    running_table()
     AtMcp.Listen.subscribe(:events)
     check_ms = Keyword.get(opts, :sign_in_check_ms, @sign_in_check_ms)
     Process.send_after(self(), :check_sign_ins, Keyword.get(opts, :first_sign_in_check_ms, 5_000))
@@ -129,8 +152,23 @@ defmodule AtMcp.Wake do
        run: Keyword.get(opts, :run, &__MODULE__.run/2),
        # Where resource updates go: tests give one.
        notify: Keyword.get(opts, :notify, &__MODULE__.broadcast/1),
-       clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end)
-     }}
+       clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
+       # Where what hasn't been delivered is kept across restarts; nil keeps
+       # it in memory only (tests that don't ask for it).
+       pending_path: pending_path(Keyword.get(opts, :pending_path))
+     }
+     |> restore()}
+  end
+
+  # A stop (the service's, or a supervisor's) stops the commands still
+  # running, as the timeout does: their batches were kept when they started
+  # (`keep/1`), so they are sent again after the restart, and nothing is left
+  # answering a wake that will come again.
+  @impl true
+  def terminate(_reason, state) do
+    keep(state)
+    stop_running()
+    :ok
   end
 
   @impl true
@@ -182,6 +220,11 @@ defmodule AtMcp.Wake do
 
         sent = payload(did, batch, dropped, retry)
 
+        account = %{
+          account
+          | inflight: [%{batch: batch, id: sent.id, dropped: dropped} | account.inflight]
+        }
+
         Task.start(fn ->
           result =
             try do
@@ -194,6 +237,7 @@ defmodule AtMcp.Wake do
         end)
 
         state = put_in(state.accounts[did], account)
+        keep(state)
         {:noreply, if(rest != [], do: schedule(state, did), else: state)}
     end
   end
@@ -204,6 +248,7 @@ defmodule AtMcp.Wake do
   def handle_info({:fired, did, batch, dropped, result, id}, state) do
     state = count_timeouts(state, did, result)
     account = Map.get(state.accounts, did, new_account())
+    account = %{account | inflight: Enum.reject(account.inflight, &(&1.id == id))}
 
     state =
       put_in(
@@ -228,6 +273,7 @@ defmodule AtMcp.Wake do
           | sign_ins_queued: Enum.reduce(keys, state.sign_ins_queued, &MapSet.delete(&2, &1))
         }
 
+        keep(state)
         {:noreply, state}
 
       {:error, reason} ->
@@ -246,6 +292,7 @@ defmodule AtMcp.Wake do
           })
 
         state = put_in(state.accounts[did], account)
+        keep(state)
         {:noreply, schedule(state, did)}
     end
   end
@@ -409,11 +456,173 @@ defmodule AtMcp.Wake do
         else: account.pending ++ [item]
 
     state = put_in(state.accounts[did], bounded(%{account | pending: pending}))
+    keep(state)
     schedule(state, did)
   end
 
   defp new_account,
-    do: %{pending: [], dropped: 0, timer: nil, last: nil, failures: 0, failed_id: nil}
+    do: %{
+      pending: [],
+      dropped: 0,
+      timer: nil,
+      last: nil,
+      failures: 0,
+      failed_id: nil,
+      # Wakes started and not yet answered: each batch, its id and what it
+      # counted as dropped.
+      inflight: []
+    }
+
+  # --- What hasn't been delivered, across restarts ---------------------------
+
+  defp pending_path(nil),
+    do: Keyword.get(Application.get_env(:at_mcp, :wake, []), :pending_path)
+
+  defp pending_path(:default),
+    do:
+      Keyword.get(Application.get_env(:at_mcp, :wake, []), :pending_path) ||
+        Path.join(AtMcp.Inbound.Store.default_dir(), "wake-pending.json")
+
+  defp pending_path(path) when is_binary(path), do: path
+
+  @item_keys ~w(reason uri author indexed_at)
+
+  # What a restart would have to send: a wake still running counts as not
+  # delivered (its batch first, as a failed try: attempt and retry_of follow
+  # it), then what waits. Sign-in notices aren't kept: the next look at
+  # sign-ins queues them again until one is delivered.
+  defp keep(%{pending_path: nil}), do: :ok
+
+  defp keep(%{pending_path: path, accounts: accounts}) do
+    kept =
+      for {did, account} <- accounts,
+          entry = kept_account(account),
+          entry["pending"] != [],
+          into: %{},
+          do: {did, entry}
+
+    body = Jason.encode!(%{"version" => 1, "accounts" => kept})
+    AtMcp.PrivateFile.mutate(path, fn _current -> {:ok, body, :ok} end)
+    :ok
+  catch
+    kind, reason ->
+      Logger.warning(
+        "AtMcp wake couldn't keep what hasn't been delivered (#{Exception.format_banner(kind, reason) |> String.slice(0, 200)})"
+      )
+
+      :ok
+  end
+
+  defp kept_account(account) do
+    {batch, failures, failed_id, dropped} =
+      case account.inflight do
+        [] ->
+          {[], account.failures, account.failed_id, account.dropped}
+
+        [newest | _] = inflight ->
+          {Enum.flat_map(Enum.reverse(inflight), & &1.batch), account.failures + 1, newest.id,
+           account.dropped + Enum.sum(Enum.map(inflight, & &1.dropped))}
+      end
+
+    items =
+      (batch ++ account.pending)
+      |> Enum.reject(&Map.has_key?(&1, :sign_in))
+      |> Enum.uniq_by(& &1.uri)
+      |> Enum.map(fn item -> Map.new(@item_keys, &{&1, Map.get(item, String.to_atom(&1))}) end)
+
+    %{"pending" => items, "failures" => failures, "failed_id" => failed_id, "dropped" => dropped}
+  end
+
+  # After a restart: each account with something not delivered is woken at
+  # once, as a retry of the wake that didn't finish.
+  defp restore(%{pending_path: nil} = state), do: state
+
+  defp restore(%{pending_path: path} = state) do
+    with {:ok, contents} <- AtMcp.PrivateFile.read(path),
+         {:ok, %{"accounts" => %{} = kept}} <- Jason.decode(contents) do
+      Enum.reduce(kept, state, fn
+        {did, %{"pending" => [_ | _] = items} = entry}, state ->
+          account = %{
+            new_account()
+            | pending: Enum.map(items, &restored_item/1),
+              failures: integer(entry["failures"]),
+              failed_id: if(is_binary(entry["failed_id"]), do: entry["failed_id"]),
+              dropped: integer(entry["dropped"])
+          }
+
+          Logger.info(
+            "AtMcp wake for #{did} sends again #{length(items)} notifications not delivered before the restart"
+          )
+
+          state |> put_in([:accounts, did], bounded(account)) |> schedule(did)
+
+        _, state ->
+          state
+      end)
+    else
+      _ -> state
+    end
+  rescue
+    _ -> state
+  end
+
+  defp restored_item(item) when is_map(item),
+    do: Map.new(@item_keys, &{String.to_atom(&1), item[&1]})
+
+  defp integer(n) when is_integer(n) and n >= 0, do: n
+  defp integer(_), do: 0
+
+  # --- Commands still running ---------------------------------------------------
+
+  @running :at_mcp_wake_running
+
+  defp running_table do
+    if :ets.whereis(@running) == :undefined,
+      do: :ets.new(@running, [:named_table, :public, :set])
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp running(port, fun) do
+    pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, pid} -> pid
+        _ -> nil
+      end
+
+    if pid && :ets.whereis(@running) != :undefined, do: :ets.insert(@running, {pid})
+
+    try do
+      fun.()
+    after
+      if pid && :ets.whereis(@running) != :undefined, do: :ets.delete(@running, pid)
+    end
+  end
+
+  defp stop_running do
+    if :ets.whereis(@running) != :undefined do
+      pids = for {pid} <- :ets.tab2list(@running), do: pid
+      Enum.each(pids, &kill_group(&1, "-TERM"))
+      if pids != [], do: Process.sleep(200)
+      Enum.each(pids, &kill_group(&1, "-KILL"))
+    end
+
+    :ok
+  end
+
+  defp clear_batch_files do
+    dir = Path.join(System.tmp_dir!(), "at_mcp-wake")
+
+    case File.ls(dir) do
+      {:ok, names} -> Enum.each(names, &File.rm(Path.join(dir, &1)))
+      _ -> :ok
+    end
+  end
+
+  defp kill_group(pid, signal),
+    do: System.cmd("kill", [signal, "--", "-#{pid}"], stderr_to_stdout: true)
 
   # The newest @pending_max, oldest first; the rest counted as dropped.
   defp bounded(%{pending: pending} = account) when length(pending) > @pending_max do
@@ -597,7 +806,9 @@ defmodule AtMcp.Wake do
               ]
         ])
 
-      await_exit(port, System.monotonic_time(:millisecond) + hook_timeout_ms())
+      running(port, fn ->
+        await_exit(port, System.monotonic_time(:millisecond) + hook_timeout_ms())
+      end)
     after
       File.rm(file)
     end

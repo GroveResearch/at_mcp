@@ -391,13 +391,24 @@ The first notification wakes it at once. What arrives in the next minute goes
 in the next wake, in one batch. A wake is delivered when the command exits 0, or the address answers 2xx,
 within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
-within 30 seconds) is logged, and its notifications go in the next wake, a
-minute later. Each wake that fails in a row after that waits twice as long
-as the one before, counted from when the failed one ended (so a command
-stopped at 30 seconds isn't started again at once), up to 16 minutes, and the account's `identity_status`
+within 30 seconds) is logged, and its notifications go in the next wake,
+two minutes after the failed one ended (so a command stopped at 30 seconds
+isn't started again at once). Each wake that fails in a row after that
+waits twice as long as the one before, up to 16 minutes, and the account's `identity_status`
 and `get_account_context` say when the next try is (`wake`). A delivered
 wake goes back to once a minute. Delivery and the outbox never wait for a
-wake. While wakes keep failing,
+wake.
+
+What hasn't been delivered survives a restart. at_mcp keeps the batch of a
+wake still running, and what waits for the next, in the state folder
+(`wake-pending.json`). When the service stops, a command still running is
+stopped with every process it started that didn't detach, as at 30 seconds,
+and its exit 0 never comes. After the restart, that batch is sent again at
+once, as a retry (`attempt`, `retry_of`), with the same notification URIs,
+so a handler that answers each URI once answers it once. A handler with
+longer work (a 90-second model session, say) is still stopped at 30 seconds
+and retried: it starts that work detached and exits 0, which delivers the
+batch, and the detached work is its own: a stop leaves it running. While wakes keep failing,
 at_mcp keeps the newest 100 notifications for the account, and the next batch
 counts the rest in `dropped`; the agent finds them with `get_notifications`.
 
