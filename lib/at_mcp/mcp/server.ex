@@ -4008,6 +4008,40 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "set_group_notifications",
+       write_description(
+         :set_group_notifications,
+         "Choose what this account hears from a group it is in, as the bell on the group's page does: all (every post), mentionsAndReplies (the default: invites, mentions and replies) or none (only an invite). get_my_groups shows each group's level. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:set_group_notifications, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_level))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:level, :string,
+      required: true,
+      description: "all, mentionsAndReplies or none",
+      schema: %{type: "string", enum: ["all", "mentionsAndReplies", "none"]}
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :set_group_notifications, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :level)
+        ]),
+        state
+      )
+    end)
+  end
+
   tool "get_space_feed",
        "Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. Only the space's members can read it, and its posts are private to them: don't repost or quote them publicly, or repeat them in public posts without their authors' say. Reply, like and repost with the posts' at:space/ URIs, and post there with post's space. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})

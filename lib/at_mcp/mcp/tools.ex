@@ -1130,6 +1130,8 @@ defmodule AtMcp.MCP.Tools do
   it left out (`group_posts_hidden`); `get_my_groups` counts them by group.
   """
   def without_group_posts({:ok, %{items: items} = page}, args) when is_list(items) do
+    {levels, page} = Map.pop(page, :group_levels, %{})
+
     asked? =
       Map.get(args, :uris) not in [nil, []] or
         Map.get(args, :include_group_posts) == true or
@@ -1138,7 +1140,12 @@ defmodule AtMcp.MCP.Tools do
     if asked? do
       {:ok, page}
     else
-      {posts, rest} = Enum.split_with(items, &group_post?(&1))
+      # The AppView applies each group's level (L40) to the list and its
+      # count already, so what it answers is passed on as it is; only a busy
+      # group's posts are left out, unless the account set that group to
+      # all, which asks for them.
+      level = &Map.get(levels, group_of(&1), "mentionsAndReplies")
+      {posts, rest} = Enum.split_with(items, &(group_post?(&1) and level.(&1) != "all"))
 
       # The AppView's stand-in marker sits at the newest notification, which
       # may be a group post: told apart here, before that post leaves the
@@ -1156,6 +1163,14 @@ defmodule AtMcp.MCP.Tools do
   def without_group_posts(result, _args), do: result
 
   defp group_post?(item), do: (item[:reason] || item["reason"]) == "space-post"
+
+  # The group a group notification is from: its space's authority.
+  defp group_of(item) do
+    case to_string(item[:uri] || item["uri"]) do
+      "at:space/" <> rest -> rest |> String.split("/") |> hd()
+      _ -> nil
+    end
+  end
 
   @uris_conflicts %{
     reasons: "can't be given with reasons: uris names the notifications to read",

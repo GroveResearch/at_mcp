@@ -34,7 +34,22 @@ defmodule AtMcp.SpacesSessionTest do
           String.contains?(url, "actor.profile") and
           is_nil(Application.get_env(:at_mcp, :spaces_session_test_profile))
 
+      # An AppView without the per-group levels, where a test says so (L40).
+      levels_missing? =
+        (String.ends_with?(url, ".notification.getGroupNotificationPrefs") or
+           String.ends_with?(url, ".notification.putGroupNotificationPref")) and
+          Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :missing
+
       case headers["authorization"] do
+        _ when levels_missing? ->
+          {:ok,
+           %{
+             status: 501,
+             headers: [],
+             body:
+               Jason.encode!(%{error: "MethodNotImplemented", message: "Method Not Implemented"})
+           }}
+
         _ when missing_profile? ->
           {:ok,
            %{
@@ -77,6 +92,21 @@ defmodule AtMcp.SpacesSessionTest do
 
               String.contains?(url, "com.atproto.server.getServiceAuth") ->
                 %{token: "aaa.bbb.ccc"}
+
+              # The account's stored level per group (L40), as a test gives them.
+              String.ends_with?(url, ".notification.getGroupNotificationPrefs") ->
+                %{settings: Application.get_env(:at_mcp, :spaces_session_test_group_levels, [])}
+
+              String.ends_with?(url, ".notification.putGroupNotificationPref") ->
+                raw = opts[:body] || opts[:json]
+
+                body =
+                  if is_binary(raw) or is_list(raw),
+                    do: Jason.decode!(IO.iodata_to_binary(raw)),
+                    else: raw
+
+                send(owner, {:group_level_put, Map.new(body, fn {k, v} -> {to_string(k), v} end)})
+                %{}
 
               # The AppView's unopened group posts, where a test serves them.
               String.ends_with?(url, ".notification.listGroupUnread") ->
@@ -2237,6 +2267,55 @@ defmodule AtMcp.SpacesSessionTest do
         Plug.Cowboy.shutdown(:spaces_group_host)
         Application.delete_env(:at_mcp, :group_host)
       end)
+    end
+
+    # What the account hears from each group (L40), as the web's bell sets
+    # it, against an AppView that has the levels and one that doesn't.
+    test "set_group_notifications sets a group's level; get_my_groups shows it, or that it can't be read",
+         ctx do
+      delve(ctx)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_group_levels) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
+
+      assert {:ok, %{group: "did:plc:group", level: "all"}} = set.("did:plc:group", "all")
+      assert_received {:group_level_put, %{"group" => "did:plc:group", "level" => "all"}}
+
+      assert {:ok, %{group: "did:plc:group", level: "none"}} = set.("g.groups.test", "none")
+      assert_received {:group_level_put, %{"group" => "did:plc:group", "level" => "none"}}
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+               set.("did:plc:group", "loud")
+
+      assert message =~ "all, mentionsAndReplies, none"
+      refute_received {:group_level_put, _}
+
+      groups = fn ->
+        {:ok, %{groups: [g]} = r} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+        {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(r)))}
+      end
+
+      # Nothing stored: the default.
+      assert {%{notifications: "mentionsAndReplies"}, text} = groups.()
+      assert text =~ "You hear about: invites, mentions and replies"
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [
+        %{group: "did:plc:group", level: "none"}
+      ])
+
+      assert {%{notifications: "none"}, text} = groups.()
+      assert text =~ "nothing but an invite"
+
+      # The AppView without the levels: said as that, never as the default,
+      # and nothing changed.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+      assert {%{notifications: "unavailable"}, text} = groups.()
+      assert text =~ "can't be read"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :group_levels_unavailable, message: message}} =
+               set.("did:plc:group", "all")
+
+      assert message =~ "nothing was changed"
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",

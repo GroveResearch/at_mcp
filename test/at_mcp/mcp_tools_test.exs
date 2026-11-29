@@ -160,6 +160,63 @@ defmodule AtMcp.MCP.ToolsTest do
              )
   end
 
+  # The AppView applies each group's level (L40) to the list it answers
+  # and to the count: what it answers is passed on, never filtered twice.
+  # Only a busy group's posts are left out, unless the account set that
+  # group to all.
+  test "notifications pass on the AppView's answer for each group's level, filtering nothing twice" do
+    item = fn group, reason, rkey ->
+      %{
+        reason: reason,
+        uri:
+          "at:space/#{group}/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/#{rkey}"
+      }
+    end
+
+    # As the AppView answers with loud at all, quiet at none and plain at
+    # the default: quiet's activity is already gone.
+    answered = [
+      item.("did:plc:loud", "space-post", "1"),
+      item.("did:plc:loud", "space-reply", "2"),
+      item.("did:plc:plain", "space-mention", "6"),
+      %{
+        reason: "space-invite",
+        uri: "at:space/did:plc:me/org.atgrp.inbox/self/did:plc:quiet/org.atgrp.invite/7"
+      },
+      %{reason: "mention", uri: "at://did:plc:a/app.bsky.feed.post/8"}
+    ]
+
+    page = %{
+      items: answered,
+      group_levels: %{"did:plc:loud" => "all", "did:plc:quiet" => "none"}
+    }
+
+    assert {:ok, out} = AtMcp.MCP.Tools.without_group_posts({:ok, page}, %{})
+    assert out.items == answered
+    assert out.group_posts_hidden == 0
+    refute Map.has_key?(out, :hidden_by_group_level)
+    refute Map.has_key?(out, :group_levels)
+
+    # A mention the AppView answered for a group at none is passed on too:
+    # the level is the AppView's to apply.
+    late = item.("did:plc:quiet", "space-mention", "9")
+
+    assert {:ok, %{items: [^late]}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [late]}}, %{})
+
+    # A post from a group at the default, where an AppView answers one, is
+    # left out as a busy group's; asked for, it is listed.
+    plain = item.("did:plc:plain", "space-post", "5")
+
+    assert {:ok, %{items: [], group_posts_hidden: 1}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [plain]}}, %{})
+
+    assert {:ok, %{items: [^plain]}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [plain]}}, %{
+               include_group_posts: true
+             })
+  end
+
   test "a service failure reports what it said and whether retrying can help" do
     cases = [
       {400, "Profile not found", "upstream_rejected", "Change the request", "change_argument"},
@@ -325,6 +382,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
     {"get_my_agents", %{}},
     {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},

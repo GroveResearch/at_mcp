@@ -300,7 +300,12 @@ defmodule AtMcp.Effects do
            {:ok, opts} <- page_options(opts) do
         with_session(effects, fn backend, session ->
           with {:ok, page} <- backend.list_notifications(session, opts),
-               do: {:ok, page |> name_invite_groups(backend, session) |> inbox_notice(session)}
+               do:
+                 {:ok,
+                  page
+                  |> name_invite_groups(backend, session)
+                  |> inbox_notice(session)
+                  |> with_group_levels(backend, session)}
         end)
       end
     end
@@ -356,6 +361,27 @@ defmodule AtMcp.Effects do
   end
 
   defp name_invite_groups(page, _backend, _session), do: page
+
+  # What the account asked to hear from each group (L40), for the page's
+  # group posts: the AppView applies the levels itself, and
+  # `AtMcp.MCP.Tools.without_group_posts/2` lists a group's posts where the
+  # account set it to all. Read only when the page holds group posts; where
+  # it can't be read, every group is at the default.
+  defp with_group_levels(%{items: items} = page, backend, session) when is_list(items) do
+    if AtMcp.Network.spaces() &&
+         Enum.any?(items, &((&1[:reason] || &1["reason"]) == "space-post")) do
+      case backend.spaces(session, :group_level_map, []) do
+        {:ok, %{} = levels} -> Map.put(page, :group_levels, levels)
+        _ -> page
+      end
+    else
+      page
+    end
+  rescue
+    _ -> page
+  end
+
+  defp with_group_levels(page, _backend, _session), do: page
 
   defp invite_group_did(item) do
     case String.split(item[:uri] || "", "/") do

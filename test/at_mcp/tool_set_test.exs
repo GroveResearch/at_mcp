@@ -58,7 +58,9 @@ defmodule AtMcp.ToolSetTest do
   # link another machine printed (story 1); full set only.
   # +300 for the hand-off tools' banner (hand-offs off on Delvetown at
   # launch).
-  @full_bound 134_900
+  # +700 for set_group_notifications, what an account hears from each group
+  # (L40), as the web's bell sets it; full set only.
+  @full_bound 135_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

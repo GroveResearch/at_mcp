@@ -1752,6 +1752,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
         "new_posts_since" =>
           nullable_string("last read here, or never read here (every post counts as new)"),
+        "notifications" =>
+          nullable_string(
+            "What this account hears from the group: all (every post), mentionsAndReplies (the default: invites, mentions and replies), none (only an invite), or unavailable where Delvetown's notification service doesn't say; set_group_notifications sets it"
+          ),
         "town_declined" =>
           nullable_boolean(
             "True when the founder chose no town AppView grant (town_notifications false): members get no Delvetown notifications from it"
@@ -1810,6 +1814,13 @@ defmodule AtMcp.MCP.Schemas do
 
   defp spaces_schema(:groups),
     do: object(%{"groups" => %{"type" => ["array", "null"], "items" => group_schema()}})
+
+  defp spaces_schema(:group_level),
+    do:
+      object(%{
+        "group" => nullable_string("The group's DID"),
+        "level" => nullable_string("all, mentionsAndReplies or none, as set")
+      })
 
   defp spaces_schema(:note), do: object(note_properties())
 

@@ -401,6 +401,22 @@ defmodule AtMcp.ATProto do
   """
   def list_group_unread(session), do: read(session, "notification.listGroupUnread", %{})
 
+  @doc """
+  What the account asked to hear from each group (the AppView's
+  `notification.getGroupNotificationPrefs`): its stored choices, or with
+  `group`, that group's effective level.
+  """
+  def get_group_notification_prefs(session, params \\ %{}),
+    do: read(session, "notification.getGroupNotificationPrefs", params, group: :string)
+
+  @doc "Sets what to hear from one group (`notification.putGroupNotificationPref`)."
+  def put_group_notification_pref(session, params),
+    do:
+      write(session, "notification.putGroupNotificationPref", params,
+        group: {:required, :string},
+        level: {:required, :string}
+      )
+
   def register_space(session, params),
     do:
       write(session, "notification.registerSpace", params,

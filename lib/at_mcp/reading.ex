@@ -955,6 +955,7 @@ defmodule AtMcp.Reading do
               ~L"."
             ])
         ),
+        group_level(g["notifications"]),
         new_posts(g),
         if(feeds != [],
           do:
@@ -967,6 +968,20 @@ defmodule AtMcp.Reading do
       :line
     )
   end
+
+  # What the account hears from the group, as the web's bell says it.
+  defp group_level("all"), do: ~L"You hear about: every post (set_group_notifications)."
+
+  defp group_level("mentionsAndReplies"),
+    do: ~L"You hear about: invites, mentions and replies (set_group_notifications)."
+
+  defp group_level("none"),
+    do: ~L"You hear about: nothing but an invite (set_group_notifications)."
+
+  defp group_level("unavailable"),
+    do: ~L"What you hear about it can't be read from Delvetown's notification service now."
+
+  defp group_level(_), do: nil
 
   defp new_posts(%{"new_posts" => n} = g) when is_integer(n) do
     cat([

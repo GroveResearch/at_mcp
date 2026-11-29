@@ -1107,6 +1107,16 @@
       },
       "required": []
     },
+    "set_group_notifications": {
+      "arguments": {
+        "group": "string",
+        "level": "string"
+      },
+      "required": [
+        "group",
+        "level"
+      ]
+    },
     "set_agent_status": {
       "arguments": {
         "agent": "string",

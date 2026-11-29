@@ -40,6 +40,11 @@ defmodule AtMcp.Spaces do
   alias AtMcp.Spaces.Helper
   alias ProtoRune.Session
 
+  # What to hear from each group (`set_group_notifications/3`); a group with
+  # no stored choice is mentionsAndReplies, as the AppView and the web read it.
+  @group_levels ~w(all mentionsAndReplies none)
+  @default_group_level "mentionsAndReplies"
+
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
@@ -948,6 +953,7 @@ defmodule AtMcp.Spaces do
       # The app's own count of unopened group posts, where the AppView has
       # it, so every count agrees with the app; else at_mcp's own.
       unread = group_unread(session)
+      levels = group_level_map(session)
 
       groups =
         for g <- body["groups"] || [] do
@@ -956,6 +962,15 @@ defmodule AtMcp.Spaces do
           view
           |> Map.merge(
             if(unread, do: app_unread(unread, view.did), else: new_posts(session, view.feeds))
+          )
+          # What this account hears from it; not available is said as that,
+          # never as the default.
+          |> Map.put(
+            :notifications,
+            case levels do
+              {:ok, map} -> Map.get(map, view.did, @default_group_level)
+              :unavailable -> "unavailable"
+            end
           )
           # Asked only for the tool's reading: it registers each group again.
           |> Map.merge(
@@ -970,6 +985,83 @@ defmodule AtMcp.Spaces do
       {:ok, %{groups: groups}}
     end
   end
+
+  # --- what to hear from each group (L40) ---
+
+  @doc "The levels a group can be set to, and the one a group without a choice has."
+  def group_levels, do: {@group_levels, @default_group_level}
+
+  @doc """
+  Sets what this account hears from `group` (by DID or handle), as the
+  web's bell does: `all` (every post), `mentionsAndReplies` (the default:
+  invites, mentions and replies) or `none` (only an invite). Where the
+  AppView doesn't serve the levels yet, nothing is changed, and it says so.
+  """
+  def set_group_notifications(session, group, level) do
+    with {:ok, group} <- group_arg(session, group),
+         :ok <-
+           if(level in @group_levels,
+             do: :ok,
+             else: invalid("level", "must be one of #{Enum.join(@group_levels, ", ")}")
+           ) do
+      case AtMcp.ATProto.put_group_notification_pref(session, %{group: group, level: level}) do
+        {:ok, _} ->
+          {:ok, %{group: group, level: level}}
+
+        {:error, reason} ->
+          failure = to_failure(reason)
+
+          if levels_missing?(failure),
+            do: {:error, levels_unavailable()},
+            else: {:error, failure}
+      end
+    end
+  end
+
+  @doc """
+  The account's level for each group it chose one for, as
+  `{:ok, %{group => level}}` (a group not in it has the default), or
+  `:unavailable` where the AppView doesn't serve the levels or couldn't be
+  read now.
+  """
+  def group_level_map(session) do
+    case AtMcp.ATProto.get_group_notification_prefs(session) do
+      {:ok, %{} = body} ->
+        settings = body["settings"] || body[:settings] || []
+
+        {:ok,
+         for(
+           s <- settings,
+           group = s["group"] || s[:group],
+           level = s["level"] || s[:level],
+           level in @group_levels,
+           into: %{},
+           do: {group, level}
+         )}
+
+      _ ->
+        :unavailable
+    end
+  end
+
+  # As the web tells the methods apart from a refusal: not served (501,
+  # MethodNotImplemented, or an InvalidRequest saying so) means the AppView
+  # doesn't have them yet.
+  defp levels_missing?(%Failure{status: 501}), do: true
+
+  defp levels_missing?(%Failure{detail: detail, message: message}) do
+    detail in ["MethodNotImplemented", :method_not_implemented] or
+      (detail in ["InvalidRequest", :invalid_request] and is_binary(message) and
+         Regex.match?(~r/not (found|implemented)/i, message))
+  end
+
+  defp levels_unavailable,
+    do:
+      Failure.new(:refused,
+        detail: :group_levels_unavailable,
+        message:
+          "Delvetown's notification service doesn't offer a level per group here yet, so nothing was changed. Every group is at the default, mentions and replies."
+      )
 
   # The AppView's unopened group posts by group (`listGroupUnread`), or nil
   # where it doesn't serve them.
