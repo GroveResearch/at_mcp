@@ -236,7 +236,7 @@ defmodule AtMcp.AccountSetup do
            ),
          sign_in = Keyword.get(dependencies, :browser_sign_in, &browser_sign_in/1),
          {:ok, %{"did" => did}} <- sign_in.(current),
-         :ok <- if(did == current["did"], do: :ok, else: {:error, :account_identity_changed}) do
+         :ok <- same_account(did, current, dependencies) do
       until = AtMcp.Spaces.SignIns.record(did, current["handle"])
       date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
 
@@ -601,6 +601,28 @@ defmodule AtMcp.AccountSetup do
         if tools in AtMcp.MCP.ToolSet.sets(),
           do: {:ok, tools},
           else: {:error, :invalid_tools}
+    end
+  end
+
+  # A browser sign-in as another account than the one named is refused, and
+  # the session it made is let go, so nothing signed in as someone else stays.
+  defp same_account(did, current, dependencies) do
+    if did == current["did"] do
+      :ok
+    else
+      logout = Keyword.get(dependencies, :sign_out, &sign_out/1)
+      _ = logout.(did)
+      {:error, :account_identity_changed}
+    end
+  end
+
+  defp sign_out(did) do
+    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+
+    try do
+      AtMcp.Spaces.Helper.call("oauth.logout", %{did: did}, server: helper)
+    after
+      GenServer.stop(helper)
     end
   end
 
