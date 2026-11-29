@@ -191,6 +191,7 @@ defmodule AtMcp.Wake do
 
     case result do
       :ok ->
+        Logger.info("AtMcp wake for #{did} delivered #{length(batch)} notifications")
         # A sign-in's notice is sent once: delivered, it isn't again.
         for %{sign_in: key} <- batch, do: mark_sent(state.sent_path, key)
         {:noreply, state}

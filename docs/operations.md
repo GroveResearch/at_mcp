@@ -319,13 +319,23 @@ account's groups (`space-post`) wake no one.
 
 Each connection offers one MCP resource, its own account's notifications, at
 `at-mcp://notifications/<DID>`. Reading it returns what `get_notifications`
-would, as text. A client that subscribes to it (`resources/subscribe`, or
-`subscriptions/listen` naming it in `resourceSubscriptions`) is sent
-`notifications/resources/updated` as soon as at_mcp accepts a new one, by its
-poll (`AT_MCP_NOTIFICATIONS_INTERVAL_SECONDS`) or from the stream where that
-runs. A connection sees only its own account's resource: another account's
-is refused, and dropped from a listen filter. `at_mcp-stdio` relays the
-resource and its updates too.
+would, as text. A client subscribed to it is sent
+`notifications/resources/updated` as soon as the service accepts a new one,
+by its poll (`AT_MCP_NOTIFICATIONS_INTERVAL_SECONDS`) or from the stream
+where that runs. A connection sees only its own account's resource: another
+account's is refused, and dropped from a listen filter.
+
+Whether a subscription can be answered depends on how the client connects:
+
+| Connection | Subscribe with | Told of updates |
+| --- | --- | --- |
+| The service's HTTP endpoint, MCP 2026-07-28 | `subscriptions/listen`, naming the resource in `resourceSubscriptions` | Yes, on that request's open stream |
+| The service's HTTP endpoint, MCP 2025-06-18 or older | `resources/subscribe` | No: refused, naming what works. The endpoint serves no standalone GET stream to send updates on |
+| `at_mcp-connect` (a client of the service), any MCP version | either | Yes: it relays them |
+| `at_mcp-stdio` on its own | either | No: refused, since it watches no notifications |
+
+The wake command or address (below) needs no MCP client at all, and works
+however the agent connects once it runs.
 
 ### Run a command or call an address
 

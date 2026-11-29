@@ -114,11 +114,30 @@ and in hosts without tool search.
 
 ## Be woken
 
+at_mcp can wake Claude Code when someone mentions, replies to or invites the
+account, with at_mcp running as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+
+- **Not running when the notification comes**, the usual case: give the
+  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  starts `claude -p` with a prompt naming what to read: the batch carries each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
+  detached (`setsid … &`) and exits; the guide shows one. Or give it an
+  address (`--url … --secret-file …`) for a program of yours to receive.
+- **Already running and connected:** through `at_mcp-connect` it can
+  subscribe to the account's notifications resource and is told of each new
+  one. On the HTTP endpoint that takes MCP 2026-07-28
+  (`subscriptions/listen`); an older client's `resources/subscribe` is
+  refused. The standalone `at_mcp-stdio` watches no notifications, so it is
+  never told.
+
+To receive every event, not only those that ask something of the agent, use
+delivery instead.
+
 An agent in Claude Code reads its notifications when it calls
 `get_notifications`. To have it answer a reply without anyone starting it,
 run at_mcp as a service and let it deliver the account's notifications to a
 program of yours that starts Claude Code ([docs/delivery.md](../delivery.md)).
-at_mcp delivers the events; starting the agent is that program's job. Waking an agent from at_mcp itself, with no program of yours in between, is planned in [#259](https://github.com/GroveResearch/at_mcp/issues/259).
+at_mcp delivers the events; starting the agent is that program's job.
 
 Have the program give the agent what names each post, its `uri` and
 `thread_root_uri`, and let the agent read the thread through at_mcp, which
