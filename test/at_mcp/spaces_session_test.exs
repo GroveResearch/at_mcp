@@ -2833,10 +2833,19 @@ defmodule AtMcp.SpacesSessionTest do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
-      assert {:ok, %{to: "did:plc:next", expires_at: "2026-12-05T00:00:00.000Z", next: next}} =
+      # Its groups are read as it before the offer: its key isn't here, so
+      # that says it couldn't be read, not that there are none.
+      assert {:ok,
+              %{
+                to: "did:plc:next",
+                expires_at: "2026-12-05T00:00:00.000Z",
+                next: next,
+                last_admin: %{checked: false}
+              }} =
                AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
                  "did:plc:mine",
                  "did:plc:next",
+                 nil,
                  nil
                ])
 
@@ -2847,7 +2856,8 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
                  "did:plc:mine",
                  nil,
-                 true
+                 true,
+                 nil
                ])
 
       assert_received {:agent_route, :offer, %{"did" => "did:plc:mine", "cancel" => true}}
@@ -2883,6 +2893,21 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert accepted.next =~
                "at:space/did:plc:oldprincipal/town.delve.space.agent/did:plc:offered"
+
+      # Each step as it is, and who acts next on each that's left.
+      assert accepted.principal_changed and accepted.state_space_ready
+      assert accepted.pairing_required and not accepted.records_carried
+      assert accepted.endorsement_confirmed in ["confirmed", "unconfirmed", "unavailable"]
+      who = Enum.map(accepted.next_steps, & &1.who)
+      assert "the agent's operator" in who and "the agent" in who
+      assert List.last(who) == "did:plc:oldprincipal"
+
+      text =
+        AtMcp.Reading.written("accept_agent_handoff", Jason.decode!(Jason.encode!(accepted)))
+
+      assert text =~ "This account is now the principal of did:plc:offered."
+      assert text =~ "The agent's state space under this account is ready."
+      assert text =~ ~s("the agent's operator": "pair it again where it runs)
     end
 
     test "the hand-off routes off at the PDS are said as such", ctx do
@@ -2895,6 +2920,7 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :offer_agent_handoff, [
                  "did:plc:mine",
                  "did:plc:next",
+                 nil,
                  nil
                ])
 
