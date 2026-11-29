@@ -1488,7 +1488,7 @@ defmodule AtMcp.SpacesSessionTest do
                      5_000
     end
 
-    # As group-host's moderation and the web's GroupSafety read it: only
+    # As group-host's moderation and the web app's moderation read it: only
     # the group's own `!takedown` labels count. A taken-down post that has
     # replies stays as a placeholder, without its text.
     test "a group's feed leaves out what its moderators took down, and names a removed post with replies",

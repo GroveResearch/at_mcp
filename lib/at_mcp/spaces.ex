@@ -2635,7 +2635,7 @@ defmodule AtMcp.Spaces do
   defp descendants(_uri, _children, _depth), do: []
 
   # What the group's moderators took down, as group-host's moderation reads
-  # it (and the web's GroupSafety): `com.atproto.label.record` labels
+  # it (and the web app's moderation): `com.atproto.label.record` labels
   # `!takedown`, from the group's own repository only, in the feed (a post,
   # or one version of it with `cid`) and in the members space (an account:
   # everything it wrote in the group). Taken-down posts leave the feed; one
