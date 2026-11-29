@@ -2124,21 +2124,42 @@ defmodule AtMcp.SpacesSessionTest do
       # Its feed, made as the group: members read and write, the bot reads.
       acts = Enum.filter(calls(ctx.log), &(&1["method"] == "group.act"))
 
-      # The bot role first: the feed's policy names it.
-      [role | _] = acts
+      # The bot and moderator roles first: the feed's policy names them.
+      [role, moderator | _] = acts
       assert role["params"]["space"] == "at:space/did:plc:newgroup/org.atgrp.members/self"
 
       assert [%{"body" => %{"collection" => "org.atgrp.role", "rkey" => "bot"}}] =
                role["params"]["calls"]
 
+      assert moderator["params"]["space"] == "at:space/did:plc:newgroup/org.atgrp.members/self"
+
+      assert [
+               %{
+                 "body" => %{
+                   "collection" => "org.atgrp.role",
+                   "rkey" => "moderator",
+                   "record" => %{
+                     "$type" => "org.atgrp.role",
+                     "permissions" => ["include:org.atgrp.authModerate"]
+                   }
+                 }
+               }
+             ] = moderator["params"]["calls"]
+
       act = Enum.find(acts, &(&1["params"]["space"] =~ "town.delve.space.feed"))
+      assert Enum.find_index(acts, &(&1 == act)) > 1
       assert act["params"]["group"] == "did:plc:newgroup"
       assert act["params"]["space"] == "at:space/did:plc:newgroup/town.delve.space.feed/general"
       [%{"method" => "com.atproto.space.createSpace", "body" => space}] = act["params"]["calls"]
 
       assert space["policy"]["grants"] == [
                %{"role" => "member", "read" => true, "write" => true},
-               %{"role" => "bot", "read" => true}
+               %{"role" => "bot", "read" => true},
+               %{
+                 "role" => "moderator",
+                 "read" => true,
+                 "permissions" => ["space:*?collection=com.atproto.label.record"]
+               }
              ]
 
       # The founder's confirmation, since it asked.
@@ -2174,6 +2195,61 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert membership["rkey"] == "did:web:api.delve.town"
       assert membership["record"]["roles"] == ["member", "bot"]
+    end
+
+    # A group founded here has moderators who can take a post down: the
+    # role and the discussion's label grant (enforced by the group host),
+    # and the `!takedown` label such a moderator writes, as the group,
+    # leaves the post out of the feed at_mcp reads.
+    test "a group founded here lets its moderators take a post down in its discussion", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, %{feeds: [feed]}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "garden", display_name: "Garden"}
+               ])
+
+      [space] =
+        for %{"method" => "group.act", "params" => p} <- calls(ctx.log),
+            %{"method" => "com.atproto.space.createSpace", "body" => b} <- p["calls"],
+            do: b
+
+      grant = Enum.find(space["policy"]["grants"], &(&1["role"] == "moderator"))
+      assert grant["read"]
+      assert grant["permissions"] == ["space:*?collection=com.atproto.label.record"]
+
+      col = AtMcp.Network.collection(:post)
+      uri = fn rkey -> "#{feed}/did:plc:friend/#{col}/#{rkey}" end
+
+      post = fn rkey ->
+        %{
+          "repo" => "did:plc:friend",
+          "collection" => col,
+          "rkey" => rkey,
+          "uri" => uri.(rkey),
+          "valid" => true,
+          "record" => %{"text" => "post #{rkey}", "createdAt" => "2026-11-29T10:00:00.000Z"}
+        }
+      end
+
+      # In the collection the moderator grant names, in the group's own
+      # repository, as a moderator acting for the group writes it.
+      takedown = %{
+        "repo" => "did:plc:newgroup",
+        "collection" => "com.atproto.label.record",
+        "rkey" => "l1",
+        "valid" => true,
+        "record" => %{"val" => "!takedown", "uri" => uri.("3k1")}
+      }
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{all: %{feed => [post.("3k1"), post.("3k2"), takedown]}})
+      )
+
+      assert {:ok, %{items: items}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+      assert Enum.map(items, & &1.uri) == [uri.("3k2")]
     end
 
     test "create_group says when the group host has another join policy than the one asked for",
