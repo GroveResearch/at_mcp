@@ -1693,8 +1693,19 @@ defmodule AtMcp.MCP.Tools do
           end
       end
 
+    # A host without Spaces: said once, in place of parts that need one.
+    no_host =
+      if AtMcp.Spaces.Host.none?(identity[:did]),
+        do: %{status: "no_spaces_host", why: AtMcp.Spaces.Host.none_sentence()}
+
+    spaces =
+      if no_host,
+        do: Map.merge(spaces, %{notes: no_host, groups: no_host}),
+        else: spaces
+
     {:ok,
      %{
+       spaces_host: if(no_host, do: "none"),
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
        can: to_string(scope || :manage),

@@ -1598,6 +1598,10 @@ defmodule AtMcp.Reading do
       join(
         Enum.reject(
           [
+            if(c["spaces_host"] == "none",
+              do:
+                ~L"Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+            ),
             cat([
               ~L"Account: ",
               if(is_map_key(id, "did"), do: person(id), else: ~L"unavailable"),
@@ -1669,6 +1673,9 @@ defmodule AtMcp.Reading do
 
                 notes["status"] == "not_here" ->
                   ~L"none on this network."
+
+                notes["status"] == "no_spaces_host" ->
+                  ~L"none: this account's host serves no Spaces (see Spaces)."
 
                 true ->
                   cat([~L"unavailable now", why(notes), ~L"."])
@@ -1772,6 +1779,9 @@ defmodule AtMcp.Reading do
 
                 %{"status" => "not_here"} ->
                   ~L"none on this network."
+
+                %{"status" => "no_spaces_host"} ->
+                  ~L"none: this account's host serves no Spaces (see Spaces)."
 
                 _ ->
                   cat([~L"unavailable now", why(groups), ~L"."])

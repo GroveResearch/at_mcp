@@ -2094,6 +2094,10 @@ defmodule AtMcp.MCP.Schemas do
   defp account_context_schema,
     do:
       object(%{
+        "spaces_host" =>
+          nullable_string(
+            "none: this account's own host serves no Spaces, so no notes or groups here"
+          ),
         "can" =>
           nullable_string(
             "What this connection's grant allows: read, write or manage; the view offers only calls it allows"

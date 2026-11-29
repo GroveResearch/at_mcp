@@ -1948,7 +1948,9 @@ defmodule AtMcp.SpacesSessionTest do
     plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
     plug(:dispatch)
 
-    get("/xrpc/com.atproto.server.describeServer", do: json(conn, %{did: "did:web:pds.test"}))
+    get("/xrpc/com.atproto.server.describeServer",
+      do: json(conn, %{did: "did:web:pds.test", spacesAlpha: true})
+    )
 
     # A stand-in PLC directory: each DID's document names this PDS and a
     # signing key; did:plc:gone has none.

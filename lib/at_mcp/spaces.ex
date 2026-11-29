@@ -802,7 +802,8 @@ defmodule AtMcp.Spaces do
   as `get_my_groups` does: its spaces, and its feeds to post in.
   """
   def join_group(session, group, invite \\ nil, message \\ nil) do
-    with {:ok, group} <- group_arg(session, group) do
+    with {:ok, group} <- group_arg(session, group),
+         :ok <- can_confirm(session) do
       body =
         %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
@@ -1953,6 +1954,62 @@ defmodule AtMcp.Spaces do
              record: %{"createdAt" => now}
            }),
          do: {:ok, %{group: group, confirmed: true}}
+  end
+
+  @confirmation_scope "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation"
+
+  @doc """
+  Whether this account could write its membership confirmation now, asked
+  before the group host is told anything: a join it couldn't confirm would
+  leave it half a member, admitted by the group but not in its roster, with
+  nothing at_mcp can do later to finish it. `:ok`, or the refusal saying why:
+  its host serves no Spaces, it has no OAuth session (`sign_in_needed/2`),
+  or its session doesn't allow the write.
+  """
+  def can_confirm(session) do
+    did = Session.did(session)
+
+    cond do
+      AtMcp.Spaces.Host.none?(did) ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_spaces_host,
+           message:
+             "Nothing was asked of the group: this account's host serves no Spaces, so it can't confirm a membership, and a group would hold it as half a member."
+         )}
+
+      true ->
+        case Helper.call("oauth.status", %{did: did}) do
+          {:ok, %{"held" => true, "scope" => scope}} when is_binary(scope) ->
+            if @confirmation_scope in String.split(scope),
+              do: :ok,
+              else:
+                {:error,
+                 Failure.new(:refused,
+                   detail: :confirmation_not_granted,
+                   message:
+                     "Nothing was asked of the group: this account's sign-in doesn't allow writing its membership confirmation, so it would be half a member. Sign it in again, which asks for that."
+                 )}
+
+          {:ok, %{"held" => true}} ->
+            :ok
+
+          {:ok, %{"held" => false}} ->
+            # An account with a login key here signs in again by itself.
+            if AtMcp.Spaces.Login.key?(did),
+              do: :ok,
+              else:
+                {:error,
+                 sign_in_needed(
+                   session,
+                   Failure.new(:auth_refused, detail: "no_session", message: "no OAuth session")
+                 )}
+
+          # The helper can't say: the join's own calls will.
+          _ ->
+            :ok
+        end
+    end
   end
 
   @doc """
