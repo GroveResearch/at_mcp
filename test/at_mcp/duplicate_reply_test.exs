@@ -5,6 +5,7 @@ defmodule AtMcp.DuplicateReplyTest do
   # failure people see. A second reply by this account to the same post is
   # asked first, before a write slot is taken.
   setup do
+    AtMcp.RecentReplies.clear()
     {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
     assert {:ok, _} = AtMcp.Effects.login(effects)
     on_exit(fn -> Application.delete_env(:at_mcp, :mock_thread_replies) end)
@@ -37,5 +38,22 @@ defmodule AtMcp.DuplicateReplyTest do
     ])
 
     assert {:ok, _} = AtMcp.Effects.reply(ctx.effects, @parent, "first", [])
+  end
+
+  test "a reply sent here is refused again before the thread shows it", ctx do
+    # Story 3's acceptance run 1: two sessions answered one mention a moment
+    # apart, both before the app server had indexed either reply.
+    Application.put_env(:at_mcp, :mock_thread_replies, [])
+    parent = "at://did:plc:alice/app.bsky.feed.post/3kunindexed2a"
+
+    assert {:ok, _} = AtMcp.Effects.reply(ctx.effects, parent, "first", [])
+
+    assert {:error, %AtMcp.Effects.Failure{detail: :already_replied, message: message}} =
+             AtMcp.Effects.reply(ctx.effects, parent, "second session", [])
+
+    assert message =~ "already replied"
+    refute message =~ "again"
+
+    assert {:ok, _} = AtMcp.Effects.reply(ctx.effects, parent, "on purpose", again: true)
   end
 end

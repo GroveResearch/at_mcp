@@ -1117,6 +1117,13 @@ defmodule AtMcp.Effects do
   defp not_replied(backend, session, uri, _again) do
     me = did_of(session)
 
+    # A reply this installation sent lately comes first: the thread may not
+    # show it yet (see AtMcp.RecentReplies).
+    case AtMcp.RecentReplies.get(reply_scope(), me, uri) do
+      {mine, at} -> throw({:replied_here, mine, at})
+      nil -> :ok
+    end
+
     # Its own short budget, on its own process, so a stuck read elsewhere
     # can't make the reply miss its deadline: a thread that doesn't answer
     # in time is a check not made, and the reply goes ahead, saying so.
@@ -1166,7 +1173,39 @@ defmodule AtMcp.Effects do
   rescue
     _ -> {:ok, :unchecked}
   catch
-    :unchecked -> {:ok, :unchecked}
+    :unchecked ->
+      {:ok, :unchecked}
+
+    {:replied_here, mine, at} ->
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to this post (#{mine}, at #{at}); nothing was sent."
+       )}
+  end
+
+  # Remembers a reply that was sent, so the next check sees it before the
+  # thread does.
+  defp remember_reply({:ok, %{} = result} = sent, session, parent) when is_binary(parent) do
+    AtMcp.RecentReplies.put(
+      reply_scope(),
+      did_of(session),
+      parent,
+      Map.get(result, :uri) || Map.get(result, "uri")
+    )
+
+    sent
+  end
+
+  defp remember_reply(result, _session, _parent), do: result
+
+  # The account's own process, whose writes run one at a time.
+  defp reply_scope do
+    case Process.get(@call) do
+      %{owner: owner} -> owner
+      _ -> nil
+    end
   end
 
   # A reply sent without the duplicate check (its thread didn't answer in
@@ -1210,7 +1249,9 @@ defmodule AtMcp.Effects do
         end,
         fn {prepared, checked} ->
           fn backend, session ->
-            backend.spaces(session, :write_space_post, [prepared]) |> unchecked_note(checked)
+            backend.spaces(session, :write_space_post, [prepared])
+            |> remember_reply(session, opts[:reply_to])
+            |> unchecked_note(checked)
           end
         end
       )
@@ -1224,6 +1265,7 @@ defmodule AtMcp.Effects do
          :ok <- reference(opts[:reply], &post_uri(&1, "uri")),
          :ok <- reference(opts[:quote], &quotable(&1)),
          {:ok, opts} <- AtMcp.Interactions.post_options(verb, opts) do
+      parent = opts[:reply]
       # Resolve references and build the complete record before taking a slot
       # or marking dispatch. A deleted parent or a local rich-text/record
       # error must not claim a post may have landed or consume publishing
@@ -1239,7 +1281,11 @@ defmodule AtMcp.Effects do
                do: {:ok, {prepared, checked}}
         end,
         fn {opts, checked} ->
-          fn backend, session -> backend.post(session, text, opts) |> unchecked_note(checked) end
+          fn backend, session ->
+            backend.post(session, text, opts)
+            |> remember_reply(session, parent)
+            |> unchecked_note(checked)
+          end
         end
       )
     end

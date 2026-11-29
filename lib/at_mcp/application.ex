@@ -93,6 +93,7 @@ defmodule AtMcp.Application do
         AtMcp.AcceptLabelers,
         # Each account's saved settings for a new post's gates, kept briefly.
         AtMcp.PostDefaults,
+        AtMcp.RecentReplies,
         AtMcp.MCP.GrantAttempts,
         AtMcp.Spaces.Previews,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
