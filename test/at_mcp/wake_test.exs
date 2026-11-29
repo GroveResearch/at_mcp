@@ -688,7 +688,7 @@ defmodule AtMcp.WakeTest do
           do: assert(gap >= least - 20, inspect(gaps))
 
       assert Wake.health("did:plc:agent", pid) =~
-               ~r/^Wake handler failing \(4 times in a row\); next try in \d+ min\.$/
+               ~r/^Wake handler failing \(4 times in a row\); next try in \d+ s\.$/
     end)
   end
 

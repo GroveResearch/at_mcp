@@ -319,7 +319,7 @@ defmodule AtMcp.Wake do
               )
           end
 
-        "Wake handler failing (#{account.failures} times in a row); next try in #{max(1, ceil(left / 60_000))} min."
+        "Wake handler failing (#{account.failures} times in a row); next try in #{until_next(left)}."
       end
 
     {:reply,
@@ -444,6 +444,12 @@ defmodule AtMcp.Wake do
       timer = Process.send_after(self(), {:fire, did}, delay)
       put_in(state.accounts[did], %{account | timer: timer})
     end
+  end
+
+  # Exact under two minutes (a wait of 80 s isn't "1 min"), in minutes past it.
+  defp until_next(ms) do
+    seconds = max(1, ceil(ms / 1000))
+    if seconds < 120, do: "#{seconds} s", else: "#{ceil(seconds / 60)} min"
   end
 
   defp backoff(0), do: 1
