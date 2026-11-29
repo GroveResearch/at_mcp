@@ -1408,7 +1408,7 @@ A read. Its text is a reading in words, unless `format: "json"` makes it the JSO
 
 Arguments:
 
-- `account` (string): The account's DID
+- `account` (string): The account: its handle or DID
 - `format` (string): "json" returns every field as JSON, for a program.
 
 Structured content:

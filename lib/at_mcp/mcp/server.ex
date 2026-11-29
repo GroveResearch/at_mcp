@@ -4081,7 +4081,7 @@ defmodule AtMcp.MCP.Server do
        "Read who an account's principals are, as ident.link pairs them: each principal its identity names (agent-of), and whether that principal endorses it. Only a confirmed pair says who is responsible for an agent." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:principals))
-    param(:account, :string, required: true, description: "The account's DID")
+    param(:account, :string, required: true, description: "The account: its handle or DID")
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
