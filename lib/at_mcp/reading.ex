@@ -138,6 +138,7 @@ defmodule AtMcp.Reading do
         notification_news(page),
         still_unread(page),
         group_posts_hidden(page),
+        uris_missing(page),
         left_out(page, one, many),
         next_page(page),
         unsaved(page)
@@ -3726,6 +3727,19 @@ defmodule AtMcp.Reading do
       ])
 
   defp group_posts_hidden(_page), do: nil
+
+  # A read by uri that didn't find them all.
+  defp uris_missing(%{"uris_missing" => [_ | _] = missing}),
+    do:
+      cat([
+        ~L" ",
+        count(length(missing), ~L"named notification", ~L"named notifications"),
+        ~L" not among the account's newest: older, or gone. ",
+        join(Enum.map(missing, &ident/1), :comma),
+        ~L"."
+      ])
+
+  defp uris_missing(_page), do: nil
 
   defp unsaved(%{"read_position_unsaved" => why}) when is_binary(why),
     do:

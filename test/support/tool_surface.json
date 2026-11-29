@@ -540,7 +540,8 @@
         "limit": "integer",
         "mark_read": "boolean",
         "reasons": "array",
-        "since": "string"
+        "since": "string",
+        "uris": "array"
       },
       "required": []
     },
