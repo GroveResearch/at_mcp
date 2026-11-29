@@ -59,6 +59,8 @@ defmodule AtMcp.HostedReviewTest do
     "endorse_agent" => [:endorsement],
     # The new agent's profile, with its automation self-label.
     "create_agent" => [:profile],
+    # This account's endorsement of the agent, where the PDS didn't write it.
+    "accept_agent_handoff" => [:endorsement],
     "set_preference" => [:content_visibility, :notification_declaration],
     "set_status" => [:status],
     "unfollow" => [:follow],
@@ -70,7 +72,7 @@ defmodule AtMcp.HostedReviewTest do
   # Tools beyond write that write no record in this account's repository:
   # they call a service (account, preferences, a group host) or write in a
   # Spaces space.
-  @no_repo_record ~w(add_group_admin approve_app_sign_in approve_group_app approve_join_request
+  @no_repo_record ~w(add_group_admin offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request
     enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
     remove_group_member revoke_agent_sessions set_agent_status set_label_visibility
