@@ -76,12 +76,23 @@ let diagnostics='';transport.stderr?.on('data',s=>diagnostics+=s);
 // A read answers in text alone unless asked for json, which this proof reads.
 // identity_status, a status tool, always returns its structured content.
 const READS=new Set(['get_membership','get_profile','get_timeline','get_posts']);
+let last;
 async function call(name,args={},error=false) {
   const read=READS.has(name);
   const result=await client.callTool({name,arguments:read?{...args,format:'json'}:args});
   assert.equal(Boolean(result.isError),error,JSON.stringify(result));
   const text=result.content.find(x=>x.type==='text').text;
-  if(!error) assert.deepEqual(JSON.parse(text),result.structuredContent);
+  if(!error) {
+    // A write says what it did in words ("Done: mute."), its structured
+    // content kept; anything else answers JSON matching it.
+    let parsed; try {parsed=JSON.parse(text);} catch {}
+    if(parsed===undefined) {
+      assert.ok(!READS.has(name),`${name} answered text that isn't JSON`);
+      assert.ok(text.trim()!=='',`${name} answered no words`);
+      if(result.structuredContent?.uri) assert.ok(text.includes(result.structuredContent.uri),`${name} text omits ${result.structuredContent.uri}`);
+    } else assert.deepEqual(parsed,result.structuredContent);
+    last=text;
+  }
   if(read&&!error) {
     // Unasked, a model gets readable text naming each post or account, and nothing structured.
     const plain=await client.callTool({name,arguments:args});
@@ -115,7 +126,9 @@ try {
   const read=await call('get_posts',{uris:[post.uri,post.uri]});
   assert.equal(read.items[0].text,'external account in town');
   await call('mute',{actor:'did:plc:other'});
-  await call('update_seen');
+  assert.equal(last,'Done: mute.');
+  // With no time it marks only up to what this connection read; it read none.
+  await call('update_seen',{seen_at:'2026-11-29T00:00:00.000Z'});
   membership=undefined; assert.equal((await call('get_membership')).membership,null);
   membership={did,status:'withdrawn',suspended:false,revision:2,joined:false};
   assert.equal((await call('get_membership')).membership.joined,false);
