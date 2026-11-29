@@ -154,6 +154,20 @@ defmodule AtMcp.AccountEditTest do
       assert result.next =~ "was not revoked at its server"
       assert {:ok, []} = AccountConfig.load(path)
     end
+
+    # The helper couldn't check the revoke: never said to have worked.
+    {:ok, _} = AccountConfig.add(path, account)
+
+    assert {:ok, result} =
+             AccountSetup.execute(["--file", path, "remove", "owner"],
+               logout: fn did ->
+                 {:ok, %{"did" => did, "held" => false, "revoked" => "unknown"}}
+               end
+             )
+
+    assert result.session_revoked == "unknown"
+    assert result.next =~ "couldn't be checked"
+    refute result.next =~ "was revoked"
   end
 
   test "low-level replacement cannot rename or rebind a saved account", %{
