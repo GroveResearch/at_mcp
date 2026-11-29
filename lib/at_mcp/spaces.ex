@@ -5106,7 +5106,7 @@ defmodule AtMcp.Spaces do
 
       # A handle the AppView couldn't verify both ways comes as
       # handle.invalid, which is no one's handle: null, said as unverified.
-      # One the AppView has no profile for yet (an account made seconds ago,
+      # One the AppView gave no profile for in this read (an account made seconds ago,
       # say) has a handle it can't give now: said as not available, not left
       # out.
       named = fn m, d ->

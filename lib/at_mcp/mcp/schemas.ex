@@ -2247,7 +2247,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "handle_available" =>
           nullable_boolean(
-            "false when the AppView has no profile for the account yet, so its handle is null"
+            "false when the AppView gave no profile for the account in this read, so its handle is null"
           ),
         "display_name" => nullable_string(),
         "account" =>
@@ -2264,7 +2264,7 @@ defmodule AtMcp.MCP.Schemas do
               "handle_verified" =>
                 nullable_boolean("false when the AppView couldn't verify the handle"),
               "handle_available" =>
-                nullable_boolean("false when the AppView has no profile for it yet"),
+                nullable_boolean("false when the AppView gave no profile for it in this read"),
               "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",

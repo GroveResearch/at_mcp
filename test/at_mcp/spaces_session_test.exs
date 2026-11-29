@@ -3636,7 +3636,7 @@ defmodule AtMcp.SpacesSessionTest do
                  AtMcp.Effects.spaces(ctx.effects, :get_principals, [given])
       end
 
-      # One the AppView has no profile for yet (an account made seconds
+      # One the AppView gave no profile for in this read (an account made seconds
       # ago): its handle said as not available, not left out.
       assert {:ok, %{principals: [unknown]} = r} =
                AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:livebot"])

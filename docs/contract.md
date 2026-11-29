@@ -1546,7 +1546,7 @@ Structured content:
 - `did` (string)
 - `display_name` (string)
 - `handle` (string): The account's handle, from its public profile; null where it didn't verify (handle_verified false)
-- `handle_available` (boolean): false when the AppView has no profile for the account yet, so its handle is null
+- `handle_available` (boolean): false when the AppView gave no profile for the account in this read, so its handle is null
 - `handle_verified` (boolean): false when the AppView couldn't verify the handle, which is then null
 - `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`, `handle_available`, `handle_verified`.
 
