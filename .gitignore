@@ -31,4 +31,5 @@ __pycache__/
 # The Spaces helper's bundle is built from spaces_helper/ (`make spaces-helper`)
 # before a release; its dependencies stay out of the repository.
 /priv/spaces_helper/
-/spaces_helper/node_modules/
+# A directory, or a link to one: either way never committed.
+/spaces_helper/node_modules
