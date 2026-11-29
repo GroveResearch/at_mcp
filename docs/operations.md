@@ -189,7 +189,25 @@ at_mcp-accounts rotation-key alice --did-key did:key:zDnae...
 ```
 
 Make the key pair outside at_mcp, and keep its private half offline, with
-whoever runs the principal. On each agent's identity it sits below
+whoever runs the principal. One way, with Node.js 22 and the AT Protocol's own
+key library, on a machine you trust; it prints the public `did:key` to give
+`rotation-key`, and writes the private key, in hex, to a file only you can
+read:
+
+```sh
+mkdir rotation-key && cd rotation-key
+npm install --no-audit --no-fund @atproto/crypto
+node --input-type=module -e "
+import { Secp256k1Keypair } from '@atproto/crypto'
+import { writeFileSync } from 'node:fs'
+const key = await Secp256k1Keypair.create({ exportable: true })
+writeFileSync('rotation-key.secret', Buffer.from(await key.export()).toString('hex') + '\\n', { mode: 0o600 })
+console.log(key.did())"
+```
+
+Move `rotation-key.secret` offline, and keep it.
+
+On each agent's identity the key sits below
 Delvetown's key and above the agent's own key, so it can take the agent's
 identity back if the agent, its PDS or its at_mcp are lost or compromised. at_mcp never makes it, asks for it or holds
 it.
