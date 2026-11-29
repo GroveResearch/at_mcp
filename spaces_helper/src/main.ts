@@ -178,6 +178,21 @@ export function classify(err: unknown) {
   if (['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError', 'AuthMethodUnsatisfiableError'].includes(name)) {
     return { code: -32000, message: e.message ?? name, data: { class: 'auth_refused', code: name } }
   }
+  // A DID the directory has no identity for (as for a made-up group): its
+  // answer, so a refusal, not a failure to get one. A directory that fails
+  // stays indeterminate.
+  // Only an answer counts: the directory said 404 or 410, or the DID is not
+  // one at all. A fetch that failed is also a did-fetch-error (status 400,
+  // from no response): that stays indeterminate.
+  const did = err as { did?: unknown; code?: unknown; status?: unknown; cause?: { response?: { status?: unknown } } }
+  if (typeof did?.did === 'string' && typeof did.code === 'string') {
+    const answered = did.cause?.response?.status
+    const gone = did.code === 'did-fetch-error' && (answered === 404 || answered === 410)
+    const invalid = did.code === 'did-invalid' || did.code === 'did-method-invalid'
+    if (gone || invalid) {
+      return { code: -32000, message: `${did.did} has no identity at its directory: ${e.message ?? did.code}`, data: { class: 'refused', code: 'DidNotFound', status: typeof answered === 'number' ? answered : 400 } }
+    }
+  }
   if (name === 'PrivateFileError') {
     return { code: -32000, message: e.message ?? name, data: { class: 'refused', code: e.code } }
   }
