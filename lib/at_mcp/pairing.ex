@@ -123,8 +123,14 @@ defmodule AtMcp.Pairing do
 
       announce(opts, key, deps)
 
-      intro =
-        "Open this link signed in as the agent's principal (#{principal}) to start it again:"
+      # The principal as it was given (a handle, say), with the DID it is.
+      named =
+        case opts[:principal] do
+          given when is_binary(given) and given != principal -> "#{given}, #{principal}"
+          _ -> principal
+        end
+
+      intro = "Open this link signed in as the agent's principal (#{named}) to start it again:"
 
       with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.did, deps) do
         {:ok,
@@ -191,13 +197,13 @@ defmodule AtMcp.Pairing do
       else: deps.say.("Made the agent's login key. It stays on this machine.")
 
     deps.say.(
-      "Key fingerprint: #{fingerprint(key["didKey"])}. The page shows it too: the principal checks they match."
+      "Key fingerprint: #{fingerprint(key["didKey"])}. Enter this code on the page: it tells the principal the link is for this key."
     )
   end
 
   @doc """
-  A short fingerprint of a login key, for a person to compare on two
-  screens: the first 8 characters of the base32 (RFC 4648, no padding) of
+  A short fingerprint of a login key, which the person typing it on the
+  page carries from the terminal: the first 8 characters of the base32 (RFC 4648, no padding) of
   the SHA-256 of its did:key string, as `XXXX-XXXX`. The web page computes
   the same from the link's `key`.
   """
