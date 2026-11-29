@@ -27,7 +27,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`.
+- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -102,7 +102,6 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `deliver` (boolean): false hands the redirect back instead of at_mcp delivering it, for an app on this machine that takes it itself
 - `deny` (boolean): true to turn the app away; it then gets an access_denied answer at redirect_url
 - `group` (string): The group: its DID, or its handle. Leave it out for the group the app asked to sign in as, or the only one it offers
 - `request_uri` (string): The request_uri in the app's sign-in link
@@ -111,13 +110,10 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
-- `callback_status` (integer): The app's answer to the delivery (2xx or 3xx)
-- `delivered` (boolean): at_mcp delivered the answer to the app, as the console does
-- `delivery_error` (string): Why it couldn't be delivered
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
 - `previewed` (boolean)
-- `redirect_url` (string): Where the app's answer goes; handed back only with deliver false
+- `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
 
@@ -295,15 +291,16 @@ Arguments:
 - `display_name` (string): The group's name, as people see it (at most 64 characters)
 - `join_policy` (string): Who may join: open (anyone), approval (asks, an admin approves; the default) or invite (by invite only)
 - `name` (string): The group's handle label, as garden-club
+- `town_notifications` (boolean): Let the town AppView (client https://api.delve.town/oauth/client-metadata.json) read the group's members space and feed, read only (space:org.atgrp.members and space:town.delve.space.feed, action=read), to send its members their notifications. Default true; false grants nothing
 
 Structured content:
 
-- `appview` (object): Whether the town AppView can read the group: reading (its grant approved), not_yet (with why; asked again at the next sync), bot_member (an AppView without grants, admitted as a member), or awaiting_grant Fields: `status`, `why`.
+- `appview` (object): Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant Fields: `status`, `why`.
 - `confirmed` (boolean): Whether the founder's confirmation of its membership is written
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
 - `feeds` (array): The group's feed, an at:space/ URI: post there with post's space
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`.
+- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `join_policy` (string): The join policy the group host has for the group
 - `join_policy_confirmed` (boolean): Whether the group host's policy, read back, is the one asked for
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
@@ -1234,7 +1231,7 @@ Arguments:
 
 Structured content:
 
-- `groups` (array) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`.
+- `groups` (array) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 
 ## `get_note`
 
@@ -1945,7 +1942,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`.
+- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -2264,13 +2261,10 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
-- `callback_status` (integer): The app's answer to the delivery (2xx or 3xx)
-- `delivered` (boolean): at_mcp delivered the answer to the app, as the console does
-- `delivery_error` (string): Why it couldn't be delivered
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
 - `previewed` (boolean)
-- `redirect_url` (string): Where the app's answer goes; handed back only with deliver false
+- `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
 
@@ -2389,7 +2383,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `again` (boolean): true replies again where this account already replied
+- `again` (boolean): For operators' own scripts (docs/operations.md)
 - `images` (array): Images to attach. Each is base64 data or a file path, its MIME type, and alt text. Alt text is what a reader who cannot see the image gets. Fields: `alt`, `data`, `mimeType`, `mime_type`, `path`.
 - `labels` (array): Content warnings the post gives itself, any of sexual, nudity, porn, graphic-media. Readers' apps hide or blur it to match.
 - `langs` (array): BCP-47 language tags for the reply text, such as ["en"] or ["es"]. If you leave this out, the reply gets the parent post's language tags. If the parent post has no tags, the reply has none either.

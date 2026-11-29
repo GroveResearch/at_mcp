@@ -930,6 +930,10 @@ defmodule AtMcp.Reading do
           true ->
             nil
         end,
+        if(g["town_declined"] == true,
+          do:
+            ~L"Delvetown notifications: off (declined at founding). approve_group_app for the town AppView, when it asks, turns them on."
+        ),
         if(g["appview_lost"] == true,
           do:
             cat([
@@ -1212,28 +1216,9 @@ defmodule AtMcp.Reading do
                 join(Enum.map(withheld, &ident/1), :comma)
               ])
           ),
-          cond do
-            r["delivered"] == true ->
-              cat([
-                ~L"Delivered to the app: it answered ",
-                int(r["callback_status"] || 0),
-                ~L", so its sign-in is finished."
-              ])
-
-            is_binary(r["delivery_error"]) ->
-              cat([
-                ~L"It couldn't be delivered to the app (",
-                literal(r["delivery_error"]),
-                ~L"). Its code lasts 60 seconds: hand this to the app now, or start its sign-in again: ",
-                url(r["redirect_url"])
-              ])
-
-            is_binary(r["redirect_url"]) ->
-              cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-
-            true ->
-              nil
-          end
+          if(is_binary(r["redirect_url"]),
+            do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
+          )
         ],
         :line
       )
@@ -1446,7 +1431,10 @@ defmodule AtMcp.Reading do
       ),
       case r["appview"] do
         %{"status" => "reading"} ->
-          ~L" The town AppView can now read this group's members and feed, to send its members their notifications; it writes nothing. An admin signs it out in the group's console."
+          ~L" The town AppView holds its read grant for this group's members and feed, to send its members their notifications. An admin signs it out in the group's console."
+
+        %{"status" => "off"} ->
+          ~L" The town AppView was given no grant (town_notifications false), so members get no notifications from it; approve_group_app can let it in later, when it asks."
 
         %{"status" => "not_yet"} = a ->
           cat([

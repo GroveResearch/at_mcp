@@ -1476,6 +1476,65 @@ defmodule AtMcp.SpacesSessionTest do
                "1 new post you haven't opened, as the app counts them"
     end
 
+    # The founder decides before founding (town_notifications): false, the
+    # AppView gets no grant, routine sync never approves a first one, and
+    # the group says so; a member's explicit approval undoes it.
+    test "founding with town_notifications false grants the AppView nothing, until a member lets it in",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      dir = Path.join(System.tmp_dir!(), "town-choice-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      Application.put_env(:at_mcp, :town_choice_path, Path.join(dir, "town-declined.json"))
+
+      need = %{status: "grantNeeded", requestUri: "urn:req:declined"}
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [need, need, need])
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :town_choice_path)
+        Application.delete_env(:at_mcp, :spaces_session_test_register_status)
+        File.rm_rf!(dir)
+      end)
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{
+                   name: "quiet",
+                   display_name: "Quiet",
+                   join_policy: "invite",
+                   town_notifications: false
+                 }
+               ])
+
+      assert made.appview == %{status: "off"}
+      refute_received {:approved, _}
+      assert AtMcp.Spaces.TownChoice.declined?("did:plc:newgroup")
+
+      assert AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made))) =~
+               "was given no grant (town_notifications false)"
+
+      # Routine sync for a declined group: the AppView asks, and nothing is
+      # approved; get_my_groups says notifications are off.
+      :ok = AtMcp.Spaces.TownChoice.decline("did:plc:group")
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        need,
+        %{status: "registered"}
+      ])
+
+      _ = AtMcp.Effects.spaces(ctx.effects, :group_spaces, [[register: true]])
+      refute_received {:approved, _}
+
+      assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      assert g.town_declined == true
+
+      assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
+               "Delvetown notifications: off (declined at founding)"
+
+      :ok = AtMcp.Spaces.TownChoice.allow("did:plc:newgroup")
+      refute AtMcp.Spaces.TownChoice.declined?("did:plc:newgroup")
+    end
+
     # The AppView's session in a group can lapse (its approving member left,
     # say): members then hear nothing, so get_my_groups says so.
     test "get_my_groups flags a group the AppView no longer reads", ctx do
@@ -1567,7 +1626,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert made.notifications_member == nil
 
       text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
-      assert text =~ "The town AppView can now read this group's members and feed"
+      assert text =~ "The town AppView holds its read grant for this group's members and feed"
       refute text =~ "bot member"
 
       # A callback that fails: said, and asked again at the next sync.

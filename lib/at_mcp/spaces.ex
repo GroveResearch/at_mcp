@@ -888,7 +888,13 @@ defmodule AtMcp.Spaces do
             if(unread, do: app_unread(unread, view.did), else: new_posts(session, view.feeds))
           )
           # Asked only for the tool's reading: it registers each group again.
-          |> Map.merge(if(check_appview, do: appview_hearing(session, view), else: %{}))
+          |> Map.merge(
+            cond do
+              AtMcp.Spaces.TownChoice.declined?(view.did) -> %{town_declined: true}
+              check_appview -> appview_hearing(session, view)
+              true -> %{}
+            end
+          )
         end
 
       {:ok, %{groups: groups}}
@@ -1152,12 +1158,31 @@ defmodule AtMcp.Spaces do
             case approve_grant(session, space, request) do
               {:ok, _} ->
                 # Registered again, now that the grant is held.
+                # Connected means the AppView says it holds the grant
+                # (registered, asking for nothing), not that the callback
+                # answered.
                 case AtMcp.ATProto.register_space(
                        session,
                        Map.delete(params, :delegationToken)
                      ) do
-                  {:ok, again} -> {:ok, Map.put(again, :grant, %{approved: true})}
-                  {:error, _} -> {:ok, Map.put(answer, :grant, %{approved: true})}
+                  {:ok, again} ->
+                    grant =
+                      if is_nil(grant_needed(again)),
+                        do: %{approved: true},
+                        else: %{
+                          approved: false,
+                          why: "the town AppView doesn't hold the grant yet after its approval"
+                        }
+
+                    {:ok, Map.put(again, :grant, grant)}
+
+                  {:error, f} ->
+                    {:ok,
+                     Map.put(answer, :grant, %{
+                       approved: false,
+                       why:
+                         "the town AppView couldn't be asked whether it holds the grant (#{to_failure(f).message})"
+                     })}
                 end
 
               {:error, reason} ->
@@ -1264,7 +1289,18 @@ defmodule AtMcp.Spaces do
   # grant. The code is delivered and its answer checked: one not delivered
   # is a failure, asked again at the next sync.
   defp approve_group_grant(session, group, %{request_uri: uri}) when is_binary(uri) do
-    with {:ok, asked} <-
+    with :ok <-
+           if(AtMcp.Spaces.TownChoice.declined?(group),
+             do:
+               {:error,
+                Failure.new(:refused,
+                  detail: :town_declined,
+                  message:
+                    "The group's founder chose not to let the town AppView read it (town_notifications false); nothing was approved."
+                )},
+             else: :ok
+           ),
+         {:ok, asked} <-
            group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}),
          :ok <- appview_asking(session, asked, group),
          {:ok, %{"redirectUrl" => redirect}} <-
@@ -1344,17 +1380,6 @@ defmodule AtMcp.Spaces do
          detail: :redirect_refused,
          message: "The group host gave no redirect."
        )}
-
-  # The answer delivered to the app, as the console does; with deliver
-  # false, handed back for an app that takes it itself.
-  defp delivered(%{redirect_url: url} = result, true) do
-    case deliver_redirect(url) do
-      {:ok, status} -> Map.merge(result, %{delivered: true, callback_status: status})
-      {:error, f} -> Map.merge(result, %{delivered: false, delivery_error: f.message})
-    end
-  end
-
-  defp delivered(result, _hand_back), do: Map.put(result, :delivered, false)
 
   defp appview_asking(session, asked, group) do
     client = get_in(asked, ["client", "clientId"]) || get_in(asked, ["client", "client_id"])
@@ -1709,12 +1734,25 @@ defmodule AtMcp.Spaces do
 
       confirmed = confirm_membership(session, group)
       effective = effective_join_policy(session, group, made["meta"])
-      # Through its grant when the AppView asks for one (grantNeeded); only
-      # an AppView without grants (the fallback) is admitted as a bot member.
+      # The founder decides before the call (`town_notifications`, which
+      # names the client and the read scope): true, the AppView's grant is
+      # approved when it asks (grantNeeded); false, nothing is granted, and
+      # the members space isn't registered with it. Only an AppView without
+      # grants (the fallback) is admitted as a bot member, and only when
+      # asked for.
+      town? = args[:town_notifications] != false
+
       grant =
-        case register_space(session, %{space: members}) do
-          {:ok, %{grant: grant}} -> grant
-          _ -> nil
+        cond do
+          not town? ->
+            :ok = AtMcp.Spaces.TownChoice.decline(group)
+            :off
+
+          true ->
+            case register_space(session, %{space: members}) do
+              {:ok, %{grant: grant}} -> grant
+              _ -> nil
+            end
         end
 
       # An invite-only group turns away the AppView's request to join, for
@@ -1756,6 +1794,9 @@ defmodule AtMcp.Spaces do
          appview: appview_outcome(grant, policy),
          notifications_member:
            cond do
+             grant == :off ->
+               nil
+
              grant ->
                nil
 
@@ -1776,6 +1817,7 @@ defmodule AtMcp.Spaces do
 
   # Whether the town AppView can read the new group, for the founding
   # sentence: let in through its grant, or why not yet.
+  defp appview_outcome(:off, _policy), do: %{status: "off"}
   defp appview_outcome(%{approved: true}, _policy), do: %{status: "reading"}
 
   defp appview_outcome(%{approved: false, why: why}, _policy),
@@ -2803,7 +2845,7 @@ defmodule AtMcp.Spaces do
   Nothing is approved for a group the preview does not offer this member:
   the approval is exactly the request that was shown.
   """
-  def approve_group_app(session, request_uri, group, approve?, deliver? \\ true) do
+  def approve_group_app(session, request_uri, group, approve?) do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, shown} <- if(approve?, do: previewed(session, request_uri), else: {:ok, nil}),
          {:ok, preview} <-
@@ -2839,9 +2881,15 @@ defmodule AtMcp.Spaces do
               )
           )
 
-          {:ok,
-           Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})
-           |> delivered(deliver?)}
+          # The town AppView let in by a member's explicit approval: a
+          # founder's earlier "no" (town_notifications false) is undone.
+          if facts.app.client_id == appview_client_id(),
+            do: AtMcp.Spaces.TownChoice.allow(group)
+
+          # Handed back to the app that was previewed, never delivered from
+          # here: at_mcp delivers only to the pinned Town AppView, on its
+          # own path (`approve_group_grant/3`).
+          {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
         end
       else
         with {:ok, declined} <-
@@ -2852,9 +2900,7 @@ defmodule AtMcp.Spaces do
             "#{Session.did(session)} turned away app #{facts.app.client_id} for group #{group}"
           )
 
-          {:ok,
-           Map.merge(facts, %{approved: false, redirect_url: declined["redirectUrl"]})
-           |> delivered(deliver?)}
+          {:ok, Map.merge(facts, %{approved: false, redirect_url: declined["redirectUrl"]})}
         end
       end
     end

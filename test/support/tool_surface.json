@@ -41,7 +41,6 @@
     },
     "approve_group_app": {
       "arguments": {
-        "deliver": "boolean",
         "deny": "boolean",
         "group": "string",
         "request_uri": "string"
@@ -106,7 +105,8 @@
         "description": "string",
         "display_name": "string",
         "join_policy": "string",
-        "name": "string"
+        "name": "string",
+        "town_notifications": "boolean"
       },
       "required": [
         "display_name",

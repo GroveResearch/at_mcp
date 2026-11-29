@@ -1536,7 +1536,7 @@ defmodule AtMcp.MCP.Server do
       )
     )
 
-    param(:again, :boolean, description: "true replies again where this account already replied")
+    param(:again, :boolean, description: "For operators' own scripts (docs/operations.md)")
 
     run(fn a, state ->
       e = state.effects
@@ -3432,10 +3432,15 @@ defmodule AtMcp.MCP.Server do
       schema: %{type: "string", enum: ["open", "approval", "invite"]}
     )
 
+    param(:town_notifications, :boolean,
+      description:
+        "Let the town AppView (client https://api.delve.town/oauth/client-metadata.json) read the group's members space and feed, read only (space:org.atgrp.members and space:town.delve.space.feed, action=read), to send its members their notifications. Default true; false grants nothing"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :create_group, [
-          Map.take(a, [:name, :display_name, :description, :join_policy])
+          Map.take(a, [:name, :display_name, :description, :join_policy, :town_notifications])
         ]),
         state
       )
@@ -3757,18 +3762,12 @@ defmodule AtMcp.MCP.Server do
         "true to turn the app away; it then gets an access_denied answer at redirect_url"
     )
 
-    param(:deliver, :boolean,
-      description:
-        "false hands the redirect back instead of at_mcp delivering it, for an app on this machine that takes it itself"
-    )
-
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :approve_group_app, [
           Map.fetch!(a, :request_uri),
           a[:group],
-          a[:deny] != true,
-          a[:deliver] != false
+          a[:deny] != true
         ]),
         state
       )

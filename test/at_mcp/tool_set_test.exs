@@ -42,7 +42,8 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
   # stop or deletion doesn't leave a group without an admin; full set only.
   # +300 for approve_group_app's deliver, as the console delivers.
-  @full_bound 128_100
+  # +300 for note cids and reply's again (L94-L95).
+  @full_bound 128_400
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

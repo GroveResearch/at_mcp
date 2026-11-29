@@ -25,7 +25,8 @@ defmodule AtMcp.DuplicateReplyTest do
              AtMcp.Effects.reply(ctx.effects, @parent, "again?", [])
 
     assert message =~ mine
-    assert message =~ "again true"
+    # Offered to operators, not in text the model reads.
+    refute message =~ "again"
 
     assert {:ok, _} = AtMcp.Effects.reply(ctx.effects, @parent, "on purpose", again: true)
   end
