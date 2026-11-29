@@ -4884,28 +4884,71 @@ defmodule AtMcp.Spaces do
   # password may not.
   defp privileged_session(session, method) do
     with {:ok, oauth} <- oauth_session(session) do
-      if holds_method?(oauth, method) do
-        {:ok, oauth}
-      else
-        # A session that began before the account became a principal holds
-        # none of the agent routes: log in again with the key, once, for the
-        # scope the account now needs.
-        case AtMcp.Spaces.Login.fresh(Session.did(session)) do
-          {:ok, creds} ->
-            fresh = AtMcp.Spaces.Login.session(creds, Session.handle(session))
+      if holds_method?(oauth, method),
+        do: {:ok, oauth},
+        else: fresh_for_routes(session, method)
+    end
+  end
 
-            # Still without them: an account with no rotation key isn't a
-            # principal; one with a key wasn't granted what it asked for.
-            cond do
-              holds_method?(fresh, method) -> {:ok, fresh}
-              principal?(Session.did(session)) -> routes_not_granted(method)
-              true -> not_a_principal(method)
-            end
+  # A session that began before the account became a principal holds none
+  # of the agent routes: log in again with the key, once, for the scope the
+  # account now needs. One such login per account at a time: a call arriving
+  # while another logs in waits for it, then takes the session it made, so
+  # two calls at once never race two logins.
+  defp fresh_for_routes(session, method) do
+    did = Session.did(session)
 
-          _ ->
-            relogin_needed(method)
+    :global.trans(
+      {{__MODULE__, :fresh_login, did}, self()},
+      fn ->
+        case current_with(did, Session.handle(session), method) do
+          {:ok, _} = current -> current
+          :none -> log_in_for_routes(session, method)
         end
-      end
+      end,
+      [node()],
+      :infinity
+    )
+  end
+
+  # The account's session now, if another call's login already gave it the
+  # route.
+  defp current_with(did, handle, method) do
+    with {:ok, creds} <- AtMcp.Spaces.Login.credentials(did),
+         current = AtMcp.Spaces.Login.session(creds, handle),
+         true <- holds_method?(current, method) do
+      {:ok, current}
+    else
+      _ -> :none
+    end
+  end
+
+  defp log_in_for_routes(session, method) do
+    case AtMcp.Spaces.Login.fresh(Session.did(session)) do
+      {:ok, creds} ->
+        fresh = AtMcp.Spaces.Login.session(creds, Session.handle(session))
+
+        # Still without them: an account with no rotation key isn't a
+        # principal; one with a key wasn't granted what it asked for.
+        cond do
+          holds_method?(fresh, method) -> {:ok, fresh}
+          principal?(Session.did(session)) -> routes_not_granted(method)
+          true -> not_a_principal(method)
+        end
+
+      # No login key here: at_mcp can't sign it in again itself.
+      {:error, %Failure{detail: :no_login_key}} ->
+        no_key_to_relogin(method)
+
+      # The login didn't complete now (the PDS limiting sign-ins, a network
+      # failure): not a stale session, and safe to try again.
+      {:error, reason} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :fresh_login_failed,
+           message:
+             "A fresh sign-in for #{method} didn't complete now (#{failure_text(to_failure(reason))}); nothing was sent, and trying again is safe."
+         )}
     end
   end
 
@@ -4978,13 +5021,15 @@ defmodule AtMcp.Spaces do
            "This account is a principal, but a fresh sign-in with its key wasn't granted #{method}: its PDS didn't grant the agent routes it asked for. Check that the PDS offers them; AT_MCP_AGENT_SCOPE=rpc asks for each by name (docs/settings.md)."
        )}
 
-  defp relogin_needed(method),
+  # Its session lacks the routes, and with no login key here at_mcp can't
+  # sign it in again for them: its operator does, in a browser.
+  defp no_key_to_relogin(method),
     do:
       {:error,
        Failure.new(:refused,
-         detail: :relogin_needed,
+         detail: :no_login_key,
          message:
-           "This account's session doesn't hold #{method}: it began before the account was made a principal (rotation_key). Log it in again: at_mcp-accounts reconnect NAME, or restart at_mcp."
+           "This account's session doesn't hold #{method}, and it has no login key here, so at_mcp can't sign it in again for it: its operator signs it in (at_mcp-accounts login NAME)."
        )}
 
   defp oauth_session(%ProtoRune.Atproto.OAuth.Session{} = session), do: {:ok, session}

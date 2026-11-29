@@ -3547,6 +3547,47 @@ defmodule AtMcp.SpacesSessionTest do
       refute message =~ "rotation-key"
     end
 
+    # Two calls at once, right after the account became a principal: one
+    # fresh login between them, the second waiting for the first and taking
+    # its session, never the advice for a session that began too early.
+    test "two agent calls at once after becoming a principal share one fresh login", ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{login_delay_ms: 300}))
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      results =
+        for _ <- 1..2 do
+          Task.async(fn -> AtMcp.Effects.spaces(ctx.effects, :get_my_agents, []) end)
+        end
+        |> Task.await_many(10_000)
+
+      assert [{:ok, _}, {:ok, _}] = results
+      assert logins.() == before + 1
+    end
+
+    # A fresh login that doesn't complete is safe to retry, and says so;
+    # never that the session began before the account was a principal.
+    test "a fresh login that fails now is said as safe to retry", ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{login_error: "rate_limited"}))
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: :fresh_login_failed,
+                message: message
+              }} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert message =~ "trying again is safe"
+      refute message =~ "began before"
+      refute message =~ "reconnect"
+    end
+
     test "deletes an agent only with confirm, never this account itself, and retires its key",
          ctx do
       ctx.write_accounts.(@rotation)
