@@ -153,6 +153,9 @@ defmodule AtMcp.Pairing do
       {:ok, _} = found ->
         found
 
+      {:error, %Failure{detail: "file_missing"}} ->
+        {:error, :pairing_cancelled}
+
       {:error, %Failure{detail: code} = failure} when code in @fatal ->
         if Map.get(opts, :resume), do: {:error, failure}, else: {:error, {:before_link, failure}}
 
@@ -241,6 +244,11 @@ defmodule AtMcp.Pairing do
             if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
             loop(opts, proof, link, account, deps, deadline, now, wait)
 
+          # The pending key is gone: the pairing was cancelled while this
+          # waited (setup --cancel), from another terminal.
+          {:error, %Failure{detail: "file_missing"}} ->
+            {:error, :pairing_cancelled}
+
           {:error, _} = error ->
             error
         end
@@ -249,6 +257,9 @@ defmodule AtMcp.Pairing do
         case try_login(opts, account, deps) do
           {:ok, _} = found ->
             found
+
+          {:error, %Failure{detail: "file_missing"}} ->
+            {:error, :pairing_cancelled}
 
           {:error, %Failure{detail: code}} = error when code in @fatal ->
             error

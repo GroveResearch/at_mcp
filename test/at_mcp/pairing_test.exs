@@ -243,6 +243,48 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
   end
 
+  # Cancelled from another terminal while this one waits: the key is gone,
+  # and the waiting setup says what that means, never the missing file.
+  test "a setup cancelled while it waits says so and points to repair", %{path: path} do
+    base = fakes(known_after: 1_000)
+    tries = :counters.new(1, [])
+
+    helper = fn
+      "oauth.login", %{keyFile: file} = params ->
+        :counters.add(tries, 1, 1)
+
+        # After the first tries, as --cancel does elsewhere.
+        if :counters.get(tries, 1) >= 3 do
+          File.rm(file)
+
+          {:error,
+           Failure.new(:refused, detail: "file_missing", message: "#{file} does not exist")}
+        else
+          base.helper.("oauth.login", params)
+        end
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, :pairing_cancelled} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | helper: helper}
+             )
+
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+  end
+
   test "a pending pairing for other details is refused, and --cancel discards it", %{path: path} do
     args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
 

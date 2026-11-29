@@ -1106,6 +1106,10 @@ defmodule AtMcp.AccountSetup do
     do:
       "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or discard it with --cancel."
 
+  defp message(:pairing_cancelled),
+    do:
+      "This pairing was cancelled (setup --cancel) while this command waited, so its key is gone. A link already open can still be used: if the principal created the agent after cancelling, it exists with no key anywhere. Give it one where it will run: at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 
   defp message(:pairing_state_unreadable),
