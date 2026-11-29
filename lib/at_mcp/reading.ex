@@ -1599,13 +1599,21 @@ defmodule AtMcp.Reading do
     g = if is_map(r["group"]), do: r["group"], else: %{}
 
     cat([
+      # Only group-host's "admitted" is a join; anything else ("pending")
+      # is a request its admins decide on.
       case r["status"] do
-        "requested" -> ~L"Asked to join "
+        "admitted" -> ~L"Joined "
         "already_member" -> ~L"Already a member of "
-        _ -> ~L"Joined "
+        _ -> ~L"Asked to join "
       end,
       group_named(r),
-      ~L".",
+      case r["status"] do
+        status when status in ["admitted", "already_member"] ->
+          ~L"."
+
+        _ ->
+          ~L". Its admins decide whether to let this account in; get_my_groups lists it once they do."
+      end,
       case g["feeds"] do
         [_ | _] = feeds ->
           cat([

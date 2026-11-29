@@ -526,6 +526,22 @@ defmodule AtMcp.MCP.ToolsTest do
     assert Enum.sort(AtMcp.MCP.Output.json_text_writes()) == ~w(identity_status post reply)
   end
 
+  # group-host answers requestJoin "admitted" or "pending"; only the first
+  # is a join (story 6, run 1: "Joined the group." for a pending request).
+  test "a join that is only a request says so, and names the group" do
+    g = %{"did" => "did:plc:g", "display_name" => "Readers", "handle" => "readers.groups.test"}
+
+    for tool <- ~w(accept_group_invite join_group) do
+      asked = AtMcp.Reading.written(tool, %{"status" => "pending", "group" => g})
+      assert asked =~ ~s(Asked to join "Readers" @readers.groups.test)
+      assert asked =~ "Its admins decide"
+      refute asked =~ "Joined"
+
+      joined = AtMcp.Reading.written(tool, %{"status" => "admitted", "group" => g})
+      assert joined =~ ~s(Joined "Readers")
+    end
+  end
+
   test "a write says what it did in words, and its JSON when asked for format json" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)

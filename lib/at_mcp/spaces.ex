@@ -903,9 +903,10 @@ defmodule AtMcp.Spaces do
              joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
 
           _ ->
-            # Asked, and waiting: confirmed when the group lets it in.
+            # Asked, and waiting: confirmed when the group lets it in. The
+            # answer names the group, as an admitted join's does.
             remember_asked(session, group)
-            {:ok, joined}
+            {:ok, Map.put_new(joined, "group", group_name_view(session, group))}
         end
       end
     else
@@ -3027,7 +3028,10 @@ defmodule AtMcp.Spaces do
     with {:record, space, _, _, _} <- space_uri(uri) || :error,
          {:ok, all} <- given(session, "space.all", %{space: space, limit: 1000}) do
       records = all["records"] || []
-      views = post_views(session, space_posts(records), records)
+      # As the feed reads it: what the group's moderators took down never
+      # shows, and one with replies stays as the placeholder they hang from.
+      {posts, removed} = moderated(session, space, space_posts(records), records)
+      views = post_views(session, posts, records) ++ removed
       by_uri = Map.new(views, &{&1["uri"], &1})
 
       case by_uri[uri] do
@@ -3148,6 +3152,18 @@ defmodule AtMcp.Spaces do
   end
 
   defp expired?(_exp, _now), do: false
+
+  # The group as getGroup shows it to anyone, member or not: its DID, and its
+  # name and handle where the host gives them.
+  defp group_name_view(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{} = g}} ->
+        %{"did" => group, "display_name" => g["displayName"], "handle" => g["handle"]}
+
+      _ ->
+        %{"did" => group}
+    end
+  end
 
   # The group as people know it, as the web names it: its name, else its
   # handle, else its DID.
