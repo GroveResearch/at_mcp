@@ -287,6 +287,77 @@ test('a logout says whether its server revoked the session', async () => {
     pds.refuseRevoke = false
   }
   assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  // The check itself can't be made: unknown, never true.
+  await login()
+  pds.refuseRefresh = true
+  try {
+    assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: 'unknown' })
+  } finally {
+    pds.refuseRefresh = false
+  }
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
+// The PDS grants the scope spelled out (a permission set expanded), other
+// text than asked for, while the loopback client's id is made from the scope
+// asked for. Refresh and revoke go as the client the session was issued to:
+// as any other, the PDS refuses the refresh and answers a revoke 200 having
+// revoked nothing.
+test('a session granted an expanded scope refreshes and is revoked as the client it was issued to', async () => {
+  const keyFile = join(dir, 'expanded.json')
+  pds.enroll((await call('key.generate', { keyFile })).result.jkt)
+  await call('oauth.logout', { did: pds.did })
+  pds.expandScope = true
+  try {
+    const consents = pds.consents
+    const live = pds.liveRefreshTokens()
+    const login = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.ifError(login.error)
+    assert.notEqual(login.result.scope, SCOPE, 'the granted scope is the expanded one')
+
+    // A refresh as the session's own client: no new login.
+    const refreshes = pds.refreshes
+    assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+    assert.ok(pds.refreshes > refreshes, 'it refreshed')
+    assert.equal(pds.consents, consents + 1)
+
+    const refused = pds.revokesRefused
+    const out = await call('oauth.logout', { did: pds.did })
+    assert.ifError(out.error)
+    assert.equal(out.result.revoked, true)
+    assert.equal(pds.revokesRefused, refused, 'no revoke went as another client')
+    assert.equal(pds.liveRefreshTokens(), live, 'no token row of this session is left on the PDS')
+  } finally {
+    pds.expandScope = false
+  }
+})
+
+// Asked as another client than the session's, a refresh is refused and a
+// revoke answered 200 with nothing revoked: that is never said to be a
+// revoke.
+test('a logout as another client than the session was issued to is never said to have revoked it', async () => {
+  const keyFile = join(dir, 'mismatch.json')
+  pds.enroll((await call('key.generate', { keyFile })).result.jkt)
+  await call('oauth.logout', { did: pds.did })
+  const live = pds.liveRefreshTokens()
+  assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+  assert.equal(pds.liveRefreshTokens(), live + 1)
+
+  // The scope its client is made from, as it would be for a session kept
+  // before it was saved: other text, so another client.
+  const scopes = join(dir, 'oauth-session-scopes.json')
+  await writeFile(scopes, JSON.stringify({ [pds.did]: { scope: `${SCOPE} account:email` } }))
+  await chmod(scopes, 0o600)
+
+  const refused = pds.revokesRefused
+  const out = await call('oauth.logout', { did: pds.did })
+  assert.ifError(out.error)
+  assert.equal(out.result.revoked, 'unknown')
+  assert.ok(pds.revokesRefused > refused, 'the revoke went as another client')
+  assert.equal(pds.liveRefreshTokens(), live + 1, 'and the PDS still holds the session')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+  pds.revokeKey()
 })
 
 // An account with no login key here (one on any host) signs in once in a
