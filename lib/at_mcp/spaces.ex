@@ -2150,7 +2150,7 @@ defmodule AtMcp.Spaces do
                nil
 
              not member_path?() ->
-               "The town AppView sends the group's members their notifications once a member approves its read grant, which gives it read-only access."
+               "The town AppView sends the group's members their notifications once its read grant, which gives it read-only access, is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
              policy == "invite" ->
                "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."

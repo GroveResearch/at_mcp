@@ -2653,7 +2653,8 @@ defmodule AtMcp.SpacesSessionTest do
       refute made.notifications_member =~ "bot member"
 
       text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
-      assert text =~ "once a member approves its read grant"
+      assert text =~ "once its read grant is approved"
+      assert text =~ "approve_group_app"
       refute text =~ "bot member"
 
       # The AppView's request to join is there (the stand-in lists one), and

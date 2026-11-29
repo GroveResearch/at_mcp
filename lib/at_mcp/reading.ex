@@ -1569,7 +1569,7 @@ defmodule AtMcp.Reading do
           ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
 
         %{"status" => "awaiting_grant"} ->
-          ~L" The town AppView reads it once a member approves its read grant."
+          ~L" The town AppView reads it once its read grant is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
         _ ->
           nil
