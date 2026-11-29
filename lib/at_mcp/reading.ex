@@ -1671,6 +1671,7 @@ defmodule AtMcp.Reading do
         Enum.reject(
           [
             if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
+            if(is_binary(c["wake"]), do: cat([~L"Wake: ", literal(c["wake"])])),
             if(c["spaces_host"] == "none",
               do:
                 cat([

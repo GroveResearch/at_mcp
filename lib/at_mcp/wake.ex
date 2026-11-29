@@ -53,6 +53,11 @@ defmodule AtMcp.Wake do
   # and its batch goes in the next wake. A handler with longer work (a model
   # session) starts it detached and exits, which delivers the batch.
   @hook_timeout_ms 30_000
+  # After this many timeouts in a row, the account's own status says its
+  # handler should detach (`health/1`), and the log says so once.
+  @timeouts_noticed 3
+  # How often each account's browser sign-in is looked at.
+  @sign_in_check_ms 300_000
 
   @doc "The reasons that wake an agent."
   def reasons, do: @reasons
@@ -93,10 +98,20 @@ defmodule AtMcp.Wake do
   @impl true
   def init(opts) do
     AtMcp.Listen.subscribe(:events)
+    check_ms = Keyword.get(opts, :sign_in_check_ms, @sign_in_check_ms)
+    Process.send_after(self(), :check_sign_ins, Keyword.get(opts, :first_sign_in_check_ms, 5_000))
 
     {:ok,
      %{
        accounts: %{},
+       # Consecutive timeouts of each account's command, by DID.
+       timeouts: %{},
+       sign_in_check_ms: check_ms,
+       # The accounts whose sign-ins are looked at: tests give their own.
+       sign_in_dids: Keyword.get(opts, :sign_in_dids, &__MODULE__.configured_dids/0),
+       sign_in_status: Keyword.get(opts, :sign_in_status, &AtMcp.Spaces.SignIns.status/1),
+       sign_in_notice: Keyword.get(opts, :sign_in_notice, &AtMcp.Spaces.SignIns.notice/1),
+       sent_path: Keyword.get_lazy(opts, :sign_in_sent_path, &sent_path/0),
        interval_ms:
          Keyword.get_lazy(opts, :interval_ms, fn ->
            Keyword.get(Application.get_env(:at_mcp, :wake, []), :interval_ms, @interval_ms)
@@ -172,8 +187,12 @@ defmodule AtMcp.Wake do
   end
 
   def handle_info({:fired, did, batch, dropped, result}, state) do
+    state = count_timeouts(state, did, result)
+
     case result do
       :ok ->
+        # A sign-in's notice is sent once: delivered, it isn't again.
+        for %{sign_in: key} <- batch, do: mark_sent(state.sent_path, key)
         {:noreply, state}
 
       {:error, reason} ->
@@ -182,7 +201,7 @@ defmodule AtMcp.Wake do
           "AtMcp wake for #{did} failed (#{describe(reason)}); its #{length(batch)} notifications go into the next wake"
         )
 
-        account = state.accounts[did]
+        account = Map.get(state.accounts, did, new_account())
 
         account =
           bounded(%{
@@ -196,11 +215,131 @@ defmodule AtMcp.Wake do
     end
   end
 
+  # Each account's browser sign-in (`at_mcp-accounts login`): when it turns
+  # renew_soon, and when it has ended, its operator is woken once with the
+  # notice every Spaces result carries then (AtMcp.Spaces.SignIns.notice/1).
+  def handle_info(:check_sign_ins, state) do
+    Process.send_after(self(), :check_sign_ins, state.sign_in_check_ms)
+    sent = read_sent(state.sent_path)
+
+    state =
+      Enum.reduce(state.sign_in_dids.(), state, fn did, state ->
+        with %{status: status, until: until} when status in ["renew_soon", "ended"] <-
+               state.sign_in_status.(did),
+             key = Enum.join([did, until, status], " "),
+             false <- key in sent,
+             hook when not is_nil(hook) <- state.hook.(did),
+             text when is_binary(text) <- state.sign_in_notice.(did) do
+          queue(state, did, %{
+            reason: "sign-in-" <> String.replace(status, "_", "-"),
+            # The same in every wake that carries it, for a handler to act once.
+            uri: "at-mcp://sign-in/#{did}/#{until}/#{status}",
+            author: nil,
+            indexed_at: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+            text: text,
+            sign_in: key
+          })
+        else
+          _ -> state
+        end
+      end)
+
+    {:noreply, state}
+  rescue
+    error ->
+      Logger.warning(
+        "AtMcp wake couldn't look at sign-ins (#{Exception.format_banner(:error, error) |> String.slice(0, 200)})"
+      )
+
+      {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def handle_call({:health, did}, _from, state) do
+    n = Map.get(state.timeouts, did, 0)
+
+    {:reply,
+     if(n >= @timeouts_noticed,
+       do:
+         "Wake handler timed out #{n} times in a row; start long work detached (setsid … &) and exit 0."
+     ), state}
+  end
+
+  @doc """
+  What `identity_status` and `get_account_context` say about the account's
+  wake: after #{@timeouts_noticed} timeouts of its command in a row, that its
+  handler should start long work detached; otherwise nil. Wakes go on being
+  retried either way.
+  """
+  def health(did, server \\ __MODULE__) when is_binary(did) do
+    GenServer.call(server, {:health, did}, 1_000)
+  catch
+    :exit, _ -> nil
+  end
+
+  defp count_timeouts(state, did, {:error, :timeout}) do
+    n = Map.get(state.timeouts, did, 0) + 1
+
+    if n == @timeouts_noticed,
+      do:
+        Logger.warning(
+          "AtMcp wake handler for #{did} timed out #{n} times in a row: it is stopped each time and woken again a minute later. Start long work detached (setsid … &) and exit 0; docs/operations.md shows how."
+        )
+
+    put_in(state.timeouts[did], n)
+  end
+
+  defp count_timeouts(state, did, _result),
+    do: %{state | timeouts: Map.delete(state.timeouts, did)}
+
+  @doc false
+  # The DIDs in the accounts file.
+  def configured_dids do
+    case accounts() do
+      {:ok, accounts} -> for %{"did" => did} when is_binary(did) <- accounts, do: did
+      _ -> []
+    end
+  end
+
+  # Which sign-in notices were delivered: "<did> <until> <status>" lines'
+  # worth, in the state folder, so a restart doesn't send one again.
+  defp sent_path,
+    do:
+      Application.get_env(:at_mcp, :wake_sign_ins_path) ||
+        Path.join(AtMcp.Inbound.Store.default_dir(), "wake-sign-ins.json")
+
+  defp read_sent(path) do
+    with {:ok, contents} <- AtMcp.PrivateFile.read(path),
+         {:ok, %{"sent" => sent}} when is_list(sent) <- Jason.decode(contents) do
+      sent
+    else
+      _ -> []
+    end
+  end
+
+  defp mark_sent(path, key) do
+    AtMcp.PrivateFile.mutate(path, fn current ->
+      sent =
+        with true <- is_binary(current),
+             {:ok, %{"sent" => sent}} when is_list(sent) <- Jason.decode(current) do
+          sent
+        else
+          _ -> []
+        end
+
+      {:ok,
+       Jason.encode!(%{"version" => 1, "sent" => Enum.uniq([key | sent]) |> Enum.take(1000)}),
+       :ok}
+    end)
+  catch
+    _, _ -> :error
+  end
 
   defp queue(state, did, item) do
     account =
-      Map.get(state.accounts, did, %{pending: [], dropped: 0, timer: nil, last: nil})
+      Map.get(state.accounts, did, new_account())
 
     pending =
       if Enum.any?(account.pending, &(&1.uri == item.uri)),
@@ -210,6 +349,8 @@ defmodule AtMcp.Wake do
     state = put_in(state.accounts[did], bounded(%{account | pending: pending}))
     schedule(state, did)
   end
+
+  defp new_account, do: %{pending: [], dropped: 0, timer: nil, last: nil}
 
   # The newest @pending_max, oldest first; the rest counted as dropped.
   defp bounded(%{pending: pending} = account) when length(pending) > @pending_max do
@@ -280,7 +421,7 @@ defmodule AtMcp.Wake do
       account: did,
       sent_at: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601(),
       count: length(batch),
-      notifications: batch,
+      notifications: Enum.map(batch, &Map.delete(&1, :sign_in)),
       resource: uri(did)
     }
   end

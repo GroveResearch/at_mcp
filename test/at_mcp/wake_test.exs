@@ -485,4 +485,143 @@ defmodule AtMcp.WakeTest do
     assert {:error, :usage} = run.(["--url", "https://wake.example"])
     assert stored.() == nil
   end
+
+  describe "an account's browser sign-in" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "wake-sign-in-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      {:ok, status} =
+        Agent.start_link(fn -> %{status: "active", until: "2026-12-12T10:00:00Z"} end)
+
+      {:ok, result} = Agent.start_link(fn -> [] end)
+      %{sent: Path.join(dir, "wake-sign-ins.json"), status: status, result: result}
+    end
+
+    defp start_sign_in_wake(%{sent: sent, status: status, result: result}) do
+      test = self()
+
+      {:ok, pid} =
+        Wake.start_link(
+          name: :"wake_#{System.unique_integer([:positive])}",
+          interval_ms: 100,
+          first_sign_in_check_ms: 0,
+          sign_in_check_ms: 100,
+          sign_in_sent_path: sent,
+          sign_in_dids: fn -> ["did:plc:signer"] end,
+          sign_in_status: fn _ -> Agent.get(status, & &1) end,
+          sign_in_notice: fn _ ->
+            "Sign-in for @signer.test ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @signer.test."
+          end,
+          hook: fn did -> {:test, did} end,
+          run: fn _hook, payload ->
+            send(test, {:woke, payload})
+
+            Agent.get_and_update(result, fn
+              [next | rest] -> {next, rest}
+              [] -> {:ok, []}
+            end)
+          end,
+          notify: fn _ -> :ok end
+        )
+
+      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      pid
+    end
+
+    test "wakes its operator once when it turns renew_soon and once when it has ended, a restart included",
+         ctx do
+      pid = start_sign_in_wake(ctx)
+      refute_receive {:woke, _}, 300
+
+      Agent.update(ctx.status, &%{&1 | status: "renew_soon"})
+      assert_receive {:woke, %{account: "did:plc:signer", notifications: [notice]}}, 1_000
+
+      assert notice == %{
+               reason: "sign-in-renew-soon",
+               uri: "at-mcp://sign-in/did:plc:signer/2026-12-12T10:00:00Z/renew_soon",
+               author: nil,
+               indexed_at: notice.indexed_at,
+               text:
+                 "Sign-in for @signer.test ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @signer.test."
+             }
+
+      refute_receive {:woke, _}, 500
+
+      # A restart doesn't send it again.
+      GenServer.stop(pid)
+      _pid = start_sign_in_wake(ctx)
+      refute_receive {:woke, _}, 400
+
+      Agent.update(ctx.status, &%{&1 | status: "ended"})
+      assert_receive {:woke, %{notifications: [%{reason: "sign-in-ended"}]}}, 1_000
+      refute_receive {:woke, _}, 500
+    end
+
+    test "a notice whose wake failed comes again until one is delivered, then never", ctx do
+      Agent.update(ctx.result, fn _ -> [{:error, {:status, 503}}] end)
+      Agent.update(ctx.status, &%{&1 | status: "renew_soon"})
+
+      capture_log(fn ->
+        _pid = start_sign_in_wake(ctx)
+        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 1_000
+        assert_receive {:woke, %{notifications: [%{reason: "sign-in-renew-soon"}]}}, 1_000
+        refute_receive {:woke, _}, 500
+      end)
+    end
+
+    test "a new sign-in is a new one: its own notices come when it nears its end", ctx do
+      Agent.update(ctx.status, &%{&1 | status: "renew_soon"})
+      _pid = start_sign_in_wake(ctx)
+      assert_receive {:woke, _}, 1_000
+      Agent.update(ctx.status, fn _ -> %{status: "renew_soon", until: "2026-12-26T10:00:00Z"} end)
+      assert_receive {:woke, %{notifications: [%{uri: uri}]}}, 1_000
+      assert uri =~ "2026-12-26T10:00:00Z"
+    end
+  end
+
+  test "a command that times out 3 times in a row is said once in the log and in the account's status, until one answers" do
+    test = self()
+    {:ok, results} = Agent.start_link(fn -> List.duplicate({:error, :timeout}, 4) end)
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 100,
+        hook: fn did -> {:test, did} end,
+        run: fn _hook, payload ->
+          send(test, {:woke, payload})
+
+          Agent.get_and_update(results, fn
+            [next | rest] -> {next, rest}
+            [] -> {:ok, []}
+          end)
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    log =
+      capture_log(fn ->
+        send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+        for _ <- 1..2, do: assert_receive({:woke, _}, 1_000)
+        Process.sleep(50)
+        assert Wake.health("did:plc:agent", pid) == nil
+        assert_receive {:woke, _}, 1_000
+        Process.sleep(50)
+
+        assert Wake.health("did:plc:agent", pid) ==
+                 "Wake handler timed out 3 times in a row; start long work detached (setsid … &) and exit 0."
+
+        # The fourth isn't logged again; the fifth answers, and the line goes.
+        assert_receive {:woke, _}, 1_000
+        assert_receive {:woke, _}, 1_000
+        Process.sleep(50)
+        assert Wake.health("did:plc:agent", pid) == nil
+      end)
+
+    assert length(String.split(log, "timed out 3 times in a row")) == 2
+  end
 end
