@@ -1671,6 +1671,7 @@ defmodule AtMcp.Reading do
         Enum.reject(
           [
             if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
+            if(is_binary(c["wake"]), do: cat([~L"Wake: ", literal(c["wake"])])),
             if(c["spaces_host"] == "none",
               do:
                 ~L"Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."

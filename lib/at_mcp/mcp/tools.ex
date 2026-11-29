@@ -1660,7 +1660,8 @@ defmodule AtMcp.MCP.Tools do
          |> Map.put(:write_quota, quota_view(quota))
          |> standing(effects)
          |> logged_out(effects)
-         |> oauth_sign_in()}
+         |> oauth_sign_in()
+         |> wake_health()}
     end
   end
 
@@ -1674,7 +1675,7 @@ defmodule AtMcp.MCP.Tools do
     identity =
       case identity_status(effects) do
         {:ok, s} ->
-          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in])
+          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped, :oauth_sign_in, :wake])
           |> Map.put(:network, AtMcp.Network.label())
           # The account's own host, which may not be the network's.
           |> Map.put(:host, AtMcp.Spaces.Host.host(s[:did]))
@@ -1739,6 +1740,7 @@ defmodule AtMcp.MCP.Tools do
     {:ok,
      %{
        sign_in: sign_in,
+       wake: identity[:wake],
        spaces_host: if(no_host, do: "none"),
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
@@ -1845,6 +1847,17 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp oauth_sign_in(status), do: status
+
+  # When the account's wake command keeps running past its window
+  # (AtMcp.Wake.health/1): said where the agent and its operator look.
+  defp wake_health(%{did: did} = status) when is_binary(did) do
+    case AtMcp.Wake.health(did) do
+      nil -> status
+      sentence -> Map.put(status, :wake, sentence)
+    end
+  end
+
+  defp wake_health(status), do: status
 
   # The tool surface reports one time format. `AtMcp.WriteQuota` keeps unix
   # seconds for embedding hosts and its own ledger.

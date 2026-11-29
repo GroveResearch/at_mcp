@@ -71,6 +71,39 @@ defmodule AtMcp.NotificationsResourceTest do
                    2_000
   end
 
+  test "a wake command that keeps timing out is said in identity_status and get_account_context, until one answers" do
+    did = "did:plc:restimeout"
+    client = start("res_timeout", did)
+    status = fn -> client |> call("identity_status", %{"format" => "json"}) |> Jason.decode!() end
+    refute Map.has_key?(status.(), "wake")
+
+    capture = fn ->
+      ExUnit.CaptureLog.capture_log(fn ->
+        for _ <- 1..3, do: send(AtMcp.Wake, {:fired, did, [], 0, {:error, :timeout}})
+        :sys.get_state(AtMcp.Wake)
+      end)
+    end
+
+    capture.()
+    on_exit(fn -> send(AtMcp.Wake, {:fired, did, [], 0, :ok}) end)
+
+    assert status.()["wake"] ==
+             "Wake handler timed out 3 times in a row; start long work detached (setsid … &) and exit 0."
+
+    assert call(client, "get_account_context", %{}) =~
+             ~s(Wake: "Wake handler timed out 3 times in a row; start long work detached)
+
+    send(AtMcp.Wake, {:fired, did, [], 0, :ok})
+    :sys.get_state(AtMcp.Wake)
+    refute Map.has_key?(status.(), "wake")
+  end
+
+  defp call(client, name, args) do
+    {:ok, result} = ExMCP.Client.call_tool(client, name, args, format: :map)
+    content = Map.get(result, "content") || Map.fetch!(result, :content)
+    Enum.map_join(content, fn item -> Map.get(item, "text") || Map.fetch!(item, :text) end)
+  end
+
   defp list(client) do
     case ExMCP.Client.list_resources(client, format: :map) do
       {:ok, %{"resources" => resources}} -> {:ok, %{resources: resources}}
