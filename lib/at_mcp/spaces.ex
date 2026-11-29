@@ -833,7 +833,7 @@ defmodule AtMcp.Spaces do
   The groups this account is in on the group host, each with its DID,
   handle, name, description, its spaces and the feeds among them.
   """
-  def get_my_groups(session) do
+  def get_my_groups(session, check_appview \\ false) do
     with {:ok, body} <-
            group_host_get(session, "org.atgrp.internal.getActorGroups", %{
              "actor" => Session.did(session),
@@ -842,10 +842,38 @@ defmodule AtMcp.Spaces do
       groups =
         for g <- body["groups"] || [] do
           view = group_view(session, g["did"], g)
-          Map.merge(view, new_posts(session, view.feeds))
+
+          view
+          |> Map.merge(new_posts(session, view.feeds))
+          # Asked only for the tool's reading: it registers each group again.
+          |> Map.merge(if(check_appview, do: appview_hearing(session, view), else: %{}))
         end
 
       {:ok, %{groups: groups}}
+    end
+  end
+
+  # Whether the town AppView still reads the group, as its registerSpace
+  # answers for the members space: `grantNeeded` means its session there is
+  # gone (the approving member left, or the approval lapsed), so members
+  # hear nothing until a member approves it again. Said only when it is so.
+  defp appview_hearing(session, %{did: did, spaces: spaces}) do
+    members =
+      Enum.find_value(spaces, "at:space/#{did}/org.atgrp.members/self", fn
+        %{type: "org.atgrp.members", uri: uri} -> uri
+        _ -> nil
+      end)
+
+    case AtMcp.ATProto.register_space(session, %{space: members}) do
+      {:ok, answer} ->
+        case grant_needed(answer) do
+          %{request_uri: uri} when is_binary(uri) -> %{appview_lost: true, appview_request: uri}
+          %{} -> %{appview_lost: true}
+          nil -> %{}
+        end
+
+      _ ->
+        %{}
     end
   end
 
@@ -2402,8 +2430,8 @@ defmodule AtMcp.Spaces do
     with {:space, space} <- space_uri(space) || :error,
          {:ok, all} <- given(session, "space.all", %{space: space, limit: 1000}) do
       records = all["records"] || []
-      posts = space_posts(records)
-      views = post_views(session, posts, records)
+      {posts, removed} = moderated(session, space, space_posts(records), records)
+      views = post_views(session, posts, records) ++ removed
 
       items =
         views
@@ -2471,6 +2499,93 @@ defmodule AtMcp.Spaces do
   end
 
   defp descendants(_uri, _children, _depth), do: []
+
+  # What the group's moderators took down, as group-host's moderation reads
+  # it (and the web's GroupSafety): `com.atproto.label.record` labels
+  # `!takedown`, from the group's own repository only, in the feed (a post,
+  # or one version of it with `cid`) and in the members space (an account:
+  # everything it wrote in the group). Taken-down posts leave the feed; one
+  # that has replies stays as a placeholder, "Removed by …'s moderators",
+  # with none of its text, so its replies read as replies.
+  defp moderated(session, space, posts, records) do
+    ["at:space", group | _] = String.split(space, "/")
+
+    members =
+      case given(session, "space.all", %{space: members_space(group), limit: 1000}) do
+        {:ok, %{"records" => r}} when is_list(r) -> r
+        _ -> []
+      end
+
+    labels = takedowns(records ++ members, group)
+
+    taken? = fn p ->
+      MapSet.member?(labels.accounts, p["repo"]) or
+        Enum.any?(labels.posts, fn {uri, cid} ->
+          uri == p["uri"] and (is_nil(cid) or cid == p["cid"])
+        end)
+    end
+
+    {gone, kept} = Enum.split_with(posts, taken?)
+
+    replied =
+      for p <- kept,
+          parent = get_in(p, ["record", "reply", "parent", "uri"]),
+          is_binary(parent),
+          into: MapSet.new(),
+          do: parent
+
+    named = group_name(session, group)
+
+    removed =
+      for uri <- Enum.uniq(Enum.map(gone, & &1["uri"]) ++ Enum.map(labels.posts, &elem(&1, 0))),
+          MapSet.member?(replied, uri) do
+        at =
+          Enum.find_value(gone, fn p ->
+            if p["uri"] == uri, do: (p["record"] || %{})["createdAt"]
+          end)
+
+        %{"uri" => uri, "removed_by" => named, "indexedAt" => at}
+      end
+
+    {kept, removed}
+  end
+
+  defp takedowns(records, group) do
+    now = DateTime.utc_now()
+
+    found =
+      for %{"repo" => ^group, "collection" => "com.atproto.label.record"} = r <- records,
+          v = r["record"] || r["value"] || %{},
+          v["val"] == "!takedown",
+          v["neg"] != true,
+          not expired?(v["exp"], now),
+          is_binary(v["uri"]),
+          do: {v["uri"], v["cid"]}
+
+    %{
+      accounts: for({"did:" <> _ = did, _} <- found, into: MapSet.new(), do: did),
+      posts: for({uri, cid} <- found, not String.starts_with?(uri, "did:"), do: {uri, cid})
+    }
+  end
+
+  defp expired?(exp, now) when is_binary(exp) do
+    case DateTime.from_iso8601(exp) do
+      {:ok, t, _} -> DateTime.compare(t, now) != :gt
+      _ -> false
+    end
+  end
+
+  defp expired?(_exp, _now), do: false
+
+  # The group as people know it, as the web names it: its name, else its
+  # handle, else its DID.
+  defp group_name(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{"displayName" => n}}} when is_binary(n) and n != "" -> n
+      {:ok, %{"group" => %{"handle" => h}}} when is_binary(h) -> "@" <> h
+      _ -> group
+    end
+  end
 
   defp space_posts(records) do
     post = AtMcp.Network.collection(:post)

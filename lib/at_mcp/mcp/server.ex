@@ -3771,7 +3771,7 @@ defmodule AtMcp.MCP.Server do
 
     run(fn _a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :get_my_groups, []),
+        AtMcp.Effects.spaces(state.effects, :get_my_groups, [true]),
         state,
         :groups
       )

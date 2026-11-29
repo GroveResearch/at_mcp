@@ -1344,6 +1344,99 @@ defmodule AtMcp.SpacesSessionTest do
                      5_000
     end
 
+    # As group-host's moderation and the web's GroupSafety read it: only
+    # the group's own `!takedown` labels count. A taken-down post that has
+    # replies stays as a placeholder, without its text.
+    test "a group's feed leaves out what its moderators took down, and names a removed post with replies",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      members = "at:space/did:plc:group/org.atgrp.members/self"
+      col = AtMcp.Network.collection(:post)
+      uri = fn repo, rkey -> "#{feed}/#{repo}/#{col}/#{rkey}" end
+
+      post = fn rkey, repo, at, extra ->
+        %{
+          "repo" => repo,
+          "collection" => col,
+          "rkey" => rkey,
+          "uri" => uri.(repo, rkey),
+          "valid" => true,
+          "record" => Map.merge(%{"text" => "secret #{rkey}", "createdAt" => at}, extra)
+        }
+      end
+
+      label = fn repo, target ->
+        %{
+          "repo" => repo,
+          "collection" => "com.atproto.label.record",
+          "rkey" => "l" <> Integer.to_string(:erlang.phash2(target)),
+          "valid" => true,
+          "record" => %{"val" => "!takedown", "uri" => target}
+        }
+      end
+
+      taken = uri.("did:plc:friend", "3k1")
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed => [
+              post.("3k1", "did:plc:friend", "2026-11-28T10:01:00.000Z", %{}),
+              post.("3k2", "did:plc:oauthagent", "2026-11-28T10:02:00.000Z", %{
+                "reply" => %{"root" => %{"uri" => taken}, "parent" => %{"uri" => taken}}
+              }),
+              post.("3k3", "did:plc:bad", "2026-11-28T10:03:00.000Z", %{}),
+              post.("3k4", "did:plc:friend", "2026-11-28T10:04:00.000Z", %{}),
+              label.("did:plc:group", taken),
+              # Not the group's: counts for nothing.
+              label.("did:plc:friend", uri.("did:plc:friend", "3k4"))
+            ],
+            members => [label.("did:plc:group", "did:plc:bad")]
+          }
+        })
+      )
+
+      assert {:ok, %{items: items}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+      by = Map.new(items, &{&1.uri, &1})
+
+      refute Map.has_key?(by, uri.("did:plc:bad", "3k3"))
+      assert Map.has_key?(by, uri.("did:plc:friend", "3k4"))
+      assert Map.has_key?(by, uri.("did:plc:oauthagent", "3k2"))
+      assert %{removed_by: "G"} = by[taken]
+
+      text = AtMcp.Reading.posts(Jason.decode!(Jason.encode!(%{items: items})))
+      assert text =~ ~s(Removed by "G"'s moderators.)
+      refute text =~ "secret 3k1"
+      refute text =~ "secret 3k3"
+    end
+
+    # The AppView's session in a group can lapse (its approving member left,
+    # say): members then hear nothing, so get_my_groups says so.
+    test "get_my_groups flags a group the AppView no longer reads", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:lost"}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+
+      assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      assert g.appview_lost == true and g.appview_request == "urn:req:lost"
+
+      assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
+               "Delvetown isn't hearing from this group"
+
+      # Inside at_mcp (sync, the first view), nothing is registered again.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      assert {:ok, %{groups: [plain]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      refute Map.has_key?(plain, :appview_lost)
+    end
+
     # As group-host's console's BackToApp: only https, or http to this
     # machine, and never a script, data or file URL.
     test "an approval's redirect is delivered only where the console would take a browser" do

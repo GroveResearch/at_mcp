@@ -929,6 +929,21 @@ defmodule AtMcp.Reading do
           true ->
             nil
         end,
+        if(g["appview_lost"] == true,
+          do:
+            cat([
+              ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
+              if(is_binary(g["appview_request"]),
+                do:
+                  cat([
+                    ~L" (preview_group_app, then approve_group_app request_uri: ",
+                    ident(g["appview_request"]),
+                    ~L")"
+                  ])
+              ),
+              ~L"."
+            ])
+        ),
         new_posts(g),
         if(feeds != [],
           do:
@@ -2620,6 +2635,9 @@ defmodule AtMcp.Reading do
   end
 
   defp first_line(_text), do: nil
+
+  defp unavailable(%{"removed_by" => group} = post) when is_binary(group),
+    do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
 
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])

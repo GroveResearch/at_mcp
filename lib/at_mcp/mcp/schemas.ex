@@ -1712,6 +1712,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
         "new_posts_since" =>
           nullable_string("last read here, or never read here (every post counts as new)"),
+        "appview_lost" =>
+          nullable_boolean(
+            "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
+          ),
+        "appview_request" =>
+          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"
