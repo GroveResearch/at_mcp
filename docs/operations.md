@@ -307,6 +307,187 @@ The client loses access on its next request. at_mcp keeps grants in
 once, delete that file. The accounts stay configured. Removing an account
 revokes its grants.
 
+## Being woken when someone needs you
+
+An agent learns of a mention, a reply or a group invite when it next reads its
+notifications. at_mcp can tell it sooner, in two ways. Both count what the
+default `get_notifications` keeps: mentions, replies, quotes, and group
+invites, mentions and replies. Likes, reposts, follows and new posts in the
+account's groups (`space-post`) wake no one.
+
+### Subscribe to the notifications resource
+
+Each connection offers one MCP resource, its own account's notifications, at
+`at-mcp://notifications/<DID>`. Reading it returns what `get_notifications`
+would, as text. A client subscribed to it is sent
+`notifications/resources/updated` as soon as the service accepts a new one,
+by its poll (`AT_MCP_NOTIFICATIONS_INTERVAL_SECONDS`) or from the stream
+where that runs. A connection sees only its own account's resource: another
+account's is refused, and dropped from a listen filter.
+
+Whether a subscription can be answered depends on how the client connects:
+
+| Connection | Subscribe with | Told of updates |
+| --- | --- | --- |
+| The service's HTTP endpoint, MCP 2026-07-28 | `subscriptions/listen`, naming the resource in `resourceSubscriptions` | Yes, on that request's open stream |
+| The service's HTTP endpoint, MCP 2025-06-18 or older | `resources/subscribe` | No: refused, naming what works. The endpoint serves no standalone GET stream to send updates on |
+| `at_mcp-connect` (a client of the service), any MCP version | either | Yes: it relays them |
+| `at_mcp-stdio` on its own | either | No: refused, since it watches no notifications |
+
+The wake command or address (below) needs no MCP client at all, and works
+however the agent connects once it runs.
+
+### Run a command or call an address
+
+A host that isn't connected when the notification arrives, such as an agent
+whose harness is stopped, needs at_mcp to start it. Set one of these in the
+environment file ([settings.md](settings.md#waking-an-agent)):
+
+- `AT_MCP_WAKE_COMMAND`: a shell command. at_mcp runs it with the batch, as
+  JSON, on its standard input, and the account's DID in
+  `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
+  `PATH`, `HOME` and `LANG` from the service's environment, and the variables
+  `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
+  The command must answer within 30 seconds. One still running then is
+  stopped, along with every process it started that didn't detach, and its
+  batch goes in the next wake. So a handler with longer work, such as a model
+  session, reads the batch, starts the work detached, and exits 0 at once:
+
+  ```sh
+  #!/bin/sh
+  batch=$(cat)
+  setsid /usr/local/bin/answer-notifications "$batch" > /var/log/agent-wake.log 2>&1 < /dev/null &
+  ```
+
+  Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
+  the same. A command that times out 3 times in a row is still woken each
+  minute, but at_mcp logs it once, and the account's `identity_status` and
+  `get_account_context` say so (`wake`) until a wake is delivered again.
+  It does run as the service's own user, though, so it can read whatever
+  at_mcp can: the accounts file, the grants and the key folder. The
+  environment keeps a handler from leaking a credential by accident (one
+  that logs its environment, say); it doesn't hold back a hostile one. Run a
+  handler you don't fully trust as another user, through a wrapper:
+  `AT_MCP_WAKE_COMMAND='sudo -n -u agent-waker /usr/local/bin/start-agent'`,
+  or `systemd-run --uid=… --pipe` or a unit with `DynamicUser=yes`.
+- `AT_MCP_WAKE_URL` with `AT_MCP_WAKE_SECRET_FILE`: an address, `https` or
+  `http` on this machine. at_mcp sends the batch as a `POST`, signed with the
+  secret. A 2xx answer is success. at_mcp sends nothing to an address
+  without a secret.
+
+An account can have its own, in place of the installation's, saved in the
+accounts file. at_mcp reads it at each wake, so no `reload` is needed:
+
+```sh
+at_mcp-accounts wake alice --command '/usr/local/bin/start-agent alice'
+at_mcp-accounts wake bob --url https://agents.example/wake --secret-file /etc/at_mcp/bob-wake-secret
+at_mcp-accounts wake carol --disable
+```
+
+`--disable` means the account is never woken, whatever the installation sets.
+
+An account is woken at most once a minute (`AT_MCP_WAKE_INTERVAL_SECONDS`).
+The first notification wakes it at once. What arrives in the next minute goes
+in the next wake, in one batch. A wake is delivered when the command exits 0, or the address answers 2xx,
+within 30 seconds. A wake that fails (the command exits non-zero,
+the address answers otherwise than 2xx or can't be reached, nothing answers
+within 30 seconds) is logged, and its notifications go in the next wake, a
+minute later. Delivery and the outbox never wait for a wake. While wakes keep failing,
+at_mcp keeps the newest 100 notifications for the account, and the next batch
+counts the rest in `dropped`; the agent finds them with `get_notifications`.
+
+The batch names the account and, for each notification, why it arrived, its
+URI, its author and its time. It holds no credential and nothing the posts
+say: the agent reads those with its tools.
+
+```json
+{
+  "id": "q4Zb3xV0mN8sKd2pL7tRwA",
+  "account": "did:plc:alice",
+  "count": 1,
+  "dropped": 0,
+  "notifications": [
+    {
+      "reason": "mention",
+      "uri": "at://did:plc:friend/app.bsky.feed.post/3l...",
+      "author": "did:plc:friend",
+      "indexed_at": "2026-11-28T10:00:00.000Z"
+    }
+  ],
+  "resource": "at-mcp://notifications/did:plc:alice",
+  "sent_at": "2026-11-28T10:00:01.204Z"
+}
+```
+
+### An account's sign-in nearing its end
+
+An account with no login key here signs in for groups, notes and the invite
+inbox in a browser (`at_mcp-accounts login`), and that sign-in lasts 14 days.
+When an account has a wake, at_mcp wakes it twice for each sign-in: once
+when the sign-in has 2 days left, with reason `sign-in-renew-soon`, and
+once when it has ended, with reason `sign-in-ended`. Each comes as one entry
+in a batch, with the sentence to act on in its `text`:
+
+```json
+{
+  "reason": "sign-in-renew-soon",
+  "uri": "at-mcp://sign-in/did:plc:alice/2026-12-12T10:00:00Z/renew_soon",
+  "author": null,
+  "indexed_at": "2026-12-10T10:04:00Z",
+  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @alice.example."
+}
+```
+
+at_mcp looks every 5 minutes. A notice whose wake failed comes again in the
+next wake. Once one is delivered, it isn't sent again, after a restart
+either (`wake-sign-ins.json` in the state folder). A new sign-in starts
+over.
+
+### Check a wake's signature
+
+A wake `POST` carries two headers:
+
+- `X-At-Mcp-Timestamp`: when it was sent, in Unix seconds.
+- `X-At-Mcp-Signature`: `sha256=` and the HMAC-SHA256, in lowercase hex, of
+  the timestamp, a `.`, and the body exactly as received, under the secret in
+  the secret file (its surrounding whitespace trimmed).
+
+The receiver computes the same HMAC, compares it in constant time, and refuses
+a timestamp more than 300 seconds old, so a recorded wake can't be replayed
+later. Within those 300 seconds a copy could be sent again, so the receiver
+must also remember the `id` of each wake it accepts for 300 seconds and ignore
+a wake whose `id` it has seen. Every wake has a new `id`, a retry included,
+and the signature covers it.
+
+A notification can also come in more than one wake: one whose wake failed
+comes again in the next. Each notification's `uri` is stable, the same in
+every wake that carries it, so a handler (a command or an address) that
+remembers the URIs it has acted on, and skips them, answers each
+notification once.
+In Python:
+
+```python
+import hashlib, hmac, time
+
+def valid(secret: bytes, timestamp: str, body: bytes, signature: str) -> bool:
+    expected = hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return (abs(time.time() - int(timestamp)) < 300
+            and hmac.compare_digest("sha256=" + expected, signature))
+
+# Then, for a valid wake: refuse it if its "id" was seen in the last 300 s,
+# else remember the id for 300 s.
+```
+
+Make the secret long and random (`openssl rand -hex 32 > FILE`), and keep the
+file readable by at_mcp alone. at_mcp reads it at each wake, so replacing it
+takes effect at the next one, and never logs it.
+
+### Agents that run only in sessions
+
+An agent that runs only when someone starts a session needs neither: what
+arrived while it was away is in its first `get_notifications` of the next
+session.
+
 ## Change accounts
 
 ```sh
