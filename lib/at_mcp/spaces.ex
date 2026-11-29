@@ -5176,12 +5176,21 @@ defmodule AtMcp.Spaces do
   identity that can't be read now is said so, and nothing is written.
   """
   def endorse_agent(session, agent) do
+    with {:ok, agent} <- endorse_check(session, agent), do: write_endorsement(session, agent)
+  end
+
+  @doc """
+  The checks `endorse_agent/2` makes before it writes, on their own: the
+  agent as a DID, or why it isn't endorsed. `AtMcp.Effects` runs them before
+  the write is dispatched, so an identity that can't be read now is said as
+  retryable with nothing sent, not as a write whose outcome is unknown.
+  """
+  def endorse_check(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent),
          :ok <- not_own_principal(session, agent),
-         :ok <- claims_agent_of(session, agent) do
-      write_endorsement(session, agent)
-    end
+         :ok <- claims_agent_of(session, agent),
+         do: {:ok, agent}
   end
 
   defp not_own_principal(session, agent) do
@@ -5215,8 +5224,10 @@ defmodule AtMcp.Spaces do
                  "#{agent}'s identity doesn't name this account as its principal (agent-of #{me}), so there is nothing to pair: nothing was written. The agent's identity names its principal first; then endorse it."
              )}
 
-      # The directory answered that there is no such identity.
-      {:error, %Failure{kind: :refused} = failure} ->
+      # The directory answered that there is no such identity: only a 404
+      # or 410 from it. Anything else (unreachable, 5xx, a host that doesn't
+      # resolve) is not a no.
+      {:error, %Failure{kind: :refused, status: status} = failure} when status in [404, 410] ->
         {:error,
          Failure.new(:refused,
            detail: :no_identity,
@@ -5234,9 +5245,11 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # The endorsement itself, for an agent this account has just made or
-  # taken on, whose identity names it already.
-  defp write_endorsement(session, agent) do
+  @doc """
+  The endorsement itself, for an agent `endorse_check/2` passed, or one
+  this account has just made or taken on, whose identity names it already.
+  """
+  def write_endorsement(session, agent) do
     begin_endorsement(session, agent)
   end
 

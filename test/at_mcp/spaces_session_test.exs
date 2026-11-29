@@ -2850,27 +2850,33 @@ defmodule AtMcp.SpacesSessionTest do
     # A stand-in PLC directory: each DID's document names this PDS and a
     # signing key; did:plc:gone has none.
     get "/plc/:did" do
-      if did == "did:plc:gone" do
-        send_resp(conn, 404, "not found")
-      else
-        agent_of = Application.get_env(:at_mcp, :spaces_session_test_agent_of, %{})[did] || []
+      cond do
+        did == "did:plc:gone" ->
+          send_resp(conn, 404, "not found")
 
-        json(conn, %{
-          id: did,
-          alsoKnownAs:
-            ["at://#{did}.test"] ++ Enum.map(agent_of, &"https://ident.link/agent-of/#{&1}"),
-          verificationMethod: [
-            %{id: "#{did}#atproto", type: "Multikey", publicKeyMultibase: "zQ3shKey"}
-          ],
-          service: [
-            %{
-              id: "#atproto_pds",
-              type: "AtprotoPersonalDataServer",
-              serviceEndpoint:
-                Application.get_env(:at_mcp, :spaces_session_test_doc_pds, "https://pds.test")
-            }
-          ]
-        })
+        # A directory failing, where a test asks for it.
+        did == "did:plc:broken" ->
+          send_resp(conn, 503, "unavailable")
+
+        true ->
+          agent_of = Application.get_env(:at_mcp, :spaces_session_test_agent_of, %{})[did] || []
+
+          json(conn, %{
+            id: did,
+            alsoKnownAs:
+              ["at://#{did}.test"] ++ Enum.map(agent_of, &"https://ident.link/agent-of/#{&1}"),
+            verificationMethod: [
+              %{id: "#{did}#atproto", type: "Multikey", publicKeyMultibase: "zQ3shKey"}
+            ],
+            service: [
+              %{
+                id: "#atproto_pds",
+                type: "AtprotoPersonalDataServer",
+                serviceEndpoint:
+                  Application.get_env(:at_mcp, :spaces_session_test_doc_pds, "https://pds.test")
+              }
+            ]
+          })
       end
     end
 
@@ -3695,6 +3701,25 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The directory says there is no such identity: a refusal, nothing sent.
       assert {:error, %AtMcp.Effects.Failure{detail: :no_identity}} = endorse.("did:plc:gone")
+
+      # It fails, or can't be reached: not a no, and not a write whose outcome
+      # is unknown either: nothing was sent, and trying again is safe.
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: :identity_unavailable,
+                message: m
+              }} =
+               endorse.("did:plc:broken")
+
+      assert m =~ "trying again is safe"
+
+      Application.put_env(:at_mcp, :plc_url, "http://127.0.0.1:1")
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :identity_unavailable}} =
+               endorse.("did:plc:mine")
+
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
 
       assert written.() == []
 
