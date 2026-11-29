@@ -456,6 +456,10 @@ jobs:
 
       - run: mix deps.get
 
+      # The Spaces helper, built: the OAuth round trip signs in and out
+      # through it, as an installation does.
+      - run: scripts/build_spaces_helper.sh
+
       - run: rm -rf _build/*/lib/at_mcp
 
       - name: The round trips
