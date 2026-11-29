@@ -39,7 +39,8 @@ defmodule AtMcp.ToolSetTest do
   # until 2027-02-26), full set only.
   # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
   # stop or deletion doesn't leave a group without an admin; full set only.
-  @full_bound 127_800
+  # +300 for approve_group_app's deliver, as the console delivers.
+  @full_bound 128_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

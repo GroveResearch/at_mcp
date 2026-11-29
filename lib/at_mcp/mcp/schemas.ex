@@ -1836,6 +1836,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it"
           ),
+        "appview" => %{
+          "type" => ["object", "null"],
+          "description" =>
+            "Whether the town AppView can read the group: reading (its grant approved), not_yet (with why; asked again at the next sync), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+          "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
+        },
         "join_policy" => nullable_string("The join policy the group host has for the group"),
         "join_policy_confirmed" =>
           nullable_boolean("Whether the group host's policy, read back, is the one asked for"),
@@ -1954,7 +1960,15 @@ defmodule AtMcp.MCP.Schemas do
         },
         "approved" => nullable_boolean(),
         "previewed" => nullable_boolean(),
-        "redirect_url" => nullable_string("Hand this to the app to finish its sign-in"),
+        "redirect_url" =>
+          nullable_string("Where the app's answer goes; handed back only with deliver false"),
+        "delivered" =>
+          nullable_boolean("at_mcp delivered the answer to the app, as the console does"),
+        "callback_status" => %{
+          "type" => ["integer", "null"],
+          "description" => "The app's answer to the delivery (2xx or 3xx)"
+        },
+        "delivery_error" => nullable_string("Why it couldn't be delivered"),
         "request" => any_object()
       })
 

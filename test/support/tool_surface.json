@@ -41,6 +41,7 @@
     },
     "approve_group_app": {
       "arguments": {
+        "deliver": "boolean",
         "deny": "boolean",
         "group": "string",
         "request_uri": "string"

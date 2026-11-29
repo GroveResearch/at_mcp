@@ -1195,9 +1195,28 @@ defmodule AtMcp.Reading do
                 join(Enum.map(withheld, &ident/1), :comma)
               ])
           ),
-          if(is_binary(r["redirect_url"]),
-            do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-          )
+          cond do
+            r["delivered"] == true ->
+              cat([
+                ~L"Delivered to the app: it answered ",
+                int(r["callback_status"] || 0),
+                ~L", so its sign-in is finished."
+              ])
+
+            is_binary(r["delivery_error"]) ->
+              cat([
+                ~L"It couldn't be delivered to the app (",
+                literal(r["delivery_error"]),
+                ~L"). Its code lasts 60 seconds: hand this to the app now, or start its sign-in again: ",
+                url(r["redirect_url"])
+              ])
+
+            is_binary(r["redirect_url"]) ->
+              cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
+
+            true ->
+              nil
+          end
         ],
         :line
       )
@@ -1407,7 +1426,27 @@ defmodule AtMcp.Reading do
       if(is_binary(r["feed_note"]), do: ~L" The group was made, but its feed wasn't."),
       if(is_binary(r["feed_error"]),
         do: cat([~L" The group host said: ", literal(r["feed_error"])])
-      )
+      ),
+      case r["appview"] do
+        %{"status" => "reading"} ->
+          ~L" The town AppView can now read this group's members and feed, to send its members their notifications; it writes nothing. An admin signs it out in the group's console."
+
+        %{"status" => "not_yet"} = a ->
+          cat([
+            ~L" The town AppView couldn't be let in yet (",
+            literal(a["why"] || ""),
+            ~L"): at_mcp asks again at its next sync."
+          ])
+
+        %{"status" => "bot_member"} ->
+          ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
+
+        %{"status" => "awaiting_grant"} ->
+          ~L" The town AppView reads it once a member approves its read grant."
+
+        _ ->
+          nil
+      end
     ])
   end
 

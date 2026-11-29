@@ -1066,8 +1066,8 @@ defmodule AtMcp.Spaces do
                        session,
                        Map.delete(params, :delegationToken)
                      ) do
-                  {:ok, again} -> {:ok, again}
-                  {:error, _} -> {:ok, answer}
+                  {:ok, again} -> {:ok, Map.put(again, :grant, %{approved: true})}
+                  {:error, _} -> {:ok, Map.put(answer, :grant, %{approved: true})}
                 end
 
               {:error, reason} ->
@@ -1075,7 +1075,8 @@ defmodule AtMcp.Spaces do
                   "approving the town AppView's read grant for #{space} failed; it stays registered meanwhile: #{inspect(reason, limit: 5)}"
                 )
 
-                {:ok, answer}
+                {:ok,
+                 Map.put(answer, :grant, %{approved: false, why: to_failure(reason).message})}
             end
         end
 
@@ -1165,14 +1166,15 @@ defmodule AtMcp.Spaces do
          message: "The AppView's request named no authorization URL."
        )}
 
-  # An admin approves the AppView's session as the group, in routine sync:
-  # a member without the admin role doesn't, since the session reads the
-  # group for everyone in it. getAuthorization first, to check it is the
-  # AppView asking for read alone, of the group's members space and feeds,
-  # in what it asks and in what the host would grant.
+  # A member approves the AppView's session as the group, in routine sync,
+  # as group-host's console lets any member with a role (narrowed to that
+  # member's roles), and as any member may reconnect it. getAuthorization
+  # first, to check it is the AppView asking for read alone, of the group's
+  # members space and feeds, in what it asks and in what the host would
+  # grant. The code is delivered and its answer checked: one not delivered
+  # is a failure, asked again at the next sync.
   defp approve_group_grant(session, group, %{request_uri: uri}) when is_binary(uri) do
-    with :ok <- group_admin(session, group),
-         {:ok, asked} <-
+    with {:ok, asked} <-
            group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}),
          :ok <- appview_asking(session, asked, group),
          {:ok, %{"redirectUrl" => redirect}} <-
@@ -1181,8 +1183,8 @@ defmodule AtMcp.Spaces do
              "group" => group
            }) do
       # The code in it lives 60 seconds: delivered at once.
-      _ = Req.get(redirect, redirect: false, retry: false)
-      {:ok, %{approved: true, group: group}}
+      with {:ok, status} <- deliver_redirect(redirect),
+           do: {:ok, %{approved: true, group: group, delivered: true, callback_status: status}}
     end
   end
 
@@ -1193,6 +1195,76 @@ defmodule AtMcp.Spaces do
          detail: :no_request_uri,
          message: "The AppView's request named no request_uri."
        )}
+
+  @doc """
+  Delivers an approval's redirect to the app, as group-host's console takes
+  the browser there (`BackToApp`): only `https`, or `http` to a loopback
+  address, never `javascript:`, `data:`, `vbscript:` or `file:`; one GET,
+  not following redirects. `{:ok, status}` for a 2xx or 3xx answer;
+  otherwise a failure saying what the app answered.
+  """
+  def deliver_redirect(url) when is_binary(url) do
+    uri = URI.parse(url)
+
+    loopback? = uri.host in ["127.0.0.1", "localhost", "::1", "[::1]"]
+
+    cond do
+      not ((uri.scheme == "https" and is_binary(uri.host)) or (uri.scheme == "http" and loopback?)) ->
+        {:error,
+         Failure.new(:refused,
+           detail: :redirect_refused,
+           message:
+             "The app's redirect isn't https (or http to this machine), so it wasn't delivered: #{uri.scheme || "no scheme"}."
+         )}
+
+      true ->
+        case Req.get(url, redirect: false, retry: false, receive_timeout: 10_000) do
+          {:ok, %{status: status}} when status in 200..399 ->
+            {:ok, status}
+
+          {:ok, %{status: status}} ->
+            {:error,
+             Failure.new(:indeterminate,
+               detail: :callback_failed,
+               message: "The app answered #{status} when its sign-in was delivered."
+             )}
+
+          {:error, reason} ->
+            {:error,
+             Failure.new(:indeterminate,
+               detail: :callback_failed,
+               message:
+                 "The app couldn't be reached to deliver its sign-in (#{inspect(reason, limit: 3)})."
+             )}
+        end
+    end
+  rescue
+    e ->
+      {:error,
+       Failure.new(:refused,
+         detail: :redirect_refused,
+         message: "The app's redirect couldn't be delivered: #{Exception.message(e)}."
+       )}
+  end
+
+  def deliver_redirect(_url),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :redirect_refused,
+         message: "The group host gave no redirect."
+       )}
+
+  # The answer delivered to the app, as the console does; with deliver
+  # false, handed back for an app that takes it itself.
+  defp delivered(%{redirect_url: url} = result, true) do
+    case deliver_redirect(url) do
+      {:ok, status} -> Map.merge(result, %{delivered: true, callback_status: status})
+      {:error, f} -> Map.merge(result, %{delivered: false, delivery_error: f.message})
+    end
+  end
+
+  defp delivered(result, _hand_back), do: Map.put(result, :delivered, false)
 
   defp appview_asking(session, asked, group) do
     client = get_in(asked, ["client", "clientId"]) || get_in(asked, ["client", "client_id"])
@@ -1262,43 +1334,6 @@ defmodule AtMcp.Spaces do
       )
 
   defp role_names(_roles), do: []
-
-  # Whether this account is an admin of `group`, from the group host's list.
-  defp group_admin(session, group) do
-    me = Session.did(session)
-
-    case group_host_get(session, "org.atgrp.internal.listMembers", %{
-           "group" => group,
-           "q" => me,
-           "limit" => 1
-         }) do
-      {:ok, %{"members" => found}} when is_list(found) ->
-        roles =
-          Enum.find_value(found, [], fn m ->
-            if get_in(m, ["actor", "did"]) == me, do: role_names(m["roles"])
-          end)
-
-        if "admin" in roles,
-          do: :ok,
-          else:
-            {:error,
-             Failure.new(:refused,
-               detail: :not_an_admin,
-               message:
-                 "The town AppView asks to read #{group} for its members' notifications; only an admin of the group approves that, and this account isn't one."
-             )}
-
-      {:error, _} = error ->
-        error
-
-      _ ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :roles_unknown,
-           message: "The group host didn't say this account's roles in #{group}."
-         )}
-    end
-  end
 
   # --- an outside app signing in as this account ---
   #
@@ -1584,11 +1619,18 @@ defmodule AtMcp.Spaces do
 
       confirmed = confirm_membership(session, group)
       effective = effective_join_policy(session, group, made["meta"])
-      _ = register_space(session, %{space: members})
+      # Through its grant when the AppView asks for one (grantNeeded); only
+      # an AppView without grants (the fallback) is admitted as a bot member.
+      grant =
+        case register_space(session, %{space: members}) do
+          {:ok, %{grant: grant}} -> grant
+          _ -> nil
+        end
 
       # An invite-only group turns away the AppView's request to join, for
       # good: it reads such a group through its grant alone.
-      if policy != "invite", do: add_notifications_member_later(session, group, members)
+      if is_nil(grant) and policy != "invite",
+        do: add_notifications_member_later(session, group, members)
 
       {:ok,
        %{
@@ -1621,13 +1663,18 @@ defmodule AtMcp.Spaces do
              true ->
                "The group host has the join policy #{effective}, not #{policy}: set it in its console."
            end,
+         appview: appview_outcome(grant, policy),
          notifications_member:
-           if(policy == "invite",
-             do:
-               "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join.",
-             else:
+           cond do
+             grant ->
+               nil
+
+             policy == "invite" ->
+               "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
+
+             true ->
                "The town AppView, which sends the group's members their notifications, is being added as a bot member: it asks to join, and at_mcp admits it in the next two minutes. An admin can remove it at any time; removed, it isn't added back."
-           ),
+           end,
          next:
            "Invite people with invite_to_group (group: #{group}); see who asks to join with get_join_requests.",
          # One admin is one account away from a group nobody runs.
@@ -1636,6 +1683,16 @@ defmodule AtMcp.Spaces do
        }}
     end
   end
+
+  # Whether the town AppView can read the new group, for the founding
+  # sentence: let in through its grant, or why not yet.
+  defp appview_outcome(%{approved: true}, _policy), do: %{status: "reading"}
+
+  defp appview_outcome(%{approved: false, why: why}, _policy),
+    do: %{status: "not_yet", why: why}
+
+  defp appview_outcome(nil, "invite"), do: %{status: "awaiting_grant"}
+  defp appview_outcome(nil, _policy), do: %{status: "bot_member"}
 
   defp group_handle(name) when is_binary(name) do
     name = name |> String.trim() |> String.trim_leading("@") |> String.downcase()
@@ -2569,7 +2626,7 @@ defmodule AtMcp.Spaces do
   Nothing is approved for a group the preview does not offer this member:
   the approval is exactly the request that was shown.
   """
-  def approve_group_app(session, request_uri, group, approve?) do
+  def approve_group_app(session, request_uri, group, approve?, deliver? \\ true) do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, shown} <- if(approve?, do: previewed(session, request_uri), else: {:ok, nil}),
          {:ok, preview} <-
@@ -2605,7 +2662,9 @@ defmodule AtMcp.Spaces do
               )
           )
 
-          {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
+          {:ok,
+           Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})
+           |> delivered(deliver?)}
         end
       else
         with {:ok, declined} <-
@@ -2616,7 +2675,9 @@ defmodule AtMcp.Spaces do
             "#{Session.did(session)} turned away app #{facts.app.client_id} for group #{group}"
           )
 
-          {:ok, Map.merge(facts, %{approved: false, redirect_url: declined["redirectUrl"]})}
+          {:ok,
+           Map.merge(facts, %{approved: false, redirect_url: declined["redirectUrl"]})
+           |> delivered(deliver?)}
         end
       end
     end

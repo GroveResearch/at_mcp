@@ -14,7 +14,8 @@ defmodule AtMcp.Spaces.Host do
 
   @doc "Reads `base`'s describeServer for `did` and keeps the answer."
   def check(did, base) when is_binary(did) and is_binary(base) do
-    url = String.trim_trailing(base, "/") <> "/xrpc/com.atproto.server.describeServer"
+    root = base |> String.trim_trailing("/") |> String.trim_trailing("/xrpc")
+    url = root <> "/xrpc/com.atproto.server.describeServer"
 
     answer =
       case Req.get(url, retry: false, receive_timeout: 5_000, connect_options: [timeout: 5_000]) do

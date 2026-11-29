@@ -788,7 +788,24 @@ defmodule AtMcp.SpacesSessionTest do
         {:approved, conn.body_params}
       )
 
-      json(conn, %{redirectUrl: "http://127.0.0.1/callback?code=c&state=s&iss=x"})
+      json(conn, %{
+        redirectUrl:
+          Application.get_env(
+            :at_mcp,
+            :spaces_session_test_redirect,
+            "http://127.0.0.1/callback?code=c&state=s&iss=x"
+          )
+      })
+    end
+
+    # An app's callback, which an approval's redirect is delivered to.
+    get "/callback" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:callback, conn.query_string}
+      )
+
+      send_resp(conn, Application.get_env(:at_mcp, :spaces_session_test_callback_status, 200), "")
     end
 
     get("/xrpc/org.atgrp.internal.getActorInvites",
@@ -1311,20 +1328,10 @@ defmodule AtMcp.SpacesSessionTest do
         ]
       })
 
-      # A member who isn't an admin doesn't approve it in routine sync.
+      # Any member approves it, as group-host's console lets any member
+      # (narrowed to that member's roles), and as any member reconnects it.
       Application.put_env(:at_mcp, :spaces_session_test_roles, ["member"])
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_roles) end)
-
-      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
-        need,
-        %{status: "registered"}
-      ])
-
-      _ = register.()
-      refute_received {:approved, _}
-
-      # An admin does.
-      Application.delete_env(:at_mcp, :spaces_session_test_roles)
 
       Application.put_env(:at_mcp, :spaces_session_test_register_status, [
         need,
@@ -1335,6 +1342,96 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_receive {:approved, %{"requestUri" => "urn:req:group", "group" => "did:plc:group"}},
                      5_000
+    end
+
+    # As group-host's console's BackToApp: only https, or http to this
+    # machine, and never a script, data or file URL.
+    test "an approval's redirect is delivered only where the console would take a browser" do
+      for url <- [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///etc/passwd",
+            "http://app.example/cb"
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :redirect_refused}} =
+                 AtMcp.Spaces.deliver_redirect(url),
+               url
+      end
+    end
+
+    # The founder approved the AppView by founding (L37d): in grants mode it
+    # reads the group through its grant, delivered and checked, and isn't
+    # also admitted as a bot member; the founding sentence says which.
+    test "founding in grants mode lets the AppView in through its grant, delivered, and says so",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      appview = AtMcp.Spaces.appview_client_id()
+      host = Application.get_env(:at_mcp, :group_host)
+
+      read = [
+        %{scope: "atproto"},
+        %{scope: "space:org.atgrp.members?authority=self&action=read"},
+        %{scope: "space:town.delve.space.feed?authority=self&action=read"}
+      ]
+
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, %{
+        client: %{clientId: appview},
+        requested: read,
+        groups: [%{did: "did:plc:newgroup", granted: read}]
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_authorization,
+              :spaces_session_test_redirect,
+              :spaces_session_test_callback_status,
+              :spaces_session_test_register_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      need = %{status: "grantNeeded", requestUri: "urn:req:found"}
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        need,
+        %{status: "registered"}
+      ])
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "grants", display_name: "Grants", join_policy: "approval"}
+               ])
+
+      assert_received {:approved, %{"requestUri" => "urn:req:found"}}
+      assert_received {:callback, "code=c"}
+      assert made.appview == %{status: "reading"}
+      assert made.notifications_member == nil
+
+      text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
+      assert text =~ "The town AppView can now read this group's members and feed"
+      refute text =~ "bot member"
+
+      # A callback that fails: said, and asked again at the next sync.
+      Application.put_env(:at_mcp, :spaces_session_test_callback_status, 500)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        need,
+        %{status: "registered"}
+      ])
+
+      assert {:ok, failed} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "grants2", display_name: "Grants 2", join_policy: "approval"}
+               ])
+
+      assert %{status: "not_yet", why: why} = failed.appview
+      assert why =~ "answered 500"
+
+      assert AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(failed))) =~
+               "couldn't be let in yet"
     end
 
     test "an outside app signs in as the account only after its request was previewed, and gets exactly that",
