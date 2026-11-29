@@ -2112,6 +2112,10 @@ defmodule AtMcp.MCP.Schemas do
   defp account_context_schema,
     do:
       object(%{
+        "sign_in" =>
+          nullable_string(
+            "When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon"
+          ),
         "spaces_host" =>
           nullable_string(
             "none: this account's own host serves no Spaces, so no notes or groups here"

@@ -4276,6 +4276,14 @@ defmodule AtMcp.Spaces do
     who = "@" <> (Session.handle(session) || did)
 
     cond do
+      # No sign-in helps on a host that holds no spaces: said first.
+      AtMcp.Spaces.Host.none?(did) ->
+        Failure.new(:refused,
+          detail: :no_spaces_host,
+          message:
+            "This account's host serves no Spaces, so groups, notes and the invite inbox aren't there for #{who}; a sign-in wouldn't change that."
+        )
+
       match?({:ok, _}, AtMcp.AccountConfig.with_key(did)) or File.exists?(key_path(did)) ->
         failure
 

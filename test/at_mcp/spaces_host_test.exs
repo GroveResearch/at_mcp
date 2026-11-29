@@ -106,4 +106,68 @@ defmodule AtMcp.SpacesHostTest do
 
     assert message =~ "Nothing was asked of the group"
   end
+
+  # Story 3 on RC1: the host comes first. On a host with no Spaces no
+  # sign-in helps, so none is suggested; on one with Spaces and no session,
+  # the first view says so in a line of its own.
+  test "on a host with no Spaces the refusal says so, and names no login" do
+    session = %ProtoRune.Atproto.Session{did: "did:plc:host", handle: "host.example"}
+    :persistent_term.put({Host, "did:plc:host"}, false)
+
+    helper_said =
+      AtMcp.Effects.Failure.new(:auth_refused, detail: "no_session", message: "no OAuth session")
+
+    assert %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message} =
+             AtMcp.Spaces.sign_in_needed(session, helper_said)
+
+    assert message =~ "serves no Spaces"
+    refute message =~ "at_mcp-accounts login"
+  end
+
+  test "the first view names the account's own host, carries the sign-in line, and offers no join on a host without Spaces" do
+    base = %{
+      "identity" => %{
+        "did" => "did:plc:host",
+        "handle" => "host.example",
+        "network" => "delve.town",
+        "host" => "localhost:2586",
+        "logged_in" => true
+      },
+      "principal" => %{"status" => "self"},
+      "notes" => %{"status" => "unavailable"},
+      "notifications" => %{"unread" => 0},
+      "invites" => %{
+        "count" => 1,
+        "items" => [%{"did" => "did:plc:g", "handle" => "g.groups.test", "display_name" => "G"}]
+      },
+      "groups" => %{"count" => 0}
+    }
+
+    text =
+      AtMcp.Reading.account_context(
+        Map.put(
+          base,
+          "sign_in",
+          "Groups, notes and the invite inbox need an OAuth sign-in for @host.example; it signs in here with an app password. Its operator runs at_mcp-accounts login @host.example on this installation."
+        )
+      )
+
+    assert text =~ ~s(on "delve.town", hosted at localhost:2586.)
+    assert text =~ "Sign-in: "
+    assert text =~ "at_mcp-accounts login @host.example"
+    assert text =~ "accept_group_invite group: did:plc:g"
+
+    none =
+      AtMcp.Reading.account_context(
+        Map.merge(base, %{
+          "spaces_host" => "none",
+          "notes" => %{"status" => "no_spaces_host"},
+          "groups" => %{"status" => "no_spaces_host"}
+        })
+      )
+
+    refute none =~ "accept_group_invite"
+    refute none =~ "at_mcp-accounts login"
+    assert none =~ "Its host serves no Spaces, so it can't accept them."
+  end
 end

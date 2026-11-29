@@ -1657,12 +1657,15 @@ defmodule AtMcp.Reading do
     # Only what this connection may call is offered (a read grant writes
     # nothing), and notes only where they can be written.
     writes? = c["can"] in ["write", "manage", nil]
+    # A host without Spaces can't join: its invites are named, not offered.
+    joins? = writes? and c["spaces_host"] != "none"
     notes_ok? = principal["status"] in ["confirmed", "self"]
 
     to_text(
       join(
         Enum.reject(
           [
+            if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
             if(c["spaces_host"] == "none",
               do:
                 ~L"Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
@@ -1671,6 +1674,7 @@ defmodule AtMcp.Reading do
               ~L"Account: ",
               if(is_map_key(id, "did"), do: person(id), else: ~L"unavailable"),
               if(is_binary(id["network"]), do: cat([~L" on ", literal(id["network"])])),
+              if(is_binary(id["host"]), do: cat([~L", hosted at ", ident(id["host"])])),
               ~L". ",
               cond do
                 id["can_act"] == false and is_binary(id["stopped"]) -> literal(id["stopped"])
@@ -1782,7 +1786,7 @@ defmodule AtMcp.Reading do
                             for i <- items do
                               cat([
                                 group_line(i),
-                                if(writes? and is_binary(i["did"]),
+                                if(joins? and is_binary(i["did"]),
                                   do:
                                     cat([
                                       ~L" (accept_group_invite group: ",
@@ -1797,7 +1801,16 @@ defmodule AtMcp.Reading do
                         ])
                     ),
                     if(n > length(items), do: ~L"; get_group_invites lists the rest", else: nil),
-                    if(writes?, do: ~L".", else: ~L". This connection can't accept them.")
+                    cond do
+                      joins? ->
+                        ~L"."
+
+                      c["spaces_host"] == "none" ->
+                        ~L". Its host serves no Spaces, so it can't accept them."
+
+                      true ->
+                        ~L". This connection can't accept them."
+                    end
                   ])
 
                 %{"status" => "not_here"} ->

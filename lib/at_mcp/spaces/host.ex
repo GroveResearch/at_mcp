@@ -15,6 +15,7 @@ defmodule AtMcp.Spaces.Host do
   @doc "Reads `base`'s describeServer for `did` and keeps the answer."
   def check(did, base) when is_binary(did) and is_binary(base) do
     root = base |> String.trim_trailing("/") |> String.trim_trailing("/xrpc")
+    :persistent_term.put({__MODULE__, :host, did}, host_name(root))
     url = root <> "/xrpc/com.atproto.server.describeServer"
 
     answer =
@@ -37,11 +38,28 @@ defmodule AtMcp.Spaces.Host do
   def spaces?(did) when is_binary(did), do: :persistent_term.get({__MODULE__, did}, :unknown)
   def spaces?(_did), do: :unknown
 
+  @doc "The account's PDS, as `host` or `host:port`, from its last sign-in; nil before one."
+  def host(did) when is_binary(did), do: :persistent_term.get({__MODULE__, :host, did}, nil)
+  def host(_did), do: nil
+
+  defp host_name(url) do
+    case URI.parse(url) do
+      %URI{host: h, port: p, scheme: s} when is_binary(h) ->
+        if (s == "https" and p == 443) or (s == "http" and p == 80), do: h, else: "#{h}:#{p}"
+
+      _ ->
+        nil
+    end
+  end
+
   @doc "Whether `did`'s host is known to serve no Spaces."
   def none?(did), do: spaces?(did) == false
 
   @doc false
-  def forget(did), do: :persistent_term.erase({__MODULE__, did})
+  def forget(did) do
+    :persistent_term.erase({__MODULE__, did})
+    :persistent_term.erase({__MODULE__, :host, did})
+  end
 
   @doc "What an account whose host serves no Spaces is told, in one line."
   def none_sentence,
