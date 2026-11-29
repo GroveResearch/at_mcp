@@ -1,0 +1,22 @@
+{
+  "comment": "space: scopes at_mcp requests or checks, as the pinned @atproto/oauth-scopes parses them (scopes.mjs). A parse that changes means the scope syntax changed under at_mcp.",
+  "scopes": [
+    "space:*?action=read",
+    "space:*?collection=com.atproto.label.record",
+    "space:org.atgrp.inbox?action=read&manage=create",
+    "space:org.atgrp.inbox?action=read&manage=create&manage=update",
+    "space:org.atgrp.inbox?authority=self&action=read",
+    "space:org.atgrp.members",
+    "space:org.atgrp.members?action=read&manage=update",
+    "space:org.atgrp.members?authority=*&action=read",
+    "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+    "space:org.atgrp.members?authority=self&action=read",
+    "space:town.delve.space.agent?authority=*&collection=*",
+    "space:town.delve.space.agent?authority=did:plc:example&skey=did:plc:other&action=read",
+    "space:town.delve.space.agent?authority=self&action=create&collection=*",
+    "space:town.delve.space.agent?manage=create&manage=update",
+    "space:town.delve.space.feed",
+    "space:town.delve.space.feed?authority=*&action=read",
+    "space:town.delve.space.feed?authority=self&action=read"
+  ]
+}

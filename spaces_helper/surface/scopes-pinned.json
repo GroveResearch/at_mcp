@@ -1,0 +1,225 @@
+{
+  "space:*?action=read": {
+    "spaceType": "*",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:*?action=read"
+  },
+  "space:*?collection=com.atproto.label.record": {
+    "spaceType": "*",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": null,
+    "collection": [
+      "com.atproto.label.record"
+    ],
+    "toString": "space:*?collection=com.atproto.label.record"
+  },
+  "space:org.atgrp.inbox?action=read&manage=create": {
+    "spaceType": "org.atgrp.inbox",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": [
+      "create"
+    ],
+    "collection": null,
+    "toString": "space:org.atgrp.inbox?action=read&manage=create"
+  },
+  "space:org.atgrp.inbox?action=read&manage=create&manage=update": {
+    "spaceType": "org.atgrp.inbox",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": [
+      "create",
+      "update"
+    ],
+    "collection": null,
+    "toString": "space:org.atgrp.inbox?action=read&manage=create&manage=update"
+  },
+  "space:org.atgrp.inbox?authority=self&action=read": {
+    "spaceType": "org.atgrp.inbox",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:org.atgrp.inbox?action=read"
+  },
+  "space:org.atgrp.members": {
+    "spaceType": "org.atgrp.members",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:org.atgrp.members"
+  },
+  "space:org.atgrp.members?action=read&manage=update": {
+    "spaceType": "org.atgrp.members",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": [
+      "update"
+    ],
+    "collection": null,
+    "toString": "space:org.atgrp.members?action=read&manage=update"
+  },
+  "space:org.atgrp.members?authority=*&action=read": {
+    "spaceType": "org.atgrp.members",
+    "authority": "*",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:org.atgrp.members?authority=*&action=read"
+  },
+  "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation": {
+    "spaceType": "org.atgrp.members",
+    "authority": "*",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": null,
+    "collection": [
+      "org.atgrp.confirmation"
+    ],
+    "toString": "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation"
+  },
+  "space:org.atgrp.members?authority=self&action=read": {
+    "spaceType": "org.atgrp.members",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:org.atgrp.members?action=read"
+  },
+  "space:town.delve.space.agent?authority=*&collection=*": {
+    "spaceType": "town.delve.space.agent",
+    "authority": "*",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": null,
+    "collection": [
+      "*"
+    ],
+    "toString": "space:town.delve.space.agent?authority=*&collection=*"
+  },
+  "space:town.delve.space.agent?authority=did:plc:example&skey=did:plc:other&action=read": {
+    "spaceType": "town.delve.space.agent",
+    "authority": "did:plc:example",
+    "skey": "did:plc:other",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:town.delve.space.agent?authority=did:plc:example&skey=did:plc:other&action=read"
+  },
+  "space:town.delve.space.agent?authority=self&action=create&collection=*": {
+    "spaceType": "town.delve.space.agent",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "create"
+    ],
+    "manage": null,
+    "collection": [
+      "*"
+    ],
+    "toString": "space:town.delve.space.agent?collection=*&action=create"
+  },
+  "space:town.delve.space.agent?manage=create&manage=update": {
+    "spaceType": "town.delve.space.agent",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": [
+      "create",
+      "update"
+    ],
+    "collection": null,
+    "toString": "space:town.delve.space.agent?manage=create&manage=update"
+  },
+  "space:town.delve.space.feed": {
+    "spaceType": "town.delve.space.feed",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read",
+      "create",
+      "update",
+      "delete"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:town.delve.space.feed"
+  },
+  "space:town.delve.space.feed?authority=*&action=read": {
+    "spaceType": "town.delve.space.feed",
+    "authority": "*",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:town.delve.space.feed?authority=*&action=read"
+  },
+  "space:town.delve.space.feed?authority=self&action=read": {
+    "spaceType": "town.delve.space.feed",
+    "authority": "self",
+    "skey": "*",
+    "action": [
+      "read"
+    ],
+    "manage": null,
+    "collection": null,
+    "toString": "space:town.delve.space.feed?action=read"
+  }
+}
