@@ -2252,6 +2252,62 @@ defmodule AtMcp.SpacesSessionTest do
       assert Enum.map(items, & &1.uri) == [uri.("3k2")]
     end
 
+    # As the web app founds a group on Dec 1: the town AppView reads it
+    # through the read grant a member approves, never as a member, unless
+    # the member path is switched on (AT_MCP_SPACES_MEMBER_PATH).
+    test "create_group admits the AppView as a bot member only with the member path on", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_member_path) end)
+
+      admitted? = fn ->
+        Enum.any?(calls(ctx.log), fn
+          %{"method" => "group.act", "params" => p} ->
+            Enum.any?(
+              p["calls"],
+              &(&1["body"]["collection"] == "org.atgrp.membership" and
+                  &1["body"]["rkey"] == "did:web:api.delve.town")
+            )
+
+          _ ->
+            false
+        end)
+      end
+
+      refute AtMcp.Spaces.member_path?()
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "open", display_name: "Open", join_policy: "open"}
+               ])
+
+      assert made.appview == %{status: "awaiting_grant"}
+      assert made.notifications_member =~ "read-only access"
+      refute made.notifications_member =~ "bot member"
+
+      text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
+      assert text =~ "once a member approves its read grant"
+      refute text =~ "bot member"
+
+      # The AppView's request to join is there (the stand-in lists one), and
+      # still it isn't admitted.
+      Process.sleep(500)
+      refute admitted?.()
+
+      Application.put_env(:at_mcp, :spaces_member_path, true)
+
+      assert {:ok, %{appview: %{status: "bot_member"}, notifications_member: member}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "opted", display_name: "Opted", join_policy: "open"}
+               ])
+
+      assert member =~ "bot member"
+
+      assert Enum.any?(1..50, fn _ ->
+               admitted?.() || (Process.sleep(100) && false)
+             end)
+    end
+
     test "create_group says when the group host has another join policy than the one asked for",
          ctx do
       delve(ctx)

@@ -1814,9 +1814,11 @@ defmodule AtMcp.Spaces do
             end
         end
 
-      # An invite-only group turns away the AppView's request to join, for
-      # good: it reads such a group through its grant alone.
-      if is_nil(grant) and policy != "invite",
+      # The AppView reads a group through the read grant a member approves.
+      # Only with the member path on (`member_path?/0`) is it admitted as a
+      # bot member where it holds no grant; an invite-only group turns its
+      # request to join away for good.
+      if is_nil(grant) and policy != "invite" and member_path?(),
         do: add_notifications_member_later(session, group, members)
 
       {:ok,
@@ -1859,6 +1861,9 @@ defmodule AtMcp.Spaces do
              grant ->
                nil
 
+             not member_path?() ->
+               "The town AppView sends the group's members their notifications once a member approves its read grant, which gives it read-only access."
+
              policy == "invite" ->
                "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
 
@@ -1874,6 +1879,14 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @doc """
+  Whether the town AppView may read a group as its bot member, admitted when
+  it asks to join, where it holds no grant (`AT_MCP_SPACES_MEMBER_PATH`, as
+  the web app's spacesMemberPath): off by default, when it reads a group only
+  through a read grant a member approves.
+  """
+  def member_path?, do: Application.get_env(:at_mcp, :spaces_member_path, false) == true
+
   # Whether the town AppView can read the new group, for the founding
   # sentence: let in through its grant, or why not yet.
   defp appview_outcome(:off, _policy), do: %{status: "off"}
@@ -1882,8 +1895,11 @@ defmodule AtMcp.Spaces do
   defp appview_outcome(%{approved: false, why: why}, _policy),
     do: %{status: "not_yet", why: why}
 
-  defp appview_outcome(nil, "invite"), do: %{status: "awaiting_grant"}
-  defp appview_outcome(nil, _policy), do: %{status: "bot_member"}
+  defp appview_outcome(nil, policy) do
+    if member_path?() and policy != "invite",
+      do: %{status: "bot_member"},
+      else: %{status: "awaiting_grant"}
+  end
 
   defp group_handle(name) when is_binary(name) do
     name = name |> String.trim() |> String.trim_leading("@") |> String.downcase()
