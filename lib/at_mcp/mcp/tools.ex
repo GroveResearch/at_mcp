@@ -1723,7 +1723,7 @@ defmodule AtMcp.MCP.Tools do
           {:ok, %{"held" => false}},
           AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
         ) ->
-          "Groups, notes and the invite inbox need an OAuth sign-in for @#{identity[:handle] || identity[:did]}; it signs in here with an app password. Its operator runs at_mcp-accounts login @#{identity[:handle] || identity[:did]} on this installation."
+          AtMcp.Spaces.SignIns.needed(identity[:handle] || identity[:did])
 
         true ->
           nil
