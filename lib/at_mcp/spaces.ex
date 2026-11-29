@@ -2356,7 +2356,8 @@ defmodule AtMcp.Spaces do
   """
   def invite_to_group(session, group, who, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         {:ok, person} <- account_arg(session, who) do
+         {:ok, person} <- account_arg(session, who),
+         :ok <- not_a_member_yet(session, group, person, who) do
       inbox = "at:space/#{person}/org.atgrp.inbox/self"
       now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
@@ -2390,6 +2391,28 @@ defmodule AtMcp.Spaces do
         error ->
           error
       end
+    end
+  end
+
+  # A member already, by its membership in the group's members space: no
+  # invite is sent, and the group host's raw refusal isn't what's said. One
+  # that can't be read now isn't taken for a yes.
+  defp not_a_member_yet(session, group, person, who) do
+    case helper(session, "space.records.get", %{
+           space: members_space(group),
+           collection: "org.atgrp.membership",
+           rkey: person,
+           repo: group
+         }) do
+      {:ok, %{"value" => %{}}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :already_member,
+           message: "#{who} is already a member of #{group}: no invite was sent."
+         )}
+
+      _ ->
+        :ok
     end
   end
 

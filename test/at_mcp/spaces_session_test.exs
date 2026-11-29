@@ -2740,6 +2740,35 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # A member already gets no invite, and the group host's raw refusal of
+    # one isn't what's said.
+    test "invite_to_group to someone already a member sends nothing and says so", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:group",
+          space: "at:space/did:plc:group/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: "did:plc:friend",
+          record: %{"$type" => "org.atgrp.membership", "roles" => ["member"]}
+        })
+
+      acts = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "group.act")) end
+      before = acts.()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :already_member, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :invite_to_group, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 nil
+               ])
+
+      assert message =~ "already a member" and message =~ "no invite was sent"
+      assert acts.() == before
+    end
+
     test "invite_to_group writes the invite as the group into their inbox; join requests are listed, admitted and denied",
          ctx do
       delve(ctx)
