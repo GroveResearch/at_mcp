@@ -119,6 +119,22 @@ defmodule AtMcp.WakeTest do
     assert Process.alive?(pid)
   end
 
+  test "a delivered wake is said in the log, at info" do
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+    pid = start_wake(interval_ms: 60_000)
+
+    log =
+      capture_log([level: :info], fn ->
+        send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+        assert_receive {:woke, _}, 500
+        Process.sleep(50)
+      end)
+
+    assert log =~ "AtMcp wake for did:plc:agent delivered 1 notifications"
+  end
+
   test "one wake an interval: the first at once, what arrives meanwhile in the next, duplicates once" do
     pid = start_wake(interval_ms: 300)
     did = "did:plc:agent"

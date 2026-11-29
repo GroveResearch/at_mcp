@@ -1,6 +1,7 @@
 defmodule AtMcp.MCP.SharedStdio do
   @moduledoc """
-  Stdio tool connection to one identity of a running local AtMcp service.
+  Stdio tool connection to one identity of a running local AtMcp service
+  (`at_mcp-connect`).
 
   The identity is named by the grant in `AT_MCP_GRANT`, which is what the shared
   endpoint resolves. The `--did` argument is still checked against the identity

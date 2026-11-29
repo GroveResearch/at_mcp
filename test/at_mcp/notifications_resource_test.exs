@@ -71,6 +71,39 @@ defmodule AtMcp.NotificationsResourceTest do
                    2_000
   end
 
+  test "an HTTP session before 2026-07-28 is refused resources/subscribe, told what does work, and still reads the resource" do
+    did = "did:plc:resolder"
+    _client = start("res_older", did)
+    headers = Grant.session!(Grant.token("res_older"))
+
+    rpc = fn method, params ->
+      Req.post!(Grant.url(),
+        headers: headers,
+        retry: false,
+        json: %{
+          jsonrpc: "2.0",
+          id: System.unique_integer([:positive]),
+          method: method,
+          params: params
+        }
+      ).body
+    end
+
+    own = AtMcp.Wake.uri(did)
+    refused = rpc.("resources/subscribe", %{uri: own})
+    message = refused["error"]["message"]
+    assert is_binary(message), inspect(refused)
+    assert message =~ "subscriptions/listen (MCP 2026-07-28)"
+    assert message =~ "at_mcp-connect"
+    assert message =~ "wake command or POST"
+
+    assert %{"result" => %{"contents" => [%{"uri" => ^own}]}} =
+             rpc.("resources/read", %{uri: own})
+
+    other = rpc.("resources/subscribe", %{uri: AtMcp.Wake.uri("did:plc:someone-else")})
+    assert other["error"]["message"] =~ "not found"
+  end
+
   test "a wake command that keeps timing out is said in identity_status and get_account_context, until one answers" do
     did = "did:plc:restimeout"
     client = start("res_timeout", did)

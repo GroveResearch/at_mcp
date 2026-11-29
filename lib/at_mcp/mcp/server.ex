@@ -41,6 +41,8 @@ defmodule AtMcp.MCP.Server do
      }}
   end
 
+  @no_stream "resources/subscribe can't tell this connection of updates: over HTTP it would need a stream this endpoint doesn't serve, and at_mcp-stdio watches no notifications. Reading the resource works. To be told when a notification arrives, with at_mcp running as a service: name the resource in subscriptions/listen (MCP 2026-07-28) on its HTTP endpoint, connect through at_mcp-connect, or have it run a wake command or POST (AT_MCP_WAKE_COMMAND, AT_MCP_WAKE_URL, at_mcp-accounts wake)."
+
   # --- the account's notifications, as an MCP resource (AtMcp.Wake) ---
   #
   # One resource per connection: its account's notifications,
@@ -50,6 +52,16 @@ defmodule AtMcp.MCP.Server do
   # something of the agent (a mention, a reply, a quote, a group invite), so
   # an agent can be woken without reading in a loop. Another account's URI
   # is not found here.
+  #
+  # Over this HTTP endpoint the update reaches only a connection that holds
+  # a stream for it: MCP 2026-07-28's `subscriptions/listen`, whose POST
+  # stays open. An older session's `resources/subscribe` would wait on the
+  # standalone GET stream, which this endpoint doesn't serve
+  # (`legacy_http_sse: false` in AtMcp.MCP.HTTP), so it is refused, naming
+  # what does work, rather than accepted and never answered. The standalone
+  # at_mcp-stdio (AtMcp.Stdio) serves this handler too, with no notifications
+  # poller, so it is refused there as well. at_mcp-connect, a client of the
+  # service, answers its own clients' subscriptions (AtMcp.MCP.SharedStdio).
 
   @impl true
   def handle_list_resources(_cursor, state) do
@@ -64,7 +76,7 @@ defmodule AtMcp.MCP.Server do
              uri: uri,
              name: "notifications",
              description:
-               "This account's notifications: invites, mentions and replies, as get_notifications reads them. Subscribe to be told when one arrives that asks something of you.",
+               "This account's notifications: invites, mentions and replies, as get_notifications reads them. To be told when one arrives that asks something of you, name it in subscriptions/listen (MCP 2026-07-28) on the service's HTTP endpoint, or connect through at_mcp-connect.",
              mimeType: "text/plain"
            }
          ], nil, state}
@@ -84,9 +96,15 @@ defmodule AtMcp.MCP.Server do
 
   @impl true
   def handle_subscribe_resource(uri, state) do
+    # As protocol errors, so ExMCP passes the words on rather than its own
+    # "Subscribe failed" (and logs no handler failure for a refusal).
     if uri == own_resource(state),
-      do: {:ok, %{}, state},
-      else: {:error, "Resource not found: #{uri}", state}
+      do:
+        {:error,
+         ExMCP.Error.protocol_error(-32000, @no_stream, %{"reason" => "no_server_stream"}), state},
+      else:
+        {:error,
+         ExMCP.Error.protocol_error(-32002, "Resource not found: #{uri}", %{"uri" => uri}), state}
   end
 
   @impl true
