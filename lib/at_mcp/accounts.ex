@@ -50,6 +50,7 @@ defmodule AtMcp.Accounts do
           ready: boolean(),
           delivery:
             nil
+            | %{state: String.t()}
             | %{
                 state: String.t(),
                 reason: String.t(),
@@ -210,24 +211,16 @@ defmodule AtMcp.Accounts do
   # Consult the same applied configuration that owns reload/disconnect. Keeping
   # routes here avoids callbacks outliving an account in persistent_term. Reload
   # cancels affected Store workers before replacing this state.
-  defp handle_request({:delivery_route, did}, _, state) do
-    configured? = Enum.any?(state.configs, fn {_, opts} -> Keyword.has_key?(opts, :delivery) end)
-
-    route =
-      if configured? do
-        case Enum.find(state.configs, fn {_, opts} -> opts[:expected_did] == did end) do
-          {_, opts} -> {:account, opts[:delivery]}
-          nil -> {:account, nil}
-        end
-      else
-        :callbacks
-      end
-
-    {:reply, route, state}
-  end
+  defp handle_request({:delivery_route, did}, _, state),
+    do: {:reply, route(state, did), state}
 
   defp handle_request(:status, _, state) do
     stalls = Store.stalls()
+
+    # An account with no receiver has no delivery: off, never stalled.
+    delivery = fn did ->
+      if receiver?(state, did), do: delivery(stalls[did]), else: %{state: "off"}
+    end
 
     rows =
       Enum.map(Store.accounts(), fn {id, record} ->
@@ -238,7 +231,7 @@ defmodule AtMcp.Accounts do
           running: not is_nil(AtMcp.Identity.whereis(id)),
           configured: Map.has_key?(state.configs, id),
           ready: Store.ready(id) == :ok,
-          delivery: delivery(stalls[record.did])
+          delivery: delivery.(record.did)
         }
       end)
 
@@ -724,7 +717,36 @@ defmodule AtMcp.Accounts do
       else: @retry_first_ms
   end
 
-  # Delivery is reported only when it is stalled; nil means it is flowing.
+  defp route(state, did) do
+    configured? = Enum.any?(state.configs, fn {_, opts} -> Keyword.has_key?(opts, :delivery) end)
+
+    if configured? do
+      case Enum.find(state.configs, fn {_, opts} -> opts[:expected_did] == did end) do
+        {_, opts} -> {:account, opts[:delivery]}
+        nil -> {:account, nil}
+      end
+    else
+      :callbacks
+    end
+  end
+
+  # As AtMcp.Deliver.receiver?/1, from this process's own configuration.
+  defp receiver?(state, did) do
+    case route(state, did) do
+      {:account, %{"url" => url}} when is_binary(url) ->
+        true
+
+      {:account, _} ->
+        false
+
+      :callbacks ->
+        not is_nil(AtMcp.Deliver.callback()) or
+          (is_binary(did) and not is_nil(AtMcp.Deliver.callback(did)))
+    end
+  end
+
+  # Delivery is reported only when it is stalled or off (no receiver); nil
+  # means it is flowing.
   defp delivery(nil), do: nil
 
   defp delivery(stall) do

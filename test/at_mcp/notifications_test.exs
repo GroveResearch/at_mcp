@@ -271,6 +271,71 @@ defmodule AtMcp.NotificationsTest do
     refute_receive {:seen, _}
   end
 
+  # Story 3's acceptance run 1: a wake but no delivery receiver, a cap of 5.
+  # Six mentions filled the outbox, and the seventh never woke the agent.
+  test "with no receiver nothing is kept for delivery, and the wake hears every new notification",
+       ctx do
+    stop_supervised!(AtMcp.Inbound.Store)
+
+    store =
+      start_supervised!({AtMcp.Inbound.Store, name: nil, state_dir: ctx.dir, max_pending: 5})
+
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(store, @did, @now - 600_000_000)
+    assert {:ok, _} = AtMcp.Listen.subscribe({:did, @did})
+
+    poller =
+      start_supervised!(
+        {AtMcp.Notifications,
+         name: nil,
+         effects: ctx.effects,
+         store: store,
+         enabled: false,
+         receivers: :deliver,
+         clock: fn -> Agent.get(Backend, & &1.now) end}
+      )
+
+    pages(%{nil => page(for n <- 1..6, do: item("fill-#{n}", -60 + n))})
+    send(poller, :poll)
+    for _ <- 1..6, do: assert_receive({:at_mcp_listen, %{matched_did: @did}}, 2_000)
+
+    pages(%{nil => page([item("seventh", -1) | for(n <- 1..6, do: item("fill-#{n}", -60 + n))])})
+    send(poller, :poll)
+    assert_receive {:at_mcp_listen, %{uri: uri}}, 2_000
+    assert uri =~ "seventh"
+    # The overlap with the last sweep wakes no one again.
+    refute_receive {:at_mcp_listen, _}, 200
+    assert AtMcp.Inbound.Store.status(store).pending == 0
+  end
+
+  test "a full outbox for a receiver holds back delivery, not the wake", ctx do
+    stop_supervised!(AtMcp.Inbound.Store)
+
+    store =
+      start_supervised!({AtMcp.Inbound.Store, name: nil, state_dir: ctx.dir, max_pending: 1})
+
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(store, @did, @now - 600_000_000)
+    AtMcp.Deliver.set_callback(@did, fn _ -> {:error, {:http_status, 503}} end)
+    assert {:ok, _} = AtMcp.Listen.subscribe({:did, @did})
+    poller = poller(%{ctx | store: store})
+
+    pages(%{nil => page([item("one", -20), item("two", -10)])})
+    send(poller, :poll)
+    assert_receive {:at_mcp_listen, %{uri: first}}, 2_000
+    assert_receive {:at_mcp_listen, %{uri: second}}, 2_000
+
+    assert Enum.sort([first, second]) |> Enum.map(&List.last(String.split(&1, "/"))) == [
+             "one",
+             "two"
+           ]
+
+    # Two don't fit in a room of one: neither is queued, both woke the agent.
+    assert AtMcp.Inbound.Store.status(store).pending == 0
+
+    # The next sweep, still full: the wake isn't told again.
+    send(poller, :poll)
+    refute_receive {:at_mcp_listen, _}, 300
+  end
+
   test "malformed item cannot be silently skipped while checkpoint advances", ctx do
     boundary = @now - 600_000_000
     :ok = AtMcp.Inbound.Store.checkpoint_notifications(ctx.store, @did, boundary)

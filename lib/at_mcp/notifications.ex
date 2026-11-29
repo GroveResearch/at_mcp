@@ -71,6 +71,10 @@ defmodule AtMcp.Notifications do
       interval_ms: interval,
       effects: Keyword.get(opts, :effects, AtMcp.Effects),
       store: Keyword.get(opts, :store, Store),
+      # Which accounts have a delivery receiver: the service asks
+      # AtMcp.Deliver (receivers: :deliver), so what nobody takes isn't
+      # kept; a poller started on its own keeps everything.
+      receivers: receivers_fun(Keyword.get(opts, :receivers)),
       clock: clock,
       initial_at: clock.(),
       cursor: nil,
@@ -160,20 +164,32 @@ defmodule AtMcp.Notifications do
     |> Enum.map(fn {event, _at} -> event end)
     |> Enum.chunk_every(@accept_chunk)
     |> Enum.reduce_while(:ok, fn chunk, :ok ->
-      case Store.accept(state.store, chunk) do
-        {:ok, added} ->
-          Enum.each(added, fn event ->
-            AtMcp.Listen.notify(event)
-            AtMcp.Listen.notify(event, {:did, sweep.did})
-          end)
+      notify = fn events ->
+        Enum.each(events, fn event ->
+          AtMcp.Listen.notify(event)
+          AtMcp.Listen.notify(event, {:did, sweep.did})
+        end)
+      end
 
+      case Store.accept_routed(state.store, chunk, nil, state.receivers.(chunk)) do
+        {:ok, added} ->
+          notify.(added)
           {:cont, :ok}
+
+        # A full outbox holds back delivery, never the wake.
+        {:error, :full, heard} ->
+          notify.(heard)
+          {:halt, {:error, :full}}
 
         {:error, _} = error ->
           {:halt, error}
       end
     end)
   end
+
+  defp receivers_fun(:deliver), do: &Store.receivers/1
+  defp receivers_fun(fun) when is_function(fun, 1), do: fun
+  defp receivers_fun(_), do: fn _events -> %{} end
 
   # Establish a connected account's initial boundary before the HTTP call, so
   # an outage cannot slide its lookback forward. Login may also happen lazily

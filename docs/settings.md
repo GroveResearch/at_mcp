@@ -95,7 +95,7 @@ The release reads `RELEASE_COOKIE` and `RELEASE_NODE` as well.
 | `AT_MCP_NOTIFICATIONS` | `1` | `1` or `true` turns on polling of each account's notifications. `0` or `false` turns it off. |
 | `AT_MCP_NOTIFICATIONS_INTERVAL_SECONDS` | `60` | Seconds between polls of each account. |
 | `AT_MCP_JETSTREAM` | `0` | `1` or `true` turns on the stream collector ([delivery.md](delivery.md#collection)). |
-| `AT_MCP_INBOUND_MAX_EVENTS` | `10000` | Limit on undelivered events per account. At the limit, at_mcp pauses collection for that account. |
+| `AT_MCP_INBOUND_MAX_EVENTS` | `10000` | Limit on undelivered events per account with a delivery receiver. At the limit, at_mcp pauses collection for delivery to that account; its wake still hears of new notifications. An account with no receiver keeps no events for delivery. |
 | `AT_MCP_INBOUND_MAX_BYTES` | `67108864` | Size of the store for undelivered events, 64 MiB. A single account may fill a quarter of it. |
 | `AT_MCP_DELIVERY_URL` | none | The address receiving every account's events, an `http` or `https` URL. |
 | `AT_MCP_DELIVERY_TOKEN_FILE` | none | A file holding the bearer token at_mcp sends to the receiver. at_mcp reads the file again before each delivery. Without a token, at_mcp sends no `Authorization` header. |

@@ -61,6 +61,23 @@ defmodule AtMcp.Inbound.Store do
   def accept(server \\ __MODULE__, events, cursor \\ nil),
     do: GenServer.call(server, {:accept, events, cursor}, :infinity)
 
+  @doc """
+  Accept `events`, keeping for delivery only those `receivers` says have a
+  receiver (a map of matched DID to boolean, worked out by the collector,
+  so this process never waits on AtMcp.Accounts). The rest are recorded as
+  seen, for the wake, and never fill the outbox.
+  """
+  def accept_routed(server \\ __MODULE__, events, cursor, receivers) when is_map(receivers),
+    do: GenServer.call(server, {:accept, events, cursor, receivers}, :infinity)
+
+  @doc "Whether each matched DID among `events` has a receiver (AtMcp.Deliver.receiver?/1)."
+  def receivers(events) do
+    events
+    |> Enum.map(&(&1[:matched_did] || &1["matched_did"]))
+    |> Enum.uniq()
+    |> Map.new(&{&1, AtMcp.Deliver.receiver?(%{matched_did: &1})})
+  end
+
   def checkpoint(server \\ __MODULE__, cursor),
     do: GenServer.call(server, {:checkpoint, cursor}, :infinity)
 
@@ -208,26 +225,70 @@ defmodule AtMcp.Inbound.Store do
     end
   end
 
-  def handle_call({:accept, events, cursor}, _from, state) do
-    receipts = MapSet.new(state.data.receipts)
+  def handle_call({:accept, events, cursor}, from, state),
+    do: handle_call({:accept, events, cursor, %{}}, from, state)
 
-    {pending, added, next_seq} =
-      Enum.reduce(events, {state.data.pending, [], state.data.next_seq}, &stage(&1, &2, receipts))
+  def handle_call({:accept, events, cursor, receivers}, _from, state) do
+    # What the collector found has no receiver; anything else is kept.
+    receiver = fn event -> Map.get(receivers, lane(event), true) end
+    receipts = MapSet.new(state.data.receipts)
+    woken = MapSet.new(Map.get(state.data, :woken, []))
+
+    {pending, added, unreceived, next_seq} =
+      Enum.reduce(
+        events,
+        {state.data.pending, [], [], state.data.next_seq},
+        &stage(&1, &2, receipts, receiver)
+      )
+
+    added = Enum.reverse(added)
+    unreceived = Enum.reverse(unreceived)
+    # What the wake hears of: every event new here, queued or not, except
+    # one it already heard of while the outbox was full.
+    listen = Enum.reject(added ++ unreceived, &MapSet.member?(woken, event_key(&1)))
+    unreceived_keys = Enum.map(unreceived, &event_key/1)
+    receipts_after = Enum.take(unreceived_keys ++ state.data.receipts, state.max_receipts)
 
     data = %{
       state.data
       | pending: pending,
         cursor: latest(state.data.cursor, cursor),
-        next_seq: next_seq
+        next_seq: next_seq,
+        receipts: receipts_after
     }
+
+    data =
+      Map.put(
+        data,
+        :woken,
+        Enum.reject(Map.get(state.data, :woken, []), &Map.has_key?(pending, &1))
+      )
 
     if lane_full?(state, pending, added) or
          byte_size(:erlang.term_to_binary(data)) > state.max_bytes do
-      {:reply, {:error, :full}, state}
+      # The outbox has no room for what a receiver waits for: those stay
+      # out, to come again on the next sweep. The wake hears of them now,
+      # once (woken), and of what has no receiver, which is recorded as seen.
+      woken_keys = Enum.map(added, &event_key/1)
+
+      full =
+        state.data
+        |> Map.put(:receipts, receipts_after)
+        |> Map.put(
+          :woken,
+          Enum.take(Enum.uniq(woken_keys ++ Map.get(state.data, :woken, [])), state.max_receipts)
+        )
+
+      state =
+        if byte_size(:erlang.term_to_binary(full)) > state.max_bytes,
+          do: state,
+          else: commit(state, full)
+
+      {:reply, {:error, :full, listen}, state}
     else
       state = commit(state, data)
       send(self(), :drain)
-      {:reply, {:ok, Enum.reverse(added)}, state}
+      {:reply, {:ok, listen}, state}
     end
   end
 
@@ -484,15 +545,21 @@ defmodule AtMcp.Inbound.Store do
     end)
   end
 
-  # Numbers each new event in the order this call received it.
-  defp stage(event, {pending, added, seq}, receipts) do
+  # Numbers each new event in the order this call received it. One with no
+  # receiver isn't queued: it's recorded as seen, for the wake.
+  defp stage(event, {pending, added, unreceived, seq}, receipts, receiver) do
     key = event_key(event)
 
-    if Map.has_key?(pending, key) or MapSet.member?(receipts, key) do
-      {pending, added, seq}
-    else
-      entry = %{event: event, attempts: 0, due: 0, seq: seq}
-      {Map.put(pending, key, entry), [event | added], seq + 1}
+    cond do
+      Map.has_key?(pending, key) or MapSet.member?(receipts, key) ->
+        {pending, added, unreceived, seq}
+
+      not receiver.(event) ->
+        {pending, added, [event | unreceived], seq}
+
+      true ->
+        entry = %{event: event, attempts: 0, due: 0, seq: seq}
+        {Map.put(pending, key, entry), [event | added], unreceived, seq + 1}
     end
   end
 

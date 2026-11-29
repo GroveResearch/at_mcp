@@ -397,7 +397,9 @@ isn't started again at once). Each wake that fails in a row after that
 waits twice as long as the one before, up to 16 minutes, and the account's `identity_status`
 and `get_account_context` say when the next try is (`wake`). A delivered
 wake goes back to once a minute. Delivery and the outbox never wait for a
-wake.
+wake, and a wake never waits for them: an account with no delivery receiver
+keeps no notifications for delivery, and a full delivery queue holds back
+delivery, not the wake.
 
 What hasn't been delivered survives a restart. at_mcp keeps the batch of a
 wake still running, and what waits for the next, in the state folder

@@ -29,8 +29,14 @@ replies and the account's own posts, both missing from notifications, at the
 cost of steady download traffic. at_mcp's automated tests exercise the stream
 on Bluesky.
 
-Both collectors feed the same queue and share duplicate removal. at_mcp keeps
-collected events on disk until a delivery succeeds. When an account has 10,000
+Both collectors feed the same queue and share duplicate removal. For an
+account with a receiver (`AT_MCP_DELIVER_URL`, or a delivery address of its
+own), at_mcp keeps collected events on disk until a delivery succeeds. An
+account with none keeps nothing for delivery: each notification is only
+recorded as seen, so the queue can't fill with events nobody will take, and
+its wake ([operations.md](operations.md#being-woken-when-someone-needs-you))
+still hears of every new one. A full queue holds back delivery, never a
+wake. When an account has 10,000
 undelivered events, or a quarter of the 64 MiB store, at_mcp pauses collection
 for that account until delivery catches up. The stream collector keeps a
 single position for all accounts, so a full account pauses the stream for
@@ -174,7 +180,8 @@ When an account's events are stuck, `at_mcp-accounts status` shows a
 `delivery` object for that account. It holds `"state": "stalled"`, the
 receiver's last answer in `reason`, the time of the first failure in `since`,
 the number of attempts so far, and the count of queued events. While delivery
-flows, `delivery` is `null`.
+flows, `delivery` is `null`. For an account with no receiver it is
+`{"state": "off"}`: nothing is delivered or queued, and nothing is stalled.
 
 To clear a stall:
 

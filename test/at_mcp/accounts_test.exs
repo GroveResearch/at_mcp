@@ -152,6 +152,23 @@ defmodule AtMcp.AccountsTest do
     refute_received {:writing, "waiting", _}
   end
 
+  test "status says delivery is off for an account with no receiver, never stalled" do
+    id = unique()
+    did = "did:plc:#{id}"
+    start!(id, did)
+    AtMcp.Deliver.clear_callback(did)
+
+    assert eventually(fn -> row(id).delivery == %{state: "off"} end)
+
+    # Notifications nobody takes aren't kept for delivery (story 3 run 1).
+    event = %{matched_did: did, uri: "at://#{did}/post/nobody-takes"}
+    assert {:ok, [_]} = Store.accept_routed([event], nil, Store.receivers([event]))
+    assert row(id).delivery == %{state: "off"}
+
+    AtMcp.Deliver.set_callback(did, fn _ -> :ok end)
+    assert eventually(fn -> row(id).delivery == nil end)
+  end
+
   test "status shows an account whose delivery is stalled, why, and since when" do
     id = unique()
     did = "did:plc:#{id}"

@@ -177,14 +177,19 @@ defmodule AtMcp.Inbound.StoreTest do
   } do
     pid = store(dir, max_pending: 1, max_receipts: 2)
     assert {:ok, [_]} = Store.accept(pid, [event(1)], 10)
-    assert {:error, :full} = Store.accept(pid, [event(2)], 20)
+    assert {:error, :full, _} = Store.accept(pid, [event(2)], 20)
     assert Store.status(pid).cursor == 10
     assert Store.status(pid).pending == 1
     AtMcp.Deliver.set_callback(fn _ -> :ok end)
     assert eventually(fn -> Store.status(pid).pending == 0 end)
     assert {:ok, []} = Store.accept(pid, [%{event(1) | source: :notifications}], 11)
 
-    for n <- 2..4 do
+    # Event 2 is queued now, but the wake heard of it when the outbox was
+    # full, so it isn't returned for the wake again.
+    assert {:ok, []} = Store.accept(pid, [event(2)], 12)
+    assert eventually(fn -> Store.status(pid).pending == 0 end)
+
+    for n <- 3..4 do
       assert {:ok, [_]} = Store.accept(pid, [event(n)], n + 10)
       assert eventually(fn -> Store.status(pid).pending == 0 end)
     end
@@ -193,10 +198,37 @@ defmodule AtMcp.Inbound.StoreTest do
     assert File.stat!(Path.join(dir, "inbound.term")).size < 1_000
   end
 
+  # Story 3's acceptance run 1: with a wake but no delivery receiver, the
+  # outbox filled with notifications nobody would take, and then nothing new
+  # was accepted, so the agent was never woken again.
+  test "events with no receiver are recorded as seen, never queued, and still reach the wake", %{
+    dir: dir
+  } do
+    pid = store(dir, max_pending: 5)
+    nobody = %{"did:plc:alice" => false}
+
+    for n <- 1..7 do
+      assert {:ok, [_]} = Store.accept_routed(pid, [event(n)], n, nobody)
+    end
+
+    assert %{pending: 0, receipts: 7} = Store.status(pid)
+    # Seen once: the next sweep's overlap doesn't wake the agent again.
+    assert {:ok, []} = Store.accept_routed(pid, [event(7)], 8, nobody)
+  end
+
+  test "a full outbox for a receiver still tells the wake, once", %{dir: dir} do
+    pid = store(dir, max_pending: 1)
+    assert {:ok, [_]} = Store.accept_routed(pid, [event(1)], 1, %{})
+    assert {:error, :full, [%{uri: uri}]} = Store.accept_routed(pid, [event(2)], 2, %{})
+    assert uri == event(2).uri
+    assert {:error, :full, []} = Store.accept_routed(pid, [event(2)], 2, %{})
+    assert Store.status(pid).pending == 1
+  end
+
   test "byte capacity rejects an oversized event without advancing cursor", %{dir: dir} do
     pid = store(dir, max_bytes: 1_000)
 
-    assert {:error, :full} =
+    assert {:error, :full, _} =
              Store.accept(pid, [Map.put(event(1), :text, String.duplicate("x", 2_000))], 100)
 
     assert %{cursor: nil, pending: 0} = Store.status(pid)
@@ -496,11 +528,11 @@ defmodule AtMcp.Inbound.StoreTest do
     AtMcp.Deliver.set_callback("did:plc:bob", fn e -> send(owner, {:bob, e.uri}) end)
     pid = store(dir, max_pending: 3)
     assert {:ok, [_, _, _]} = Store.accept(pid, [event(1), event(2), event(3)], 1)
-    assert {:error, :full} = Store.accept(pid, [event(4)], 2)
+    assert {:error, :full, _} = Store.accept(pid, [event(4)], 2)
     assert {:ok, [_]} = Store.accept(pid, [event(9, "did:plc:bob")], 2)
     assert_receive {:bob, _}, 1_000
     # A batch that adds to the full lane is refused whole, cursor included.
-    assert {:error, :full} = Store.accept(pid, [event(10, "did:plc:bob"), event(5)], 3)
+    assert {:error, :full, _} = Store.accept(pid, [event(10, "did:plc:bob"), event(5)], 3)
     assert Store.status(pid).cursor == 2
   end
 
@@ -511,7 +543,7 @@ defmodule AtMcp.Inbound.StoreTest do
     pid = store(dir, max_lane_bytes: 2_000)
     large = fn n, did -> Map.put(event(n, did), :text, String.duplicate("x", 1_500)) end
     assert {:ok, [_]} = Store.accept(pid, [large.(1, "did:plc:alice")], 1)
-    assert {:error, :full} = Store.accept(pid, [large.(2, "did:plc:alice")], 2)
+    assert {:error, :full, _} = Store.accept(pid, [large.(2, "did:plc:alice")], 2)
     assert {:ok, [_]} = Store.accept(pid, [large.(3, "did:plc:bob")], 2)
     assert_receive {:bob, _}, 1_000
   end
