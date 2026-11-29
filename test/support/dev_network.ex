@@ -50,6 +50,13 @@ defmodule AtMcp.Test.DevNetwork do
   def label(pid, uri, cid, value, src \\ nil),
     do: GenServer.call(pid, {:label, uri, cid, value, src}, @sync_timeout + 1_000)
 
+  @doc """
+  The OAuth token rows the PDS holds for `did`, each with the client it was
+  issued to (`clientId`) and its scope: a revoked session has none.
+  """
+  def tokens(pid, did) when is_binary(did),
+    do: GenServer.call(pid, {:tokens, did}, @sync_timeout)
+
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @impl true
@@ -85,6 +92,11 @@ defmodule AtMcp.Test.DevNetwork do
     {:noreply, %{state | waiting: state.waiting ++ [{:label, from}]}}
   end
 
+  def handle_call({:tokens, did}, from, state) do
+    Port.command(state.port, "tokens #{did}\n")
+    {:noreply, %{state | waiting: state.waiting ++ [{:tokens, from}]}}
+  end
+
   def handle_call(:sync, from, state) do
     Port.command(state.port, "sync\n")
     {:noreply, %{state | waiting: state.waiting ++ [{:sync, from}]}}
@@ -112,6 +124,9 @@ defmodule AtMcp.Test.DevNetwork do
 
       {:ok, %{"labeled" => true}} ->
         reply_first(state, :label, :ok)
+
+      {:ok, %{"tokens" => tokens}} ->
+        reply_first(state, :tokens, tokens)
 
       # A command's failure answers whichever command is waiting first:
       # commands are answered in the order they were sent.

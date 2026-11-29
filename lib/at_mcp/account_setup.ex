@@ -492,11 +492,16 @@ defmodule AtMcp.AccountSetup do
          next:
            reload_message() <>
              " This removes saved credentials; it does not revoke the app password at the PDS." <>
-             if(session_revoked,
-               do: " Its sign-in session was revoked at its server.",
-               else:
+             case session_revoked do
+               true ->
+                 " Its sign-in session was revoked at its server, checked: its refresh token no longer works."
+
+               "unknown" ->
+                 " Its sign-in session was asked to end at its server, but whether it did couldn't be checked: if it didn't, it ends when it expires."
+
+               _ ->
                  " Its sign-in session, if this installation held one, was not revoked at its server: it ends when it expires."
-             )
+             end
        }}
     end
   end
@@ -823,7 +828,13 @@ defmodule AtMcp.AccountSetup do
           end
       end
 
-    match?({:ok, %{"revoked" => true}}, result)
+    # true only when the helper checked the session no longer refreshes;
+    # "unknown" when it couldn't check.
+    case result do
+      {:ok, %{"revoked" => true}} -> true
+      {:ok, %{"revoked" => "unknown"}} -> "unknown"
+      _ -> false
+    end
   rescue
     _ -> false
   catch

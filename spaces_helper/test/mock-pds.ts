@@ -27,6 +27,14 @@ export type MockPds = {
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
   refuseRevoke?: boolean
+  /** Answer a refresh 503, as a token endpoint that is down does. */
+  refuseRefresh?: boolean
+  /** Grant the scope expanded (a permission set spelled out), as a real PDS answers it: other text than asked for. */
+  expandScope?: boolean
+  /** Revokes asked by another client than the token's: answered 200, as RFC 7009 has it, and nothing revoked. */
+  revokesRefused: number
+  /** Refresh tokens still live. */
+  liveRefreshTokens(): number
   userAgents: string[]
   lastAccessToken?: string
   close(): Promise<void>
@@ -48,7 +56,10 @@ export async function startMockPds(): Promise<MockPds> {
   let enrolled: string | null = null
   const requests = new Map<string, { params: URLSearchParams; used: boolean }>()
   const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string; sub?: string }>()
-  const refreshTokens = new Map<string, string>()
+  // Each refresh token with the scope and the client it was issued to, and
+  // each access token with its refresh token, as the PDS keeps token rows.
+  const refreshTokens = new Map<string, { scope: string; clientId: string }>()
+  const accessTokens = new Map<string, string>()
   const usedJti = new Set<string>()
   let nonce = randomBytes(8).toString('hex')
 
@@ -88,18 +99,32 @@ export async function startMockPds(): Promise<MockPds> {
           codes.delete(params.get('code')!)
           const challenge = createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url')
           if (challenge !== code.challenge) return send(400, { error: 'invalid_grant', error_description: 'pkce' })
-          return send(200, tokens(code.scope, code.sub))
+          return send(200, tokens(code.scope, code.clientId, code.sub))
         }
         if (params.get('grant_type') === 'refresh_token') {
-          const scope = refreshTokens.get(params.get('refresh_token') ?? '')
-          if (!scope || !enrolled) return send(400, { error: 'invalid_grant' })
-          refreshTokens.delete(params.get('refresh_token')!)
+          if (state.refuseRefresh) return send(503, { error: 'temporarily_unavailable' })
+          const row = refreshTokens.get(params.get('refresh_token') ?? '')
+          if (!row || !enrolled) return send(400, { error: 'invalid_grant' })
+          // Only the client it was issued to may use it.
+          if (row.clientId !== params.get('client_id')) return send(400, { error: 'invalid_grant', error_description: 'Token was not issued to this client' })
+          drop(params.get('refresh_token')!)
           state.refreshes++
-          return send(200, tokens(scope))
+          return send(200, tokens(row.scope, row.clientId))
         }
         return send(400, { error: 'unsupported_grant_type' })
       }
-      if (url.pathname === '/oauth/revoke') return state.refuseRevoke ? send(503, { error: 'temporarily_unavailable' }) : send(200, {})
+      if (url.pathname === '/oauth/revoke') {
+        if (state.refuseRevoke) return send(503, { error: 'temporarily_unavailable' })
+        // As the PDS: a token issued to another client is not revoked, and
+        // the answer is 200 all the same (RFC 7009).
+        const params = new URLSearchParams(await read(req))
+        const token = params.get('token') ?? ''
+        const refresh = refreshTokens.has(token) ? token : accessTokens.get(token)
+        const row = refresh ? refreshTokens.get(refresh) : undefined
+        if (row && row.clientId !== params.get('client_id')) state.revokesRefused++
+        else if (refresh) drop(refresh)
+        return send(200, {})
+      }
       send(404, { error: 'NotFound' })
     } catch (err) {
       // A fixed body: the error itself goes to this test's own log only.
@@ -108,10 +133,19 @@ export async function startMockPds(): Promise<MockPds> {
     }
   })
 
-  function tokens(scope: string, sub: string = did) {
+  function drop(refresh: string) {
+    refreshTokens.delete(refresh)
+    for (const [access, r] of accessTokens) if (r === refresh) accessTokens.delete(access)
+  }
+
+  function tokens(asked: string, clientId: string, sub: string = did) {
     const access = `at-${randomBytes(12).toString('hex')}`
     const refresh = `rt-${randomBytes(12).toString('hex')}`
-    refreshTokens.set(refresh, scope)
+    // The granted scope, spelled out where the test asks: other text than
+    // the scope the client's id was made from.
+    const scope = state.expandScope && !asked.includes('rpc?lxm=mock') ? `${asked} rpc?lxm=mock.expanded&aud=*` : asked
+    refreshTokens.set(refresh, { scope, clientId })
+    accessTokens.set(access, refresh)
     state.tokensIssued++
     state.lastAccessToken = access
     return { access_token: access, token_type: 'DPoP', refresh_token: refresh, expires_in: state.accessTokenTtl, scope, sub }
@@ -250,7 +284,10 @@ export async function startMockPds(): Promise<MockPds> {
     revokeKey: () => {
       enrolled = null
       refreshTokens.clear()
+      accessTokens.clear()
     },
+    revokesRefused: 0,
+    liveRefreshTokens: () => refreshTokens.size,
     previews: 0,
     consents: 0,
     tokensIssued: 0,
