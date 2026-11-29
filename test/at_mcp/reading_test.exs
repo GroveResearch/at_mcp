@@ -1161,6 +1161,21 @@ defmodule AtMcp.ReadingTest do
 
     assert principals =~ "@a.test did:plc:a is an agent of:"
 
+    # With none confirmed, the identity only claims it.
+    claimed =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "a.test",
+        "principals" => [
+          %{"did" => "did:plc:p", "display_name" => "Mira", "confirmed" => false},
+          %{"did" => "did:plc:q", "confirmation" => "unavailable", "confirmed" => false}
+        ]
+      })
+
+    assert claimed =~ "@a.test did:plc:a claims to be an agent of:"
+    refute claimed =~ "is an agent of"
+    assert claimed =~ ~s|"Mira" did:plc:p (not confirmed: no endorsement from it)|
+
     unverified =
       AtMcp.Reading.principals(%{
         "did" => "did:plc:a",

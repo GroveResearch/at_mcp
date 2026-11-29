@@ -1246,7 +1246,13 @@ defmodule AtMcp.Reading do
             person(r),
             ~L" names no principal: it is not an agent, or not one of a known account."
           ]),
-        else: cat([person(r), ~L" is an agent of:"])
+        # Its identity's claim, unless an endorsement confirms it: with none
+        # confirmed, it only claims to be.
+        else:
+          if(Enum.any?(principals, &confirmed_principal?/1),
+            do: cat([person(r), ~L" is an agent of:"]),
+            else: cat([person(r), ~L" claims to be an agent of:"])
+          )
 
     lines =
       for p <- principals do
@@ -1279,6 +1285,9 @@ defmodule AtMcp.Reading do
   end
 
   def principals(_other), do: nil
+
+  defp confirmed_principal?(p),
+    do: (p["confirmation"] || if(p["confirmed"] == true, do: "confirmed")) == "confirmed"
 
   @doc """
   A write's result as a sentence or two saying what it did, for the text of
@@ -2061,7 +2070,7 @@ defmodule AtMcp.Reading do
         case p["handle"] do
           "handle.invalid" -> ~L"(handle not verified)"
           h when is_binary(h) -> cat([~L"@", ident(h)])
-          _ -> nil
+          _ -> if(p["handle_verified"] == false, do: ~L"(handle not verified)")
         end,
         ident(p["did"])
       ],

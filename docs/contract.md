@@ -1509,8 +1509,9 @@ Structured content:
 - `account` (string): Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)
 - `did` (string)
 - `display_name` (string)
-- `handle` (string): The account's handle, from its public profile
-- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`.
+- `handle` (string): The account's handle, from its public profile; null where it didn't verify (handle_verified false)
+- `handle_verified` (boolean): false when the AppView couldn't verify the handle, which is then null
+- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`, `handle_verified`.
 
 ## `get_profile`
 

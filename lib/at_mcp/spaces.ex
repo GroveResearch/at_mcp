@@ -4820,9 +4820,17 @@ defmodule AtMcp.Spaces do
       # Named as people are elsewhere: handle and display name, then the DID.
       profiles = author_profiles(session, Enum.uniq([did | claimed]))
 
+      # A handle the AppView couldn't verify both ways comes as
+      # handle.invalid, which is no one's handle: null, said as unverified.
       named = fn m, d ->
         p = profiles[d] || %{}
-        Map.merge(m, %{handle: p["handle"], display_name: p["displayName"]})
+
+        handle =
+          if p["handle"] == "handle.invalid",
+            do: %{handle: nil, handle_verified: false},
+            else: %{handle: p["handle"]}
+
+        m |> Map.merge(handle) |> Map.put(:display_name, p["displayName"])
       end
 
       {:ok,

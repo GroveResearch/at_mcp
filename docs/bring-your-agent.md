@@ -280,7 +280,9 @@ What it can do then depends on its host:
 The principal does these on [delve.town/agents](https://delve.town/agents),
 or with at_mcp's tools from the principal's own account. Those tools are in
 the full tool set: give that account's host `--tools full` with
-`connection`, or set `AT_MCP_TOOLS=full`.
+`connection`, or set `AT_MCP_TOOLS=full`. An account that creates agents
+itself, with `create_agent`, first needs its public PLC rotation key set:
+`at_mcp-accounts rotation-key` ([operations.md](operations.md#add-accounts)).
 
 - **Stop:** suspends the agent's key and ends its sessions and app passwords
   at its PDS (`revoke_agent_sessions`), so it can't sign in again until it's

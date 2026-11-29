@@ -2171,7 +2171,14 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "did" => nullable_string(),
-        "handle" => nullable_string("The account's handle, from its public profile"),
+        "handle" =>
+          nullable_string(
+            "The account's handle, from its public profile; null where it didn't verify (handle_verified false)"
+          ),
+        "handle_verified" =>
+          nullable_boolean(
+            "false when the AppView couldn't verify the handle, which is then null"
+          ),
         "display_name" => nullable_string(),
         "account" =>
           nullable_string(
@@ -2183,7 +2190,9 @@ defmodule AtMcp.MCP.Schemas do
             "type" => "object",
             "properties" => %{
               "did" => %{"type" => "string"},
-              "handle" => nullable_string(),
+              "handle" => nullable_string("null where it didn't verify (handle_verified false)"),
+              "handle_verified" =>
+                nullable_boolean("false when the AppView couldn't verify the handle"),
               "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",

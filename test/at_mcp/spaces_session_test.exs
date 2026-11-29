@@ -111,9 +111,9 @@ defmodule AtMcp.SpacesSessionTest do
 
               String.contains?(url, "actor.getProfiles") ->
                 %{
-                  profiles: [
-                    %{did: "did:plc:friend", handle: "friend.test", displayName: "A Friend"}
-                  ]
+                  profiles:
+                    Application.get_env(:at_mcp, :spaces_session_test_profiles, []) ++
+                      [%{did: "did:plc:friend", handle: "friend.test", displayName: "A Friend"}]
                 }
 
               true ->
@@ -3305,6 +3305,24 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, %{account: "active"}} =
                AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:livebot"])
+
+      # A handle the AppView couldn't verify is no one's handle: null in the
+      # JSON, and said as unverified in the text, as the reading says it.
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: "did:plc:good", handle: "handle.invalid", displayName: "Mira"}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profiles) end)
+
+      assert {:ok, %{principals: [principal]} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:livebot"])
+
+      assert %{did: "did:plc:good", handle: nil, handle_verified: false, display_name: "Mira"} =
+               principal
+
+      json = Jason.decode!(Jason.encode!(r))
+      refute Jason.encode!(json) =~ "handle.invalid"
+      assert AtMcp.Reading.principals(json) =~ ~s|"Mira" (handle not verified) did:plc:good|
     end
 
     # A group whose only admin is stopped or deleted has nobody who can
