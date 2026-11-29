@@ -315,6 +315,8 @@ defmodule AtMcp.Summary do
            "AT URI of the post this one replies to; null on the root"},
           {:removed_by, :string, [["removed_by"]],
            "In a group's feed: the group whose moderators took this post down, which has replies; its text isn't shown"},
+          {:collapsed, :string, [["collapsed"]],
+           "In a group: muted, blocked or blocked_by when the post is by someone this account mutes, blocks, or is blocked by; its author and text aren't shown, as the app collapses it"},
           {:reason, {:object, @reason}, [["feed_context", "reason"]],
            "Why a feed shows this post: someone reposted it, or the author pinned it. Null when it is there as a post, and outside feeds"},
           {:reply_parent, {:object, @reply_post}, [["feed_context", "reply_parent"]],
@@ -706,6 +708,8 @@ defmodule AtMcp.Summary do
         @content ++
           [
             {:reason, :string, [["reason"]], "Why this notification was delivered"},
+            {:removed_by, :string, [["removed_by"]],
+             "On a group post's notification: the group whose moderators took the post down since; its text isn't shown"},
             {:uri, :string, [["uri"]], "AT URI of the notification record"},
             {:cid, :string, [["cid"]], "CID of the notification record"},
             {:indexed_at, :string, [["indexed_at"], ["indexedAt"]],

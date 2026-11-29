@@ -300,7 +300,12 @@ defmodule AtMcp.Effects do
            {:ok, opts} <- page_options(opts) do
         with_session(effects, fn backend, session ->
           with {:ok, page} <- backend.list_notifications(session, opts),
-               do: {:ok, page |> name_invite_groups(backend, session) |> inbox_notice(session)}
+               do:
+                 {:ok,
+                  page
+                  |> name_invite_groups(backend, session)
+                  |> group_takedowns(backend, session)
+                  |> inbox_notice(session)}
         end)
       end
     end
@@ -356,6 +361,43 @@ defmodule AtMcp.Effects do
   end
 
   defp name_invite_groups(page, _backend, _session), do: page
+
+  # A group post's notification carries the town AppView's preview of its
+  # text, kept from when the post was made: a post the group's moderators
+  # took down since keeps none of it here, as get_space_feed and get_thread
+  # show it ("Removed by {group}'s moderators"). Where the group's spaces
+  # can't be read the preview stays, as the feed does.
+  @group_post_reasons ["space-mention", "space-reply", "space-post"]
+  @preview_fields ~w(text raw_text facets langs tags images link video quote embed_type
+                     author author_did display_name author_labels labels)a
+
+  defp group_takedowns(%{items: items} = page, backend, session) when is_list(items) do
+    asked =
+      for %{reason: reason, uri: "at:space/" <> _ = uri} = item <- items,
+          reason in @group_post_reasons,
+          uniq: true,
+          do: {uri, item[:cid]}
+
+    with [_ | _] <- asked,
+         %{} <- AtMcp.Network.spaces(),
+         {:ok, %{} = gone} when map_size(gone) > 0 <-
+           backend.spaces(session, :taken_down, [asked]) do
+      %{
+        page
+        | items:
+            Enum.map(items, fn item ->
+              case gone[item[:uri]] do
+                nil -> item
+                group -> item |> Map.drop(@preview_fields) |> Map.put(:removed_by, group)
+              end
+            end)
+      }
+    else
+      _ -> page
+    end
+  end
+
+  defp group_takedowns(page, _backend, _session), do: page
 
   defp invite_group_did(item) do
     case String.split(item[:uri] || "", "/") do
@@ -495,7 +537,8 @@ defmodule AtMcp.Effects do
   end
 
   def get_thread_chain(effects, uri, opts \\ []) when is_binary(uri) and is_list(opts) do
-    with :ok <- post_key_of(uri, "uri"),
+    with :ok <- not_in_space(uri, "uri", :get_thread_chain),
+         :ok <- post_key_of(uri, "uri"),
          :ok <- validate_before(Keyword.get(opts, :before)),
          :ok <- validate_include_replies(Keyword.get(opts, :include_replies, true)) do
       with_session(effects, fn backend, session ->
@@ -561,6 +604,7 @@ defmodule AtMcp.Effects do
 
   def get_posts(effects, uris, field \\ "uris") when is_list(uris) do
     with :ok <- validate_batch(uris),
+         :ok <- Enum.reduce_while(uris, :ok, &space_free(&1, &2, field)),
          :ok <- Enum.reduce_while(uris, :ok, &post_keys_of(&1, &2, field)) do
       with_session(effects, fn backend, session ->
         session |> backend.get_posts(uris) |> moderated(backend, session, :posts)
@@ -767,13 +811,15 @@ defmodule AtMcp.Effects do
   # --- engagement reads ---
 
   def get_likes(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_likes),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts -> backend.get_likes(session, uri, opts) end)
     end
   end
 
   def get_reposted_by(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_reposted_by),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts ->
         backend.get_reposted_by(session, uri, opts)
       end)
@@ -781,7 +827,8 @@ defmodule AtMcp.Effects do
   end
 
   def get_quotes(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_quotes),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts ->
         session |> backend.get_quotes(uri, opts) |> moderated(backend, session, :posts)
       end)
@@ -991,7 +1038,8 @@ defmodule AtMcp.Effects do
     :preview_group_app,
     :space_feed,
     :get_principals,
-    :get_my_group_moderation
+    :get_my_group_moderation,
+    :taken_down
   ]
 
   @doc """
@@ -3286,6 +3334,36 @@ defmodule AtMcp.Effects do
         :ok
     end
   end
+
+  # A post in a group's space (`at:space/`) is read from the space itself,
+  # with its members' access: the public AppView can't read it, and would
+  # only answer 400. Refused here, before anything is sent, naming the tool
+  # that reads it.
+  defp not_in_space("at:space/" <> _ = uri, field, tool) do
+    how =
+      case tool do
+        :get_posts -> "read it with get_thread, or its group's feed with get_space_feed"
+        :get_thread_chain -> "read its thread with get_thread"
+        :get_quotes -> "a post in a space can't be quoted, so it has no quotes"
+        _ -> "get_thread and get_space_feed show its likes, reposts and replies"
+      end
+
+    invalid(
+      field,
+      "#{uri} is a post in a group's space, which the public AppView can't read: #{how}"
+    )
+  end
+
+  defp not_in_space(_uri, _field, _tool), do: :ok
+
+  defp space_free(uri, :ok, field) when is_binary(uri) do
+    case not_in_space(uri, field, :get_posts) do
+      :ok -> {:cont, :ok}
+      error -> {:halt, error}
+    end
+  end
+
+  defp space_free(_uri, :ok, _field), do: {:cont, :ok}
 
   defp post_keys_of(uri, :ok, field) when is_binary(uri) do
     case post_key_of(uri, field) do

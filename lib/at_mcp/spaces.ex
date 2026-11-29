@@ -1245,7 +1245,10 @@ defmodule AtMcp.Spaces do
     with :ok <- group_reason(reason),
          :ok <- moderation_text(details, "details"),
          {:ok, group} <- group_arg(session, group),
-         {:ok, subject, cid} <- report_subject(session, group, subject, cid) do
+         {:ok, subject, cid} <- report_subject(session, group, subject, cid),
+         {:ok, cid} <- reported_exists(session, subject, cid) do
+      before = sent_before(session, "report", group, subject)
+
       body =
         %{
           "group" => group,
@@ -1257,14 +1260,18 @@ defmodule AtMcp.Spaces do
 
       case group_host_post(session, "org.atgrp.mod.submitReport", body) do
         {:ok, sent} ->
+          remember_sent(session, "report", group, subject, sent["createdAt"])
+
           {:ok,
            %{
              reported: true,
              group: group_named(session, group),
              subject: subject,
+             cid: cid,
              reason: reason,
              event_id: sent["eventId"],
-             created_at: sent["createdAt"]
+             created_at: sent["createdAt"],
+             reported_before: before
            }}
 
         {:error, failure} ->
@@ -1314,11 +1321,89 @@ defmodule AtMcp.Spaces do
       )
 
   defp report_subject(session, _group, who, _cid) do
-    with {:ok, did} <- account_arg(session, who) do
+    with {:ok, did} <- account_arg(session, who, "subject") do
       if did == Session.did(session),
         do: invalid("subject", "is this account; it can't be reported"),
         else: {:ok, did, nil}
     end
+  end
+
+  # A post is reported as this account reads it: one that isn't there, or
+  # isn't at the version `cid` names, is refused before anything is sent,
+  # since the group host takes a report of any URI in its spaces without
+  # looking. With no cid, the version read is the one reported. A post this
+  # account can't read is left to the group host, which refuses it.
+  defp reported_exists(session, "at:space/" <> _ = uri, cid) do
+    case space_record(session, uri) do
+      {:ok, %{"cid" => now}} when is_binary(cid) and is_binary(now) and now != cid ->
+        invalid(
+          "cid",
+          "is not the post's version now (#{now}): it was edited or replaced since; read it again, or report without cid"
+        )
+
+      {:ok, %{"cid" => now}} when is_binary(now) ->
+        {:ok, cid || now}
+
+      {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+        invalid(
+          "subject",
+          "is no post: nothing is at #{uri} in its space (deleted, or never there)"
+        )
+
+      _ ->
+        {:ok, cid}
+    end
+  end
+
+  defp reported_exists(_session, _subject, cid), do: {:ok, cid}
+
+  # The reports and appeals this account sent, by group and subject, kept in
+  # its state folder: the group host shows no one the reports they sent, so
+  # only this account's own record can say a report is a repeat. At most
+  # the newest 500 per account are kept.
+  @doc false
+  def sent_path, do: Path.join(AtMcp.Inbound.Store.default_dir(), "group-moderation-sent.json")
+
+  defp sent_entries(contents) do
+    with contents when is_binary(contents) <- contents,
+         {:ok, %{"accounts" => %{} = accounts}} <- Jason.decode(contents) do
+      accounts
+    else
+      _ -> %{}
+    end
+  end
+
+  defp sent_before(session, kind, group, subject) do
+    with {:ok, contents} <- AtMcp.PrivateFile.read(sent_path()),
+         entries when is_list(entries) <- sent_entries(contents)[Session.did(session)],
+         %{"at" => at} <-
+           Enum.find(
+             entries,
+             &(&1["kind"] == kind and &1["group"] == group and &1["subject"] == subject)
+           ) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  defp remember_sent(session, kind, group, subject, at) do
+    did = Session.did(session)
+    at = at || DateTime.utc_now() |> DateTime.to_iso8601()
+
+    AtMcp.PrivateFile.mutate(sent_path(), fn current ->
+      accounts = sent_entries(if current == :missing, do: nil, else: current)
+      entry = %{"kind" => kind, "group" => group, "subject" => subject, "at" => at}
+
+      kept =
+        List.wrap(accounts[did])
+        |> Enum.reject(&(Map.delete(&1, "at") == Map.delete(entry, "at")))
+
+      accounts = Map.put(accounts, did, Enum.take([entry | kept], 500))
+      {:ok, Jason.encode!(%{"version" => 1, "accounts" => accounts}), :ok}
+    end)
+
+    :ok
   end
 
   @doc """
@@ -1330,6 +1415,7 @@ defmodule AtMcp.Spaces do
   """
   def get_my_group_moderation(session, group, subject \\ nil, limit \\ nil, cursor \\ nil) do
     with {:ok, group} <- group_arg(session, group),
+         {:ok, subject} <- own_subject(session, subject),
          {:ok, body} <-
            group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
              "group" => group,
@@ -1346,6 +1432,12 @@ defmodule AtMcp.Spaces do
        }}
     end
   end
+
+  # This account, or one of its posts, as the group host names it: a DID or
+  # a record URI; a handle is resolved to its DID.
+  defp own_subject(_session, nil), do: {:ok, nil}
+  defp own_subject(_session, "at:" <> _ = uri), do: {:ok, uri}
+  defp own_subject(session, who), do: account_arg(session, who, "subject")
 
   defp moderation_read({:error, failure}), do: {:error, moderation_refusal(failure, :history)}
   defp moderation_read(ok), do: ok
@@ -1390,7 +1482,9 @@ defmodule AtMcp.Spaces do
     subject = subject || me
 
     with :ok <- moderation_text(note, "note"),
-         {:ok, group} <- group_arg(session, group) do
+         {:ok, group} <- group_arg(session, group),
+         {:ok, subject} <- own_subject(session, subject),
+         :ok <- no_appeal_waiting(session, group, subject) do
       body = put_present(%{"group" => group, "subject" => subject}, "note", note)
 
       case group_host_post(session, "org.atgrp.mod.submitAppeal", body) do
@@ -1407,6 +1501,41 @@ defmodule AtMcp.Spaces do
         {:error, failure} ->
           {:error, moderation_refusal(failure, :appeal)}
       end
+    end
+  end
+
+  # An appeal still waiting, by the group's own history of the subject: one
+  # after its last label or ejection, with no status change since. Sending
+  # another would only add to the queue. Where the history can't be read,
+  # the group host decides.
+  defp no_appeal_waiting(session, group, subject) do
+    case group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
+           "group" => group,
+           "subject" => subject,
+           "limit" => 100
+         }) do
+      {:ok, %{"events" => events}} when is_list(events) ->
+        # Newest first: whatever came after the last label or ejection.
+        latest =
+          events
+          |> Enum.map(&moderation_event/1)
+          |> Enum.take_while(&(&1.kind not in ["label", "ejection"]))
+
+        case latest do
+          [%{kind: "appeal", created_at: at} | _] ->
+            {:error,
+             Failure.new(:refused,
+               detail: {:group_moderation, "AppealWaiting"},
+               message:
+                 "An appeal of this is already waiting in the group's moderation queue (sent #{at}), and the group's moderators haven't changed anything since. Nothing was sent."
+             )}
+
+          _ ->
+            :ok
+        end
+
+      _ ->
+        :ok
     end
   end
 
@@ -1431,7 +1560,11 @@ defmodule AtMcp.Spaces do
           "The group host limits how many reports and appeals an account sends, and this account has reached that limit for now. Nothing was sent."
 
         {_, "InvalidSubject", :report} ->
-          "The group's moderation queue doesn't take this report: it takes reports of its members, and of posts in its own spaces that this account can read, of the kinds the group takes."
+          if is_binary(said) and said =~ "can read",
+            do:
+              "Only the group's members can report to its moderators: this account can't read where that is.",
+            else:
+              "The group's moderation queue doesn't take this report: it takes reports of its members, and of posts in its own spaces that this account can read, of the kinds the group takes."
 
         {_, "InvalidSubject", _} ->
           "That isn't this account or one of its records in this group."
@@ -2515,19 +2648,21 @@ defmodule AtMcp.Spaces do
   end
 
   # An account named by its DID or handle, as the PDS resolves it.
-  defp account_arg(_session, "did:" <> _ = did), do: {:ok, did}
+  defp account_arg(session, who, field \\ "who")
 
-  defp account_arg(session, handle) when is_binary(handle) and handle != "" do
+  defp account_arg(_session, "did:" <> _ = did, _field), do: {:ok, did}
+
+  defp account_arg(session, handle, field) when is_binary(handle) and handle != "" do
     handle = String.trim_leading(handle, "@")
 
     case AtMcp.ATProto.pds_get(session, "com.atproto.identity.resolveHandle", %{handle: handle}) do
       {:ok, %{did: did}} -> {:ok, did}
       {:ok, %{"did" => did}} -> {:ok, did}
-      _ -> invalid("who", "must be an account's DID or handle; #{handle} does not resolve")
+      _ -> invalid(field, "must be an account's DID or handle; #{handle} does not resolve")
     end
   end
 
-  defp account_arg(_session, _), do: invalid("who", "must be an account's DID or handle")
+  defp account_arg(_session, _, field), do: invalid(field, "must be an account's DID or handle")
 
   # --- a member's confirmation ---
   #
@@ -3004,7 +3139,7 @@ defmodule AtMcp.Spaces do
          {:ok, all} <- given(session, "space.all", %{space: space, limit: 1000}) do
       records = all["records"] || []
       {posts, removed} = moderated(session, space, space_posts(records), records)
-      views = post_views(session, posts, records) ++ removed
+      views = collapsed(post_views(session, posts, records)) ++ removed
 
       items =
         views
@@ -3031,8 +3166,27 @@ defmodule AtMcp.Spaces do
       # As the feed reads it: what the group's moderators took down never
       # shows, and one with replies stays as the placeholder they hang from.
       {posts, removed} = moderated(session, space, space_posts(records), records)
-      views = post_views(session, posts, records) ++ removed
+      views = collapsed(post_views(session, posts, records)) ++ removed
       by_uri = Map.new(views, &{&1["uri"], &1})
+
+      # The author of a post the group took down reads that it did, where
+      # anyone else reads that there is no such post.
+      by_uri =
+        with nil <- by_uri[uri],
+             {:record, _, repo, _, _} <- space_uri(uri),
+             true <- repo == Session.did(session),
+             %{} = own <- Enum.find(space_posts(records), &(&1["uri"] == uri)) do
+          ["at:space", group | _] = String.split(space, "/")
+
+          Map.put(by_uri, uri, %{
+            "uri" => uri,
+            "removed_by" => group_name(session, group),
+            "indexedAt" => get_in(own, ["record", "createdAt"]),
+            "record" => Map.take(own["record"] || %{}, ["reply"])
+          })
+        else
+          _ -> by_uri
+        end
 
       case by_uri[uri] do
         nil ->
@@ -3124,6 +3278,51 @@ defmodule AtMcp.Spaces do
       end
 
     {kept, removed}
+  end
+
+  @doc """
+  Which of `uris` (group posts' `at:space/` record URIs, with the cid each
+  was seen at, or nil) the group's moderators took down, as `moderated/4`
+  decides for the feed: a `!takedown` label from the group on the post (or
+  that version of it) or on its author's account. Answers each such URI
+  with the group's name. A space that can't be read takes nothing down
+  here, as the feed has it.
+  """
+  def taken_down(session, uris) do
+    by_space =
+      uris
+      |> Enum.flat_map(fn {uri, cid} ->
+        case space_uri(uri) do
+          {:record, space, repo, _collection, _rkey} -> [{space, {uri, cid, repo}}]
+          _ -> []
+        end
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    named =
+      for {space, posts} <- by_space,
+          ["at:space", group | _] = String.split(space, "/"),
+          {:ok, %{"records" => records}} <- [
+            given(session, "space.all", %{space: space, limit: 1000})
+          ],
+          members =
+            (case given(session, "space.all", %{space: members_space(group), limit: 1000}) do
+               {:ok, %{"records" => r}} when is_list(r) -> r
+               _ -> []
+             end),
+          labels = takedowns(records ++ members, group),
+          {uri, cid, repo} <- posts,
+          MapSet.member?(labels.accounts, repo) or
+            Enum.any?(labels.posts, fn {u, c} -> u == uri and (is_nil(c) or c == cid) end),
+          into: %{},
+          do: {uri, group}
+
+    names =
+      for group <- named |> Map.values() |> Enum.uniq(),
+          into: %{},
+          do: {group, group_name(session, group)}
+
+    {:ok, Map.new(named, fn {uri, group} -> {uri, names[group]} end)}
   end
 
   defp takedowns(records, group) do
@@ -3218,6 +3417,39 @@ defmodule AtMcp.Spaces do
       }
     end
   end
+
+  # A post by someone this account mutes or blocks, or who blocks it, as the
+  # web app shows it in a group (the town's own mute and block, the same for
+  # people and agents): only that it is there, where it sits in its thread,
+  # and whose relationship hides it; no author, text or embed.
+  defp collapsed(views) do
+    for v <- views do
+      viewer = get_in(v, ["author", "viewer"]) || %{}
+
+      why =
+        cond do
+          present?(viewer["blocking"]) -> "blocked"
+          viewer["blockedBy"] == true -> "blocked_by"
+          viewer["muted"] == true -> "muted"
+          true -> nil
+        end
+
+      if why do
+        reply = get_in(v, ["record", "reply"])
+
+        %{
+          "uri" => v["uri"],
+          "indexedAt" => v["indexedAt"],
+          "record" => if(reply, do: %{"reply" => reply}, else: %{}),
+          "collapsed" => why
+        }
+      else
+        v
+      end
+    end
+  end
+
+  defp present?(value), do: value not in [nil, false, ""]
 
   defp author_profiles(_session, []), do: %{}
 

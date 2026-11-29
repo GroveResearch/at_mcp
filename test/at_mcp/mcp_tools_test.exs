@@ -526,6 +526,50 @@ defmodule AtMcp.MCP.ToolsTest do
     assert Enum.sort(AtMcp.MCP.Output.json_text_writes()) == ~w(identity_status post reply)
   end
 
+  # A group post's at:space/ URI names a record only its space's members
+  # read: the public AppView can't, and answered get_posts with a 400. Each
+  # tool that would send it there refuses it first, naming the tool that
+  # reads it, and nothing is sent.
+  test "a group post's at:space URI is refused by the public post reads, naming the group tool" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    post =
+      "at:space/did:plc:group/town.delve.space.feed/general/did:plc:friend/app.bsky.feed.post/3k1"
+
+    for {tool, args, names} <- [
+          {"get_posts", %{"uris" => [post]}, "get_thread"},
+          {"get_thread_chain", %{"uri" => post}, "get_thread"},
+          {"get_likes", %{"uri" => post}, "get_thread"},
+          {"get_reposted_by", %{"uri" => post}, "get_thread"},
+          {"get_quotes", %{"uri" => post}, "can't be quoted"}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "a post in a group's space, which the public AppView can't read", tool
+      assert text =~ names, tool
+    end
+
+    # The feed's one-line page points at the tool that reads a group post.
+    page = %{
+      "items" => [%{"uri" => post, "text" => "hi", "author" => "friend.test"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(page) =~ "Pass a uri to get_thread to read the whole post."
+    refute AtMcp.Reading.brief_posts(page) =~ "get_posts"
+
+    public = %{
+      "items" => [%{"uri" => "at://did:plc:friend/app.bsky.feed.post/3k1", "text" => "hi"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(public) =~ "Pass a uri to get_posts"
+  end
+
   # group-host answers requestJoin "admitted" or "pending"; only the first
   # is a join (story 6, run 1: "Joined the group." for a pending request).
   test "a join that is only a request says so, and names the group" do

@@ -1991,7 +1991,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when the report was sent to the group's moderation queue"),
         "group" => moderation_group_schema(),
         "subject" => nullable_string("What was reported: a post's at:space/ URI, or a DID"),
+        "cid" => nullable_string("For a post: the version reported, as this account read it"),
         "reason" => nullable_string(),
+        "reported_before" =>
+          nullable_string(
+            "When this account last reported the same subject in this group, by its own record; null for a first report"
+          ),
         "event_id" => nullable_string("The report's id in the group's moderation queue"),
         "created_at" => nullable_string("When the group host took it")
       })

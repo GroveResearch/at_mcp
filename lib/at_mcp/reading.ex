@@ -1475,6 +1475,12 @@ defmodule AtMcp.Reading do
 
   def group_moderation(_other), do: nil
 
+  defp moderation_event(%{"kind" => "label", "label" => "!takedown", "label_removed" => true}),
+    do: ~L"takedown lifted by the group's moderators"
+
+  defp moderation_event(%{"kind" => "label", "label" => "!takedown"}),
+    do: ~L"taken down by the group's moderators"
+
   defp moderation_event(%{"kind" => "label", "label_removed" => true} = e),
     do: cat([~L"label ", ident(e["label"] || "?"), ~L" taken off"])
 
@@ -1633,7 +1639,29 @@ defmodule AtMcp.Reading do
   # Only where it went: what the group's moderators do with it is theirs,
   # and the group host tells the reporter nothing more.
   defp written_line("report_in_group", r),
-    do: cat([~L"Sent to ", moderation_group(r), ~L"'s moderation queue."])
+    do:
+      join(
+        [
+          cat([
+            ~L"Sent to ",
+            moderation_group(r),
+            ~L"'s moderation queue: a report of ",
+            ident(r["subject"]),
+            if(is_binary(r["reason"]), do: cat([~L" for ", ident(r["reason"])])),
+            if(is_binary(r["event_id"]), do: cat([~L" (report ", ident(r["event_id"]), ~L")"])),
+            ~L"."
+          ]),
+          if(is_binary(r["reported_before"]),
+            do:
+              cat([
+                ~L"This account reported it there before, ",
+                time(r["reported_before"]),
+                ~L"; this is a second report."
+              ])
+          )
+        ],
+        :line
+      )
 
   defp written_line("appeal_group_moderation", r),
     do: cat([~L"Sent to ", moderation_group(r), ~L"'s moderation queue as an appeal."])
@@ -2874,6 +2902,15 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"removed_by" => group} = post) when is_binary(group),
     do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
 
+  defp unavailable(%{"collapsed" => "muted"} = post),
+    do: cat([where(post), ~L": Post from someone you muted."])
+
+  defp unavailable(%{"collapsed" => "blocked"} = post),
+    do: cat([where(post), ~L": Post from someone you blocked."])
+
+  defp unavailable(%{"collapsed" => "blocked_by"} = post),
+    do: cat([where(post), ~L": Post from someone who blocked you."])
+
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])
 
@@ -3003,6 +3040,28 @@ defmodule AtMcp.Reading do
         else: ~L"Next: see get_group_invites, then join with accept_group_invite."
 
     join([header | body(item)] ++ [next, ids(item)], :line)
+  end
+
+  defp notification(%{"removed_by" => group} = item, label) when is_binary(group) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        cat([~L"Removed by ", shown(group), ~L"'s moderators."]),
+        ids(item)
+      ],
+      :line
+    )
   end
 
   defp notification(%{} = item, label) do

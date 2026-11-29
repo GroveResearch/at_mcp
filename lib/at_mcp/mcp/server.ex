@@ -3507,7 +3507,7 @@ defmodule AtMcp.MCP.Server do
   tool "report_in_group",
        write_description(
          :report_in_group,
-         "Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
+         "Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. Its moderators see who sent it; the member reported never does. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
        ) do
     annotations(
       write_annotations(:report_in_group, %{

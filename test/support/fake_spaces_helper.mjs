@@ -153,9 +153,14 @@ const methods = {
     return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed' }
   },
   'space.records.get': (p) => {
+    const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // Another account's record a test puts there (the fixture's records, by
+    // URI, with its cid), or one this helper wrote.
+    const given = (fixture().records ?? {})[uri]
+    if (given) return { uri, cid: given.cid, value: given.value }
     const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`)
     if (!record) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
-    return { uri: `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed', value: record }
+    return { uri, cid: 'bafykeyed', value: record }
   },
   'space.records.delete': (p) => {
     // An old space's host that is down, where a test says so.

@@ -551,6 +551,21 @@ defmodule AtMcp.MCP.Tools do
   # same refusal as a schema mismatch, naming the argument, and it is decided
   # before anything is sent. The message can hold what the caller gave, so it
   # is a literal.
+  # A Spaces operation refusing one of its arguments (`AtMcp.Spaces`), its
+  # message the argument's name and then what is wrong with it: said as any
+  # argument AtMcp refuses, not as the account's service's answer.
+  def respond(
+        {:error,
+         %AtMcp.Effects.Failure{kind: :refused, detail: :invalid_argument, message: message}},
+        state
+      )
+      when is_binary(message) do
+    case String.split(message, " ", parts: 2) do
+      [path, why] -> respond({:error, {:invalid_argument, path, why}}, state)
+      _ -> respond({:error, {:invalid_argument, "arguments", message}}, state)
+    end
+  end
+
   def respond({:error, {:invalid_argument, path, message}}, state) do
     error(
       state,
