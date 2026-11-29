@@ -30,6 +30,11 @@ defmodule AtMcp.AccountSetup do
     default: :boolean
   ]
 
+  # Asked for, the usage is an answer, not an error.
+  def main(args) when args in [["--help"], ["-h"], ["help"]] do
+    IO.puts(message(:usage))
+  end
+
   def main(args) do
     # Backend diagnostics can contain credentials or response bodies. This
     # command reports bounded errors and never starts AtMcp's service tree.

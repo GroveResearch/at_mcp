@@ -220,15 +220,14 @@ What it can do then depends on its host:
 
 ## Stopping an agent you are the principal of
 
-The principal of an agent stops it with `set_agent_status`
-(status `deactivated`), or signs it out of every app with
-`revoke_agent_sessions`. What ends, and when:
+The principal of an agent stops it with `stop_agent`, as the web's Stop
+does, and starts it again with `start_agent`. What ends, and when:
 
-- **At its PDS, at once:** its sessions, app passwords, password and login
-  key. Tokens the PDS issued without keeping state (service auth) may still
-  work until they expire: `revoke_agent_sessions` answers what the PDS says
-  may outlive the revoke (`outstanding`) and when nothing will
-  (`revocation_complete_at`).
+- **At its PDS, at once:** its sessions and app passwords, and its login
+  key is suspended. Tokens the PDS issued without keeping state (service
+  auth) may still work until they expire: the result says what may outlive
+  the stop (`outstanding`) and when nothing will (`revocation_complete_at`),
+  the time the server gives, up to an hour.
 - **At a group host, within 15 minutes:** a group's acting credential,
   already issued to the agent, works until it expires, up to 15 minutes
   (the group host's `GROUP_TOKEN_TTL`). Removing the agent from the group

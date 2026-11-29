@@ -18,6 +18,15 @@ defmodule AtMcp.AccountEditTest do
     %{path: path, account: account}
   end
 
+  # Asked for, the usage is printed and the command ends normally (exit 0),
+  # never as the usage error.
+  test "--help prints the usage and isn't an error" do
+    for args <- [["--help"], ["-h"], ["help"]] do
+      out = ExUnit.CaptureIO.capture_io(fn -> assert :ok = AccountSetup.main(args) end)
+      assert out =~ "Usage: at_mcp-accounts"
+    end
+  end
+
   test "credential update verifies the saved DID and redacts output", %{
     path: path
   } do
