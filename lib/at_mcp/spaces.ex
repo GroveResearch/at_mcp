@@ -3220,15 +3220,39 @@ defmodule AtMcp.Spaces do
          # admin is named before anything is deleted, and the principal says
          # which: make_principal_admin true, or false to delete anyway.
          {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
-         {:ok, _} <- agent_call(session, names, "deleteAgent", %{"did" => agent}) do
+         {:ok, _} <- deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent})) do
       key = key_path(agent)
 
       if File.exists?(key),
         do: File.rm!(key)
 
-      {:ok, %{did: agent, deleted: true, last_admin: last}}
+      # The PDS's deleteAgent leaves this account's endorsement, and the
+      # agent's DID document still says agent-of: left, readers would keep
+      # confirming a deleted agent. Gone already is the outcome asked for.
+      endorsement =
+        case AtMcp.ATProto.delete_record(session, %{
+               repo: Session.did(session),
+               collection: AtMcp.Network.collection(:endorsement),
+               rkey: agent
+             }) do
+          {:ok, _} -> %{removed: true}
+          {:error, f} -> %{removed: false, why: to_failure(f).message}
+        end
+
+      {:ok, %{did: agent, deleted: true, last_admin: last, endorsement: endorsement}}
     end
   end
+
+  # An agent already deleted is the outcome asked for: delete_agent again
+  # finishes what the first left (its endorsement).
+  defp deleted_agent({:error, %Failure{detail: d} = f} = error) do
+    if (is_binary(d) and String.contains?(d, "NotFound")) or
+         String.contains?(f.message || "", "not found"),
+       do: {:ok, :already},
+       else: error
+  end
+
+  defp deleted_agent(other), do: other
 
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
@@ -4002,9 +4026,17 @@ defmodule AtMcp.Spaces do
       did = doc["id"]
       claimed = for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p
 
+      # An agent whose account is gone isn't anyone's agent, whatever its
+      # identity and an endorsement left behind still say.
+      account = account_state(doc)
+
       principals =
         for principal <- claimed do
-          status = endorsement(session, principal, did)
+          status =
+            if account in ["deleted", "deactivated"],
+              do: "account_" <> account,
+              else: endorsement(session, principal, did)
+
           %{did: principal, confirmed: status == "confirmed", confirmation: status}
         end
 
@@ -4016,7 +4048,11 @@ defmodule AtMcp.Spaces do
         Map.merge(m, %{handle: p["handle"], display_name: p["displayName"]})
       end
 
-      {:ok, named.(%{did: did, principals: Enum.map(principals, &named.(&1, &1.did))}, did)}
+      {:ok,
+       named.(
+         %{did: did, account: account, principals: Enum.map(principals, &named.(&1, &1.did))},
+         did
+       )}
     end
   end
 
@@ -4047,6 +4083,46 @@ defmodule AtMcp.Spaces do
       end
     else
       _ -> "unavailable"
+    end
+  end
+
+  # Whether the account its DID document names is there at its PDS
+  # (`com.atproto.sync.getRepoStatus`): "active", "deleted" (RepoNotFound),
+  # "deactivated", or "unknown" when the PDS couldn't be read.
+  defp account_state(doc) do
+    pds =
+      Enum.find_value(doc["service"] || [], fn s ->
+        if is_binary(s["id"]) and String.ends_with?(s["id"], "#atproto_pds"),
+          do: s["serviceEndpoint"]
+      end)
+
+    case is_binary(pds) &&
+           http(
+             :get,
+             String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.sync.getRepoStatus",
+             nil,
+             %{
+               "did" => doc["id"]
+             }
+           ) do
+      {:ok, %{"active" => true}} ->
+        "active"
+
+      {:ok, %{"active" => false, "status" => s}}
+      when s in ["deactivated", "takendown", "suspended"] ->
+        "deactivated"
+
+      {:ok, %{"active" => false}} ->
+        "deactivated"
+
+      {:error, %Failure{detail: "RepoNotFound"}} ->
+        "deleted"
+
+      {:error, %Failure{} = f} ->
+        if String.contains?(f.message || "", "RepoNotFound"), do: "deleted", else: "unknown"
+
+      _ ->
+        "unknown"
     end
   end
 

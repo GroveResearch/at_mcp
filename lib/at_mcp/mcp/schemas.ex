@@ -2066,6 +2066,10 @@ defmodule AtMcp.MCP.Schemas do
         "did" => nullable_string(),
         "handle" => nullable_string("The account's handle, from its public profile"),
         "display_name" => nullable_string(),
+        "account" =>
+          nullable_string(
+            "Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)"
+          ),
         "principals" => %{
           "type" => ["array", "null"],
           "items" => %{
@@ -2081,7 +2085,7 @@ defmodule AtMcp.MCP.Schemas do
               },
               "confirmation" =>
                 nullable_string(
-                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold) or unavailable (couldn't be read now)"
+                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
                 )
             }
           }

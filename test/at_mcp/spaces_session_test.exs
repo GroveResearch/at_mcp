@@ -214,6 +214,14 @@ defmodule AtMcp.SpacesSessionTest do
     end)
   end
 
+  defp receive_all(acc \\ []) do
+    receive do
+      m -> receive_all([m | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   defp calls(log) do
     log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
   end
@@ -1971,11 +1979,41 @@ defmodule AtMcp.SpacesSessionTest do
             %{
               id: "#atproto_pds",
               type: "AtprotoPersonalDataServer",
-              serviceEndpoint: "https://pds.test"
+              serviceEndpoint:
+                Application.get_env(:at_mcp, :spaces_session_test_doc_pds, "https://pds.test")
             }
           ]
         })
       end
+    end
+
+    # Each account's repo as its PDS has it: active unless a test says it is
+    # deleted or deactivated.
+    get "/xrpc/com.atproto.sync.getRepoStatus" do
+      conn = Plug.Conn.fetch_query_params(conn)
+      did = conn.query_params["did"]
+
+      case Application.get_env(:at_mcp, :spaces_session_test_repo_status, %{})[did] do
+        :deleted ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(400, Jason.encode!(%{error: "RepoNotFound", message: "no repo"}))
+
+        :deactivated ->
+          json(conn, %{did: did, active: false, status: "deactivated"})
+
+        _ ->
+          json(conn, %{did: did, active: true})
+      end
+    end
+
+    post "/xrpc/com.atproto.repo.deleteRecord" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:record_deleted, conn.body_params}
+      )
+
+      json(conn, %{})
     end
 
     post "/xrpc/town.delve.agent.createAgent" do
@@ -2475,6 +2513,55 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :delete, %{"did" => "did:plc:someagent"}}
       refute File.exists?(key)
+
+      # The PDS's deleteAgent leaves this account's endorsement: deleted in
+      # the same call, so no reader keeps confirming a deleted agent.
+      deleted =
+        for {:request, :post, url, _, _} <- receive_all(),
+            url =~ "com.atproto.repo.deleteRecord",
+            do: url
+
+      assert deleted != []
+    end
+
+    test "get_principals doesn't confirm an agent whose account is gone", ctx do
+      ctx.write_accounts.(@rotation)
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        "did:plc:gonebot" => ["did:plc:good"],
+        "did:plc:livebot" => ["did:plc:good"]
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_repo_status, %{
+        "did:plc:gonebot" => :deleted
+      })
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_repo_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok,
+              %{
+                account: "deleted",
+                principals: [%{confirmed: false, confirmation: "account_deleted"}]
+              } = r} =
+               AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:gonebot"])
+
+      assert AtMcp.Reading.principals(Jason.decode!(Jason.encode!(r))) =~ "its account is deleted"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "record.verify"))
+
+      assert {:ok, %{account: "active"}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:livebot"])
     end
 
     # A group whose only admin is stopped or deleted has nobody who can

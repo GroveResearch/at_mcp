@@ -1232,6 +1232,12 @@ defmodule AtMcp.Reading do
             "unavailable" ->
               ~L" (unknown: its identity or repository couldn't be read now; ask again later)"
 
+            "account_deleted" ->
+              ~L" (not an agent now: its account is deleted, though its identity still names this principal)"
+
+            "account_deactivated" ->
+              ~L" (not confirmed: its account is deactivated)"
+
             _ ->
               ~L" (not confirmed: no endorsement from it)"
           end
@@ -1500,7 +1506,27 @@ defmodule AtMcp.Reading do
       )
 
   defp written_line("delete_agent", r),
-    do: cat([~L"Deleted ", ident(r["did"]), ~L": its account and repository.", last_admin(r)])
+    do:
+      cat([
+        ~L"Deleted ",
+        ident(r["did"]),
+        ~L": its account and repository.",
+        case r["endorsement"] do
+          %{"removed" => true} ->
+            ~L" This account's endorsement of it is deleted too, so no reader takes it for an agent."
+
+          %{"removed" => false} = e ->
+            cat([
+              ~L" This account's endorsement of it couldn't be deleted (",
+              literal(e["why"] || ""),
+              ~L"): delete_agent again deletes it."
+            ])
+
+          _ ->
+            nil
+        end,
+        last_admin(r)
+      ])
 
   defp written_line("stop_agent", r),
     do:
