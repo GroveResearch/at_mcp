@@ -431,6 +431,70 @@ defmodule AtMcp.PairingTest do
     assert saved["key_file"] == key_file
   end
 
+  # The DID's directory unreachable is said as that, not as a document
+  # naming no PDS, and doesn't send the operator to --service.
+  test "repair --did with the directory unreachable says so", %{path: path} do
+    base = fakes()
+
+    get_json = fn
+      @plc <> "/" <> @agent -> {:error, :econnrefused}
+      url -> base.get_json.(url)
+    end
+
+    assert {:error, {:did_unreadable, _where, :econnrefused} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout", "--did", @agent],
+               pairing: %{base | get_json: get_json}
+             )
+
+    refute reason == :unresolvable_did
+  end
+
+  # Waiting, a refused key is the wait itself; any other failure of the new
+  # key's sign-in is said, once, as it keeps waiting.
+  test "a waiting setup says a sign-in failure that isn't the wait, once", %{path: path} do
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service,
+                 "--wait-minutes",
+                 "1"
+               ],
+               pairing: fakes(known_after: 1_000, login_error: "authorize_failed")
+             )
+
+    told =
+      for {:said, "The new key's sign-in failed: " <> rest} <- drain(), do: rest
+
+    assert [said] = told
+    assert said =~ "Still waiting"
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service,
+                 "--wait-minutes",
+                 "1"
+               ],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    assert for({:said, "The new key's sign-in failed" <> _} <- drain(), do: 1) == []
+  end
+
   test "the key fingerprint is the one the web page computes from the link's key" do
     # SHA-256 of the did:key's UTF-8, base32 (RFC 4648, no padding), first 8, as XXXX-XXXX.
     key = "did:key:zDnaeVRuQyji7mCyNohpPwZ5TK54U1"

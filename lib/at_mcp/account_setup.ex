@@ -800,6 +800,10 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  defp reason_said(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
+  defp reason_said(reason) when is_atom(reason), do: to_string(reason)
+  defp reason_said(reason), do: inspect(reason)
+
   defp clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%H:%M UTC")
 
   defp repair_target(accounts, id, opts, dependencies) do
@@ -1144,6 +1148,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_state_unreadable),
     do:
       "The pending pairing's record in the key folder can't be read. Check the folder's permissions."
+
+  defp message({:did_unreadable, where, reason}),
+    do:
+      "That DID's document couldn't be read from #{where} (#{reason_said(reason)}). Check that this machine reaches it (AT_MCP_PLC_URL names the PLC directory), and that the DID is right; --service doesn't help here."
 
   defp message(:unresolvable_did),
     do: "That DID's document names no PDS. Check the DID, or give --service."

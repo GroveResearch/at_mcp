@@ -142,6 +142,8 @@ defmodule AtMcp.Pairing do
   # Prints a link, then tries a key sign-in every 20 s; a fresh link every
   # 4 minutes; gives up after `wait_ms`.
   defp await(opts, proof, link, account, deps) do
+    # What tell_failure/2 has said, for this wait only.
+    Process.delete({__MODULE__, :told})
     start = deps.now_ms.()
     deadline = start + Map.get(opts, :wait_ms, @default_wait_ms)
     # One sign-in before any link. Resuming, the account may already exist
@@ -163,10 +165,37 @@ defmodule AtMcp.Pairing do
         deps.sleep.(@limited_ms)
         loop(opts, proof, link, account, deps, deadline, nil, @limited_ms)
 
+      {:error, failure} ->
+        tell_failure(failure, deps)
+        loop(opts, proof, link, account, deps, deadline, nil, @poll_ms)
+
       _ ->
         loop(opts, proof, link, account, deps, deadline, nil, @poll_ms)
     end
   end
+
+  # While it waits, the key is refused until the agent exists or its key is
+  # enrolled (key_refused): that is the wait itself. Anything else is a
+  # failure the operator can act on, said once each, as it keeps waiting.
+  defp tell_failure(%Failure{detail: "key_refused"}, _deps), do: :ok
+
+  defp tell_failure(failure, deps) do
+    said = failure_said(failure)
+
+    if Process.get({__MODULE__, :told}) != said do
+      Process.put({__MODULE__, :told}, said)
+
+      deps.say.(
+        "The new key's sign-in failed: #{said}. Still waiting; if this doesn't pass, fix it and run the same command again."
+      )
+    end
+
+    :ok
+  end
+
+  defp failure_said(%Failure{message: m}) when is_binary(m) and m != "", do: m
+  defp failure_said(%Failure{detail: d}) when not is_nil(d), do: to_string(d)
+  defp failure_said(other), do: inspect(other)
 
   defp try_login(opts, account, deps) do
     case deps.helper.("oauth.login", %{
@@ -211,20 +240,41 @@ defmodule AtMcp.Pairing do
   end
 
   @doc "The PDS an account's DID document names, for `repair` on a machine that has only the DID."
+  # A document that couldn't be read (the directory unreachable, or no such
+  # DID there) is said as that, apart from one that names no PDS.
   def service_of(did, deps) do
-    with {:ok, doc} <- did_doc(did, deps),
-         url when is_binary(url) <- pds_endpoint(doc) do
-      handle =
-        Enum.find_value(doc["alsoKnownAs"] || [], fn
-          "at://" <> h -> h
-          _ -> nil
-        end)
+    case did_doc(did, deps) do
+      {:ok, %{} = doc} ->
+        case pds_endpoint(doc) do
+          url when is_binary(url) ->
+            handle =
+              Enum.find_value(doc["alsoKnownAs"] || [], fn
+                "at://" <> h -> h
+                _ -> nil
+              end)
 
-      {:ok, %{service: url, handle: handle}}
-    else
-      _ -> {:error, :unresolvable_did}
+            {:ok, %{service: url, handle: handle}}
+
+          _ ->
+            {:error, :unresolvable_did}
+        end
+
+      {:error, :unsupported_did} ->
+        {:error, :unresolvable_did}
+
+      {:error, reason} ->
+        {:error, {:did_unreadable, directory(did), reason}}
+
+      _ ->
+        {:error, :unresolvable_did}
     end
   end
+
+  defp directory("did:plc:" <> _),
+    do: Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
+
+  defp directory("did:web:" <> host), do: URI.decode(host)
+  defp directory(_), do: "its directory"
 
   # `wait` is the pause after a refused try: 20 s, or after a 429 from the
   # PDS, 60 s doubling up to its 5-minute window, back to 20 s once a try
@@ -278,7 +328,8 @@ defmodule AtMcp.Pairing do
             deps.sleep.(backoff)
             loop(opts, proof, link, account, deps, deadline, minted_at, backoff)
 
-          {:error, _} ->
+          {:error, failure} ->
+            tell_failure(failure, deps)
             deps.sleep.(@poll_ms)
             loop(opts, proof, link, account, deps, deadline, minted_at, @poll_ms)
         end
