@@ -78,6 +78,10 @@ defmodule AtMcp.SpacesSessionTest do
               String.contains?(url, "com.atproto.server.getServiceAuth") ->
                 %{token: "aaa.bbb.ccc"}
 
+              # The AppView's unopened group posts, where a test serves them.
+              String.ends_with?(url, ".notification.listGroupUnread") ->
+                Application.get_env(:at_mcp, :spaces_session_test_group_unread, %{})
+
               # The account's profile, where a test gives one.
               String.contains?(url, "com.atproto.repo.getRecord") and
                   is_map(Application.get_env(:at_mcp, :spaces_session_test_profile)) ->
@@ -1411,6 +1415,25 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ ~s(Removed by "G"'s moderators.)
       refute text =~ "secret 3k1"
       refute text =~ "secret 3k3"
+    end
+
+    # Every count agrees with the app's: where the AppView serves
+    # listGroupUnread, a group's new posts are its count.
+    test "a group's new posts are the AppView's own unopened count where it has one", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_unread, %{
+        groups: [%{group: "did:plc:group", count: 1}]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_group_unread) end)
+
+      assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      assert g.new_posts == 1 and g.new_posts_since == "unopened, as the app counts"
+
+      assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
+               "1 new post you haven't opened, as the app counts them"
     end
 
     # The AppView's session in a group can lapse (its approving member left,

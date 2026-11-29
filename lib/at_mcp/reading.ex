@@ -961,10 +961,11 @@ defmodule AtMcp.Reading do
     cat([
       if(g["new_posts_at_least"] == true, do: ~L"At least ", else: ~L""),
       count(n, ~L"new post", ~L"new posts"),
-      if(g["new_posts_since"] == "never read here",
-        do: ~L" (its feeds haven't been read here yet)",
-        else: ~L" since you last read its feeds here"
-      ),
+      case g["new_posts_since"] do
+        "never read here" -> ~L" (its feeds haven't been read here yet)"
+        "unopened, as the app counts" -> ~L" you haven't opened, as the app counts them"
+        _ -> ~L" since you last read its feeds here"
+      end,
       if(n > 0, do: ~L": get_space_feed with since: last_read reads them.", else: ~L".")
     ])
   end

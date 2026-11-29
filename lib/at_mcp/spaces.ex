@@ -839,18 +839,44 @@ defmodule AtMcp.Spaces do
              "actor" => Session.did(session),
              "limit" => 50
            }) do
+      # The app's own count of unopened group posts, where the AppView has
+      # it, so every count agrees with the app; else at_mcp's own.
+      unread = group_unread(session)
+
       groups =
         for g <- body["groups"] || [] do
           view = group_view(session, g["did"], g)
 
           view
-          |> Map.merge(new_posts(session, view.feeds))
+          |> Map.merge(
+            if(unread, do: app_unread(unread, view.did), else: new_posts(session, view.feeds))
+          )
           # Asked only for the tool's reading: it registers each group again.
           |> Map.merge(if(check_appview, do: appview_hearing(session, view), else: %{}))
         end
 
       {:ok, %{groups: groups}}
     end
+  end
+
+  # The AppView's unopened group posts by group (`listGroupUnread`), or nil
+  # where it doesn't serve them.
+  defp group_unread(session) do
+    case AtMcp.ATProto.list_group_unread(session) do
+      {:ok, %{} = body} ->
+        groups = body["groups"] || body[:groups]
+
+        if is_list(groups),
+          do: Map.new(groups, &{&1["group"] || &1[:group], &1["count"] || &1[:count] || 0})
+
+      _ ->
+        nil
+    end
+  end
+
+  defp app_unread(unread, did) do
+    n = Map.get(unread, did, 0)
+    %{new_posts: n, new_posts_at_least: n >= 100, new_posts_since: "unopened, as the app counts"}
   end
 
   # Whether the town AppView still reads the group, as its registerSpace
