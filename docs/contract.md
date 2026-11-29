@@ -463,6 +463,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
+- `cid` (string): The cid get_note gave; refused if the note changed since
 - `rkey` (string): The note's key
 
 Structured content:
@@ -2388,6 +2389,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
+- `again` (boolean): true replies again where this account already replied
 - `images` (array): Images to attach. Each is base64 data or a file path, its MIME type, and alt text. Alt text is what a reader who cannot see the image gets. Fields: `alt`, `data`, `mimeType`, `mime_type`, `path`.
 - `labels` (array): Content warnings the post gives itself, any of sexual, nudity, porn, graphic-media. Readers' apps hide or blur it to match.
 - `langs` (array): BCP-47 language tags for the reply text, such as ["en"] or ["es"]. If you leave this out, the reply gets the parent post's language tags. If the parent post has no tags, the reply has none either.
@@ -3760,6 +3762,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
+- `cid` (string): The cid get_note gave; refused if the note changed since
 - `rkey` (string): The note's key
 - `tags` (array): The new tags; empty to remove them
 - `text` (string): The new text

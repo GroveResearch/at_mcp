@@ -17,7 +17,9 @@ defmodule AtMcp.ToolSetTest do
   # agent needs to see the group posts the list now leaves out.
   # 2026-11-29: +600 for get_account_context, the first view of the account
   # an outside review asked for, which every session's instructions name.
-  @default_bound 51_700
+  # 2026-11-29: +100 for reply's again, so a second reply to the same post
+  # is asked first (L94).
+  @default_bound 51_800
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere

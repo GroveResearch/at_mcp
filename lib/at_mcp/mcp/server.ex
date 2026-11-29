@@ -1536,12 +1536,19 @@ defmodule AtMcp.MCP.Server do
       )
     )
 
+    param(:again, :boolean, description: "true replies again where this account already replied")
+
     run(fn a, state ->
       e = state.effects
 
       AtMcp.MCP.Tools.respond(
         with {:ok, opts} <- AtMcp.MCP.Tools.post_options(a) do
-          AtMcp.Effects.reply(e, Map.fetch!(a, :uri), Map.fetch!(a, :text), opts)
+          AtMcp.Effects.reply(
+            e,
+            Map.fetch!(a, :uri),
+            Map.fetch!(a, :text),
+            if(a[:again] == true, do: Keyword.put(opts, :again, true), else: opts)
+          )
         end,
         state
       )
@@ -3261,11 +3268,13 @@ defmodule AtMcp.MCP.Server do
     param(:title, :string, description: "The new title; empty to remove it")
     param(:tags, {:array, :string}, description: "The new tags; empty to remove them")
 
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :update_note, [
           Map.fetch!(a, :rkey),
-          Map.take(a, [:text, :title, :tags])
+          Map.take(a, [:text, :title, :tags, :cid])
         ]),
         state
       )
@@ -3289,9 +3298,11 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:deleted))
     param(:rkey, :string, required: true, description: "The note's key")
 
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey)]),
+        AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey), a[:cid]]),
         state
       )
     end)

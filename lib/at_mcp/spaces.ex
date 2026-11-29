@@ -264,6 +264,8 @@ defmodule AtMcp.Spaces do
   end
 
   def update_note(session, rkey, fields) do
+    {cid, fields} = Map.pop(Map.new(fields), :cid)
+
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
          {:ok, space} <- notes_space(session),
@@ -273,6 +275,7 @@ defmodule AtMcp.Spaces do
              collection: names.note,
              rkey: rkey
            }),
+         :ok <- same_version(cid, got, session, space, names, rkey),
          {:ok, record} <- note_record(fields, got["value"] || %{}) do
       helper(session, "space.records.put", %{
         space: space,
@@ -284,10 +287,24 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  def delete_note(session, rkey) do
+  def delete_note(session, rkey, cid \\ nil) do
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
          {:ok, space} <- notes_space(session),
+         :ok <-
+           if(is_nil(cid),
+             do: :ok,
+             else:
+               with(
+                 {:ok, got} <-
+                   helper(session, "space.records.get", %{
+                     space: space,
+                     collection: names.note,
+                     rkey: rkey
+                   }),
+                 do: same_version(cid, got, session, space, names, rkey)
+               )
+           ),
          {:ok, _} <-
            helper(session, "space.records.delete", %{
              space: space,
@@ -296,6 +313,25 @@ defmodule AtMcp.Spaces do
            }) do
       {:ok, %{deleted: true, rkey: rkey}}
     end
+  end
+
+  # With the cid it was read at, a note changed since (by another session,
+  # say) is refused with its current version, not overwritten: GitHub's
+  # contents API idiom. It narrows the window to between this read and the
+  # write, without closing it: `com.atproto.space.putRecord` takes no
+  # swapRecord, so it can't be atomic until upstream adds one.
+  defp same_version(nil, _got, _session, _space, _names, _rkey), do: :ok
+
+  defp same_version(cid, %{"cid" => cid}, _session, _space, _names, _rkey) when is_binary(cid),
+    do: :ok
+
+  defp same_version(cid, got, _session, _space, _names, _rkey) when is_binary(cid) do
+    {:error,
+     Failure.new(:refused,
+       detail: :note_changed,
+       message:
+         "The note changed since it was read (its cid is now #{got["cid"]}, not #{cid}); nothing was written. Read it again with get_note and apply the change to what it says now."
+     )}
   end
 
   # A new note's record, or an existing one's with the changes. A field

@@ -175,6 +175,7 @@
     },
     "delete_note": {
       "arguments": {
+        "cid": "string",
         "rkey": "string"
       },
       "required": [
@@ -926,6 +927,7 @@
     },
     "reply": {
       "arguments": {
+        "again": "boolean",
         "images": "array",
         "labels": "array",
         "langs": "array",
@@ -1286,6 +1288,7 @@
     },
     "update_note": {
       "arguments": {
+        "cid": "string",
         "rkey": "string",
         "tags": "array",
         "text": "string",

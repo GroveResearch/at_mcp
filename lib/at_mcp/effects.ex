@@ -1098,6 +1098,47 @@ defmodule AtMcp.Effects do
 
   # A reply to a post in a space goes in the same space.
   def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text) do
+    with :ok <- not_replied(effects, uri, opts), do: space_reply(effects, uri, text, opts)
+  end
+
+  def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text) do
+    with :ok <- not_replied(effects, uri, opts),
+         do:
+           publish(
+             effects,
+             :reply,
+             text,
+             opts |> Keyword.delete(:again) |> Keyword.put(:reply, uri)
+           )
+  end
+
+  # A second reply by this account to the same post is the duplicate answer
+  # people see, whether two sessions, two wakes or a retried handler sent
+  # it: asked first, before a slot is taken, from the parent's thread, unless
+  # `again: true`. A thread that can't be read doesn't stop the reply.
+  defp not_replied(effects, uri, opts) do
+    me = account_did(effects)
+
+    with false <- Keyword.get(opts, :again) == true,
+         true <- is_binary(me),
+         {:ok, %{replies: replies}} when is_list(replies) <- get_thread(effects, uri),
+         %{} = mine <- Enum.find(replies, &(Map.get(&1, :author_did) == me)) do
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to that post (#{Map.get(mine, :uri)}); nothing was sent. Give again true to reply to it once more."
+       )}
+    else
+      _ -> :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp space_reply(effects, uri, text, opts) do
+    opts = Keyword.delete(opts, :again)
+
     case AtMcp.Spaces.space_uri(uri) do
       {:record, space, _, _, _} ->
         if Keyword.get(opts, :space) in [nil, space],
@@ -1108,9 +1149,6 @@ defmodule AtMcp.Effects do
         invalid("uri", "must be a post in a space")
     end
   end
-
-  def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text),
-    do: publish(effects, :reply, text, Keyword.put(opts, :reply, uri))
 
   defp publish_in_space(effects, verb, space, text, opts) do
     with :ok <- validate_post_text(text),

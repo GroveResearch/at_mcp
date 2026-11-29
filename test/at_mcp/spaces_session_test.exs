@@ -366,6 +366,46 @@ defmodule AtMcp.SpacesSessionTest do
                ])
     end
 
+    # Two sessions editing one note: the one that read an older version is
+    # refused, not allowed to overwrite the other's change unseen.
+    test "update_note and delete_note with the cid they read refuse a note changed since", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      space = AtMcp.Spaces.agent_space_uri("did:plc:principal", "did:plc:oauthagent")
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:oauthagent",
+          space: space,
+          collection: "town.delve.notes.note",
+          rkey: "3knote",
+          record: %{"text" => "first", "createdAt" => "2026-11-29T00:00:00.000Z"}
+        })
+
+      assert {:ok, %{cid: cid}} = AtMcp.Effects.spaces(ctx.effects, :get_note, ["3knote"])
+      puts = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "space.records.put")) end
+      before = puts.()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_changed, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knote",
+                 %{text: "second", cid: "bafyolder"}
+               ])
+
+      assert message =~ "nothing was written"
+      assert puts.() == before
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_changed}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_note, ["3knote", "bafyolder"])
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knote",
+                 %{text: "second", cid: cid}
+               ])
+
+      assert puts.() == before + 1
+    end
+
     test "a listed note has its rkey and its URI, so it can be updated after", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 

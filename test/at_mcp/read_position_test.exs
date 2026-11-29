@@ -436,6 +436,25 @@ defmodule AtMcp.ReadPositionTest do
       assert read.structuredContent["mark_seen_at"] == "2026-10-29T10:02:00.001Z"
       refute_received {:seen, _}
 
+      # The stand-in on a group post, which the list holds back: still told
+      # apart, before the post leaves the page (9D on RC3).
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(2))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "space-post", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      held_back = notifications(ctx.state, %{"since" => "last_read", "format" => "json"})
+      assert hd(held_back.content).text =~ uri(1)
+      assert held_back.structuredContent["group_posts_hidden"] == 1
+      refute Map.has_key?(held_back.structuredContent, "seen_stand_in")
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
       # The same with the AppView's later stand-in, a millisecond before.
       Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:01:59.999Z")
       again = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text

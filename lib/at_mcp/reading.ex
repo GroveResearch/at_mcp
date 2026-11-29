@@ -866,6 +866,7 @@ defmodule AtMcp.Reading do
         join(
           [
             cat([~L"rkey ", ident(note["rkey"])]),
+            if(is_binary(note["cid"]), do: cat([~L"cid ", ident(note["cid"])])),
             if(is_binary(note["title"]) and note["title"] != "", do: shown(note["title"])),
             if(tags != [], do: cat([~L"tags ", join(Enum.map(tags, &shown/1), :comma)])),
             if(is_binary(note["updated_at"]),
