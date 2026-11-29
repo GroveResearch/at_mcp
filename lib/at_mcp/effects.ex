@@ -1122,7 +1122,19 @@ defmodule AtMcp.Effects do
         else: backend.get_thread(session, uri, [])
     end
 
-    task = Task.async(read)
+    # A backend without thread reads, or one that fails, is a check not
+    # made: never a crash of the account's process.
+    task =
+      Task.async(fn ->
+        try do
+          read.()
+        rescue
+          _ -> :unread
+        catch
+          _, _ -> :unread
+        end
+      end)
+
     thread = Task.yield(task, reply_check_ms()) || Task.shutdown(task, :brutal_kill)
 
     thread =
