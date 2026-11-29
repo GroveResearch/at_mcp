@@ -102,6 +102,64 @@ defmodule AtMcp.MCP.ToolsTest do
     assert text =~ ~r/Try again after 1970-01-01T00:02:00Z\.\z/
   end
 
+  # A refusal at_mcp makes itself, before sending anything, is said as its
+  # own: never "the account's service answered", and never worth the same
+  # request again.
+  test "at_mcp's own refusals have their own code and say so, apart from a service's" do
+    own = [
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :no_rotation_key,
+        message: "Creating an agent needs this account's public rotation key."
+      ),
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :no_such_host,
+        message: "nowhere.invalid doesn't exist: DNS has no such name"
+      )
+    ]
+
+    for refusal <- own do
+      assert {:ok,
+              %{
+                isError: true,
+                structuredContent:
+                  %{code: "refused_before_sending", retry: "change_argument"} =
+                    structured,
+                content: [%{text: text}]
+              }, :state} = AtMcp.MCP.Tools.respond({:error, refusal}, :state)
+
+      # Its words quoted, as anything given at run time is.
+      assert text =~ ~s(at_mcp refused this before sending it: ") <> refusal.message
+      refute text =~ "account's service"
+      refute Map.has_key?(structured, :http_status)
+    end
+
+    # Its own check of an argument is an argument error, as elsewhere.
+    assert {:ok,
+            %{
+              structuredContent: %{code: "invalid_arguments", retry: "change_argument"},
+              content: [%{text: text}]
+            }, :state} =
+             AtMcp.MCP.Tools.respond(
+               {:error,
+                AtMcp.Effects.Failure.new(:refused,
+                  detail: :invalid_argument,
+                  message: "account is required"
+                )},
+               :state
+             )
+
+    assert text =~ ~s(error: "account is required". Nothing was sent.)
+    refute text =~ "account's service"
+
+    # A service's refusal, with no status, keeps the service's code.
+    assert {:ok, %{structuredContent: %{code: "upstream_rejected"}}, :state} =
+             AtMcp.MCP.Tools.respond(
+               {:error,
+                AtMcp.Effects.Failure.new(:refused, detail: "InvalidRequest", message: "bad")},
+               :state
+             )
+  end
+
   test "a service failure reports what it said and whether retrying can help" do
     cases = [
       {400, "Profile not found", "upstream_rejected", "Change the request", "change_argument"},

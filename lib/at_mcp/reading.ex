@@ -2176,9 +2176,18 @@ defmodule AtMcp.Reading do
           do: shown(p["display_name"])
         ),
         case p["handle"] do
-          "handle.invalid" -> ~L"(handle not verified)"
-          h when is_binary(h) -> cat([~L"@", ident(h)])
-          _ -> if(p["handle_verified"] == false, do: ~L"(handle not verified)")
+          "handle.invalid" ->
+            ~L"(handle not verified)"
+
+          h when is_binary(h) ->
+            cat([~L"@", ident(h)])
+
+          _ ->
+            cond do
+              p["handle_verified"] == false -> ~L"(handle not verified)"
+              p["handle_available"] == false -> ~L"(handle not available now)"
+              true -> nil
+            end
         end,
         ident(p["did"])
       ],

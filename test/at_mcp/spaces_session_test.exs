@@ -3636,6 +3636,36 @@ defmodule AtMcp.SpacesSessionTest do
                  AtMcp.Effects.spaces(ctx.effects, :get_principals, [given])
       end
 
+      # One the AppView gave no profile for in this read (an account made seconds
+      # ago): its handle said as not available, not left out.
+      assert {:ok, %{principals: [unknown]} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:plc:livebot"])
+
+      assert %{did: "did:plc:good", handle: nil, handle_available: false} = unknown
+
+      assert AtMcp.Reading.principals(Jason.decode!(Jason.encode!(r))) =~
+               "Names (handle not available now) did:plc:good as its principal"
+
+      # A did:web on a domain that doesn't exist: an answer, not a failure
+      # to get one, so not "ask again later".
+      previous = Req.default_options()
+      on_exit(fn -> Req.default_options(previous) end)
+
+      Req.default_options(
+        Keyword.put(previous, :adapter, fn req ->
+          if req.url.host == "nowhere.invalid",
+            do: {req, %Req.TransportError{reason: :nxdomain}},
+            else: Req.Finch.run(req)
+        end)
+      )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: :no_such_host, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_principals, ["did:web:nowhere.invalid"])
+
+      assert message =~ "nowhere.invalid doesn't exist"
+      Req.default_options(previous)
+
       # A handle the AppView couldn't verify is no one's handle: null in the
       # JSON, and said as unverified in the text, as the reading says it.
       Application.put_env(:at_mcp, :spaces_session_test_profiles, [
