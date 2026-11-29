@@ -344,7 +344,7 @@ defmodule AtMcp.MCP.ToolsTest do
        "pronouns" => "it/its",
        "links" => [%{"url" => "https://example.com", "title" => "Home"}]
      }},
-    {"update_seen", %{}},
+    {"update_seen", %{"seen_at" => "2026-01-01T12:00:00Z"}},
     {"pin_post", %{"uri" => "at://did:plc:mock/app.bsky.feed.post/3k22222222222"}},
     {"unpin_post", %{}},
     {"mute_thread", %{"uri" => "at://did:plc:mock/app.bsky.feed.post/3k22222222222"}},

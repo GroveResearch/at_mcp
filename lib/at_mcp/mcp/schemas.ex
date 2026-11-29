@@ -2094,6 +2094,10 @@ defmodule AtMcp.MCP.Schemas do
   defp account_context_schema,
     do:
       object(%{
+        "can" =>
+          nullable_string(
+            "What this connection's grant allows: read, write or manage; the view offers only calls it allows"
+          ),
         "identity" => any_object(),
         "principal" => any_object(),
         "notes" => any_object(),

@@ -1589,6 +1589,10 @@ defmodule AtMcp.Reading do
     notifs = c["notifications"] || %{}
     invites = c["invites"] || %{}
     groups = c["groups"] || %{}
+    # Only what this connection may call is offered (a read grant writes
+    # nothing), and notes only where they can be written.
+    writes? = c["can"] in ["write", "manage", nil]
+    notes_ok? = principal["status"] in ["confirmed", "self"]
 
     to_text(
       join(
@@ -1634,11 +1638,19 @@ defmodule AtMcp.Reading do
             cat([
               ~L"Notes: ",
               cond do
+                not notes_ok? and principal["status"] in ["unconfirmed", "conflict"] ->
+                  ~L"not written until its principal is confirmed (see Principal)."
+
                 is_binary(notes["space"]) and notes["ready"] == true ->
                   cat([
                     ~L"its agent state space is ready (",
                     ident(notes["space"]),
-                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted. Keep private things there with create_note, not in public records; get_notes reads them."
+                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted.",
+                    if(writes?,
+                      do:
+                        ~L" Keep private things there with create_note, not in public records; get_notes reads them.",
+                      else: ~L" get_notes reads them; this connection can't write notes."
+                    )
                   ])
 
                 is_binary(notes["space"]) and notes["ready"] == false ->
@@ -1668,7 +1680,12 @@ defmodule AtMcp.Reading do
                 %{"unread" => n} when is_integer(n) ->
                   cat([
                     count(n, ~L"unread", ~L"unread"),
-                    ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
+                    if(writes?,
+                      do:
+                        ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does.",
+                      else:
+                        ~L". get_notifications with since: last_read reads them; reading marks nothing seen."
+                    )
                   ])
 
                 _ ->
@@ -1678,11 +1695,37 @@ defmodule AtMcp.Reading do
                 %{"count" => 0} ->
                   ~L" No group invites waiting."
 
-                %{"count" => n} when is_integer(n) ->
+                %{"count" => n} = inv when is_integer(n) ->
+                  items = inv["items"] || []
+
                   cat([
                     ~L" ",
                     count(n, ~L"group invite", ~L"group invites"),
-                    ~L" waiting: get_group_invites lists them, accept_group_invite accepts one."
+                    ~L" waiting",
+                    if(items != [],
+                      do:
+                        cat([
+                          ~L": ",
+                          join(
+                            for i <- items do
+                              cat([
+                                group_line(i),
+                                if(writes? and is_binary(i["did"]),
+                                  do:
+                                    cat([
+                                      ~L" (accept_group_invite group: ",
+                                      ident(i["did"]),
+                                      ~L")"
+                                    ])
+                                )
+                              ])
+                            end,
+                            :semi
+                          )
+                        ])
+                    ),
+                    if(n > length(items), do: ~L"; get_group_invites lists the rest", else: nil),
+                    if(writes?, do: ~L".", else: ~L". This connection can't accept them.")
                   ])
 
                 %{"status" => "not_here"} ->
@@ -1709,14 +1752,22 @@ defmodule AtMcp.Reading do
                             group_line(g),
                             if(is_integer(g["new_posts"]) and g["new_posts"] > 0,
                               do: count(g["new_posts"], ~L"new post", ~L"new posts")
-                            )
+                            ),
+                            case g["feeds"] do
+                              [feed | _] when is_binary(feed) ->
+                                cat([~L"(get_space_feed space: ", ident(feed), ~L")"])
+
+                              _ ->
+                                nil
+                            end
                           ],
                           :space
                         )
                       end,
                       :semi
                     ),
-                    ~L". get_my_groups gives their feeds; get_space_feed reads one."
+                    if(n > length(items), do: ~L"; get_my_groups lists the rest", else: nil),
+                    ~L"."
                   ])
 
                 %{"status" => "not_here"} ->

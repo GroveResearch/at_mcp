@@ -34,7 +34,10 @@ defmodule AtMcp.MCP.Server do
        effects: effects,
        scope: Keyword.get(args, :scope),
        format: Keyword.get(args, :format),
-       tools: Keyword.get(args, :tools)
+       tools: Keyword.get(args, :tools),
+       # Which connection this is (its grant), for what it has read: HTTP
+       # requests keep no state between them.
+       connection: Keyword.get(args, :connection) || "local"
      }}
   end
 
@@ -1987,13 +1990,31 @@ defmodule AtMcp.MCP.Server do
 
     param(:seen_at, :string,
       description:
-        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, now. One that does not parse is refused and nothing is sent. One after now is sent as given, so notifications that arrive before it read as seen; the result's note says so"
+        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection has read, so nothing it never read is marked. One that does not parse is refused and nothing is sent. One after now is sent as given, so notifications that arrive before it read as seen; the result's note says so"
     )
 
     run(fn a, state ->
       e = state.effects
-      seen_at = AtMcp.MCP.Tools.optional(Map.get(a, :seen_at))
-      AtMcp.MCP.Tools.respond(AtMcp.Effects.update_seen(e, seen_at), state)
+
+      # With no time: up to what this connection read, never past it.
+      seen_at =
+        case AtMcp.MCP.Tools.optional(Map.get(a, :seen_at)) do
+          nil -> AtMcp.MCP.Tools.read_up_to(state)
+          given -> {:ok, given}
+        end
+
+      case seen_at do
+        {:ok, at} ->
+          AtMcp.MCP.Tools.respond(AtMcp.Effects.update_seen(e, at), state)
+
+        :none ->
+          AtMcp.MCP.Tools.respond(
+            {:error,
+             {:invalid_argument, "seen_at",
+              "is needed: this connection has read no notifications yet, and update_seen with no time marks only up to what it read. Read get_notifications first, or give seen_at"}},
+            state
+          )
+      end
     end)
   end
 
@@ -3138,7 +3159,7 @@ defmodule AtMcp.MCP.Server do
 
     run(fn _a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.MCP.Tools.account_context(state.effects),
+        AtMcp.MCP.Tools.account_context(state.effects, Map.get(state, :scope)),
         state,
         :account_context
       )

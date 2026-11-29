@@ -1242,6 +1242,63 @@ defmodule AtMcp.ReadingTest do
     refute text =~ "Groups: none"
   end
 
+  # Like `gh status`: each invite and group named, with the call that acts
+  # on it, so the agent needn't list them again to find out which.
+  test "the first view names each invite and group with its call, and offers only what the grant allows" do
+    view = fn can, principal ->
+      AtMcp.Reading.account_context(%{
+        "can" => can,
+        "identity" => %{"did" => "did:plc:a", "handle" => "a.test", "logged_in" => true},
+        "principal" => principal,
+        "notes" => %{
+          "space" => "at:space/did:plc:p/town.delve.space.agent/did:plc:a",
+          "ready" => true
+        },
+        "notifications" => %{"unread" => 1},
+        "invites" => %{
+          "count" => 1,
+          "items" => [%{"did" => "did:plc:g", "handle" => "g.groups.test", "display_name" => "G"}]
+        },
+        "groups" => %{
+          "count" => 1,
+          "items" => [
+            %{
+              "did" => "did:plc:h",
+              "handle" => "h.groups.test",
+              "display_name" => "H",
+              "new_posts" => 2,
+              "feeds" => ["at:space/did:plc:h/town.delve.space.feed/general"]
+            }
+          ]
+        }
+      })
+    end
+
+    confirmed = %{"status" => "confirmed", "did" => "did:plc:p", "handle" => "p.test"}
+    text = view.("write", confirmed)
+
+    assert text =~
+             ~s[1 group invite waiting: "G" (@g.groups.test) did:plc:g (accept_group_invite group: did:plc:g).]
+
+    assert text =~
+             "2 new posts (get_space_feed space: at:space/did:plc:h/town.delve.space.feed/general)"
+
+    refute text =~ "get_my_groups lists the rest"
+
+    # A read grant: nothing it can't call is offered.
+    read = view.("read", confirmed)
+    refute read =~ "accept_group_invite"
+    refute read =~ "create_note"
+    refute read =~ "update_seen"
+    assert read =~ "This connection can't accept them."
+    assert read =~ "get_space_feed space:"
+
+    # An unconfirmed principal: notes aren't offered, as Principal says.
+    unconfirmed = view.("write", %{"status" => "unconfirmed"})
+    assert unconfirmed =~ "Notes: not written until its principal is confirmed"
+    refute unconfirmed =~ "create_note"
+  end
+
   test "the town AppView's own request to join a group is said for what it is" do
     appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 

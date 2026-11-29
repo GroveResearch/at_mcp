@@ -416,6 +416,57 @@ defmodule AtMcp.ReadPositionTest do
       refute result[:isError], inspect(result)
     end
 
+    # The AppView's stand-in for an account that never marked anything seen
+    # is its newest notification's time: not a place the account read to.
+    # Read from it, a fresh agent would see only its newest notification and
+    # never be offered mark_seen_at.
+    test "a never-marked account sees all its notifications, and is offered mark_seen_at past the newest",
+         ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(2))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      read = notifications(ctx.state, %{"since" => "last_read", "format" => "json"})
+      text = hd(read.content).text
+      assert text =~ uri(1) and text =~ uri(2)
+      assert read.structuredContent["mark_seen_at"] == "2026-10-29T10:02:00.001Z"
+      refute_received {:seen, _}
+
+      # The same with the AppView's later stand-in, a millisecond before.
+      Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:01:59.999Z")
+      again = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      assert again =~ uri(1) and again =~ uri(2)
+    end
+
+    # As Slack marks read only what the reader saw: with no time, update_seen
+    # marks up to the newest notification this connection read, not now, so
+    # a mention that arrived since stays unread for the person too.
+    test "update_seen with no time marks only up to what this connection read",
+         ctx do
+      fresh = Map.put(ctx.state, :connection, "never-read")
+
+      {:ok, refused, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, fresh)
+      assert refused.isError
+      assert hd(refused.content).text =~ "this connection has read no notifications yet"
+      refute_received {:seen, _}
+
+      reader = Map.put(ctx.state, :connection, "reader")
+      _ = notifications(reader, %{"limit" => 2})
+
+      {:ok, marked, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      refute marked[:isError], inspect(marked)
+      # Its newest read was 10:05: marked just past it, not at the time now.
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
+
+      # Another connection on the same account read nothing: still refused.
+      {:ok, other, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, fresh)
+      assert other.isError
+    end
+
     test "a last_read read moves nothing; it says where update_seen marks what it returned seen",
          ctx do
       first = notifications(ctx.state, %{"since" => "last_read"})

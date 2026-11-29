@@ -201,6 +201,7 @@ defmodule AtMcp.Grants do
       {:ok, row} ->
         {:ok,
          %{
+           id: row["id"],
            account: row["account"],
            scope: String.to_existing_atom(row["scope"]),
            format: row["format"],

@@ -1122,6 +1122,30 @@ defmodule AtMcp.MCP.Tools do
 
   defp and_marker(result, _args, _feed), do: result
 
+  # The newest notification this connection has read, whatever it asked
+  # for: update_seen with no time marks up to it, and no further.
+  defp note_read(did, state, newest) when is_binary(did) and is_binary(newest),
+    do: AtMcp.ReadPositions.advance(did, read_key(state), newest, true)
+
+  defp note_read(_did, _state, _newest), do: :ok
+
+  defp read_key(state), do: "read-by:" <> to_string(Map.get(state, :connection) || "local")
+
+  @doc """
+  Where update_seen with no time marks up to: just past the newest
+  notification this connection read (`{:ok, iso}`), or `:none` when it read
+  none, so nothing it never showed is marked seen, as Slack marks read only
+  what the reader saw.
+  """
+  def read_up_to(state) do
+    with did when is_binary(did) <- account(state),
+         {:ok, %{at: at}} when is_binary(at) <- AtMcp.ReadPositions.get(did, read_key(state)) do
+      {:ok, just_past(at)}
+    else
+      _ -> :none
+    end
+  end
+
   defp just_past(at) do
     {:ok, dt, _} = DateTime.from_iso8601(at)
 
@@ -1139,7 +1163,7 @@ defmodule AtMcp.MCP.Tools do
   # (isRead: seenAt > indexedAt) though read in getUnreadCount.
   defp seen_positioned(page, args, state, fetch, started) do
     asked = Map.get(args, :since)
-    held = seen(page, "notifications")
+    held = if stand_in?(page), do: nil, else: seen(page, "notifications")
     since = if asked == "last_read", do: held, else: asked
     reached? = reached?(page, held, "notifications")
 
@@ -1154,6 +1178,7 @@ defmodule AtMcp.MCP.Tools do
       read.items |> Enum.map(&when_listed(&1, "notifications")) |> Enum.reduce(nil, &newest/2)
 
     did = account(state)
+    note_read(did, state, newest)
 
     # A page that stops short of the marker holds its newest time (at_mcp's
     # own record, under "seen-marker", not the app's); the page that reaches
@@ -1229,6 +1254,25 @@ defmodule AtMcp.MCP.Tools do
   # starts from its newest item.
   defp seen(page, "notifications"), do: if(is_binary(page[:seen_at]), do: page[:seen_at])
   defp seen(_page, _feed), do: nil
+
+  # Whether the page's seen marker is the AppView's stand-in for an account
+  # that never marked its notifications seen: the newest notification's own
+  # time (or, from 21faefd7f on, a millisecond before it), with that
+  # notification unread. It isn't a place the account read to, so a read
+  # from it is a first read, from the newest down, and the first update_seen
+  # makes a real marker.
+  defp stand_in?(%{seen_at: seen, items: [first | _]}) when is_binary(seen) do
+    with false <- Map.get(first, :is_read),
+         at when is_binary(at) <- when_listed(first, "notifications"),
+         {:ok, s, _} <- DateTime.from_iso8601(seen),
+         {:ok, t, _} <- DateTime.from_iso8601(at) do
+      DateTime.diff(t, s, :millisecond) in 0..1
+    else
+      _ -> false
+    end
+  end
+
+  defp stand_in?(_page), do: false
 
   # A read-position failure in a word the reading can show: AtMcp's own
   # reason, else that the store failed in a way it did not name.
@@ -1616,7 +1660,7 @@ defmodule AtMcp.MCP.Tools do
   nothing is marked read or seen. Each part answers on its own; one that
   can't be read says so, never as nothing.
   """
-  def account_context(effects) do
+  def account_context(effects, scope \\ nil) do
     identity =
       case identity_status(effects) do
         {:ok, s} ->
@@ -1651,6 +1695,9 @@ defmodule AtMcp.MCP.Tools do
 
     {:ok,
      %{
+       # What this connection's grant lets it do, so the view offers only
+       # those calls; a connection without a grant (stdio) may do all.
+       can: to_string(scope || :manage),
        identity: identity,
        notifications: unread,
        principal: Map.get(spaces, :principal, spaces_part(spaces)),
