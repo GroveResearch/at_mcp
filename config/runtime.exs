@@ -37,13 +37,30 @@ if config_env() != :test do
     end
   end
 
-  # Environment variable names, separated by commas or spaces.
+  # Environment variable names, separated by commas or spaces, for the wake
+  # command to inherit: never one where at_mcp keeps a credential (its own
+  # settings, the deprecated BLUESKY_ names, the release's cookie).
   names = fn name, value ->
     list = String.split(value, [",", " "], trim: true)
 
-    if Enum.all?(list, &Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, &1)),
-      do: list,
-      else: invalid.(name, value, "environment variable names, separated by commas")
+    credential? =
+      &(String.starts_with?(&1, ["AT_MCP_", "BLUESKY_", "RELEASE_"]) and
+          not String.starts_with?(&1, "AT_MCP_WAKE_"))
+
+    cond do
+      not Enum.all?(list, &Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, &1)) ->
+        invalid.(name, value, "environment variable names, separated by commas")
+
+      Enum.any?(list, credential?) ->
+        invalid.(
+          name,
+          value,
+          "names other than at_mcp's own settings (AT_MCP_, BLUESKY_, RELEASE_)"
+        )
+
+      true ->
+        list
+    end
   end
 
   one_of = fn choices ->

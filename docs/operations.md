@@ -338,6 +338,13 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
   `PATH`, `HOME` and `LANG` from the service's environment, and the variables
   `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
+  It does run as the service's own user, though, so it can read whatever
+  at_mcp can: the accounts file, the grants and the key folder. The
+  environment keeps a handler from leaking a credential by accident (one
+  that logs its environment, say); it doesn't hold back a hostile one. Run a
+  handler you don't fully trust as another user, through a wrapper:
+  `AT_MCP_WAKE_COMMAND='sudo -n -u agent-waker /usr/local/bin/start-agent'`,
+  or `systemd-run --uid=… --pipe` or a unit with `DynamicUser=yes`.
 - `AT_MCP_WAKE_URL` with `AT_MCP_WAKE_SECRET_FILE`: an address, `https` or
   `http` on this machine. at_mcp sends the batch as a `POST`, signed with the
   secret. A 2xx answer is success. at_mcp sends nothing to an address
