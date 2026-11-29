@@ -3570,7 +3570,7 @@ defmodule AtMcp.Spaces do
     if created["endorsed"] == true do
       %{uri: created["endorsement"], written_by: "the PDS"}
     else
-      case endorse_agent(session, did) do
+      case write_endorsement(session, did) do
         {:ok, written} -> written
         {:error, failure} -> %{error: failure.message}
       end
@@ -4397,7 +4397,7 @@ defmodule AtMcp.Spaces do
         if accepted["endorsed"] == true do
           %{uri: accepted["endorsement"], written_by: "the PDS"}
         else
-          case endorse_agent(session, agent) do
+          case write_endorsement(session, agent) do
             {:ok, written} -> written
             {:error, failure} -> %{error: failure.message}
           end
@@ -5168,9 +5168,80 @@ defmodule AtMcp.Spaces do
 
   # --- identity ---
 
-  @doc "Writes this account's `link.ident.endorsement` of `agent` (key: the agent's DID)."
+  @doc """
+  Writes this account's `link.ident.endorsement` of `agent` (key: the
+  agent's DID), the half of the ident.link pair this account gives: only
+  for an agent whose identity names this account as its principal
+  (agent-of), never for this account itself or its own principal. An
+  identity that can't be read now is said so, and nothing is written.
+  """
   def endorse_agent(session, agent) do
-    with {:ok, agent} <- did_arg(agent, "agent") do
+    with {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent),
+         :ok <- not_own_principal(session, agent),
+         :ok <- claims_agent_of(session, agent) do
+      write_endorsement(session, agent)
+    end
+  end
+
+  defp not_own_principal(session, agent) do
+    case principal_of(session) do
+      {:ok, ^agent} ->
+        invalid(
+          "agent",
+          "is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal"
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  # The agent's half of the pair, which the endorsement completes: its
+  # identity names this account (agent-of). Without it there is nothing to
+  # pair, and an endorsement would say something the identity doesn't.
+  defp claims_agent_of(session, agent) do
+    me = Session.did(session)
+
+    case resolve_did_doc(session, agent) do
+      {:ok, %{} = doc} ->
+        if ("https://ident.link/agent-of/" <> me) in (doc["alsoKnownAs"] || []),
+          do: :ok,
+          else:
+            {:error,
+             Failure.new(:refused,
+               detail: :not_agent_of,
+               message:
+                 "#{agent}'s identity doesn't name this account as its principal (agent-of #{me}), so there is nothing to pair: nothing was written. The agent's identity names its principal first; then endorse it."
+             )}
+
+      # The directory answered that there is no such identity.
+      {:error, %Failure{kind: :refused} = failure} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_identity,
+           message:
+             "#{agent} has no identity at its directory (#{failure_text(failure)}): nothing was written."
+         )}
+
+      {:error, failure} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :identity_unavailable,
+           message:
+             "#{agent}'s identity couldn't be read now (#{failure_text(to_failure(failure))}), so whether it names this account isn't known: nothing was written, and trying again is safe."
+         )}
+    end
+  end
+
+  # The endorsement itself, for an agent this account has just made or
+  # taken on, whose identity names it already.
+  defp write_endorsement(session, agent) do
+    begin_endorsement(session, agent)
+  end
+
+  defp begin_endorsement(session, agent) do
+    with {:ok, agent} <- {:ok, agent} do
       record = %{
         "$type" => AtMcp.Network.collection(:endorsement),
         "agent" => agent,
