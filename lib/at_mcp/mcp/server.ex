@@ -162,33 +162,54 @@ defmodule AtMcp.MCP.Server do
       description: "true also lists posts in this account's groups (space-post)"
     )
 
+    param(:uris, {:array, :string}, AtMcp.MCP.Schemas.notification_uris())
+
     run(fn a, state ->
       e = state.effects
 
-      AtMcp.MCP.Tools.page(
-        fn limit, cursor ->
-          AtMcp.Effects.list_notifications(e,
-            limit: limit,
-            cursor: cursor,
-            reasons: AtMcp.MCP.Tools.optional(Map.get(a, :reasons)),
-            grouped: Map.get(a, :grouped),
-            feed: AtMcp.MCP.Tools.optional(Map.get(a, :feed))
-          )
-          |> case do
-            # A network without grouped notifications still serves the plain list.
-            {:error, {:not_served, nsid, evidence}} when a.grouped == true ->
-              {:error, {:not_served, nsid, evidence, :ungrouped_notifications}}
+      case AtMcp.MCP.Tools.notification_uris(a) do
+        {:error, _} = refused ->
+          AtMcp.MCP.Tools.respond(refused, state)
 
-            result ->
-              AtMcp.MCP.Tools.without_group_posts(result, a)
-          end
-        end,
-        a,
-        state,
-        :notifications,
-        AtMcp.ReadPositions.key(:notifications, nil)
-      )
+        {:ok, nil} ->
+          notifications_page(e, a, state)
+
+        {:ok, uris} ->
+          AtMcp.MCP.Tools.page(
+            fn _limit, _cursor -> AtMcp.MCP.Tools.notifications_by_uri(e, uris) end,
+            a,
+            state,
+            :notifications,
+            AtMcp.ReadPositions.key(:notifications, nil)
+          )
+      end
     end)
+  end
+
+  defp notifications_page(e, a, state) do
+    AtMcp.MCP.Tools.page(
+      fn limit, cursor ->
+        AtMcp.Effects.list_notifications(e,
+          limit: limit,
+          cursor: cursor,
+          reasons: AtMcp.MCP.Tools.optional(Map.get(a, :reasons)),
+          grouped: Map.get(a, :grouped),
+          feed: AtMcp.MCP.Tools.optional(Map.get(a, :feed))
+        )
+        |> case do
+          # A network without grouped notifications still serves the plain list.
+          {:error, {:not_served, nsid, evidence}} when a.grouped == true ->
+            {:error, {:not_served, nsid, evidence, :ungrouped_notifications}}
+
+          result ->
+            AtMcp.MCP.Tools.without_group_posts(result, a)
+        end
+      end,
+      a,
+      state,
+      :notifications,
+      AtMcp.ReadPositions.key(:notifications, nil)
+    )
   end
 
   tool "get_unread_count", "Count unread notifications on this network." do

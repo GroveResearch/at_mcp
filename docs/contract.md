@@ -826,6 +826,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_author_feed`
 
@@ -859,6 +860,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_blocks`
 
@@ -943,6 +945,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_feed_info`
 
@@ -1143,6 +1146,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_lists`
 
@@ -1299,6 +1303,7 @@ Arguments:
 - `mark_read` (boolean): Set to false to read with since: last_read and leave the read position where it is. Set to true to move the read position on a read without since. A read with since set to a time leaves the position alone. When more new items wait below this page, the position moves only after you follow the cursor back to the old position.
 - `reasons` (array): Only notifications for these reasons. The service filters after it pages, so a page can be short or empty while more remain: follow the cursor until there is none. Omit for all
 - `since` (string): Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. For the notifications, last_read is the app's seen marker; reading never moves it, update_seen does.
+- `uris` (array): Only these, by uri, as a wake names them: up to 50, among the newest 250; any not found are in uris_missing
 
 Structured content:
 
@@ -1319,6 +1324,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_policy`
 
@@ -1378,6 +1384,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_preferences`
 
@@ -1508,6 +1515,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_record`
 
@@ -1589,6 +1597,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_starter_pack`
 
@@ -1817,6 +1826,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_trends`
 
@@ -2653,6 +2663,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `set_agent_status`
 
