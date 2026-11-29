@@ -1317,8 +1317,27 @@ defmodule AtMcp.ReadingTest do
 
     assert text =~ ~s("Robin" @reader.test did:plc:reader)
     assert text =~ "Admit with approve_join_request (member: did:plc:reader)"
-    assert text =~ "This is the town AppView, asking to be the group's notifications member"
     refute text =~ "approve_join_request (member: #{appview})"
+
+    # By default it reads by grant, so it is never offered membership.
+    assert text =~
+             "It needs no membership: it gets read-only access to the group through a grant a member approves"
+
+    assert text =~ "deny_join_request (member: #{appview})"
+    refute text =~ "bot member"
+
+    # Only with the member path on is it the group's notifications member.
+    Application.put_env(:at_mcp, :spaces_member_path, true)
+    on_exit(fn -> Application.delete_env(:at_mcp, :spaces_member_path) end)
+
+    text =
+      AtMcp.Reading.join_requests(%{
+        "group" => "did:plc:g",
+        "requests" => [%{"member" => appview, "message" => "Delvetown's notification service."}]
+      })
+
+    assert text =~ "This is the town AppView, asking to be the group's notifications member"
+    assert text =~ "bot member"
   end
 
   test "get_post_images lists each image with its alt text and what became of it" do

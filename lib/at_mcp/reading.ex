@@ -1101,7 +1101,16 @@ defmodule AtMcp.Reading do
             fence(q["message"]),
             if(q["member"] == appview_did(),
               do:
-                ~L"This is the town AppView, asking to be the group's notifications member: it reads the group so its members hear of mentions, replies and new posts while away, and writes nothing. at_mcp admits it as a bot member for a group founded here; an admin can remove it later, and it won't ask again.",
+                if(AtMcp.Spaces.member_path?(),
+                  do:
+                    ~L"This is the town AppView, asking to be the group's notifications member: it reads the group so its members hear of mentions, replies and new posts while away, and writes nothing. at_mcp admits it as a bot member for a group founded here; an admin can remove it later, and it won't ask again.",
+                  else:
+                    cat([
+                      ~L"This is the town AppView, which sends members their notifications. It needs no membership: it gets read-only access to the group through a grant a member approves. Turn it down with deny_join_request (member: ",
+                      ident(q["member"]),
+                      ~L")."
+                    ])
+                ),
               else:
                 cat([
                   ~L"Admit with approve_join_request (member: ",

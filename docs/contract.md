@@ -348,7 +348,7 @@ Arguments:
 
 Structured content:
 
-- `appview` (object): Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant Fields: `status`, `why`.
+- `appview` (object): Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), awaiting_grant (it reads the group once a member approves its read grant), or bot_member (only where the installation sets the member path: admitted as a member) Fields: `status`, `why`.
 - `confirmed` (boolean): Whether the founder's confirmation of its membership is written
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
@@ -359,7 +359,7 @@ Structured content:
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
 - `members_space` (string): The group's members space
 - `next` (string): What to do next: invite people
-- `notifications_member` (string): The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it
+- `notifications_member` (string): How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove
 - `role` (string): This account's role in the new group: admin
 - `second_admin` (string): That the group has one admin, and how to add a second (add_group_admin) so it isn't left without one
 
@@ -1097,7 +1097,7 @@ Structured content:
 - `inbox` (string): This account's inbox space, where groups write their invites; null until at_mcp has made it
 - `inbox_note` (string): When the inbox doesn't exist yet: that it will be made shortly, and that the invites are listed from the group host meanwhile
 - `invites` (array)
-- `notice` (string): Said once, after at_mcp made this account's inbox: that the town AppView is a listed reader of it and how to remove it, or, without the reader, that invites reach get_notifications only while at_mcp runs and up to about 8 minutes late
+- `notice` (string): Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it
 - `notifications` (string): Whether the town AppView raises this inbox's invites in get_notifications (registered), or why not; off when this installation does not add it
 
 ## `get_invite_codes`
@@ -1401,7 +1401,7 @@ Structured content:
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
-- `notice` (string): Said once, after at_mcp made this account's invite inbox: that the town AppView is a listed reader of it, and how to remove it
+- `notice` (string): Said once, after at_mcp made this account's invite inbox: how the town AppView reads it, read-only (through the grant this account approves, or the tokens at_mcp hands it while it runs), or, where the installation lists it as a reader, that it is one and how to remove it
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
 - `read_position` (string): The account's read position in this feed after this read. It stays where it was until a read reaches the old position.
 - `read_position_unsaved` (string): The error that stopped at_mcp from saving the read position.

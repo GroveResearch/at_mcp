@@ -43,7 +43,8 @@ defmodule AtMcp.Spaces do
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
-  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER=false), so the AppView reads it through the read grant this account approves when the AppView asks, or, without one, with the short-lived tokens at_mcp hands it while it runs, and then group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView has read-only access to it through the read grant this account approves when the AppView asks; until then it reads it with the short-lived tokens at_mcp hands it while it runs, and group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  @tokens_notice_no_key "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView reads it, read-only, with the short-lived tokens at_mcp hands it while it runs. Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can tell this account about group invites in get_notifications, also while at_mcp isn't running. It reads only the invites; nothing else in the account becomes readable. To remove it, take the AppView off the inbox's members; the installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
 
   @doc "What a note result says about who can read it."
@@ -694,11 +695,18 @@ defmodule AtMcp.Spaces do
 
           _ ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: @tokens_notice)}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session))}
         end
 
       {:ok, space, notifications, notice}
     end
+  end
+
+  # Only an account with a login key approves the AppView's read grant.
+  defp tokens_notice(session) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)),
+      do: @tokens_notice,
+      else: @tokens_notice_no_key
   end
 
   @doc """

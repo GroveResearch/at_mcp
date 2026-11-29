@@ -519,6 +519,25 @@ defmodule AtMcp.SpacesSessionTest do
       assert "space.delegationToken" in asked
     end
 
+    test "without the reader, an account with a login key is told the AppView reads by the grant it approves",
+         ctx do
+      key = AtMcp.Spaces.key_path("did:plc:oauthagent")
+      File.mkdir_p!(Path.dirname(key))
+      File.write!(key, "{}")
+      on_exit(fn -> File.rm(key) end)
+      assert AtMcp.Spaces.Login.key?("did:plc:oauthagent")
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+
+      {%{agent: :tokens}, _} =
+        InboxTokens.vouch_all(InboxTokens.initial(), [{:agent, ctx.effects}])
+
+      notice = AtMcp.Spaces.take_notice("did:plc:oauthagent")
+      assert notice =~ "read-only access to it through the read grant this account approves"
+      refute notice =~ "Without a login key"
+    end
+
     test "without the reader, a token goes over at most every 8 minutes, and the account is told once what that costs",
          ctx do
       assert AtMcp.Spaces.InboxTokens.token_ms() == 8 * 60_000
@@ -532,7 +551,13 @@ defmodule AtMcp.SpacesSessionTest do
       assert tokens.() == 1
       notice = AtMcp.Spaces.take_notice("did:plc:oauthagent")
       assert notice =~ "up to about 8 minutes"
-      assert notice =~ "AT_MCP_TOWN_INBOX_READER=false"
+      assert notice =~ "AT_MCP_TOWN_INBOX_READER is off"
+      # This account has no login key here, so it can't approve the grant.
+      assert notice =~
+               "Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running"
+
+      refute notice =~ "approves"
+      refute notice =~ "joined"
 
       # Passes within 8 minutes send none.
       {%{agent: :tokens}, state} = InboxTokens.vouch_all(state, accounts)

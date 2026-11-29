@@ -609,7 +609,7 @@ defmodule AtMcp.MCP.Schemas do
     |> put_in(
       ["properties", "notice"],
       nullable_string(
-        "Said once, after at_mcp made this account's invite inbox: that the town AppView is a listed reader of it, and how to remove it"
+        "Said once, after at_mcp made this account's invite inbox: how the town AppView reads it, read-only (through the grant this account approves, or the tokens at_mcp hands it while it runs), or, where the installation lists it as a reader, that it is one and how to remove it"
       )
     )
   end
@@ -1832,7 +1832,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "notice" =>
           nullable_string(
-            "Said once, after at_mcp made this account's inbox: that the town AppView is a listed reader of it and how to remove it, or, without the reader, that invites reach get_notifications only while at_mcp runs and up to about 8 minutes late"
+            "Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it"
           ),
         "notifications" =>
           nullable_string(
@@ -1874,12 +1874,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("Whether the founder's confirmation of its membership is written"),
         "notifications_member" =>
           nullable_string(
-            "The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it"
+            "How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove"
           ),
         "appview" => %{
           "type" => ["object", "null"],
           "description" =>
-            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), awaiting_grant (it reads the group once a member approves its read grant), or bot_member (only where the installation sets the member path: admitted as a member)",
           "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
         },
         "join_policy" => nullable_string("The join policy the group host has for the group"),
