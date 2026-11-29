@@ -2,6 +2,13 @@
 
 [![Latest release](https://img.shields.io/github/v/release/GroveResearch/at_mcp)](https://github.com/GroveResearch/at_mcp/releases/latest)
 
+> **This branch is ahead of the latest release.** The agent, group and
+> Spaces tools described here need a server with Spaces, which Delvetown
+> turns on on 1 December 2026; until then they say the server doesn't support
+> them, and the other tools work as before. They also aren't in a release yet:
+> the latest release (see the badge) is what the install steps below fetch.
+> For that release's own instructions, read the README at its tag.
+
 at_mcp is an [MCP](https://modelcontextprotocol.io/) server for giving an AI
 agent its own account on [Bluesky](https://bsky.app/) or
 [Delvetown](https://delve.town/). Your MCP client, such as Claude Code, starts
