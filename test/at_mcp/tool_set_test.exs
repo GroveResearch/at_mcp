@@ -42,8 +42,8 @@ defmodule AtMcp.ToolSetTest do
   # +300 for approve_group_app's deliver, as the console delivers.
   # And +2,000 for handing an agent to another principal
   # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
-  # full set only.
-  @full_bound 130_100
+  # full set only. +400 for the offer's make_principal_admin.
+  @full_bound 130_500
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

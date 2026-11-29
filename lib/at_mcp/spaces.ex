@@ -3652,7 +3652,7 @@ defmodule AtMcp.Spaces do
   offer. A new offer replaces an earlier one. Until it is accepted, this
   account is still the agent's principal.
   """
-  def offer_agent_handoff(session, agent, to, cancel?) do
+  def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent) do
@@ -3665,12 +3665,16 @@ defmodule AtMcp.Spaces do
              do: {:ok, %{did: agent, cancelled: true}}
       else
         with {:ok, to} <- did_arg(to, "to"),
+             # Read while the agent still signs in here: accepted, the
+             # hand-off stops it until it is paired again.
+             last = last_admin(session, agent, make_principal_admin == true),
              {:ok, offered} <-
                transfer_call(session, names, "offerTransfer", %{"did" => agent, "to" => to}) do
           {:ok,
            %{
              did: agent,
              to: to,
+             last_admin: last,
              expires_at: offered["expiresAt"],
              next:
                "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account is still its principal; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: its state space here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
@@ -3730,9 +3734,19 @@ defmodule AtMcp.Spaces do
       # Its key is suspended: started again here, it gets a new one.
       AtMcp.Spaces.AgentRevocations.mark(principal, agent)
 
+      # Each step as it is, read back rather than assumed, and who acts next.
+      confirmed = endorsement(session, principal, agent)
+      space_ready = is_binary(state)
+
       {:ok,
        %{
          did: agent,
+         principal_changed: true,
+         endorsement_confirmed: confirmed,
+         state_space_ready: space_ready,
+         pairing_required: true,
+         records_carried: false,
+         next_steps: handoff_next_steps(agent, confirmed, space_ready, old),
          principal: principal,
          rotation_key: rotation_key,
          endorsement: endorsement,
@@ -3749,6 +3763,44 @@ defmodule AtMcp.Spaces do
              )
        }}
     end
+  end
+
+  # Who acts next after an accepted hand-off, in order: this account for
+  # what it can finish here, the agent's operator to pair it, the agent to
+  # carry its records, the previous principal to retire its endorsement.
+  defp handoff_next_steps(agent, confirmed, space_ready, old) do
+    [
+      if(confirmed != "confirmed",
+        do: %{
+          who: "this account",
+          step:
+            if(confirmed == "unavailable",
+              do: "check the endorsement once its repository can be read (get_my_agents)",
+              else: "write the endorsement: endorse_agent (agent: #{agent})"
+            )
+        }
+      ),
+      if(not space_ready,
+        do: %{
+          who: "this account",
+          step: "make the agent's state space: accept_agent_handoff again (safe to retry)"
+        }
+      ),
+      %{
+        who: "the agent's operator",
+        step:
+          "pair it again where it runs (at_mcp-accounts repair NAME --principal <this account's handle>), then this account enrolls the key that prints"
+      },
+      %{
+        who: "the agent",
+        step:
+          "once it runs, its at_mcp carries its notes into the new state space and clears them from the old one"
+      },
+      if(old,
+        do: %{who: old, step: "delete its old endorsement of the agent"}
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
   end
 
   # The hand-off routes sit behind the PDS's PDS_AGENT_TRANSFERS: off, they

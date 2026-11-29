@@ -4065,12 +4065,18 @@ defmodule AtMcp.MCP.Server do
 
     param(:cancel, :boolean, description: "true withdraws this agent's offer")
 
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the offer still goes, and the result names those groups."
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :offer_agent_handoff, [
           Map.fetch!(a, :agent),
           a[:to],
-          a[:cancel]
+          a[:cancel],
+          a[:make_principal_admin]
         ]),
         state
       )
