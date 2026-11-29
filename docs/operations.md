@@ -338,6 +338,19 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
   `PATH`, `HOME` and `LANG` from the service's environment, and the variables
   `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
+  The command must answer within 30 seconds. One still running then is
+  stopped, along with every process it started that didn't detach, and its
+  batch goes in the next wake. So a handler with longer work, such as a model
+  session, reads the batch, starts the work detached, and exits 0 at once:
+
+  ```sh
+  #!/bin/sh
+  batch=$(cat)
+  setsid /usr/local/bin/answer-notifications "$batch" > /var/log/agent-wake.log 2>&1 < /dev/null &
+  ```
+
+  Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
+  the same.
   It does run as the service's own user, though, so it can read whatever
   at_mcp can: the accounts file, the grants and the key folder. The
   environment keeps a handler from leaking a credential by accident (one
@@ -363,7 +376,8 @@ at_mcp-accounts wake carol --disable
 
 An account is woken at most once a minute (`AT_MCP_WAKE_INTERVAL_SECONDS`).
 The first notification wakes it at once. What arrives in the next minute goes
-in the next wake, in one batch. A wake that fails (the command exits non-zero,
+in the next wake, in one batch. A wake is delivered when the command exits 0, or the address answers 2xx,
+within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
 within 30 seconds) is logged, and its notifications go in the next wake, a
 minute later. Delivery and the outbox never wait for a wake. While wakes keep failing,
@@ -408,6 +422,12 @@ later. Within those 300 seconds a copy could be sent again, so the receiver
 must also remember the `id` of each wake it accepts for 300 seconds and ignore
 a wake whose `id` it has seen. Every wake has a new `id`, a retry included,
 and the signature covers it.
+
+A notification can also come in more than one wake: one whose wake failed
+comes again in the next. Each notification's `uri` is stable, the same in
+every wake that carries it, so a handler (a command or an address) that
+remembers the URIs it has acted on, and skips them, answers each
+notification once.
 In Python:
 
 ```python
