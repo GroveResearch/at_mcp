@@ -51,7 +51,10 @@ defmodule AtMcp.ToolSetTest do
   # full set only. +400 for the offer's make_principal_admin.
   # 2026-11-29: +300 for get_notifications' uris (L97), as in the default set.
   # In the release candidate, +200 for the wake tools and resources.
-  @full_bound 131_300
+  # 2026-11-30: +3,000 for reporting in a group, the account's own moderation
+  # there and its appeal (report_in_group, get_my_group_moderation,
+  # appeal_group_moderation; L55), full set only.
+  @full_bound 134_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

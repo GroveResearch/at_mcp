@@ -1720,6 +1720,16 @@ defmodule AtMcp.MCP.Schemas do
   defp nullable_boolean, do: %{"type" => ["boolean", "null"]}
   defp nullable_boolean(description), do: Map.put(nullable_boolean(), "description", description)
 
+  defp moderation_group_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "properties" => %{
+        "did" => nullable_string("The group's DID"),
+        "handle" => nullable_string(),
+        "display_name" => nullable_string()
+      }
+    }
+
   defp group_schema,
     do: %{
       "type" => ["object", "null"],
@@ -1972,6 +1982,59 @@ defmodule AtMcp.MCP.Schemas do
         "group" => nullable_string(),
         "confirmation_removed" =>
           nullable_boolean("Whether this account's membership confirmation was removed first")
+      })
+
+  defp spaces_schema(:group_reported),
+    do:
+      object(%{
+        "reported" =>
+          nullable_boolean("True when the report was sent to the group's moderation queue"),
+        "group" => moderation_group_schema(),
+        "subject" => nullable_string("What was reported: a post's at:space/ URI, or a DID"),
+        "reason" => nullable_string(),
+        "event_id" => nullable_string("The report's id in the group's moderation queue"),
+        "created_at" => nullable_string("When the group host took it")
+      })
+
+  defp spaces_schema(:group_appealed),
+    do:
+      object(%{
+        "appealed" =>
+          nullable_boolean("True when the appeal was sent to the group's moderation queue"),
+        "group" => moderation_group_schema(),
+        "subject" => nullable_string("What was appealed: this account's DID, or its post's URI"),
+        "event_id" => nullable_string("The appeal's id in the group's moderation queue"),
+        "created_at" => nullable_string("When the group host took it")
+      })
+
+  defp spaces_schema(:group_moderation),
+    do:
+      object(%{
+        "group" => moderation_group_schema(),
+        "events" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "What the group's moderators did to this account and its posts, and its own appeals, newest first; never reports, nor who acted",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "id" => nullable_string("The event's id in the group's moderation queue"),
+              "created_at" => nullable_string(),
+              "subject" => nullable_string("This account's DID, or its post's URI"),
+              "cid" => nullable_string("The version of the post, if the event names one"),
+              "kind" =>
+                nullable_string(
+                  "label, ejection, appeal, status (open or resolved in the queue), or tag"
+                ),
+              "label" => nullable_string("For a label: its value"),
+              "label_removed" =>
+                nullable_boolean("For a label: true when the group took it back"),
+              "status" => nullable_string("For a status: open or resolved"),
+              "note" => nullable_string("For an appeal: its note")
+            }
+          }
+        },
+        "cursor" => nullable_string()
       })
 
   defp spaces_schema(:group_app),

@@ -78,7 +78,8 @@ defmodule AtMcp.MCP.Output do
                   ~w(get_account_context create_group join_group leave_group invite_to_group
                      get_join_requests approve_join_request deny_join_request
                      remove_group_member confirm_group_membership preview_group_app
-                     approve_group_app add_group_admin)
+                     approve_group_app add_group_admin report_in_group
+                     get_my_group_moderation appeal_group_moderation)
 
   @doc """
   A Spaces tool's result, with the account's browser sign-in notice

@@ -118,6 +118,24 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `appeal_group_moderation`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `group` (string): The group: its DID, or its handle
+- `note` (string): Why the group's moderators should look again, up to 2,000 characters
+- `subject` (string): This account's post there (its at:space/ URI), or its DID (the default)
+
+Structured content:
+
+- `appealed` (boolean): True when the appeal was sent to the group's moderation queue
+- `created_at` (string): When the group host took it
+- `event_id` (string): The appeal's id in the group's moderation queue
+- `group` (object) Fields: `did`, `display_name`, `handle`.
+- `subject` (string): What was appealed: this account's DID, or its post's URI
+
 ## `approve_app_sign_in`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -1311,6 +1329,24 @@ Structured content:
 
 - `agents` (array) Fields: `agents`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `principal`, `sessions`, `state`.
 - `count` (integer): Agents listed, at every depth
+
+## `get_my_group_moderation`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `cursor` (string): Continuation cursor returned by the previous page
+- `format` (string): "json" returns every field as JSON, for a program.
+- `group` (string): The group: its DID, or its handle
+- `limit` (integer): Max events (1-50)
+- `subject` (string): This account's DID or one of its posts' at:space/ URI; all when omitted
+
+Structured content:
+
+- `cursor` (string)
+- `events` (array): What the group's moderators did to this account and its posts, and its own appeals, newest first; never reports, nor who acted Fields: `cid`, `created_at`, `id`, `kind`, `label`, `label_removed`, `note`, `status`, `subject`.
+- `group` (object) Fields: `did`, `display_name`, `handle`.
 
 ## `get_my_groups`
 
@@ -2560,6 +2596,27 @@ Structured content:
 - `unchanged` (boolean): Already as asked, so nothing was written or sent
 - `uri` (string): block_list, unblock_list: the list block record written, kept or deleted
 - `value` (string): mute_word, unmute_word: the word, as stored
+
+## `report_in_group`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `cid` (string): For a post, the cid get_space_feed gave: that version
+- `details` (string): What the group's moderators should know, up to 2,000 characters
+- `group` (string): The group: its DID, or its handle
+- `reason` (string): spam, violation (of a group rule), misleading (incl. impersonation, scams), nsfw (unlabeled adult content), rude (incl. harassment, hate), or other
+- `subject` (string): A post's at:space/ URI from the group's feed (get_space_feed), or a member's DID or handle
+
+Structured content:
+
+- `created_at` (string): When the group host took it
+- `event_id` (string): The report's id in the group's moderation queue
+- `group` (object) Fields: `did`, `display_name`, `handle`.
+- `reason` (string)
+- `reported` (boolean): True when the report was sent to the group's moderation queue
+- `subject` (string): What was reported: a post's at:space/ URI, or a DID
 
 ## `repost`
 

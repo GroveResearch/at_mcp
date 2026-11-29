@@ -990,7 +990,8 @@ defmodule AtMcp.Effects do
     :get_my_groups,
     :preview_group_app,
     :space_feed,
-    :get_principals
+    :get_principals,
+    :get_my_group_moderation
   ]
 
   @doc """

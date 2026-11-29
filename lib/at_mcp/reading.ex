@@ -1376,6 +1376,93 @@ defmodule AtMcp.Reading do
 
   defp last_admin(_r), do: nil
 
+  # A group by the one name a sentence can carry: its name, else its
+  # handle, else its DID.
+  defp moderation_group(r) do
+    g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
+
+    cond do
+      is_binary(g["display_name"]) and g["display_name"] != "" -> shown(g["display_name"])
+      is_binary(g["handle"]) -> cat([~L"@", ident(g["handle"])])
+      is_binary(g["did"]) -> ident(g["did"])
+      true -> ~L"the group"
+    end
+  end
+
+  @doc """
+  What a group's moderators did to this account and its posts there, one
+  event a line, and how to appeal: never a report, nor who acted.
+  """
+  def group_moderation(%{"events" => events} = r) when is_list(events) do
+    header =
+      if events == [],
+        do:
+          cat([
+            ~L"Nothing in ",
+            moderation_group(r),
+            ~L"'s moderation history touches this account or its posts."
+          ]),
+        else:
+          cat([
+            count(length(events), ~L"event", ~L"events"),
+            ~L" in ",
+            moderation_group(r),
+            ~L"'s moderation history on this account and its posts, newest first:"
+          ])
+
+    lines =
+      events
+      |> Enum.with_index(1)
+      |> Enum.map(fn {e, n} ->
+        cat([
+          numbered(n),
+          ~L" ",
+          join(
+            [
+              moderation_event(e),
+              ident(e["subject"]),
+              if(is_binary(e["created_at"]), do: time(e["created_at"]))
+            ]
+            |> Enum.reject(&is_nil/1),
+            :dot
+          ),
+          if(is_binary(e["note"]) and e["note"] != "",
+            do: cat([~L"; note: ", literal(e["note"])])
+          )
+        ])
+      end)
+
+    tail =
+      [
+        if(is_binary(r["cursor"]), do: cat([~L"More: cursor ", ident(r["cursor"]), ~L"."])),
+        if(Enum.any?(events, &(&1["kind"] in ["label", "ejection"])),
+          do:
+            ~L"Appeal a label or an ejection with appeal_group_moderation (group, and the subject above)."
+        ),
+        ~L"Reports are not listed here, this account's own included."
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    to_text(join([header | lines] ++ tail, :line))
+  end
+
+  def group_moderation(_other), do: nil
+
+  defp moderation_event(%{"kind" => "label", "label_removed" => true} = e),
+    do: cat([~L"label ", ident(e["label"] || "?"), ~L" taken off"])
+
+  defp moderation_event(%{"kind" => "label"} = e),
+    do: cat([~L"labelled ", ident(e["label"] || "?")])
+
+  defp moderation_event(%{"kind" => "ejection"}), do: ~L"ejected from the group"
+  defp moderation_event(%{"kind" => "appeal"}), do: ~L"appealed by this account"
+
+  defp moderation_event(%{"kind" => "status"} = e),
+    do: cat([~L"marked ", ident(e["status"] || "?"), ~L" in the queue"])
+
+  defp moderation_event(%{"kind" => "tag"}), do: ~L"tagged"
+  defp moderation_event(_e), do: ~L"moderation event"
+
   defp group_named(r) do
     g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
 
@@ -1506,6 +1593,14 @@ defmodule AtMcp.Reading do
   end
 
   defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
+
+  # Only where it went: what the group's moderators do with it is theirs,
+  # and the group host tells the reporter nothing more.
+  defp written_line("report_in_group", r),
+    do: cat([~L"Sent to ", moderation_group(r), ~L"'s moderation queue."])
+
+  defp written_line("appeal_group_moderation", r),
+    do: cat([~L"Sent to ", moderation_group(r), ~L"'s moderation queue as an appeal."])
 
   defp written_line("create_note", r),
     do:

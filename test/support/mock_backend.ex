@@ -343,6 +343,29 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:join_group, _), do: %{status: "admitted", membership: %{}, request: nil}
   defp spaces_summary(:leave_group, [group]), do: %{left: true, group: group}
+
+  defp spaces_summary(:report_in_group, [group, subject, reason | _]),
+    do: %{
+      reported: true,
+      group: %{did: group, handle: "g.groups.test", display_name: "G"},
+      subject: subject,
+      reason: reason,
+      event_id: "1",
+      created_at: "2026-11-30T00:00:00.000Z"
+    }
+
+  defp spaces_summary(:get_my_group_moderation, [group | _]),
+    do: %{group: %{did: group, handle: nil, display_name: nil}, events: [], cursor: nil}
+
+  defp spaces_summary(:appeal_group_moderation, [group, subject | _]),
+    do: %{
+      appealed: true,
+      group: %{did: group, handle: nil, display_name: nil},
+      subject: subject || "did:plc:mock",
+      event_id: "2",
+      created_at: "2026-11-30T00:00:00.000Z"
+    }
+
   defp spaces_summary(:confirm_group, [group]), do: %{group: group, confirmed: true}
 
   defp spaces_summary(:create_group, _),

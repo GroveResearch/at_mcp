@@ -111,6 +111,8 @@ defmodule AtMcp.MCP.WebLinks do
     "deny_join_request" => %{"member" => @account},
     "remove_group_member" => %{"member" => @account},
     "add_group_admin" => %{"member" => @account},
+    # A member's profile link; a post in a group has no web link to give.
+    "report_in_group" => %{"subject" => @account},
     "get_principals" => %{"account" => @account}
   }
 
