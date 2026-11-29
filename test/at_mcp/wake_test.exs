@@ -156,14 +156,74 @@ defmodule AtMcp.WakeTest do
     assert log =~ "wake for did:plc:agent failed (the address answered 503)"
   end
 
+  test "behind wakes that keep failing, the newest 100 wait and the next batch counts the rest" do
+    test = self()
+    result = :atomics.new(1, [])
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 100,
+        hook: fn did -> {:test, did} end,
+        run: fn _hook, payload ->
+          send(test, {:woke, payload})
+          if :atomics.get(result, 1) == 0, do: {:error, {:status, 503}}, else: :ok
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    capture_log(fn ->
+      send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 0)})
+      assert_receive {:woke, %{count: 1, dropped: 0}}, 500
+
+      for n <- 1..200,
+          do:
+            send(
+              pid,
+              {:at_mcp_listen, %{event("did:plc:agent", "reply", 0) | uri: "at://x/p/#{n}"}}
+            )
+
+      # Let the next wake succeed: it says how many were let go.
+      :atomics.put(result, 1, 1)
+      assert_receive {:woke, %{dropped: dropped, notifications: batch}}, 1_000
+      assert dropped == 101
+      assert hd(batch).uri == "at://x/p/101"
+      assert_receive {:woke, %{dropped: 0}}, 1_000
+    end)
+  end
+
   test "a command is given the batch as JSON on stdin, and the account in its environment" do
     out = Path.join(System.tmp_dir!(), "wake-out-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(out) end)
     payload = Wake.payload("did:plc:agent", [%{reason: "mention", uri: "at://x/y/1"}])
 
-    # at_mcp's own settings, where its credentials live, aren't passed on.
+    # Nothing of the service's environment is passed on but PATH, HOME, LANG
+    # and what AT_MCP_WAKE_ENV names.
     System.put_env("AT_MCP_APP_PASSWORD", "app-password-for-the-test")
-    on_exit(fn -> System.delete_env("AT_MCP_APP_PASSWORD") end)
+    System.put_env("WAKE_TEST_LISTED", "listed")
+    System.put_env("WAKE_TEST_UNLISTED", "unlisted")
+    previous_wake = Application.get_env(:at_mcp, :wake, [])
+    Application.put_env(:at_mcp, :wake, Keyword.put(previous_wake, :env, ["WAKE_TEST_LISTED"]))
+
+    on_exit(fn ->
+      Enum.each(~w(AT_MCP_APP_PASSWORD WAKE_TEST_LISTED WAKE_TEST_UNLISTED), &System.delete_env/1)
+      Application.put_env(:at_mcp, :wake, previous_wake)
+    end)
+
+    env_out = out <> ".env"
+    on_exit(fn -> File.rm(env_out) end)
+    assert :ok = Wake.run({:command, ~s(env > "#{env_out}")}, payload)
+
+    names =
+      File.read!(env_out)
+      |> String.split("\n", trim: true)
+      |> Enum.map(&hd(String.split(&1, "=", parts: 2)))
+
+    assert "WAKE_TEST_LISTED" in names and "PATH" in names
+    refute "WAKE_TEST_UNLISTED" in names
+    refute "AT_MCP_APP_PASSWORD" in names
 
     assert :ok =
              Wake.run(
@@ -218,6 +278,10 @@ defmodule AtMcp.WakeTest do
 
     # The receiver's check: HMAC-SHA256 of "<timestamp>.<body>" under the secret.
     assert sig == Wake.signature("s3cret-for-the-test", ts, body)
+    # Each wake carries its own id, signed with the rest.
+    assert %{"id" => id} = Jason.decode!(body)
+    assert byte_size(id) >= 16
+    refute Wake.payload("did:plc:agent", []).id == Wake.payload("did:plc:agent", []).id
     assert abs(String.to_integer(ts) - System.system_time(:second)) < 5
 
     assert %{"account" => "did:plc:agent", "notifications" => [%{"reason" => "reply"}]} =
