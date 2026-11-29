@@ -1647,6 +1647,21 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ ~s(Removed by "G"'s moderators.)
       refute text =~ "secret 3k1"
       refute text =~ "secret 3k3"
+
+      # get_thread reads the same records: the taken-down post never shows,
+      # whether it's the post asked for or the parent of a reply.
+      reply = uri.("did:plc:oauthagent", "3k2")
+
+      for at <- [taken, reply] do
+        assert {:ok, thread} = AtMcp.Effects.get_thread(ctx.effects, at)
+        shown = AtMcp.Reading.thread(Jason.decode!(Jason.encode!(thread)))
+        assert shown =~ ~s(Removed by "G"'s moderators.)
+        refute shown =~ "secret 3k1"
+        assert shown =~ "secret 3k2"
+      end
+
+      # A post taken down with its author's account isn't there at all.
+      assert {:error, _} = AtMcp.Effects.get_thread(ctx.effects, uri.("did:plc:bad", "3k3"))
     end
 
     # Every count agrees with the app's: where the AppView serves
