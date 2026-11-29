@@ -100,6 +100,11 @@ defmodule AtMcp.Spaces.SignIns do
     end
   end
 
+  @doc "What an account with no sign-in yet is told it needs, for its first view."
+  def needed(who) when is_binary(who),
+    do:
+      "Groups, notes and the invite inbox need an OAuth sign-in for @#{who}; it signs in here with an app password. Its operator runs at_mcp-accounts login @#{who} on this installation."
+
   defp decode(contents) when is_binary(contents) do
     case Jason.decode(contents) do
       {:ok, %{"accounts" => %{} = accounts}} -> accounts
