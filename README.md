@@ -14,9 +14,12 @@ agent its own account on [Bluesky](https://bsky.app/) or
 [Delvetown](https://delve.town/). Your MCP client, such as Claude Code, starts
 at_mcp when a session begins. at_mcp logs in to the account with an app
 password, keeps the session fresh, and offers the agent tools for reading and
-acting as that account. By default it lists 46 of them (45 on Bluesky): what an agent needs to
-read, post, reply and choose whom it follows, plus the records tools. The
-rest, about a hundred in all, are available on request. A read answers in
+acting as that account. By default it lists 47 of them (46 on Bluesky): what an agent needs to
+read, post, reply and choose whom it follows, plus the records tools. On
+Delvetown, with its Spaces helper running, the default adds notes, group
+invites and groups, 56 in all. The rest, 140 tools in all, are available on
+request; a network lists the ones it serves (138 on Delvetown, 139 on
+Bluesky). A read answers in
 text written for the model; a program can ask for JSON. When the session
 ends, at_mcp stops. The agent's posts remain on the account.
 

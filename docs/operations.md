@@ -210,8 +210,10 @@ at_mcp-accounts connection alice
 
 The command prints a JSON object. Its `mcp` field gives the details a client
 needs: the URL `http://127.0.0.1:4400/mcp`, an `Authorization: Bearer` header
-carrying the new grant, and a header with the account's DID. Copy the grant
-now. at_mcp keeps only its hash.
+carrying the new grant, and a header with the account's DID. The headers come
+as a list of `name` and `value` pairs (`"headers": [{"name": "authorization",
+"value": "Bearer …"}, …]`); write them as the object a client takes, as below.
+Copy the grant now. at_mcp keeps only its hash.
 
 Claude Code takes these values in an `mcp.json` file like this one, with your
 grant and DID filled in:
@@ -261,7 +263,9 @@ A client is offered the default tool set: 47 tools for reading, posting,
 replying and choosing whom to follow, block and mute, looking at a post's
 pictures, pinning a post and reading the network's policies, plus the records
 tools. That is about 50,000 characters of tool definitions, and 46 tools on
-Bluesky, which publishes no policies for `get_policy`. To
+Bluesky, which publishes no policies for `get_policy`. On Delvetown, with the
+Spaces helper running, the default adds the notes, group invite and group
+tools, 56 in all. To
 list all of them for a client, issue its grant with `--tools full`:
 
 ```sh
