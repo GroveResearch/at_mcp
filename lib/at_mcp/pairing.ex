@@ -233,6 +233,9 @@ defmodule AtMcp.Pairing do
     now = deps.now_ms.()
 
     cond do
+      Map.get(opts, :cancelled?, fn -> false end).() ->
+        {:error, :pairing_cancelled}
+
       now >= deadline ->
         {:error, :pairing_timeout}
 

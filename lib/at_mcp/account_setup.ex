@@ -331,7 +331,9 @@ defmodule AtMcp.AccountSetup do
                  resume: resume,
                  scope: AtMcp.Spaces.scope_for(nil, service),
                  web_origin: AtMcp.Network.web_origin(),
-                 wait_ms: wait_ms(opts)
+                 wait_ms: wait_ms(opts),
+                 # Cancelled from another terminal while this waits.
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled_until(id) != nil end
                },
                deps
              )
@@ -400,7 +402,9 @@ defmodule AtMcp.AccountSetup do
                  resume: resume,
                  scope: AtMcp.Spaces.scope_for(current["did"], service),
                  web_origin: AtMcp.Network.web_origin(),
-                 wait_ms: wait_ms(opts)
+                 wait_ms: wait_ms(opts),
+                 # Cancelled from another terminal while this waits.
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled_until(id) != nil end
                },
                deps
              )
@@ -735,9 +739,19 @@ defmodule AtMcp.AccountSetup do
   defp pending_pairing(id, wanted) do
     case AtMcp.Pairing.Pending.load(id) do
       {:ok, pending} ->
-        if Map.take(pending, Map.keys(wanted)) == wanted,
-          do: {:ok, pending, true},
-          else: {:error, :pairing_pending}
+        cond do
+          Map.take(pending, Map.keys(wanted)) != wanted ->
+            {:error, :pairing_pending}
+
+          # Cancelled while a link may still be used: the same command again
+          # takes it up, so an agent made from that link is found and saved.
+          Map.has_key?(pending, "cancelled_until") ->
+            :ok = AtMcp.Pairing.Pending.resume(id)
+            {:ok, Map.delete(pending, "cancelled_until"), true}
+
+          true ->
+            {:ok, pending, true}
+        end
 
       :none ->
         with {:ok, pending} <- AtMcp.Pairing.Pending.start(id, wanted),
@@ -760,24 +774,33 @@ defmodule AtMcp.AccountSetup do
 
       # Refused before any link was shown: nothing can exist for this key.
       {:error, {:before_link, failure}} ->
-        _ = AtMcp.Pairing.Pending.cancel(id)
+        _ = AtMcp.Pairing.Pending.discard(id)
         {:error, failure}
+
+      # Cancelled from another terminal while this waited.
+      {:error, :pairing_cancelled} ->
+        {:error, {:pairing_cancelled, AtMcp.Pairing.Pending.cancelled_until(id)}}
 
       error ->
         error
     end
   end
 
+  # A link it printed may still be used for up to 5 minutes: the key stays
+  # that long, and the same command again within that time takes it up.
   defp cancel_pairing(id) do
-    with :ok <- AtMcp.Pairing.Pending.cancel(id) do
+    with {:ok, until} <- AtMcp.Pairing.Pending.cancel(id) do
       {:ok,
        %{
          cancelled: id,
+         key_kept_until: DateTime.to_iso8601(DateTime.from_unix!(until)),
          next:
-           "The pending pairing and its key are gone. If the principal already created the agent (or enrolled the key), the account stays: they can delete it on the web, or run repair to give it a new key."
+           "Cancelled. A link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again (without --cancel) and it finds and saves it. After that the key goes; an agent made from an old link then needs repair to get a key."
        }}
     end
   end
+
+  defp clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%H:%M UTC")
 
   defp repair_target(accounts, id, opts, dependencies) do
     case find(accounts, id) do
@@ -1106,9 +1129,15 @@ defmodule AtMcp.AccountSetup do
     do:
       "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or discard it with --cancel."
 
+  defp message({:pairing_cancelled, until}) when is_integer(until),
+    do:
+      "This pairing was cancelled (--cancel) while this command waited. A link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again and it finds and saves it. After that, an agent made from an old link has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+
+  defp message({:pairing_cancelled, _}), do: message(:pairing_cancelled)
+
   defp message(:pairing_cancelled),
     do:
-      "This pairing was cancelled (setup --cancel) while this command waited, so its key is gone. A link already open can still be used: if the principal created the agent after cancelling, it exists with no key anywhere. Give it one where it will run: at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
 
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 

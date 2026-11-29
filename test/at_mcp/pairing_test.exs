@@ -243,6 +243,49 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
   end
 
+  # --cancel from another terminal while this one waits: it stops at its
+  # next look, saying until when the last link works.
+  test "a setup that sees its pairing cancelled stops and says until when a link works", %{
+    path: path
+  } do
+    base = fakes(known_after: 1_000)
+    tries = :counters.new(1, [])
+
+    helper = fn
+      "oauth.login", params ->
+        :counters.add(tries, 1, 1)
+
+        if :counters.get(tries, 1) == 2,
+          do: {:ok, _} = AtMcp.Pairing.Pending.cancel("scout")
+
+        base.helper.("oauth.login", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, {:pairing_cancelled, until} = reason} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | helper: helper}
+             )
+
+    assert is_integer(until)
+    # Its key stays for that link.
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert :counters.get(tries, 1) == 2
+    _ = reason
+  end
+
   # Cancelled from another terminal while this one waits: the key is gone,
   # and the waiting setup says what that means, never the missing file.
   test "a setup cancelled while it waits says so and points to repair", %{path: path} do
@@ -267,7 +310,7 @@ defmodule AtMcp.PairingTest do
         base.helper.(method, params)
     end
 
-    assert {:error, :pairing_cancelled} =
+    assert {:error, {:pairing_cancelled, _}} =
              AtMcp.AccountSetup.execute(
                [
                  "--file",
@@ -308,17 +351,48 @@ defmodule AtMcp.PairingTest do
                pairing: fakes()
              )
 
-    assert {:ok, %{cancelled: "scout"}} =
-             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
-               pairing: fakes()
+    cancel = fn ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+        pairing: fakes()
+      )
+    end
+
+    # A link it printed can still be used for 5 minutes: the key stays, and
+    # the answer says until when.
+    assert {:ok, %{cancelled: "scout", key_kept_until: until, next: next}} = cancel.()
+    assert next =~ "still works until" and next =~ "run the same command again"
+    assert {:ok, at, 0} = DateTime.from_iso8601(until)
+    assert_in_delta DateTime.diff(at, DateTime.utc_now()), 300, 5
+    assert [pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert {:error, :no_pending_pairing} = cancel.()
+
+    # The agent made from that link meanwhile: the same command again takes
+    # the pairing up with the same key, finds it and saves it.
+    drain()
+
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
+
+    assert {:public, ^pending_key} = Enum.find(drain(), &match?({:public, _}, &1))
+
+    # Cancelled again, and past its time: the next look discards the key.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
              )
 
+    assert {:ok, _} = cancel.()
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    File.write!(
+      record,
+      File.read!(record) |> Jason.decode!() |> Map.put("cancelled_until", 1) |> Jason.encode!()
+    )
+
+    assert {:error, :no_pending_pairing} = cancel.()
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) == []
-
-    assert {:error, :no_pending_pairing} =
-             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
-               pairing: fakes()
-             )
   end
 
   test "repair works on a machine that has only the agent's DID, and saves the account", %{
