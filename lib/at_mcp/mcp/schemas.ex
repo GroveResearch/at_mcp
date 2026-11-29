@@ -2245,6 +2245,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "false when the AppView couldn't verify the handle, which is then null"
           ),
+        "handle_available" =>
+          nullable_boolean(
+            "false when the AppView has no profile for the account yet, so its handle is null"
+          ),
         "display_name" => nullable_string(),
         "account" =>
           nullable_string(
@@ -2259,6 +2263,8 @@ defmodule AtMcp.MCP.Schemas do
               "handle" => nullable_string("null where it didn't verify (handle_verified false)"),
               "handle_verified" =>
                 nullable_boolean("false when the AppView couldn't verify the handle"),
+              "handle_available" =>
+                nullable_boolean("false when the AppView has no profile for it yet"),
               "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",

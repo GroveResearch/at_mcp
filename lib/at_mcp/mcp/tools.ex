@@ -693,6 +693,36 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # at_mcp's own refusal, made before it sent what was asked: an argument it
+  # checks itself, an account not set up for the call, a check that didn't
+  # pass, a host that doesn't exist. It names no status, and its detail is
+  # one of at_mcp's (an atom, where a service's is its error string). Said as
+  # at_mcp's, never as the account's service's answer.
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused, status: nil} = refusal}, state)
+      when is_atom(refusal.detail) and refusal.detail not in [nil, true, false] do
+    said = own_words(refusal)
+
+    case refusal.detail do
+      :invalid_argument ->
+        error(
+          state,
+          "invalid_arguments",
+          cat([~L"error: ", said, ~L" Nothing was sent."]),
+          change_any(~L"Change the arguments and try again.")
+        )
+
+      _ ->
+        error(
+          state,
+          "refused_before_sending",
+          cat([~L"error: at_mcp refused this before sending it: ", said]),
+          change_any(
+            ~L"The same request will be refused again: change it, or do what the message says first."
+          )
+        )
+    end
+  end
+
   # An application service refusing or failing a request is an ordinary outcome
   # an agent must be able to act on. Report what it said and whether retrying
   # could help, without publishing the internals of the client library. When
@@ -1607,6 +1637,15 @@ defmodule AtMcp.MCP.Tools do
   # (a schema error, a service's string) a literal.
   defp reason_text(reason) when is_atom(reason), do: ident(Atom.to_string(reason))
   defp reason_text(reason), do: literal(format_reason(reason))
+
+  # An at_mcp refusal's own message, as one sentence.
+  defp own_words(%{message: message}) when is_binary(message) and message != "" do
+    if String.ends_with?(message, "."),
+      do: literal(message),
+      else: cat([literal(message), ~L"."])
+  end
+
+  defp own_words(%{detail: detail}), do: cat([ident(Atom.to_string(detail)), ~L"."])
 
   defp upstream_detail(%{message: message, status: status})
        when is_binary(message) and message != "" and is_integer(status),

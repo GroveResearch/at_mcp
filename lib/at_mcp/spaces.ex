@@ -5106,13 +5106,18 @@ defmodule AtMcp.Spaces do
 
       # A handle the AppView couldn't verify both ways comes as
       # handle.invalid, which is no one's handle: null, said as unverified.
+      # One the AppView has no profile for yet (an account made seconds ago,
+      # say) has a handle it can't give now: said as not available, not left
+      # out.
       named = fn m, d ->
         p = profiles[d] || %{}
 
         handle =
-          if p["handle"] == "handle.invalid",
-            do: %{handle: nil, handle_verified: false},
-            else: %{handle: p["handle"]}
+          cond do
+            not Map.has_key?(profiles, d) -> %{handle: nil, handle_available: false}
+            p["handle"] == "handle.invalid" -> %{handle: nil, handle_verified: false}
+            true -> %{handle: p["handle"]}
+          end
 
         m |> Map.merge(handle) |> Map.put(:display_name, p["displayName"])
       end
@@ -5434,6 +5439,15 @@ defmodule AtMcp.Spaces do
            status: status,
            detail: body["error"],
            message: body["message"] || body["error"] || "HTTP #{status}"
+         )}
+
+      # The name doesn't exist (DNS answered NXDOMAIN, as for a did:web on
+      # no domain): an answer, not a failure to get one, so not worth a retry.
+      {:error, %Req.TransportError{reason: :nxdomain}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_such_host,
+           message: "#{URI.parse(url).host} doesn't exist: DNS has no such name"
          )}
 
       {:error, error} ->
