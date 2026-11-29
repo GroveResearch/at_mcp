@@ -1709,6 +1709,39 @@ defmodule AtMcp.MCP.Schemas do
       }
     }
 
+  # The groups an agent was the only admin of, read before it is stopped,
+  # deleted or handed off.
+  defp last_admin_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "description" =>
+        "The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none",
+      "properties" => %{
+        "checked" => %{"type" => "boolean"},
+        "groups" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "display_name" => nullable_string()
+            }
+          }
+        },
+        "made_admin" =>
+          nullable_boolean("This account was made an admin of each (make_principal_admin)"),
+        "made_admin_failed" => nullable_string("Why that failed, where it did"),
+        "invited" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "Groups where this account isn't a member, so it was sent an invite as the agent instead: the admin role follows once it accepts",
+          "items" => any_object()
+        },
+        "why" => nullable_string("Why it couldn't be read")
+      }
+    }
+
   defp spaces_schema(:groups),
     do: object(%{"groups" => %{"type" => ["array", "null"], "items" => group_schema()}})
 
@@ -1791,7 +1824,11 @@ defmodule AtMcp.MCP.Schemas do
         "join_policy_confirmed" =>
           nullable_boolean("Whether the group host's policy, read back, is the one asked for"),
         "join_policy_note" => nullable_string("What to do when it isn't, or couldn't be read"),
-        "next" => nullable_string("What to do next: invite people")
+        "next" => nullable_string("What to do next: invite people"),
+        "second_admin" =>
+          nullable_string(
+            "That the group has one admin, and how to add a second (add_group_admin) so it isn't left without one"
+          )
       })
 
   defp spaces_schema(:invited),
@@ -1941,11 +1978,27 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string("When the PDS says nothing it issued works any more"),
         "elsewhere" => nullable_string("What other services hold, which no PDS ends"),
         "deleted" => nullable_boolean(),
+        "last_admin" => last_admin_schema(),
         "next" => nullable_string("How to run the new agent"),
         "status" => nullable_string()
       })
 
   defp spaces_schema(:account_context), do: account_context_schema()
+
+  defp spaces_schema(:group_admin),
+    do:
+      object(%{
+        "group" => nullable_string(),
+        "member" => nullable_string("Who is now an admin: their DID"),
+        "admin" => nullable_boolean(),
+        "already" => nullable_boolean("They were an admin already; nothing was written"),
+        "invited" =>
+          nullable_boolean(
+            "They weren't a member, and the group host gives roles only to members: an invite was sent instead, which they accept themselves; then add_group_admin again"
+          ),
+        "invite" => nullable_string("The invite's at:space/ URI, in their invite inbox"),
+        "as" => nullable_string("The account that made the change, an admin there")
+      })
 
   defp spaces_schema(:my_agents),
     do:

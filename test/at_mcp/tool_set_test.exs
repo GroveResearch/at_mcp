@@ -37,7 +37,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-28: +1,500 for the web's names for a principal's agents
   # (get_my_agents, stop_agent, start_agent, with set_agent_status kept
   # until 2027-02-26), full set only.
-  @full_bound 126_500
+  # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
+  # stop or deletion doesn't leave a group without an admin; full set only.
+  @full_bound 127_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

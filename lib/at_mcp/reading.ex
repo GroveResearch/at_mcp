@@ -1277,11 +1277,64 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Invite people with invite_to_group (group: ",
         ident(get_in(r, ["group", "did"])),
-        ~L"); see who asks to join with get_join_requests."
+        ~L"); see who asks to join with get_join_requests.",
+        if(is_map_key(r, "second_admin"),
+          do:
+            ~L" This account is its only admin: once someone you trust is a member, make them an admin too (add_group_admin), so the group isn't left without one."
+        )
       ])
 
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
+
+  # The groups a stopped, deleted or handed-off agent was the only admin
+  # of, and what was done about it.
+  defp last_admin(%{"last_admin" => %{"checked" => false} = l}),
+    do:
+      cat([
+        ~L" Whether it was the only admin of a group couldn't be read: ",
+        literal(l["why"] || ""),
+        ~L" get_membership, as the agent, shows its groups."
+      ])
+
+  defp last_admin(%{"last_admin" => %{"groups" => [_ | _] = groups} = l}) do
+    named = join(Enum.map(groups, &group_named(%{"group" => &1})), :comma)
+
+    cond do
+      is_list(l["invited"]) and l["invited"] != [] ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L". This account isn't a member of ",
+          join(Enum.map(l["invited"], &group_named(%{"group" => &1})), :comma),
+          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (start_agent it first if it's stopped)."
+        ])
+
+      l["made_admin"] == true ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L"; this account is now an admin there too."
+        ])
+
+      is_binary(l["made_admin_failed"]) ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L", and making this account an admin there failed: ",
+          literal(l["made_admin_failed"])
+        ])
+
+      true ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L", which now has no admin who can act. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
+        ])
+    end
+  end
+
+  defp last_admin(_r), do: nil
 
   defp group_named(r) do
     g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
@@ -1407,6 +1460,29 @@ defmodule AtMcp.Reading do
   defp written_line("delete_note", r),
     do: cat([~L"Deleted the note (rkey ", ident(r["rkey"]), ~L")."])
 
+  defp written_line("add_group_admin", %{"invited" => true} = r),
+    do:
+      cat([
+        ident(r["member"]),
+        ~L" isn't a member of ",
+        group_named(r),
+        ~L", and the group host gives roles only to members, so an invite was sent instead. They accept it themselves (accept_group_invite); once they have, add_group_admin again makes them an admin."
+      ])
+
+  defp written_line("add_group_admin", r),
+    do:
+      cat([
+        if(r["already"] == true,
+          do: cat([ident(r["member"]), ~L" was already an admin of "]),
+          else: cat([~L"Made ", ident(r["member"]), ~L" an admin of "])
+        ),
+        group_named(r),
+        ~L"."
+      ])
+
+  defp written_line("delete_agent", r),
+    do: cat([~L"Deleted ", ident(r["did"]), ~L": its account and repository.", last_admin(r)])
+
   defp written_line("stop_agent", r),
     do:
       cat([
@@ -1425,7 +1501,8 @@ defmodule AtMcp.Reading do
         if(is_binary(r["elsewhere"]),
           do:
             ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
-        )
+        ),
+        last_admin(r)
       ])
 
   defp written_line("start_agent", r) do

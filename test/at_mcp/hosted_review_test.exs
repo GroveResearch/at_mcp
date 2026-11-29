@@ -70,7 +70,7 @@ defmodule AtMcp.HostedReviewTest do
   # Tools beyond write that write no record in this account's repository:
   # they call a service (account, preferences, a group host) or write in a
   # Spaces space.
-  @no_repo_record ~w(approve_app_sign_in approve_group_app approve_join_request
+  @no_repo_record ~w(add_group_admin approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request
     enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
     remove_group_member revoke_agent_sessions set_agent_status set_label_visibility

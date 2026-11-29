@@ -9,6 +9,17 @@
         "group"
       ]
     },
+    "add_group_admin": {
+      "arguments": {
+        "as_agent": "string",
+        "group": "string",
+        "member": "string"
+      },
+      "required": [
+        "group",
+        "member"
+      ]
+    },
     "add_to_list": {
       "arguments": {
         "actor": "string",
@@ -137,7 +148,8 @@
     "delete_agent": {
       "arguments": {
         "agent": "string",
-        "confirm": "boolean"
+        "confirm": "boolean",
+        "make_principal_admin": "boolean"
       },
       "required": [
         "agent",
@@ -522,11 +534,11 @@
         "feed": "string",
         "format": "string",
         "grouped": "boolean",
+        "include_group_posts": "boolean",
         "limit": "integer",
         "mark_read": "boolean",
         "reasons": "array",
-        "since": "string",
-        "include_group_posts": "boolean"
+        "since": "string"
       },
       "required": []
     },
@@ -636,9 +648,9 @@
         "detail": "string",
         "format": "string",
         "limit": "integer",
-        "space": "string",
+        "mark_read": "boolean",
         "since": "string",
-        "mark_read": "boolean"
+        "space": "string"
       },
       "required": [
         "space"
@@ -1125,7 +1137,8 @@
     },
     "stop_agent": {
       "arguments": {
-        "agent": "string"
+        "agent": "string",
+        "make_principal_admin": "boolean"
       },
       "required": [
         "agent"

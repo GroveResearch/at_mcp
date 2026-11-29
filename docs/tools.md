@@ -3,7 +3,7 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 136 tools, 58 for reading and 78 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 137 tools, 58 for reading and 79 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
 A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
 
@@ -91,6 +91,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | Tool | Set | Publishes | Scope | What it does |
 | --- | --- | --- | --- | --- |
 | `accept_group_invite` | default with Spaces |  | write | Accept a group's invite and join it. |
+| `add_group_admin` | full |  | manage | Make a member of a group you run an admin too, so it isn't left without one. |
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |

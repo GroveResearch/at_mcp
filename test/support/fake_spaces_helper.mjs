@@ -30,8 +30,10 @@ const expandSets = (scope) =>
 const written = []
 const keyed = new Map()
 
-const creds = () => ({
-  did,
+// As the account asked for, when a call names one (an agent signing in
+// with its own key, say).
+const creds = (as) => ({
+  did: as ?? did,
   accessToken: `tok-${n}`,
   dpopJwk,
   serviceUrl: process.env.FAKE_SERVICE ?? 'https://pds.invalid',
@@ -47,7 +49,7 @@ const methods = {
       n++
       issuedTtl = 3600
     }
-    return creds()
+    return creds(p.did)
   },
   'oauth.login': (p) => {
     currentScope = expandSets(p.scope ?? currentScope)

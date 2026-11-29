@@ -393,6 +393,9 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:remove_group_member, [group, member]),
     do: %{group: group, member: member, removed: true}
 
+  defp spaces_summary(:add_group_admin, [group, member, _as_agent]),
+    do: %{group: group, member: member, admin: true, already: false}
+
   defp spaces_summary(:deny_join_request, [group, member]),
     do: %{group: group, member: member, denied: true}
 

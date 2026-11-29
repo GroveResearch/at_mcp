@@ -3488,6 +3488,45 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "add_group_admin",
+       write_description(
+         :add_group_admin,
+         "Make a member of a group you run an admin too, so it isn't left without one. Someone not yet a member is sent an invite instead (the group host gives roles only to members); once they accept it, call this again. With as_agent, one of your agents that is an admin there makes the change. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:add_group_admin, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_admin))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:member, :string,
+      required: true,
+      description: "Who becomes an admin: their DID or handle"
+    )
+
+    param(:as_agent, :string,
+      description:
+        "One of your agents, an admin of the group, whose login key is on this installation: it makes the change"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :add_group_admin, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :member),
+          a[:as_agent]
+        ]),
+        state
+      )
+    end)
+  end
+
   tool "remove_group_member",
        write_description(
          :remove_group_member,
@@ -3862,9 +3901,17 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
     param(:agent, :string, required: true, description: "The agent's DID")
 
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the stop still happens, and the result names those groups."
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :stop_agent, [Map.fetch!(a, :agent)]),
+        AtMcp.Effects.spaces(state.effects, :stop_agent, [
+          Map.fetch!(a, :agent),
+          a[:make_principal_admin]
+        ]),
         state
       )
     end)
@@ -3951,9 +3998,18 @@ defmodule AtMcp.MCP.Server do
       description: "true, to confirm: deleting an agent can't be undone"
     )
 
+    param(:make_principal_admin, :boolean,
+      description:
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused."
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :delete_agent, [Map.fetch!(a, :agent), a[:confirm]]),
+        AtMcp.Effects.spaces(state.effects, :delete_agent, [
+          Map.fetch!(a, :agent),
+          a[:confirm],
+          a[:make_principal_admin]
+        ]),
         state
       )
     end)

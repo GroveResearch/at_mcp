@@ -204,6 +204,16 @@ defmodule AtMcp.SpacesSessionTest do
     %{effects: effects, log: log, fixture: fixture}
   end
 
+  defp start_group_host(ref) do
+    {:ok, _} = Plug.Cowboy.http(__MODULE__.GroupHost, [], port: 0, ref: ref)
+    Application.put_env(:at_mcp, :group_host, "http://localhost:#{:ranch.get_port(ref)}")
+
+    on_exit(fn ->
+      Plug.Cowboy.shutdown(ref)
+      Application.delete_env(:at_mcp, :group_host)
+    end)
+  end
+
   defp calls(log) do
     log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
   end
@@ -796,7 +806,17 @@ defmodule AtMcp.SpacesSessionTest do
         Application.get_env(:at_mcp, :spaces_session_test_roles, ["member", "admin"])
         |> Enum.map(&%{role: &1})
 
-      found = if member?, do: [%{actor: %{did: conn.query_params["q"]}, roles: roles}], else: []
+      found =
+        case conn.query_params["q"] do
+          # The whole list: the members a test gives, as {did, roles}.
+          nil ->
+            for {did, rs} <- Application.get_env(:at_mcp, :spaces_session_test_members, []),
+                do: %{actor: %{did: did}, roles: Enum.map(rs, &%{role: &1})}
+
+          q ->
+            if member?, do: [%{actor: %{did: q}, roles: roles}], else: []
+        end
+
       json(conn, %{members: found})
     end
 
@@ -1675,6 +1695,12 @@ defmodule AtMcp.SpacesSessionTest do
       assert made.next =~ "invite_to_group (group: did:plc:newgroup)"
       assert made.notifications_member =~ "read grant"
 
+      # One admin is one account away from a group nobody runs.
+      assert made.second_admin =~ "add_group_admin"
+
+      assert AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made))) =~
+               "This account is its only admin"
+
       # Its feed, made as the group: members read and write, the bot reads.
       acts = Enum.filter(calls(ctx.log), &(&1["method"] == "group.act"))
 
@@ -2443,6 +2469,150 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :delete, %{"did" => "did:plc:someagent"}}
       refute File.exists?(key)
+    end
+
+    # A group whose only admin is stopped or deleted has nobody who can
+    # run it: at_mcp reads that as the agent first, names the group, and
+    # makes the principal an admin when asked; one who isn't a member is
+    # sent an invite they accept themselves.
+    test "an agent that is a group's only admin: stop names the group, delete waits for the principal to say",
+         ctx do
+      start_group_host(:last_admin_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:someagent"
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+
+      Application.put_env(:at_mcp, :spaces_session_test_members, [
+        {agent, ["member", "admin"]},
+        {"did:plc:friend", ["member"]}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
+
+      # Stop goes ahead, and says which group is left without an admin.
+      assert {:ok, %{state: "stopped", last_admin: last}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent, nil])
+
+      assert %{checked: true, groups: [%{did: "did:plc:group"}], made_admin: false} = last
+
+      text =
+        AtMcp.Reading.written("stop_agent", Jason.decode!(Jason.encode!(%{last_admin: last})))
+
+      assert text =~ ~s(It was the only admin of "G" @g.groups.test did:plc:group)
+      assert text =~ "add_group_admin"
+
+      # Deletion can't be undone: refused until the principal says which.
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+
+      assert message =~ "Nothing was deleted"
+      assert message =~ "g.groups.test"
+      refute_received {:agent_route, :delete, _}
+
+      # Not a member, the principal is sent an invite as the agent, never
+      # accepted for them, and the deletion still waits.
+      assert {:error, %AtMcp.Effects.Failure{detail: :principal_only_invited, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, true])
+
+      assert message =~ "accept_group_invite"
+      refute_received {:agent_route, :delete, _}
+
+      [invite] =
+        for %{"method" => "group.act", "params" => p} <- calls(ctx.log),
+            [c] = p["calls"],
+            c["body"]["collection"] == "org.atgrp.invite",
+            do: p
+
+      # Sent as the agent: signed in with its own key.
+      assert Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] == "oauth.credentials" and &1["params"]["did"] == agent)
+             )
+
+      assert hd(invite["calls"])["body"]["space"] ==
+               "at:space/did:plc:oauthagent/org.atgrp.inbox/self"
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "invite.accept"))
+
+      # A member (here, once they've accepted), they're made an admin as
+      # the agent, and then the deletion goes ahead.
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:group",
+          space: "at:space/did:plc:group/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: "did:plc:oauthagent",
+          record: %{"$type" => "org.atgrp.membership", "roles" => ["member"]}
+        })
+
+      assert {:ok, %{deleted: true, last_admin: %{made_admin: true}}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, true])
+
+      [made] =
+        for %{"method" => "group.act", "params" => p} <- calls(ctx.log),
+            [c] = p["calls"],
+            c["body"]["collection"] == "org.atgrp.membership",
+            do: c["body"]
+
+      assert made["rkey"] == "did:plc:oauthagent"
+      assert made["record"]["roles"] == ["member", "admin"]
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+    end
+
+    test "a deletion with make_principal_admin false goes ahead, and one that can't read the groups says so",
+         ctx do
+      start_group_host(:last_admin_false_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:someagent"
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+      Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["admin"]}])
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
+
+      assert {:ok, %{deleted: true, last_admin: %{groups: [_], made_admin: false}}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, false])
+
+      # Its key gone, its groups can't be read as it: not a none.
+      assert {:ok, %{state: "stopped", last_admin: %{checked: false, why: why}}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:newagent", nil])
+
+      assert why =~ "login key isn't on this installation"
+    end
+
+    test "add_group_admin makes a member an admin, and as_agent must be one of this account's agents",
+         ctx do
+      start_group_host(:add_admin_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:group",
+          space: "at:space/did:plc:group/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: "did:plc:friend",
+          record: %{"$type" => "org.atgrp.membership", "roles" => ["member"]}
+        })
+
+      assert {:ok, %{admin: true, already: false, as: "did:plc:oauthagent"} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 nil
+               ])
+
+      assert AtMcp.Reading.written("add_group_admin", Jason.decode!(Jason.encode!(r))) =~
+               "Made did:plc:friend an admin of"
+
+      assert {:error, %AtMcp.Effects.Failure{message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 "did:plc:stranger"
+               ])
+
+      assert message =~ "as_agent must be one of this account's agents"
     end
 
     test "enrolls a key for an agent with the key's proof, and refuses this account's own DID",

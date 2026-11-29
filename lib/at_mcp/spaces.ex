@@ -1628,7 +1628,10 @@ defmodule AtMcp.Spaces do
                "The town AppView, which sends the group's members their notifications, is being added as a bot member: it asks to join, and at_mcp admits it in the next two minutes. An admin can remove it at any time; removed, it isn't added back."
            ),
          next:
-           "Invite people with invite_to_group (group: #{group}); see who asks to join with get_join_requests."
+           "Invite people with invite_to_group (group: #{group}); see who asks to join with get_join_requests.",
+         # One admin is one account away from a group nobody runs.
+         second_admin:
+           "This account is the group's only admin: once someone you trust is a member, make them an admin too with add_group_admin, so the group isn't left without one."
        }}
     end
   end
@@ -3147,7 +3150,7 @@ defmodule AtMcp.Spaces do
   undone, so it takes `confirm` true. The agent's login key is deleted from
   the key folder.
   """
-  def delete_agent(session, agent, confirm?) do
+  def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent),
@@ -3156,13 +3159,292 @@ defmodule AtMcp.Spaces do
              do: :ok,
              else: invalid("confirm", "must be true: deleting an agent can't be undone")
            ),
+         # A deletion can't be undone, so a group it would leave without an
+         # admin is named before anything is deleted, and the principal says
+         # which: make_principal_admin true, or false to delete anyway.
+         {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
          {:ok, _} <- agent_call(session, names, "deleteAgent", %{"did" => agent}) do
       key = key_path(agent)
 
       if File.exists?(key),
         do: File.rm!(key)
 
-      {:ok, %{did: agent, deleted: true}}
+      {:ok, %{did: agent, deleted: true, last_admin: last}}
+    end
+  end
+
+  defp last_admin_before_delete(session, agent, make?) do
+    case last_admin(session, agent, make? == true) do
+      %{groups: [_ | _] = groups, made_admin: false} when is_nil(make?) ->
+        {:error,
+         Failure.new(:refused,
+           detail: :last_admin,
+           message:
+             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it leaves #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Give make_principal_admin true to make this account an admin there first, or false to delete it anyway."
+         )}
+
+      # Only invited, the principal can't configure the group yet: deleted
+      # now, the agent would leave it with nobody who can.
+      %{invited: [_ | _] = invited} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :principal_only_invited,
+           message:
+             "Nothing was deleted: this agent is the only admin of #{groups_named(invited)}, where this account isn't a member yet, so it was sent an invite instead. Accept it (accept_group_invite), then delete_agent again with make_principal_admin true: the admin role follows once you're a member."
+         )}
+
+      last ->
+        {:ok, last}
+    end
+  end
+
+  # --- last admin ---
+
+  @doc """
+  The groups `agent`, one of this account's agents, is the only admin of,
+  read as the agent (its login key on this installation), before a stop,
+  deletion or hand-off. With `make?`, this account is first made an admin
+  of each, as the agent (`add_group_admin/4`).
+
+  `%{checked: true, groups: [...], made_admin: bool}`, or `%{checked:
+  false, why: text}` when it couldn't be read: not a no.
+  """
+  def last_admin(session, agent, make?) do
+    with {:ok, as_agent} <- agent_login(session, agent),
+         {:ok, groups} <- sole_admin_groups(as_agent) do
+      made =
+        if make? and groups != [] do
+          for g <- groups, do: add_admin(as_agent, g.did, Session.did(session))
+        else
+          []
+        end
+
+      failed = for {:error, f} <- made, do: f
+
+      invited =
+        for {:ok, %{invited: true, group: g}} <- made,
+            do: Enum.find(groups, &(&1.did == g))
+
+      %{
+        checked: true,
+        groups: groups,
+        made_admin: made != [] and failed == [] and invited == [],
+        invited: if(invited == [], do: nil, else: invited),
+        made_admin_failed:
+          if(failed == [], do: nil, else: Enum.map_join(failed, " ", &failure_text/1))
+      }
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+    else
+      {:error, f} -> %{checked: false, why: failure_text(f)}
+    end
+  end
+
+  defp failure_text(%Failure{message: m}) when is_binary(m), do: m
+  defp failure_text(other), do: inspect(other)
+
+  defp groups_named(groups),
+    do: Enum.map_join(groups, ", ", &(&1.handle || &1.did))
+
+  # A session as `agent`, one of this account's agents, signed in with its
+  # login key on this installation.
+  defp agent_login(session, agent) do
+    with {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent) do
+      key = key_path(agent)
+
+      if File.exists?(key),
+        do: AtMcp.Spaces.Login.login(%{did: agent, key_file: key}),
+        else:
+          {:error,
+           Failure.new(:refused,
+             detail: :no_agent_key,
+             message:
+               "The agent's login key isn't on this installation, so its groups couldn't be read as it."
+           )}
+    end
+  end
+
+  # The groups the session's account is in where it is the only admin.
+  defp sole_admin_groups(session) do
+    me = Session.did(session)
+
+    with {:ok, body} <-
+           group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+             "actor" => me,
+             "limit" => 50
+           }) do
+      Enum.reduce_while(body["groups"] || [], {:ok, []}, fn g, {:ok, acc} ->
+        case group_admin_dids(session, g["did"]) do
+          {:ok, [^me]} ->
+            group = %{did: g["did"], handle: g["handle"], display_name: g["displayName"]}
+            {:cont, {:ok, acc ++ [group]}}
+
+          {:ok, _} ->
+            {:cont, {:ok, acc}}
+
+          {:error, _} = error ->
+            {:halt, error}
+        end
+      end)
+    end
+  end
+
+  # Every admin of `group`, over the host's member list, at most
+  # @admin_pages pages of 100; more than that is "couldn't tell".
+  @admin_pages 20
+
+  defp group_admin_dids(session, group, cursor \\ nil, acc \\ [], page \\ 0)
+
+  defp group_admin_dids(_session, group, _cursor, _acc, @admin_pages),
+    do:
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :too_many_members,
+         message: "#{group} has more members than at_mcp reads to find its admins."
+       )}
+
+  defp group_admin_dids(session, group, cursor, acc, page) do
+    params = %{"group" => group, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
+      {:ok, %{"members" => found} = body} when is_list(found) ->
+        admins =
+          for m <- found,
+              "admin" in role_names(m["roles"]),
+              did = get_in(m, ["actor", "did"]),
+              is_binary(did),
+              do: did
+
+        case body["cursor"] do
+          next when is_binary(next) and next != "" and found != [] ->
+            group_admin_dids(session, group, next, acc ++ admins, page + 1)
+
+          _ ->
+            {:ok, Enum.uniq(acc ++ admins)}
+        end
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :roles_unknown,
+           message: "The group host didn't list #{group}'s members."
+         )}
+    end
+  end
+
+  @doc """
+  Makes `member` an admin of `group`, as the group in its members space:
+  their membership with the admin role added. Someone not yet a member is
+  sent an invite instead, since the group host gives roles only to members:
+  once they accept it, add_group_admin again makes them an admin. at_mcp
+  never accepts it for them. Needs this account,
+  or with `as_agent` one of its agents whose login key is here, to be an
+  admin there.
+  """
+  def add_group_admin(session, group, member, as_agent \\ nil) do
+    with {:ok, group} <- group_arg(session, group),
+         {:ok, member} <- account_arg(session, member),
+         {:ok, actor} <-
+           if(is_nil(as_agent), do: {:ok, session}, else: own_agent_login(session, as_agent)) do
+      case add_admin(actor, group, member) do
+        {:ok, added} -> {:ok, Map.put(added, :as, Session.did(actor))}
+        error -> error
+      end
+    end
+  end
+
+  defp own_agent_login(session, agent) do
+    with {:ok, agent} <- did_arg(agent, "as_agent"),
+         {:ok, %{agents: agents}} <- get_my_agents(session) do
+      if Enum.any?(flatten_agents(agents), &(&1.did == agent)),
+        do: agent_login(session, agent),
+        else: invalid("as_agent", "must be one of this account's agents")
+    end
+  end
+
+  defp add_admin(actor, group, member) do
+    members = members_space(group)
+
+    # A membership that couldn't be read isn't a missing one: no invite is
+    # sent on a guess.
+    read =
+      case helper(actor, "space.records.get", %{
+             space: members,
+             collection: "org.atgrp.membership",
+             rkey: member,
+             repo: group
+           }) do
+        {:ok, %{"value" => %{} = v}} ->
+          {:ok, v}
+
+        {:ok, _} ->
+          {:ok, nil}
+
+        {:error, reason} ->
+          if not_found?(reason), do: {:ok, nil}, else: {:error, to_failure(reason)}
+      end
+
+    with {:ok, existing} <- read, do: add_admin(actor, group, member, members, existing)
+  end
+
+  defp add_admin(actor, group, member, members, existing) do
+    roles = role_names((existing || %{})["roles"])
+
+    cond do
+      # The group host gives a role only to a member, and a principal who
+      # isn't one becomes one by accepting an invite themselves: at_mcp sends
+      # it and never accepts it for them.
+      is_nil(existing) ->
+        case invite_to_group(
+               actor,
+               group,
+               member,
+               "An invite to run this group: accept it, and you can be made an admin."
+             ) do
+          {:ok, invited} ->
+            {:ok,
+             %{
+               group: group,
+               member: member,
+               admin: false,
+               invited: true,
+               invite: invited[:invite]
+             }}
+
+          error ->
+            error
+        end
+
+      "admin" in roles ->
+        {:ok, %{group: group, member: member, admin: true, already: true}}
+
+      true ->
+        now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+        record =
+          (existing || %{})
+          |> Map.merge(%{
+            "$type" => "org.atgrp.membership",
+            "roles" => Enum.uniq(["member" | roles] ++ ["admin"])
+          })
+          |> Map.put_new("createdAt", now)
+
+        with {:ok, _} <-
+               as_group(actor, group, members, [
+                 {"com.atproto.space.putRecord",
+                  %{
+                    "repo" => group,
+                    "space" => members,
+                    "collection" => "org.atgrp.membership",
+                    "rkey" => member,
+                    "record" => record
+                  }}
+               ]),
+             do: {:ok, %{group: group, member: member, admin: true, already: false}}
     end
   end
 
@@ -3171,9 +3453,17 @@ defmodule AtMcp.Spaces do
   (`revokeSessions`): every session and app password ends, and its login
   key is suspended, so it can't act until it is started again.
   """
-  def stop_agent(session, agent) do
-    with {:ok, revoked} <- revoke_agent_sessions(session, agent) do
-      {:ok, Map.merge(revoked, %{state: "stopped"})}
+  def stop_agent(session, agent, make_principal_admin \\ nil) do
+    # A stop always goes ahead: it is how a principal halts an agent. What
+    # it leaves without an admin is read first, while the agent's key still
+    # signs in, and said in the result.
+    with {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent) do
+      last = last_admin(session, agent, make_principal_admin == true)
+
+      with {:ok, revoked} <- revoke_agent_sessions(session, agent) do
+        {:ok, Map.merge(revoked, %{state: "stopped", last_admin: last})}
+      end
     end
   end
 
