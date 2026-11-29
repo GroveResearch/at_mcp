@@ -2851,8 +2851,9 @@ defmodule AtMcp.Spaces do
   # A post in another account's space goes only where this account is a
   # member: asked before a write slot is taken, so a post to a group it
   # isn't in is refused with nothing sent and nothing counted. Its own
-  # spaces need no asking; a group host that can't be read now isn't taken
-  # for a no.
+  # spaces need no asking, nor does an installation with no group host. A
+  # group host that can't be read now is neither a no nor a yes: nothing is
+  # sent, and trying again is safe.
   defp may_post_in(session, space) do
     me = Session.did(session)
 
@@ -2876,8 +2877,17 @@ defmodule AtMcp.Spaces do
                      "This account isn't a member of #{authority}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. Join it first (join_group, or accept_group_invite for an invite)."
                  )}
 
-          _ ->
+          # No group host configured here: nothing to ask, so as before.
+          {:error, %Failure{detail: :no_group_host}} ->
             :ok
+
+          {:error, reason} ->
+            {:error,
+             Failure.new(:indeterminate,
+               detail: :membership_unknown,
+               message:
+                 "Whether this account is a member of #{authority} couldn't be read from the group host now (#{failure_text(to_failure(reason))}), so nothing was sent, and nothing counted against the write quota. Trying again is safe."
+             )}
         end
 
       _ ->

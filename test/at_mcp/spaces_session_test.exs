@@ -499,11 +499,36 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
 
-      assert {:ok, _} =
-               AtMcp.Effects.post(ctx.effects, "hello group",
-                 space: "at:space/did:plc:group/town.delve.space.feed/general"
-               )
+      # The group host down, or failing: neither a no nor a yes. Nothing is
+      # sent or counted, and trying again is safe.
+      group = "at:space/did:plc:group/town.delve.space.feed/general"
+      host = Application.get_env(:at_mcp, :group_host)
 
+      for down <- ["http://127.0.0.1:1"] do
+        Application.put_env(:at_mcp, :group_host, down)
+
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  kind: :indeterminate,
+                  detail: :membership_unknown,
+                  message: m
+                }} =
+                 AtMcp.Effects.post(ctx.effects, "hello group", space: group)
+
+        assert m =~ "nothing was sent" and m =~ "Trying again is safe"
+      end
+
+      Application.put_env(:at_mcp, :group_host, host)
+      Application.put_env(:at_mcp, :spaces_session_test_actor_groups_status, 503)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :membership_unknown}} =
+               AtMcp.Effects.post(ctx.effects, "hello group", space: group)
+
+      Application.delete_env(:at_mcp, :spaces_session_test_actor_groups_status)
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+
+      assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "hello group", space: group)
       assert AtMcp.Effects.quota_status(ctx.effects).used == 1
     end
   end
@@ -1049,12 +1074,16 @@ defmodule AtMcp.SpacesSessionTest do
     # The account is in the group unless a test says it isn't yet; joining
     # makes it one.
     get "/xrpc/org.atgrp.internal.getActorGroups" do
+      status = Application.get_env(:at_mcp, :spaces_session_test_actor_groups_status, 200)
+
       groups =
         if Application.get_env(:at_mcp, :spaces_session_test_member, true),
           do: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}],
           else: []
 
-      json(conn, %{groups: groups})
+      if status == 200,
+        do: json(conn, %{groups: groups}),
+        else: send_resp(conn, status, ~s({"error":"Unavailable"}))
     end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
