@@ -54,7 +54,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-30: +3,000 for reporting in a group, the account's own moderation
   # there and its appeal (report_in_group, get_my_group_moderation,
   # appeal_group_moderation; L55), full set only.
-  @full_bound 134_300
+  # +300 for create_agent's link, so an agent principal can spend a setup
+  # link another machine printed (story 1); full set only.
+  @full_bound 134_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

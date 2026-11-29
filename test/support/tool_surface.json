@@ -112,7 +112,8 @@
     "create_agent": {
       "arguments": {
         "handle": "string",
-        "invite_code": "string"
+        "invite_code": "string",
+        "link": "string"
       },
       "required": [
         "invite_code"

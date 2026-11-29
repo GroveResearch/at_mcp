@@ -3588,6 +3588,67 @@ defmodule AtMcp.SpacesSessionTest do
       refute message =~ "reconnect"
     end
 
+    # An agent principal spends a setup link another machine printed: that
+    # machine's login key and proof go into createAgent, nothing is made or
+    # kept here, and what only the agent's own at_mcp can do is said.
+    test "create_agent with a setup link sends the link's key and proof, and refuses one not for this account",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      link = fn fields ->
+        "https://delve.town/agents/new#" <>
+          URI.encode_query(
+            Map.merge(
+              %{
+                "v" => "1",
+                "key" => "did:key:zDnaeFromSetup",
+                "proof" => "proof-from-setup",
+                "handle" => "helper.test",
+                "principal" => "did:plc:oauthagent"
+              },
+              fields
+            )
+          )
+      end
+
+      for {bad, field} <- [
+            {link.(%{"principal" => "did:plc:someoneelse"}), "link"},
+            {link.(%{"proof" => nil}) |> String.replace("&proof=", "&x="), "link"},
+            {String.replace(link.(%{}), "https://delve.town", "https://evil.example"), "link"},
+            {"https://delve.town/agents/new", "link"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", bad])
+
+        assert message =~ field
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["other.test", "code", link.(%{})])
+
+      assert message =~ "helper.test"
+      refute_received {:agent_route, :create, _}
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{})])
+
+      assert_received {:agent_route, :create, body}
+
+      assert %{
+               "loginKey" => "did:key:zDnaeFromSetup",
+               "loginKeyProof" => "proof-from-setup",
+               "handle" => "helper.test",
+               "inviteCode" => "code"
+             } = body
+
+      assert made.did == "did:plc:newagent" and made.login_key == "did:key:zDnaeFromSetup"
+      assert made.next =~ "stays on the machine that printed the link"
+      assert made.automation_label =~ "agent's own at_mcp"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] in ["key.generate", "key.prove"]))
+      refute File.exists?(AtMcp.Spaces.key_path("did:plc:newagent"))
+    end
+
     test "deletes an agent only with confirm, never this account itself, and retires its key",
          ctx do
       ctx.write_accounts.(@rotation)
