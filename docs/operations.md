@@ -792,6 +792,10 @@ First, read the CHANGELOG entries for the releases you are leaving. Some
 releases add data older ones refuse, and their entries give the steps to take
 while the newer release is still installed.
 
+Before going back to an earlier release, remove from the environment file any
+setting that release's `docs/settings.md` doesn't list. An older release
+refuses to start with a setting it doesn't know.
+
 Then stop the service, point `current` at the older release, and start it
 again:
 
