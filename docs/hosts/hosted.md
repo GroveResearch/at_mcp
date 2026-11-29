@@ -109,9 +109,9 @@ Each grant names one account, so an agent can act only as the account its
 grant names, with one exception: a `manage` grant can sign in as that
 account's direct agents (never their own agents) for the group-admin steps,
 when the agent's login key is on this installation. `add_group_admin` with
-`as_agent`, and `stop_agent` and `delete_agent` with `make_principal_admin`,
-do this; the last two also read, as the agent, the groups it is the only
-admin of. An agent's own agents are their direct principal's to act as.
+`as_agent`, and `stop_agent`, `delete_agent` and `offer_agent_handoff` with
+`make_principal_admin`, do this; the last three also read, as the agent, the
+groups it is the only admin of. An agent's own agents are their direct principal's to act as.
 
 ## Renewing and revoking
 
