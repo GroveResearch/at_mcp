@@ -1101,7 +1101,76 @@ defmodule AtMcp.Effects do
   def reply(effects, uri, text, opts \\ [])
 
   # A reply to a post in a space goes in the same space.
-  def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text) do
+  def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text),
+    do: space_reply(effects, uri, text, opts)
+
+  def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text),
+    do: publish(effects, :reply, text, Keyword.put(opts, :reply, uri))
+
+  # A second reply by this account to the same post is the duplicate answer
+  # people see, whether two sessions, two wakes or a retried handler sent
+  # it: asked first, before a slot is taken, from the parent's thread, unless
+  # `again: true`. A thread that can't be read doesn't stop the reply.
+  defp not_replied(_backend, _session, nil, _again), do: {:ok, :checked}
+  defp not_replied(_backend, _session, _uri, true), do: {:ok, :checked}
+
+  defp not_replied(backend, session, uri, _again) do
+    me = did_of(session)
+
+    # Its own short budget, on its own process, so a stuck read elsewhere
+    # can't make the reply miss its deadline: a thread that doesn't answer
+    # in time is a check not made, and the reply goes ahead, saying so.
+    read = fn ->
+      if String.starts_with?(uri, "at:space/"),
+        do: backend.spaces(session, :space_thread, [uri]),
+        else: backend.get_thread(session, uri, [])
+    end
+
+    task = Task.async(read)
+    thread = Task.yield(task, reply_check_ms()) || Task.shutdown(task, :brutal_kill)
+
+    thread =
+      case thread do
+        {:ok, answer} -> answer
+        _ -> :unread
+      end
+
+    if thread == :unread, do: throw(:unchecked)
+
+    with true <- is_binary(me),
+         {:ok, %{replies: replies}} when is_list(replies) <- thread,
+         %{} = mine <- Enum.find(replies, &(Map.get(&1, :author_did) == me)) do
+      at = Map.get(mine, :indexed_at)
+
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to this post (#{Map.get(mine, :uri)}#{if is_binary(at), do: ", at " <> at, else: ""}), as far as its thread shows; nothing was sent."
+       )}
+    else
+      _ -> {:ok, :checked}
+    end
+  rescue
+    _ -> {:ok, :unchecked}
+  catch
+    :unchecked -> {:ok, :unchecked}
+  end
+
+  # A reply sent without the duplicate check (its thread didn't answer in
+  # time) says so.
+  defp unchecked_note({:ok, %{} = result}, :unchecked),
+    do:
+      {:ok,
+       Map.put(result, :note, "couldn't check for an earlier reply by this account to this post")}
+
+  defp unchecked_note(result, _checked), do: result
+
+  # The duplicate-reply check's own budget: 2 seconds, or a quarter of the
+  # call's deadline when that is shorter, so the reply keeps its deadline.
+  defp reply_check_ms, do: min(2_000, div(call_deadline(), 4))
+
+  defp space_reply(effects, uri, text, opts) do
     case AtMcp.Spaces.space_uri(uri) do
       {:record, space, _, _, _} ->
         if Keyword.get(opts, :space) in [nil, space],
@@ -1113,26 +1182,32 @@ defmodule AtMcp.Effects do
     end
   end
 
-  def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text),
-    do: publish(effects, :reply, text, Keyword.put(opts, :reply, uri))
-
   defp publish_in_space(effects, verb, space, text, opts) do
+    {again, opts} = Keyword.pop(opts, :again)
+
     with :ok <- validate_post_text(text),
          :ok <- AtMcp.Spaces.check(:post, [space, text, opts]) do
       take_and_write(
         effects,
         verb,
         fn backend, session ->
-          backend.spaces(session, :prepare_space_post, [space, text, opts])
+          with {:ok, prepared} <-
+                 backend.spaces(session, :prepare_space_post, [space, text, opts]),
+               {:ok, checked} <- not_replied(backend, session, opts[:reply_to], again),
+               do: {:ok, {prepared, checked}}
         end,
-        fn prepared ->
-          fn backend, session -> backend.spaces(session, :write_space_post, [prepared]) end
+        fn {prepared, checked} ->
+          fn backend, session ->
+            backend.spaces(session, :write_space_post, [prepared]) |> unchecked_note(checked)
+          end
         end
       )
     end
   end
 
   defp publish(effects, verb, text, opts) do
+    {again, opts} = Keyword.pop(opts, :again)
+
     with :ok <- validate_post_text(text),
          :ok <- reference(opts[:reply], &post_uri(&1, "uri")),
          :ok <- reference(opts[:quote], &quotable(&1)),
@@ -1141,11 +1216,19 @@ defmodule AtMcp.Effects do
       # or marking dispatch. A deleted parent or a local rich-text/record
       # error must not claim a post may have landed or consume publishing
       # capacity. Sent writes are never refunded — see `take_and_write/4`.
+      # The duplicate-reply check comes after the record is built, so what
+      # the arguments alone refuse is refused before anything is read.
       take_and_write(
         effects,
         verb,
-        fn backend, session -> backend.prepare_post(session, text, opts) end,
-        fn opts -> fn backend, session -> backend.post(session, text, opts) end end
+        fn backend, session ->
+          with {:ok, prepared} <- backend.prepare_post(session, text, opts),
+               {:ok, checked} <- not_replied(backend, session, opts[:reply], again),
+               do: {:ok, {prepared, checked}}
+        end,
+        fn {opts, checked} ->
+          fn backend, session -> backend.post(session, text, opts) |> unchecked_note(checked) end
+        end
       )
     end
   end

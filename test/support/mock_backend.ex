@@ -53,7 +53,9 @@ defmodule AtMcp.Test.MockBackend do
        uri: uri,
        cid: "bafyTHREADCID",
        text: "hello from thread SECRET_TOKEN_X",
-       author: "alice.bsky.social"
+       author: "alice.bsky.social",
+       # A test's replies to the post, as the thread read returns them.
+       replies: Application.get_env(:at_mcp, :mock_thread_replies, [])
      }}
   end
 
@@ -334,7 +336,7 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:list_notes, _args),
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 
-  defp spaces_summary(:delete_note, [rkey]), do: %{deleted: true, rkey: rkey}
+  defp spaces_summary(:delete_note, [rkey | _]), do: %{deleted: true, rkey: rkey}
 
   defp spaces_summary(:list_group_invites, _),
     do: %{invites: [], inbox: "at:space/did:plc:mock/org.atgrp.inbox/self", notifications: "off"}

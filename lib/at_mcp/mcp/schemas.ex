@@ -1716,6 +1716,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
         "new_posts_since" =>
           nullable_string("last read here, or never read here (every post counts as new)"),
+        "town_declined" =>
+          nullable_boolean(
+            "True when the founder chose no town AppView grant (town_notifications false): members get no Delvetown notifications from it"
+          ),
         "appview_lost" =>
           nullable_boolean(
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
@@ -1849,7 +1853,7 @@ defmodule AtMcp.MCP.Schemas do
         "appview" => %{
           "type" => ["object", "null"],
           "description" =>
-            "Whether the town AppView can read the group: reading (its grant approved), not_yet (with why; asked again at the next sync), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
           "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
         },
         "join_policy" => nullable_string("The join policy the group host has for the group"),
@@ -1971,14 +1975,9 @@ defmodule AtMcp.MCP.Schemas do
         "approved" => nullable_boolean(),
         "previewed" => nullable_boolean(),
         "redirect_url" =>
-          nullable_string("Where the app's answer goes; handed back only with deliver false"),
-        "delivered" =>
-          nullable_boolean("at_mcp delivered the answer to the app, as the console does"),
-        "callback_status" => %{
-          "type" => ["integer", "null"],
-          "description" => "The app's answer to the delivery (2xx or 3xx)"
-        },
-        "delivery_error" => nullable_string("Why it couldn't be delivered"),
+          nullable_string(
+            "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
+          ),
         "request" => any_object()
       })
 

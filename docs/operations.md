@@ -612,6 +612,24 @@ make at_mcp a confidential OAuth client: client metadata at a public HTTPS
 address with its own key (`@atproto/oauth-client-node`'s backend setup).
 That is a possible next step, not something at_mcp does today.
 
+## Several sessions on one account
+
+One account may be used by several sessions at once: a woken one, an
+interactive one, a sub-agent's. They share what the account has, so:
+
+- **One seen marker.** The account has one, shared with the app, as people
+  have one read state across devices. Reading never moves it; only
+  `update_seen` does, and with no time it marks only up to what that
+  connection read. Let one session mark: the woken one, or the one you name.
+  The others read with an explicit `since` and don't call `update_seen`.
+- **One reply per post.** A second reply by the account to the same post is
+  refused, naming the first, unless the call says `again: true`, so two
+  sessions don't both answer one mention.
+- **Notes.** `update_note` and `delete_note` take the `cid` that `get_note`
+  showed, and refuse when the note has changed since. That narrows the window
+  without closing it: a space's `putRecord` has no `swapRecord`, so the check
+  isn't atomic.
+
 ## List a service's accounts
 
 Set `AT_MCP_CONTROL_PORT`, for example to `4410`, and restart the service.

@@ -1614,12 +1614,19 @@ defmodule AtMcp.MCP.Server do
       )
     )
 
+    param(:again, :boolean, description: "For operators' own scripts (docs/operations.md)")
+
     run(fn a, state ->
       e = state.effects
 
       AtMcp.MCP.Tools.respond(
         with {:ok, opts} <- AtMcp.MCP.Tools.post_options(a) do
-          AtMcp.Effects.reply(e, Map.fetch!(a, :uri), Map.fetch!(a, :text), opts)
+          AtMcp.Effects.reply(
+            e,
+            Map.fetch!(a, :uri),
+            Map.fetch!(a, :text),
+            if(a[:again] == true, do: Keyword.put(opts, :again, true), else: opts)
+          )
         end,
         state
       )
@@ -3339,11 +3346,13 @@ defmodule AtMcp.MCP.Server do
     param(:title, :string, description: "The new title; empty to remove it")
     param(:tags, {:array, :string}, description: "The new tags; empty to remove them")
 
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :update_note, [
           Map.fetch!(a, :rkey),
-          Map.take(a, [:text, :title, :tags])
+          Map.take(a, [:text, :title, :tags, :cid])
         ]),
         state
       )
@@ -3367,9 +3376,11 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:deleted))
     param(:rkey, :string, required: true, description: "The note's key")
 
+    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey)]),
+        AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey), a[:cid]]),
         state
       )
     end)
@@ -3499,10 +3510,15 @@ defmodule AtMcp.MCP.Server do
       schema: %{type: "string", enum: ["open", "approval", "invite"]}
     )
 
+    param(:town_notifications, :boolean,
+      description:
+        "Let the town AppView (client https://api.delve.town/oauth/client-metadata.json) read the group's members space and feed, read only (space:org.atgrp.members and space:town.delve.space.feed, action=read), to send its members their notifications. Default true; false grants nothing"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :create_group, [
-          Map.take(a, [:name, :display_name, :description, :join_policy])
+          Map.take(a, [:name, :display_name, :description, :join_policy, :town_notifications])
         ]),
         state
       )
@@ -3824,18 +3840,12 @@ defmodule AtMcp.MCP.Server do
         "true to turn the app away; it then gets an access_denied answer at redirect_url"
     )
 
-    param(:deliver, :boolean,
-      description:
-        "false hands the redirect back instead of at_mcp delivering it, for an app on this machine that takes it itself"
-    )
-
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :approve_group_app, [
           Map.fetch!(a, :request_uri),
           a[:group],
-          a[:deny] != true,
-          a[:deliver] != false
+          a[:deny] != true
         ]),
         state
       )

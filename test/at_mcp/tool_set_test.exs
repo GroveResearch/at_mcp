@@ -17,7 +17,9 @@ defmodule AtMcp.ToolSetTest do
   # agent needs to see the group posts the list now leaves out.
   # 2026-11-29: +600 for get_account_context, the first view of the account
   # an outside review asked for, which every session's instructions name.
-  @default_bound 51_700
+  # 2026-11-29: +100 for reply's again, so a second reply to the same post
+  # is asked first (L94).
+  @default_bound 51_800
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -40,10 +42,13 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
   # stop or deletion doesn't leave a group without an admin; full set only.
   # +300 for approve_group_app's deliver, as the console delivers.
+  # +300 for note cids and reply's again (L94-L95).
   # And +2,000 for handing an agent to another principal
   # (offer_agent_handoff, get_agent_handoff_offers, accept_agent_handoff),
   # full set only. +400 for the offer's make_principal_admin.
-  @full_bound 130_500
+  # In the release candidate, +200 for the wake tools and resources
+  # (feat/agent-wake), beside the hand-off.
+  @full_bound 131_000
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

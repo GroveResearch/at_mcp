@@ -49,7 +49,6 @@
     },
     "approve_group_app": {
       "arguments": {
-        "deliver": "boolean",
         "deny": "boolean",
         "group": "string",
         "request_uri": "string"
@@ -114,7 +113,8 @@
         "description": "string",
         "display_name": "string",
         "join_policy": "string",
-        "name": "string"
+        "name": "string",
+        "town_notifications": "boolean"
       },
       "required": [
         "display_name",
@@ -183,6 +183,7 @@
     },
     "delete_note": {
       "arguments": {
+        "cid": "string",
         "rkey": "string"
       },
       "required": [
@@ -951,6 +952,7 @@
     },
     "reply": {
       "arguments": {
+        "again": "boolean",
         "images": "array",
         "labels": "array",
         "langs": "array",
@@ -1311,6 +1313,7 @@
     },
     "update_note": {
       "arguments": {
+        "cid": "string",
         "rkey": "string",
         "tags": "array",
         "text": "string",

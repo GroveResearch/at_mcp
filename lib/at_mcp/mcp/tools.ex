@@ -1086,8 +1086,16 @@ defmodule AtMcp.MCP.Tools do
     else
       {posts, rest} = Enum.split_with(items, &group_post?(&1))
 
+      # The AppView's stand-in marker sits at the newest notification, which
+      # may be a group post: told apart here, before that post leaves the
+      # page, or the read would take the stand-in for a real marker.
       {:ok,
-       Map.merge(page, %{items: rest, count: length(rest), group_posts_hidden: length(posts)})}
+       Map.merge(page, %{
+         items: rest,
+         count: length(rest),
+         group_posts_hidden: length(posts),
+         seen_stand_in: stand_in?(page)
+       })}
     end
   end
 
@@ -1163,7 +1171,9 @@ defmodule AtMcp.MCP.Tools do
   # (isRead: seenAt > indexedAt) though read in getUnreadCount.
   defp seen_positioned(page, args, state, fetch, started) do
     asked = Map.get(args, :since)
-    held = if stand_in?(page), do: nil, else: seen(page, "notifications")
+    stand_in = Map.get(page, :seen_stand_in) == true or stand_in?(page)
+    page = Map.delete(page, :seen_stand_in)
+    held = if stand_in, do: nil, else: seen(page, "notifications")
     since = if asked == "last_read", do: held, else: asked
     reached? = reached?(page, held, "notifications")
 
@@ -1685,9 +1695,6 @@ defmodule AtMcp.MCP.Tools do
       cond do
         AtMcp.Network.spaces() == nil ->
           %{status: "not_here", why: "This network has no Spaces: no notes, groups or invites."}
-
-        not AtMcp.MCP.ToolSet.notes?() ->
-          %{status: "unavailable", why: "at_mcp's Spaces helper isn't running here."}
 
         true ->
           case AtMcp.Effects.spaces(effects, :account_context, []) do
