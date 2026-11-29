@@ -85,9 +85,9 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
 
     - at_mcp keeps the feeds' positions in its state folder. Every at_mcp client \
     using that folder shares them, and they survive a restart.
-    - A notifications read that moves the point marks them seen in the app \
-    (`update_seen` does too). A read filtered with `reasons`, or a grouped \
-    `feed` other than `all`, never moves it, as the marker covers them all. \
+    - Reading the notifications never marks them seen, so a read-only grant \
+    can read them; `update_seen`, a write, does. A read with `since: "last_read"` \
+    that reaches the marker answers the `seen_at` to pass it (`mark_seen_at`). \
     `AT_MCP_NOTIFICATIONS_SEEN_MARKER=false` keeps a separate at_mcp position \
     for them instead.
     - When more new items wait below the first page, the position moves after \

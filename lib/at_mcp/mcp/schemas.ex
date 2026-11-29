@@ -222,7 +222,7 @@ defmodule AtMcp.MCP.Schemas do
   defmacro since do
     Macro.escape(
       description:
-        "Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. The first read of the notifications with last_read starts where this account last marked them seen.",
+        "Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. For the notifications, last_read is the app's seen marker; reading never moves it, update_seen does.",
       schema: %{type: "string"}
     )
   end
@@ -1610,8 +1610,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)"
           ),
-        "seen_marked" =>
-          nullable_string("Where this read moved the network's seen marker to, if it did"),
+        "mark_seen_at" =>
+          nullable_string(
+            "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
+          ),
         "group_posts_hidden" => %{
           "type" => ["integer", "null"],
           "description" =>

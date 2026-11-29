@@ -1108,12 +1108,15 @@ defmodule AtMcp.MCP.Tools do
         Map.get(args, :feed) not in [nil, "all"]
 
   # A filtered read asked to mark is refused before anything is sent.
+  # A read never moves the app's shared seen marker: a read-only grant may
+  # read, and only update_seen, a write, marks seen. So mark_read true is
+  # refused on the notifications, before anything is sent.
   defp and_marker(:ok, args, "notifications") do
-    if seen_marker?() and filtered?(args) and Map.get(args, :mark_read) == true,
+    if seen_marker?() and Map.get(args, :mark_read) == true,
       do:
         {:error,
          {:invalid_argument, "mark_read",
-          "can't be true with reasons or a feed other than all: the seen marker covers every notification, and this read returns only some"}},
+          "can't be true here: reading the notifications never marks them seen; update_seen does (with the mark_seen_at this read answers)"}},
       else: :ok
   end
 
@@ -1128,55 +1131,47 @@ defmodule AtMcp.MCP.Tools do
     |> DateTime.to_iso8601()
   end
 
-  # The seen marker as the read position: since it for last_read; a read
-  # that marks moves it to the newest notification returned once it has
-  # reached the marker, and before then holds that time as pending (under
-  # `"seen-marker"` in `AtMcp.ReadPositions`) for the read that reaches it.
+  # The seen marker as the read position: since it for last_read. The read
+  # moves nothing. Once a page has reached the marker (and isn't filtered),
+  # it answers where update_seen would mark these seen (`mark_seen_at`):
+  # just past the newest notification it returned, since the AppView counts
+  # an item at the marker's exact time as unread in listNotifications
+  # (isRead: seenAt > indexedAt) though read in getUnreadCount.
   defp seen_positioned(page, args, state, fetch, started) do
     asked = Map.get(args, :since)
     held = seen(page, "notifications")
     since = if asked == "last_read", do: held, else: asked
     reached? = reached?(page, held, "notifications")
-    marks? = marks?(args) and not filtered?(args)
-    did = account(state)
 
-    {:ok, read} =
+    read =
       page
       |> newer(since, asked, fetch, started, "notifications", asked == "last_read")
       # The marker is the app's, shared: no read here is a first one.
       |> Map.delete(:first_read)
-      |> then(&{:ok, Map.put(&1, :seen_marker, true)})
+      |> Map.put(:seen_marker, true)
 
     newest =
       read.items |> Enum.map(&when_listed(&1, "notifications")) |> Enum.reduce(nil, &newest/2)
 
+    did = account(state)
+
+    # A page that stops short of the marker holds its newest time (at_mcp's
+    # own record, under "seen-marker", not the app's); the page that reaches
+    # the marker offers the latest of them, so reading newest first down to
+    # the marker marks everything it returned.
     cond do
-      not marks? or is_nil(newest) or is_nil(did) ->
+      is_nil(newest) or filtered?(args) or is_nil(did) ->
         {:ok, read}
 
       true ->
         case AtMcp.ReadPositions.advance(did, "seen-marker", newest, reached?) do
           {:ok, %{at: at, pending: nil}} when is_binary(at) and reached? ->
-            if is_binary(held) and not AtMcp.ReadPositions.later?(at, held) do
-              {:ok, read}
-            else
-              # Just past the newest notification read: the AppView counts an
-              # item at the marker's exact time as read in getUnreadCount but
-              # unread in listNotifications (isRead: seenAt > indexedAt), so
-              # marking at that time would return it on every later read.
-              past = just_past(at)
+            if is_binary(held) and not AtMcp.ReadPositions.later?(at, held),
+              do: {:ok, read},
+              else: {:ok, Map.put(read, :mark_seen_at, just_past(at))}
 
-              case AtMcp.Effects.update_seen(state.effects, past) do
-                {:ok, _} -> {:ok, Map.put(read, :seen_marked, past)}
-                {:error, reason} -> {:ok, Map.put(read, :read_position_unsaved, plain(reason))}
-              end
-            end
-
-          {:ok, _pending} ->
+          _ ->
             {:ok, read}
-
-          {:error, reason} ->
-            {:ok, Map.put(read, :read_position_unsaved, plain(reason))}
         end
     end
   end

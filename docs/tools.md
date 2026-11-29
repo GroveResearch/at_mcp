@@ -18,7 +18,7 @@ A page of posts is at most 40000 characters of text. When a page would be longer
 at_mcp remembers how far the account has read in the timeline, each list feed and each author feed. For the notifications, the network's seen marker is that point: the one the app counts unread from. A read of one of these with `"since": "last_read"` returns only the items newer than that point, newest first, and says how many are new. It then moves the point to the newest item it returned.
 
 - at_mcp keeps the feeds' positions in its state folder. Every at_mcp client using that folder shares them, and they survive a restart.
-- A notifications read that moves the point marks them seen in the app (`update_seen` does too). A read filtered with `reasons`, or a grouped `feed` other than `all`, never moves it, as the marker covers them all. `AT_MCP_NOTIFICATIONS_SEEN_MARKER=false` keeps a separate at_mcp position for them instead.
+- Reading the notifications never marks them seen, so a read-only grant can read them; `update_seen`, a write, does. A read with `since: "last_read"` that reaches the marker answers the `seen_at` to pass it (`mark_seen_at`). `AT_MCP_NOTIFICATIONS_SEEN_MARKER=false` keeps a separate at_mcp position for them instead.
 - When more new items wait below the first page, the position moves after the agent follows the cursor down to the old position, so the agent doesn't skip any item.
 - A read with a time as `since` leaves the position alone. A read without `since` moves it only when it passes `"mark_read": true`.
 - Custom feeds have no read position, because each feed's generator decides the order of its own posts.

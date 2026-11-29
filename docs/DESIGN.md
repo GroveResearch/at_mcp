@@ -183,9 +183,9 @@ list feeds, author feeds and notifications, so `since: "last_read"` returns
 only what is newer. A position moves only on a read that asks it to, and
 only once the read has reached the old position, so a page cut short never
 passes over posts the agent has not seen. The notifications' position is the
-network's seen marker (`seenAt`) itself, the one the app counts unread from: a
-read that moves it marks them seen (`updateSeen`), and a filtered read never
-does. The feeds' positions live in the state folder, shared by every at_mcp
+network's seen marker (`seenAt`) itself, the one the app counts unread from. A
+read never moves it, so a read-only grant can read: `update_seen`, a write,
+marks them seen, with the `seen_at` a read that reached the marker answers. The feeds' positions live in the state folder, shared by every at_mcp
 client using it. `AT_MCP_NOTIFICATIONS_SEEN_MARKER=false` keeps a separate
 notifications position there instead.
 Custom feeds have none: their generators order posts as they choose.

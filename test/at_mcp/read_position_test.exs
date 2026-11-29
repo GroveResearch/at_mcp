@@ -409,54 +409,65 @@ defmodule AtMcp.ReadPositionTest do
       result
     end
 
-    test "a last_read read that reaches the marker moves it, and keeps no notifications position of its own",
+    defp mark_seen(state, at) do
+      {:ok, result, _} =
+        AtMcp.MCP.Server.handle_call_tool("update_seen", %{"seen_at" => at}, state)
+
+      refute result[:isError], inspect(result)
+    end
+
+    test "a last_read read moves nothing; it says where update_seen marks what it returned seen",
          ctx do
-      first = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
-      assert first =~ " 3 new since they were marked seen, at "
-      refute first =~ "First read on this account"
-      assert Enum.filter([1, 2, 3, 4, 5], &(first =~ uri(&1))) == [3, 4, 5]
-      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
-      assert first =~ "Marked seen in the app up to "
+      first = notifications(ctx.state, %{"since" => "last_read"})
+      text = hd(first.content).text
+      assert text =~ " 3 new since they were marked seen, at "
+      refute text =~ "First read on this account"
+      assert Enum.filter([1, 2, 3, 4, 5], &(text =~ uri(&1))) == [3, 4, 5]
+      # A read, as a read-only grant may make it, leaves the app's marker.
+      refute_received {:seen, _}
+      assert text =~ "update_seen with seen_at 2026-10-29T10:05:00.001Z marks these seen"
 
       {:ok, contents} = AtMcp.PrivateFile.read(ReadPositions.path())
       refute Map.has_key?(Jason.decode!(contents)["accounts"][ctx.did] || %{}, "notifications")
 
+      # Read again before marking: the same three, still new.
+      again = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      assert again =~ " 3 new since "
+
+      # update_seen, a write, marks them seen; then nothing is new.
+      mark_seen(ctx.state, "2026-10-29T10:05:00.001Z")
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
       second = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
       assert second =~ " 0 new since "
-      refute_received {:seen, _}
     end
 
-    test "a filtered read never moves the marker, and mark_read true with it is refused before anything is sent",
+    test "mark_read true is refused on the notifications before anything is sent; a filtered read offers no mark",
          ctx do
-      _ = notifications(ctx.state, %{"since" => "last_read", "reasons" => ["reply"]})
+      filtered = notifications(ctx.state, %{"since" => "last_read", "reasons" => ["reply"]})
+      refute hd(filtered.content).text =~ "update_seen with seen_at"
       refute_received {:seen, _}
 
-      refused =
-        notifications(ctx.state, %{
-          "since" => "last_read",
-          "reasons" => ["reply"],
-          "mark_read" => true
-        })
-
+      refused = notifications(ctx.state, %{"since" => "last_read", "mark_read" => true})
       assert refused[:isError]
-      assert hd(refused.content).text =~ "seen marker covers every notification"
+      assert hd(refused.content).text =~ "never marks them seen; update_seen does"
       refute_received {:seen, _}
     end
 
-    test "a page that stops short of the marker leaves it until the read that reaches it",
+    test "a page that stops short of the marker offers no mark; the page that reaches it offers the newest of both",
          ctx do
-      # Two of the three new: the marker stays.
+      # Two of the three new: nothing to mark yet.
       short = notifications(ctx.state, %{"since" => "last_read", "limit" => 2})
       refute short[:isError]
-      refute_received {:seen, _}
+      refute hd(short.content).text =~ "update_seen with seen_at"
 
       [_, cursor] =
         Regex.run(~r/pass cursor: (\S+) with since: last_read/, hd(short.content).text)
 
-      # The rest, reaching the marker: it moves to the newest the first read
-      # returned.
-      _ = notifications(ctx.state, %{"since" => "last_read", "cursor" => cursor})
-      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
+      # The rest, reaching the marker: the mark is past the newest the first
+      # page returned, not this page's.
+      rest = notifications(ctx.state, %{"since" => "last_read", "cursor" => cursor})
+      assert hd(rest.content).text =~ "update_seen with seen_at 2026-10-29T10:05:00.001Z"
+      refute_received {:seen, _}
     end
 
     test "an earlier file's notifications positions go at the next write; feeds keep theirs",

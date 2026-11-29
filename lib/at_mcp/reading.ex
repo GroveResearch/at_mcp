@@ -3256,11 +3256,19 @@ defmodule AtMcp.Reading do
   # behind until update_seen. Each item says whether the app counts it read.
   # Nothing new here, though the app may still count as unread what this
   # account read here before without marking it seen: say where to find it.
-  # The seen marker is the read position: the read says where it moved it.
+  # The seen marker is the read position, and a read leaves it: it says how
+  # to mark what it returned seen.
   defp still_unread(%{"seen_marker" => true} = page) do
-    case page["seen_marked"] do
-      at when is_binary(at) -> cat([~L" Marked seen in the app up to ", time(at), ~L"."])
-      _ -> nil
+    case page["mark_seen_at"] do
+      at when is_binary(at) ->
+        cat([
+          ~L" Reading doesn't mark them seen; update_seen with seen_at ",
+          time(at),
+          ~L" marks these seen in the app."
+        ])
+
+      _ ->
+        nil
     end
   end
 
