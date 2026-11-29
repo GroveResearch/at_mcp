@@ -16,6 +16,8 @@ export type VerifyArgs = {
   signingKey: string
 }
 
+const NO_RECORD = ['RecordNotFound', 'RepoNotFound', 'RepoDeactivated', 'RepoTakendown', 'RepoSuspended']
+
 export async function verifiedRecord(
   { pds, did, collection, rkey, signingKey }: VerifyArgs,
   allowHttp = false,
@@ -38,7 +40,10 @@ export async function verifiedRecord(
   }
   if (res.status === 400 || res.status === 404) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
-    if (body.error === 'RecordNotFound' || res.status === 404) return { found: false }
+    // No record, or no repository to hold one (deleted, deactivated or taken
+    // down): the host has answered, and there is no endorsement to be had. That
+    // is a no, not "couldn't read it now" (the AppView's verifier says the same).
+    if (res.status === 404 || NO_RECORD.includes(body.error ?? '')) return { found: false }
     throw refused(body.error ?? 'InvalidRequest', `getRecord refused (${res.status})`)
   }
   if (!res.ok) throw indeterminate('upstream', `getRecord answered ${res.status}`)

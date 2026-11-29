@@ -4612,7 +4612,7 @@ defmodule AtMcp.Spaces do
 
             if holds_method?(fresh, method),
               do: {:ok, fresh},
-              else: relogin_needed(method)
+              else: not_a_principal(method)
 
           _ ->
             relogin_needed(method)
@@ -4667,6 +4667,17 @@ defmodule AtMcp.Spaces do
       end
     end)
   end
+
+  # A fresh login still lacks the agent routes: the account isn't set up to be
+  # a principal, so logging in again can't help.
+  defp not_a_principal(method),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :not_a_principal,
+         message:
+           "This account isn't set up to be a principal, so it can't call #{method}: it has no agents of its own yet. To make agents, the installation's operator first sets its public rotation key (at_mcp-accounts rotation-key NAME --did-key did:key:...; see docs/operations.md)."
+       )}
 
   defp relogin_needed(method),
     do:
