@@ -859,8 +859,9 @@
     "offer_agent_handoff": {
       "arguments": {
         "agent": "string",
-        "to": "string",
-        "cancel": "boolean"
+        "cancel": "boolean",
+        "make_principal_admin": "boolean",
+        "to": "string"
       },
       "required": [
         "agent"

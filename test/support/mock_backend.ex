@@ -483,7 +483,7 @@ defmodule AtMcp.Test.MockBackend do
       ]
     }
 
-  defp spaces_summary(:offer_agent_handoff, [agent, to, _cancel]),
+  defp spaces_summary(:offer_agent_handoff, [agent, to, _cancel, _make_admin]),
     do: %{did: agent, to: to, expires_at: "2026-12-05T00:00:00Z"}
 
   defp spaces_summary(:accept_agent_handoff, [agent]),
