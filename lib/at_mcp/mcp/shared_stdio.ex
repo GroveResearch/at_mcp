@@ -6,6 +6,10 @@ defmodule AtMcp.MCP.SharedStdio do
   endpoint resolves. The `--did` argument is still checked against the identity
   the service actually serves, so a stale descriptor is refused rather than used;
   it selects nothing.
+
+  It relays the tools and the account's notifications resource: listing,
+  reading and subscribing to it go to the service, and the service's
+  `notifications/resources/updated` for it comes back to this client.
   """
   use ExMCP.Server.Handler
 
@@ -33,6 +37,8 @@ defmodule AtMcp.MCP.SharedStdio do
                client: client
              ) do
           {:ok, server} ->
+            relay_updates(client, server, expected_did)
+
             receive do
               {:EXIT, ^server, :normal} ->
                 :ok
@@ -53,6 +59,35 @@ defmodule AtMcp.MCP.SharedStdio do
       end
     else
       _ -> fail()
+    end
+  end
+
+  # The service tells this connection when the account's notifications
+  # change; pass that on to the stdio client. A service that offers no such
+  # subscription leaves the tools as they were.
+  @doc false
+  def relay_updates(client, server, did) do
+    uri = AtMcp.Wake.uri(did)
+
+    spawn_link(fn ->
+      case ExMCP.Client.listen(client, %{"resourceSubscriptions" => [uri]}) do
+        {:ok, listener} -> relay(listener, server)
+        _ -> :ok
+      end
+    end)
+  end
+
+  defp relay(listener, server) do
+    receive do
+      {:ex_mcp_subscription, ^listener, "notifications/resources/updated", %{"uri" => uri}} ->
+        ExMCP.Server.notify_resource_update(server, uri)
+        relay(listener, server)
+
+      {:ex_mcp_subscription_closed, ^listener, _reason} ->
+        :ok
+
+      _other ->
+        relay(listener, server)
     end
   end
 
@@ -150,10 +185,13 @@ defmodule AtMcp.MCP.SharedStdio do
   @impl true
   def init(opts), do: {:ok, %{client: Keyword.fetch!(opts, :client)}}
 
+  @capabilities %{tools: %{}, resources: %{subscribe: true}}
+
   # Modern server/discover reads these handler metadata callbacks, while
-  # legacy initialize reads handle_initialize/2. Both expose tools only.
+  # legacy initialize reads handle_initialize/2. Both expose the tools and
+  # the notifications resource.
   @doc false
-  def __server_capabilities__, do: %{tools: %{}}
+  def __server_capabilities__, do: @capabilities
   @doc false
   def __server_info__, do: AtMcp.MCP.Server.server_info()
 
@@ -162,9 +200,46 @@ defmodule AtMcp.MCP.SharedStdio do
     {:ok,
      ExMCP.Protocol.Initialize.build_initialize_result(params, %{
        serverInfo: AtMcp.MCP.Server.server_info(),
-       capabilities: %{tools: %{}}
+       capabilities: @capabilities
      }), state}
   end
+
+  @impl true
+  def handle_list_resources(cursor, state) do
+    params = if is_nil(cursor), do: %{}, else: %{"cursor" => cursor}
+
+    case request(state.client, "resources/list", params) do
+      {:ok, %{"resources" => resources} = result} -> {:ok, resources, result["nextCursor"], state}
+      _ -> {:error, "AtMcp account service unavailable", state}
+    end
+  end
+
+  @impl true
+  def handle_read_resource(uri, state) do
+    case request(state.client, "resources/read", %{"uri" => uri}) do
+      {:ok, %{"contents" => [contents | _]}} -> {:ok, contents, state}
+      _ -> {:error, "Resource not found: #{uri}", state}
+    end
+  end
+
+  # The service sends this connection the account's updates from the start
+  # (relay_updates/3); a subscription here only checks the resource is the
+  # account's own.
+  @impl true
+  def handle_subscribe_resource(uri, state) do
+    case request(state.client, "resources/list", %{}) do
+      {:ok, %{"resources" => resources}} ->
+        if Enum.any?(resources, &(&1["uri"] == uri)),
+          do: {:ok, %{}, state},
+          else: {:error, "Resource not found: #{uri}", state}
+
+      _ ->
+        {:error, "AtMcp account service unavailable", state}
+    end
+  end
+
+  @impl true
+  def handle_unsubscribe_resource(_uri, state), do: {:ok, %{}, state}
 
   @impl true
   def handle_list_tools(cursor, state) do

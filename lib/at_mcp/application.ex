@@ -83,6 +83,9 @@ defmodule AtMcp.Application do
         {Registry, keys: :unique, name: AtMcp.Identity.Registry},
         {Registry, keys: :duplicate, name: AtMcp.Listen.Registry},
         {AtMcp.Inbound.Store, []},
+        # Wakes an account's agent when a notification needs it: before the
+        # identities whose notifications it hears.
+        {AtMcp.Wake, []},
         # The Spaces helper, before the identities whose OAuth sessions it holds.
         {AtMcp.Spaces.Helper, []},
         {AtMcp.WriteQuota, Application.get_env(:at_mcp, :write_quota, [])},
