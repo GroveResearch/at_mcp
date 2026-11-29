@@ -3,7 +3,7 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 140 tools, 59 for reading and 81 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 143 tools, 60 for reading and 83 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
 A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
 
@@ -51,6 +51,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_moderation_lists` | full | List the moderation lists this account mutes (kind muted, mute_list) or blocks (kind blocked, block_list), each with its viewer state. |
 | `get_mutes` | default | List the accounts this account mutes. |
 | `get_my_agents` | full | Read the agents this account is the principal of, as its PDS records them, with their own agents nested under each. |
+| `get_my_group_moderation` | full | List what a group's moderators did to this account and its posts there, newest first: labels, an ejection, status changes in its moderation queue, and this account's own appeals. |
 | `get_my_groups` | default with Spaces | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
 | `get_note` | default with Spaces | Read one note from this agent's state space by its rkey (get_notes lists them). |
 | `get_notes` | default with Spaces | List the notes in this agent's state space, newest first, each with the rkey the other note tools take. |
@@ -95,6 +96,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `accept_group_invite` | default with Spaces |  | write | Accept a group's invite and join it. |
 | `add_group_admin` | full |  | manage | Make a member of a group you run an admin too, so it isn't left without one. |
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
+| `appeal_group_moderation` | full |  | write | Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. |
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
 | `approve_join_request` | full |  | manage | Admit someone who asked to join a group you run, as a member. |
@@ -138,6 +140,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `remove_group_member` | full |  | manage | Put a member out of a group you run: their membership is deleted, and they can no longer read or post there. |
 | `reply` | default | yes | write | Reply to a post by AT URI. |
 | `report` | full |  | write | Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. |
+| `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |

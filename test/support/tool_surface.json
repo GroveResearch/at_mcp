@@ -38,6 +38,16 @@
         "list"
       ]
     },
+    "appeal_group_moderation": {
+      "arguments": {
+        "group": "string",
+        "note": "string",
+        "subject": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "approve_app_sign_in": {
       "arguments": {
         "deny": "boolean",
@@ -515,6 +525,18 @@
       },
       "required": []
     },
+    "get_my_group_moderation": {
+      "arguments": {
+        "cursor": "string",
+        "format": "string",
+        "group": "string",
+        "limit": "integer",
+        "subject": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "get_my_groups": {
       "arguments": {
         "format": "string"
@@ -978,6 +1000,20 @@
       "required": [
         "reason",
         "subject"
+      ]
+    },
+    "report_in_group": {
+      "arguments": {
+        "cid": "string",
+        "details": "string",
+        "group": "string",
+        "reason": "string",
+        "subject": "string"
+      },
+      "required": [
+        "group",
+        "subject",
+        "reason"
       ]
     },
     "repost": {

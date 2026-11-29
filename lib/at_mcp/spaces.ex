@@ -1165,6 +1165,279 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # --- reports in a group, and this account's own moderation there ---
+  #
+  # A group is its own moderation service (group-host's moderation design):
+  # a report goes to the group's moderation queue on its group host
+  # (`org.atgrp.mod.submitReport`), never to the network's moderation
+  # service, which can't read a group's spaces. Like the web app's report
+  # dialog, it is a call to the group host with service auth from this
+  # account's own PDS; a report needs no role in the group, only that this
+  # account can read what it reports. `querySelfHistory` and `submitAppeal`
+  # are the reported side: what the group's moderators did to this
+  # account and its records, and an appeal of a label or an ejection. The
+  # group host keeps every report's reporter to itself, so no method lists
+  # the reports this account sent.
+
+  # group-host's reasons (`org.atgrp.mod.defs#reasonType`), by the names the
+  # tool takes.
+  @group_reasons ~w(spam violation misleading nsfw rude other)
+
+  @doc "The reasons a report in a group takes, as `report_in_group` names them."
+  def group_reasons, do: @group_reasons
+
+  # `submitReport.reason` and `submitAppeal.note`: at most 20,000 bytes and
+  # 2,000 graphemes.
+  defp moderation_text(nil, _field), do: :ok
+
+  defp moderation_text(text, field) when is_binary(text) do
+    cond do
+      not String.valid?(text) -> invalid(field, "must be valid UTF-8")
+      byte_size(text) > 20_000 -> invalid(field, "may be at most 20000 bytes")
+      String.length(text) > 2_000 -> invalid(field, "may be at most 2000 characters")
+      true -> :ok
+    end
+  end
+
+  defp moderation_text(_text, field), do: invalid(field, "must be a string")
+
+  defp group_reason(reason) when reason in @group_reasons, do: :ok
+
+  defp group_reason(_reason),
+    do: invalid("reason", "must be one of #{Enum.join(@group_reasons, ", ")}")
+
+  @doc """
+  Reports `subject` in `group` to the group's moderation queue: a post in
+  one of the group's spaces (its `at:space/…` URI, as get_space_feed gives
+  it, with the version read in `cid`), or a member (a DID or handle).
+  `reason` is one of `group_reasons/0`; `details` what the moderators
+  should know. The answer says only that it went to the queue: what the
+  moderators do with it is theirs, and the group host tells the reporter
+  nothing more.
+  """
+  def report_in_group(session, group, subject, reason, details \\ nil, cid \\ nil) do
+    with :ok <- group_reason(reason),
+         :ok <- moderation_text(details, "details"),
+         {:ok, group} <- group_arg(session, group),
+         {:ok, subject, cid} <- report_subject(session, group, subject, cid) do
+      body =
+        %{
+          "group" => group,
+          "subject" => subject,
+          "reasonType" => "org.atgrp.mod.defs#reason" <> String.capitalize(reason)
+        }
+        |> put_present("cid", cid)
+        |> put_present("reason", details)
+
+      case group_host_post(session, "org.atgrp.mod.submitReport", body) do
+        {:ok, sent} ->
+          {:ok,
+           %{
+             reported: true,
+             group: group_named(session, group),
+             subject: subject,
+             reason: reason,
+             event_id: sent["eventId"],
+             created_at: sent["createdAt"]
+           }}
+
+        {:error, failure} ->
+          {:error, moderation_refusal(failure, :report)}
+      end
+    end
+  end
+
+  # A post in one of `group`'s spaces, or an account. A post in another
+  # group's space goes to that group; a public post goes to a moderation
+  # service with `report`. This account's own posts and itself aren't
+  # reported, as `report` refuses them.
+  defp report_subject(session, group, "at:space/" <> _ = uri, cid) do
+    me = Session.did(session)
+
+    case space_uri(uri) do
+      {:record, "at:space/" <> space, repo, _collection, _rkey} ->
+        [authority | _] = String.split(space, "/")
+
+        cond do
+          authority != group ->
+            invalid(
+              "subject",
+              "is in a space of #{authority}, not of #{group}: report it in that group"
+            )
+
+          repo == me ->
+            invalid("subject", "is this account's own post; it can't be reported")
+
+          true ->
+            {:ok, uri, cid}
+        end
+
+      _ ->
+        invalid(
+          "subject",
+          "must be a post in one of the group's spaces (at:space/<group>/<type>/<key>/<author>/<collection>/<rkey>), or a member's DID or handle"
+        )
+    end
+  end
+
+  defp report_subject(_session, _group, "at://" <> _, _cid),
+    do:
+      invalid(
+        "subject",
+        "is a public record, not one in the group's spaces: report it to a moderation service with report"
+      )
+
+  defp report_subject(session, _group, who, _cid) do
+    with {:ok, did} <- account_arg(session, who) do
+      if did == Session.did(session),
+        do: invalid("subject", "is this account; it can't be reported"),
+        else: {:ok, did, nil}
+    end
+  end
+
+  @doc """
+  What `group`'s moderators did to this account and its records there,
+  newest first: labels written and taken back, ejections, changes of
+  status, and this account's own appeals. The group host leaves out every
+  report (this account's and others'), every note and tag, and who acted.
+  `subject` narrows it to this account (its DID) or one of its records.
+  """
+  def get_my_group_moderation(session, group, subject \\ nil, limit \\ nil, cursor \\ nil) do
+    with {:ok, group} <- group_arg(session, group),
+         {:ok, body} <-
+           group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
+             "group" => group,
+             "subject" => subject,
+             "limit" => limit,
+             "cursor" => cursor
+           })
+           |> moderation_read() do
+      {:ok,
+       %{
+         group: group_named(session, group),
+         events: Enum.map(body["events"] || [], &moderation_event/1),
+         cursor: body["cursor"]
+       }}
+    end
+  end
+
+  defp moderation_read({:error, failure}), do: {:error, moderation_refusal(failure, :history)}
+  defp moderation_read(ok), do: ok
+
+  # An event as the group host gives it (`org.atgrp.mod.defs#eventView`),
+  # by what happened.
+  defp moderation_event(e) do
+    event = if is_map(e["event"]), do: e["event"], else: %{}
+
+    kind =
+      case event["$type"] do
+        "org.atgrp.mod.defs#labelEvent" -> "label"
+        "org.atgrp.mod.defs#ejectEvent" -> "ejection"
+        "org.atgrp.mod.defs#appealEvent" -> "appeal"
+        "org.atgrp.mod.defs#statusEvent" -> "status"
+        "org.atgrp.mod.defs#tagEvent" -> "tag"
+        "org.atgrp.mod.defs#reportEvent" -> "report"
+        _ -> "other"
+      end
+
+    %{
+      id: e["eventId"],
+      created_at: e["createdAt"],
+      subject: e["subject"],
+      cid: e["cid"],
+      kind: kind,
+      label: event["val"],
+      label_removed: if(kind == "label", do: event["deleted"] == true),
+      status: event["status"],
+      note: event["note"]
+    }
+  end
+
+  @doc """
+  Appeals a label or an ejection `group` put on this account (`subject`
+  nil or its DID) or on one of its records there, with `note` for the
+  moderators: it reopens the subject in the group's moderation queue. Also
+  after this account has left the group, or been ejected.
+  """
+  def appeal_group_moderation(session, group, subject \\ nil, note \\ nil) do
+    me = Session.did(session)
+    subject = subject || me
+
+    with :ok <- moderation_text(note, "note"),
+         {:ok, group} <- group_arg(session, group) do
+      body = put_present(%{"group" => group, "subject" => subject}, "note", note)
+
+      case group_host_post(session, "org.atgrp.mod.submitAppeal", body) do
+        {:ok, sent} ->
+          {:ok,
+           %{
+             appealed: true,
+             group: group_named(session, group),
+             subject: subject,
+             event_id: sent["eventId"],
+             created_at: sent["createdAt"]
+           }}
+
+        {:error, failure} ->
+          {:error, moderation_refusal(failure, :appeal)}
+      end
+    end
+  end
+
+  # The group, named as its host names it, for an answer to say which
+  # group's queue: nothing more than its DID where the host doesn't say.
+  defp group_named(session, did) do
+    view = group_view(session, did)
+    %{did: did, handle: view.handle, display_name: view.display_name}
+  end
+
+  # The group host's refusals of a report, an appeal or the history, in
+  # plain words, with its own words after them; anything else as it came.
+  defp moderation_refusal(%Failure{kind: :refused} = f, what) do
+    said = if is_binary(f.message) and f.message != f.detail, do: f.message
+
+    plain =
+      case {f.status, f.detail, what} do
+        {429, _, _} ->
+          "The group host limits how many reports and appeals an account sends, and this account has reached that limit for now. Nothing was sent."
+
+        {_, "RateLimitExceeded", _} ->
+          "The group host limits how many reports and appeals an account sends, and this account has reached that limit for now. Nothing was sent."
+
+        {_, "InvalidSubject", :report} ->
+          "The group's moderation queue doesn't take this report: it takes reports of its members, and of posts in its own spaces that this account can read, of the kinds the group takes."
+
+        {_, "InvalidSubject", _} ->
+          "That isn't this account or one of its records in this group."
+
+        {_, "NotAppealable", _} ->
+          "The group hasn't labelled or ejected that, so there is nothing to appeal."
+
+        {_, "GroupNotFound", _} ->
+          "The group host doesn't host that group."
+
+        {_, "InvalidRequest", :report} ->
+          "The group's moderation queue doesn't take this report as it was made."
+
+        _ ->
+          nil
+      end
+
+    case plain do
+      nil ->
+        f
+
+      plain ->
+        %{
+          f
+          | message: if(said, do: "#{plain} The group host said: #{said}", else: plain),
+            detail: {:group_moderation, f.detail}
+        }
+    end
+  end
+
+  defp moderation_refusal(failure, _what), do: failure
+
   # --- the town AppView's read grants ---
   #
   # The AppView reads an inbox, or a group's spaces, through a read-only OAuth
@@ -2466,6 +2739,15 @@ defmodule AtMcp.Spaces do
         invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
     end
   end
+
+  # A report's reason and details, and an appeal's note, are refused before
+  # anything is sent.
+  def check(:report_in_group, [_group, _subject, reason | rest]) do
+    with :ok <- group_reason(reason), do: moderation_text(Enum.at(rest, 0), "details")
+  end
+
+  def check(:appeal_group_moderation, [_group, _subject, note]),
+    do: moderation_text(note, "note")
 
   def check(_op, _args), do: :ok
 

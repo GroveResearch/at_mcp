@@ -1100,6 +1100,73 @@ defmodule AtMcp.SpacesSessionTest do
       json(conn, %{})
     end
 
+    # The group's moderation queue: a report or an appeal goes in, or the
+    # refusal a test gives (`{status, error, message}`).
+    post "/xrpc/org.atgrp.mod.submitReport" do
+      moderation(conn, :reported, :spaces_session_test_report, "7")
+    end
+
+    post "/xrpc/org.atgrp.mod.submitAppeal" do
+      moderation(conn, :appealed, :spaces_session_test_appeal, "9")
+    end
+
+    # What the group did to the caller, as group-host 0.6.1 answers it: no
+    # report, note or tag, nor who acted.
+    get "/xrpc/org.atgrp.mod.querySelfHistory" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:self_history, conn.query_params}
+      )
+
+      post =
+        "at:space/did:plc:group/town.delve.space.feed/general/did:plc:oauthagent/app.bsky.feed.post/3k1"
+
+      defs = "org.atgrp.mod.defs"
+
+      json(conn, %{
+        events: [
+          %{
+            eventId: "5",
+            createdAt: "2026-11-29T12:00:00.000Z",
+            subject: post,
+            event: %{"$type" => "#{defs}#labelEvent", uri: "at:space/x", val: "spoiler"}
+          },
+          %{
+            eventId: "4",
+            createdAt: "2026-11-29T11:00:00.000Z",
+            subject: "did:plc:oauthagent",
+            event: %{"$type" => "#{defs}#ejectEvent"}
+          },
+          %{
+            eventId: "3",
+            createdAt: "2026-11-29T10:00:00.000Z",
+            subject: "did:plc:oauthagent",
+            event: %{"$type" => "#{defs}#appealEvent", note: "please look again"}
+          }
+        ],
+        cursor: "3"
+      })
+    end
+
+    defp moderation(conn, message, refusal, id) do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {message, conn.body_params}
+      )
+
+      case Application.get_env(:at_mcp, refusal) do
+        {status, error, said} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: said}))
+
+        nil ->
+          json(conn, %{eventId: id, createdAt: "2026-11-30T01:02:03.000Z"})
+      end
+    end
+
     post "/xrpc/org.atgrp.requestJoin" do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
@@ -1854,6 +1921,249 @@ defmodule AtMcp.SpacesSessionTest do
         end)
 
       assert delays == [5_000, 10_000, 20_000, 40_000, 80_000, 100_000, 100_000]
+    end
+  end
+
+  # A group is its own moderation service: a report in a group goes to the
+  # group's moderation queue on its group host, with service auth from the
+  # account's own PDS, as the web app's report dialog sends it.
+  describe "reports in a group, and this account's own moderation there" do
+    setup do
+      start_group_host(:spaces_moderation_group_host)
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_report)
+        Application.delete_env(:at_mcp, :spaces_session_test_appeal)
+
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+    end
+
+    @post "at:space/did:plc:group/town.delve.space.feed/general/did:plc:friend/app.bsky.feed.post/3k2"
+
+    defp service_auth_for(lxm) do
+      assert_receive {:request, _, url, _, _}, 5_000
+
+      if String.contains?(url, "getServiceAuth") and String.contains?(url, "lxm=" <> lxm),
+        do: URI.decode_query(URI.parse(url).query),
+        else: service_auth_for(lxm)
+    end
+
+    test "a post in the group's feed goes to the group's moderation queue, and the answer says only that",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, sent} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 @post,
+                 "spam",
+                 "selling things",
+                 "bafypost"
+               ])
+
+      assert_receive {:reported, body}, 5_000
+
+      assert body == %{
+               "group" => "did:plc:group",
+               "subject" => @post,
+               "cid" => "bafypost",
+               "reasonType" => "org.atgrp.mod.defs#reasonSpam",
+               "reason" => "selling things"
+             }
+
+      # Service auth for the group host, bound to the one method.
+      auth = service_auth_for("org.atgrp.mod.submitReport")
+      assert auth["aud"] == "did:web:groups.test"
+
+      assert sent.reported
+      assert sent.event_id == "7"
+      assert sent.group == %{did: "did:plc:group", handle: "g.groups.test", display_name: "G"}
+
+      text = AtMcp.Reading.written("report_in_group", Jason.decode!(Jason.encode!(sent)))
+      assert text == ~s(Sent to "G"'s moderation queue.)
+      refute text =~ ~r/moderator|AppView|acted|review/i
+
+      # A report isn't a publication: no write quota.
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+    end
+
+    test "a member is reported by handle as their DID, with each of group-host's reasons", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      for reason <- AtMcp.Spaces.group_reasons() do
+        assert {:ok, _} =
+                 AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                   "did:plc:group",
+                   "did:plc:friend",
+                   reason
+                 ])
+
+        assert_receive {:reported, body}, 5_000
+        assert body["subject"] == "did:plc:friend"
+        refute Map.has_key?(body, "cid")
+        refute Map.has_key?(body, "reason")
+
+        assert body["reasonType"] ==
+                 "org.atgrp.mod.defs#reason" <> String.capitalize(reason)
+      end
+
+      # group-host's six, and no more.
+      assert AtMcp.Spaces.group_reasons() == ~w(spam violation misleading nsfw rude other)
+    end
+
+    test "what isn't a report in this group is refused before anything is sent", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      own =
+        "at:space/did:plc:group/town.delve.space.feed/general/did:plc:oauthagent/app.bsky.feed.post/3k1"
+
+      elsewhere =
+        "at:space/did:plc:other/town.delve.space.feed/general/did:plc:friend/app.bsky.feed.post/3k2"
+
+      for {subject, reason, said} <- [
+            {@post, "sexual", "reason must be one of spam, violation"},
+            {elsewhere, "spam", "report it in that group"},
+            {own, "spam", "this account's own post"},
+            {"did:plc:oauthagent", "spam", "is this account"},
+            {"at://did:plc:friend/app.bsky.feed.post/3k3", "spam",
+             "report it to a moderation service with report"},
+            {"at:space/did:plc:group/town.delve.space.feed/general", "spam",
+             "must be a post in one of the group's spaces"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                   "did:plc:group",
+                   subject,
+                   reason
+                 ])
+
+        assert message =~ said
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{message: "details may be at most 2000 characters"}} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 @post,
+                 "other",
+                 String.duplicate("a", 2001)
+               ])
+
+      refute_received {:reported, _}
+    end
+
+    test "the group host's refusals are said in a plain sentence", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      state = %{effects: ctx.effects, tools: "full"}
+      args = %{"group" => "did:plc:group", "subject" => @post, "reason" => "rude"}
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_report,
+        {400, "InvalidSubject", "not in a space you can read"}
+      )
+
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool("report_in_group", args, state)
+
+      assert refused.structuredContent.code == "group_moderation_refused"
+      assert refused.structuredContent.retry == "no"
+      [%{text: text}] = refused.content
+      assert text =~ "The group's moderation queue doesn't take this report"
+      assert text =~ "not in a space you can read"
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_report,
+        {429, "RateLimitExceeded", "Rate Limit Exceeded"}
+      )
+
+      assert {:ok, %{isError: true} = limited, _} =
+               AtMcp.MCP.Server.handle_call_tool("report_in_group", args, state)
+
+      assert limited.structuredContent.code == "group_moderation_rate_limited"
+      assert limited.structuredContent.retry == "after"
+      [%{text: text}] = limited.content
+      assert text =~ "limits how many reports and appeals an account sends"
+    end
+
+    test "the account's own moderation history lists what the group did, never a report", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, history} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [
+                 "did:plc:group",
+                 nil,
+                 10,
+                 nil
+               ])
+
+      assert_receive {:self_history, %{"group" => "did:plc:group", "limit" => "10"} = asked},
+                     5_000
+
+      refute Map.has_key?(asked, "subject")
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] == "did:web:groups.test"
+
+      assert Enum.map(history.events, & &1.kind) == ["label", "ejection", "appeal"]
+      assert hd(history.events).label == "spoiler"
+      assert hd(history.events).label_removed == false
+      assert history.cursor == "3"
+
+      text = AtMcp.Reading.group_moderation(Jason.decode!(Jason.encode!(history)))
+      assert text =~ ~s(3 events in "G"'s moderation history)
+      assert text =~ "labelled spoiler"
+      assert text =~ "ejected from the group"
+      assert text =~ "please look again"
+      assert text =~ "appeal_group_moderation"
+      assert text =~ "Reports are not listed here, this account's own included."
+    end
+
+    test "an appeal goes to the group's queue for this account, or says plainly there is nothing to appeal",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, appealed} =
+               AtMcp.Effects.spaces(ctx.effects, :appeal_group_moderation, [
+                 "did:plc:group",
+                 nil,
+                 "I was quoting the rules"
+               ])
+
+      assert_receive {:appealed, body}, 5_000
+
+      assert body == %{
+               "group" => "did:plc:group",
+               "subject" => "did:plc:oauthagent",
+               "note" => "I was quoting the rules"
+             }
+
+      assert appealed.appealed
+
+      assert AtMcp.Reading.written(
+               "appeal_group_moderation",
+               Jason.decode!(Jason.encode!(appealed))
+             ) ==
+               ~s(Sent to "G"'s moderation queue as an appeal.)
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_appeal,
+        {400, "NotAppealable", "the group has neither labelled nor ejected it"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: {:group_moderation, "NotAppealable"}} = f} =
+               AtMcp.Effects.spaces(ctx.effects, :appeal_group_moderation, [
+                 "did:plc:group",
+                 nil,
+                 nil
+               ])
+
+      assert f.message =~
+               "The group hasn't labelled or ejected that, so there is nothing to appeal."
     end
   end
 

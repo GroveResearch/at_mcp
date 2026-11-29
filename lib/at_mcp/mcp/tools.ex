@@ -670,6 +670,29 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # A group host refusing a report, an appeal or the moderation history
+  # (`AtMcp.Spaces`): AtMcp's plain sentence for it, with the host's own
+  # words quoted after. A limit passes in time; anything else is refused
+  # again as it is.
+  def respond(
+        {:error,
+         %AtMcp.Effects.Failure{kind: :refused, detail: {:group_moderation, code}} = refusal},
+        state
+      ) do
+    limited? = refusal.status == 429 or code == "RateLimitExceeded"
+
+    error(
+      state,
+      if(limited?, do: "group_moderation_rate_limited", else: "group_moderation_refused"),
+      cat([~L"error: ", literal(refusal.message)]),
+      if(limited?,
+        do: wait(300),
+        else: stop(~L"Trying again will be refused the same way.")
+      ),
+      Map.reject(%{http_status: refusal.status, upstream_error: code}, fn {_, v} -> is_nil(v) end)
+    )
+  end
+
   # An application service refusing or failing a request is an ordinary outcome
   # an agent must be able to act on. Report what it said and whether retrying
   # could help, without publishing the internals of the client library. When

@@ -3501,6 +3501,127 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  # A group is its own moderation service: reports in a group go to its
+  # moderation queue on the group host, as the web app's report dialog
+  # sends them, and the reported side reads and appeals there too.
+  tool "report_in_group",
+       write_description(
+         :report_in_group,
+         "Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:report_in_group, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_reported))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:subject, :string,
+      required: true,
+      description:
+        "A post's at:space/ URI from the group's feed (get_space_feed), or a member's DID or handle"
+    )
+
+    param(:reason, :string,
+      required: true,
+      # `AtMcp.Spaces.group_reasons/0`, written out: the DSL takes literals.
+      schema: %{
+        type: "string",
+        enum: ["spam", "violation", "misleading", "nsfw", "rude", "other"]
+      },
+      description:
+        "spam, violation (of a group rule), misleading (incl. impersonation, scams), nsfw (unlabeled adult content), rude (incl. harassment, hate), or other"
+    )
+
+    param(:details, :string,
+      description: "What the group's moderators should know, up to 2,000 characters"
+    )
+
+    param(:cid, :string, description: "For a post, the cid get_space_feed gave: that version")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :report_in_group, [
+          Map.fetch!(a, :group),
+          AtMcp.MCP.Tools.actor(Map.fetch!(a, :subject)),
+          Map.fetch!(a, :reason),
+          AtMcp.MCP.Tools.optional(Map.get(a, :details)),
+          AtMcp.MCP.Tools.optional(Map.get(a, :cid))
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_my_group_moderation",
+       "List what a group's moderators did to this account and its posts there, newest first: labels, an ejection, status changes in its moderation queue, and this account's own appeals. Reports are not listed, this account's own included, nor who acted. Also after leaving the group. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_moderation))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:subject, :string,
+      description: "This account's DID or one of its posts' at:space/ URI; all when omitted"
+    )
+
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("events"))
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_my_group_moderation, [
+          Map.fetch!(a, :group),
+          AtMcp.MCP.Tools.optional(Map.get(a, :subject)),
+          Map.get(a, :limit),
+          AtMcp.MCP.Tools.optional(Map.get(a, :cursor))
+        ]),
+        state,
+        :group_moderation
+      )
+    end)
+  end
+
+  tool "appeal_group_moderation",
+       write_description(
+         :appeal_group_moderation,
+         "Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. Also after leaving the group. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:appeal_group_moderation, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_appealed))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:subject, :string,
+      description: "This account's post there (its at:space/ URI), or its DID (the default)"
+    )
+
+    param(:note, :string,
+      description: "Why the group's moderators should look again, up to 2,000 characters"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :appeal_group_moderation, [
+          Map.fetch!(a, :group),
+          AtMcp.MCP.Tools.optional(Map.get(a, :subject)),
+          AtMcp.MCP.Tools.optional(Map.get(a, :note))
+        ]),
+        state
+      )
+    end)
+  end
+
   tool "create_group",
        write_description(
          :create_group,
