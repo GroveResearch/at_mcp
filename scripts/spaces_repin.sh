@@ -173,7 +173,10 @@ else
   step mcp-clients npm install --prefix "$mcp" --ignore-scripts --no-audit --no-fund --loglevel=error \
     @modelcontextprotocol/sdk@1.29.0 @modelcontextprotocol/client@2.0.0
   mix_test() {
-    MIX_ENV=test \
+    # e2e's own settings are AT_MCP_* names the release refuses at boot
+    # (AtMcp checks every AT_MCP_* variable against docs/settings.md).
+    env -u AT_MCP_E2E_DIR -u AT_MCP_E2E_ATPROTO_REF -u AT_MCP_E2E_ATPROTO_DIR -u AT_MCP_E2E_ATPROTO_REPO \
+      MIX_ENV=test \
       MCP_SDK_PATH=$mcp/node_modules/@modelcontextprotocol/sdk \
       MCP_CLIENT_PATH=$mcp/node_modules/@modelcontextprotocol/client \
       TEST_ACCOUNT_RELEASE=$root/_build/prod/rel/at_mcp \
