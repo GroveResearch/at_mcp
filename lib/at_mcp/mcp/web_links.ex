@@ -110,7 +110,8 @@ defmodule AtMcp.MCP.WebLinks do
     "approve_join_request" => %{"member" => @account},
     "deny_join_request" => %{"member" => @account},
     "remove_group_member" => %{"member" => @account},
-    "add_group_admin" => %{"member" => @account}
+    "add_group_admin" => %{"member" => @account},
+    "get_principals" => %{"account" => @account}
   }
 
   @doc "The arguments of each tool that take a web link, and what each may name."
