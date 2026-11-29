@@ -486,6 +486,67 @@ defmodule AtMcp.ReadPositionTest do
       assert other.isError
     end
 
+    # A woken agent reads what its wake named, by uri (L97): exactly those,
+    # group posts included, those not found named, and update_seen with no
+    # time then marks up to the newest of them, not past what it read.
+    test "a read by uri returns just those notifications, and update_seen marks up to the newest of them",
+         ctx do
+      woken = Map.put(ctx.state, :connection, "woken")
+      gone = "at://did:plc:fixture0201/town.delve.feed.post/3kgone"
+
+      read =
+        notifications(woken, %{"uris" => [uri(3), uri(1), gone], "format" => "json"})
+
+      items = read.structuredContent["items"] || read.structuredContent[:items]
+      assert Enum.map(items, &(&1["uri"] || &1[:uri])) == [uri(3), uri(1)]
+
+      assert (read.structuredContent["uris_missing"] || read.structuredContent[:uris_missing]) ==
+               [gone]
+
+      # Filtered: it offers no mark of the whole list.
+      refute Map.get(read.structuredContent, "mark_seen_at") ||
+               Map.get(read.structuredContent, :mark_seen_at)
+
+      text = hd(notifications(woken, %{"uris" => [uri(3), gone]}).content).text
+      assert text =~ uri(3) and not (text =~ uri(5))
+
+      assert text =~
+               "1 named notification not among the account's newest: older, or gone. " <> gone
+
+      {:ok, marked, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, woken)
+      refute marked[:isError], inspect(marked)
+      assert_received {:seen, "2026-10-29T10:03:00.001Z"}
+
+      for {other, value} <- [{"reasons", ["reply"]}, {"grouped", true}, {"cursor", "2"}] do
+        refused = notifications(woken, %{"uris" => [uri(1)], other => value})
+        assert refused.isError
+        assert hd(refused.content).text =~ "can't be given with " <> other
+      end
+
+      too_many = notifications(woken, %{"uris" => Enum.map(1..51, &uri/1)})
+      assert too_many.isError
+    end
+
+    test "a read by uri finds a notification past the first page", ctx do
+      at = fn n ->
+        "2026-10-29T08:00:00.000Z"
+        |> DateTime.from_iso8601()
+        |> elem(1)
+        |> DateTime.add(-n, :second)
+        |> DateTime.to_iso8601()
+      end
+
+      Application.put_env(
+        :at_mcp,
+        :read_position_test_notifications,
+        Enum.map(1..150, &reply(&1, at.(&1), at.(&1)))
+      )
+
+      read = notifications(ctx.state, %{"uris" => [uri(140)], "format" => "json"})
+      items = read.structuredContent["items"] || read.structuredContent[:items]
+      assert Enum.map(items, &(&1["uri"] || &1[:uri])) == [uri(140)]
+    end
+
     test "a last_read read moves nothing; it says where update_seen marks what it returned seen",
          ctx do
       first = notifications(ctx.state, %{"since" => "last_read"})

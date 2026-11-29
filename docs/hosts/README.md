@@ -30,6 +30,22 @@ agent. [docs/operations.md](../operations.md) sets it up, and the
 README's [Using an account from several clients](../../README.md#using-an-account-from-several-clients)
 section says which to choose.
 
+## Which wake works where
+
+at_mcp wakes an agent when someone mentions, replies to or invites its
+account, only while at_mcp runs as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+
+| How the agent connects | A wake command or address | Told of updates while connected |
+| --- | --- | --- |
+| `at_mcp-stdio` on its own | No: it isn't the service | No |
+| `at_mcp-connect`, to the service | Yes | Yes: it relays them |
+| The service's HTTP endpoint, MCP 2026-07-28 | Yes | Yes: `subscriptions/listen` |
+| The service's HTTP endpoint, MCP 2025-06-18 or older | Yes | No: `resources/subscribe` is refused |
+
+A wake command or address starts the agent when it isn't running, which is
+what most agents need. Each host's page says how to start it.
+
 ## What the model receives
 
 Every read tool except `identity_status` and `get_unread_count`, which

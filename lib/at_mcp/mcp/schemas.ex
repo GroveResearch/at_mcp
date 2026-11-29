@@ -44,6 +44,26 @@ defmodule AtMcp.MCP.Schemas do
     )
   end
 
+  @doc "How many notifications `get_notifications` with `uris` names at most."
+  def uris_max, do: 50
+
+  @doc "How many of the newest notifications it looks among: 5 full pages."
+  def uris_scan, do: 5 * AtMcp.Effects.page_limits().max
+
+  @doc """
+  The `uris` parameter of `get_notifications`: read only the notifications
+  named, as a wake names them.
+  """
+  defmacro notification_uris do
+    max = uris_max()
+
+    Macro.escape(
+      description:
+        "Only these, by uri, as a wake names them: up to #{max}, among the newest #{uris_scan()}; any not found are in uris_missing",
+      schema: %{type: "array", maxItems: max, items: %{type: "string"}}
+    )
+  end
+
   @doc "`get_policy`'s `page` parameter: the policy pages any network publishes (`AtMcp.Network`)."
   defmacro policy_page do
     Macro.escape(
@@ -1513,6 +1533,10 @@ defmodule AtMcp.MCP.Schemas do
         ),
       "stopped" => nullable_string("When it can't act: why, and who must act"),
       "oauth_sign_in" => oauth_sign_in_schema(),
+      "wake" =>
+        nullable_string(
+          "When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached"
+        ),
       "did" => nullable_string("Account DID"),
       "handle" => nullable_string("Account handle"),
       "login_count" => %{"type" => "integer"},
@@ -1630,6 +1654,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
           ),
+        "uris_missing" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" =>
+            "With uris: those not found among the account's newest notifications (older, or gone)"
+        },
         "group_posts_hidden" => %{
           "type" => ["integer", "null"],
           "description" =>
@@ -2182,6 +2212,10 @@ defmodule AtMcp.MCP.Schemas do
         "spaces_host" =>
           nullable_string(
             "none: this account's own host serves no Spaces, so no notes or groups here"
+          ),
+        "wake" =>
+          nullable_string(
+            "When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached"
           ),
         "can" =>
           nullable_string(
