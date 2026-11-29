@@ -313,6 +313,8 @@ defmodule AtMcp.Summary do
            "When the author says they wrote it, as an ISO 8601 timestamp; the author chooses it. The app shows it beside indexed_at, as 'Archived from', when it is more than a day earlier"},
           {:reply_to, :string, [["record", "reply", "parent", "uri"]],
            "AT URI of the post this one replies to; null on the root"},
+          {:removed_by, :string, [["removed_by"]],
+           "In a group's feed: the group whose moderators took this post down, which has replies; its text isn't shown"},
           {:reason, {:object, @reason}, [["feed_context", "reason"]],
            "Why a feed shows this post: someone reposted it, or the author pinned it. Null when it is there as a post, and outside feeds"},
           {:reply_parent, {:object, @reply_post}, [["feed_context", "reply_parent"]],

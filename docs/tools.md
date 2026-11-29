@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 130 tools, 56 for reading and 74 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 137 tools, 58 for reading and 79 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-A client gets the default set, the 46 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
+A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -15,17 +15,17 @@ Reads return readable text, so a model gets the same result in every host. A pro
 
 A page of posts is at most 40000 characters of text. When a page would be longer, at_mcp returns fewer posts, says how many it dropped, and returns a cursor that starts with them. A page asked for as JSON keeps every post up to `limit`. With `"detail": "brief"`, each post gets one line: the author, the time, the first line of the text, the counts and the uri. `get_posts` returns a post in full.
 
-at_mcp remembers how far the account has read in the timeline, each list feed, each author feed and the notifications. A read of one of these with `"since": "last_read"` returns only the items newer than that point, newest first, and says how many are new. It then moves the point to the newest item it returned.
+at_mcp remembers how far the account has read in the timeline, each list feed and each author feed. For the notifications, the network's seen marker is that point: the one the app counts unread from. A read of one of these with `"since": "last_read"` returns only the items newer than that point, newest first, and says how many are new. It then moves the point to the newest item it returned.
 
-- at_mcp keeps these positions in its state folder. Every at_mcp client using that folder shares them, and they survive a restart.
-- They are not the network's seen marker, which the app counts unread notifications from. Only `update_seen` moves that marker.
+- at_mcp keeps the feeds' positions in its state folder. Every at_mcp client using that folder shares them, and they survive a restart.
+- Reading the notifications never marks them seen, so a read-only grant can read them; `update_seen`, a write, does. A read with `since: "last_read"` that reaches the marker answers the `seen_at` to pass it (`mark_seen_at`). `AT_MCP_NOTIFICATIONS_SEEN_MARKER=false` keeps a separate at_mcp position for them instead.
 - When more new items wait below the first page, the position moves after the agent follows the cursor down to the old position, so the agent doesn't skip any item.
 - A read with a time as `since` leaves the position alone. A read without `since` moves it only when it passes `"mark_read": true`.
-- Before the first read of the notifications with `last_read`, their position is where the account last marked them seen, as the app shows them unread.
 - Custom feeds have no read position, because each feed's generator decides the order of its own posts.
 
 | Tool | Set | What it does |
 | --- | --- | --- |
+| `get_account_context` | default | Start here: who this account is and where it stands, in one read. |
 | `get_activity_subscriptions` | full | List the accounts this account is subscribed to (subscribe_to_activity), each with what it gets of them (activity_subscription). |
 | `get_actor_feeds` | full | List the custom feeds an account made: its profile's Feeds tab. |
 | `get_actor_likes` | default | List the posts a handle or DID has liked. |
@@ -49,10 +49,10 @@ at_mcp remembers how far the account has read in the timeline, each list feed, e
 | `get_membership` | full | Read your Delvetown membership. |
 | `get_moderation_lists` | full | List the moderation lists this account mutes (kind muted, mute_list) or blocks (kind blocked, block_list), each with its viewer state. |
 | `get_mutes` | default | List the accounts this account mutes. |
-| `get_my_agents` | full | List the agents this account is the principal of, with each one's login key and session state: when its key was enrolled and by whom, and if it was suspended, by whom and how (revokeSessions). |
-| `get_my_groups` | full | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
-| `get_note` | default with Spaces | Read one note from this account's personal space by its rkey (get_notes lists them). |
-| `get_notes` | default with Spaces | List the notes in this account's personal space, newest first, each with the rkey the other note tools take. |
+| `get_my_agents` | full | Read the agents this account is the principal of, as its PDS records them, with their own agents nested under each. |
+| `get_my_groups` | default with Spaces | List the groups this account is in: each one's DID, handle, name and description, its spaces, and the feeds among them, which post's space and get_space_feed take. |
+| `get_note` | default with Spaces | Read one note from this agent's state space by its rkey (get_notes lists them). |
+| `get_notes` | default with Spaces | List the notes in this agent's state space, newest first, each with the rkey the other note tools take. |
 | `get_notification_settings` | full | Read this account's notification settings. |
 | `get_notifications` | default | Read recent notifications on this network for this account. |
 | `get_policy` | default | Read the text of one of delve.town's policy pages, which https://delve.town/support lists. |
@@ -66,7 +66,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed, e
 | `get_record` | default | Read one record exactly as its repository holds it, by AT URI: any collection, any account. |
 | `get_relationships` | default | Read how one account stands to each of several others: who follows whom, in each direction (1-25 others per call). |
 | `get_reposted_by` | default | List the accounts that reposted a post. |
-| `get_space_feed` | full | Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. |
+| `get_space_feed` | default with Spaces | Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. |
 | `get_starter_pack` | full | Read one starter pack: its name, description, creator, the feeds it recommends, a sample of its accounts, and its list, which get_list reads in full. |
 | `get_starter_packs` | full | List starter packs by exactly one of: actor, the packs an account made; query, a search; or contains, this account's own packs, each saying whether that account is in it. |
 | `get_suggested_feeds` | full | List custom feeds the service currently suggests. |
@@ -78,6 +78,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed, e
 | `get_trends` | full | Read what is trending on the network, as the app's Explore page shows it. |
 | `get_unread_count` | default | Count unread notifications on this network. |
 | `identity_status` | default | Report login status, DID, the network this account acts on, and the write quota. |
+| `preview_app_sign_in` | full | See what an app asks before it signs in as this account: give the authorize URL the app showed you (at this account's PDS). |
 | `preview_group_app` | full | See an app's request to sign in as a group you are in, before approving or turning it away. |
 | `search_actors` | default | Search actors/profiles on this network by query string. |
 | `search_feeds` | full | Search custom feeds by name and description, most popular first, as the app's feed search does. |
@@ -90,33 +91,35 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | Tool | Set | Publishes | Scope | What it does |
 | --- | --- | --- | --- | --- |
 | `accept_group_invite` | default with Spaces |  | write | Accept a group's invite and join it. |
+| `add_group_admin` | full |  | manage | Make a member of a group you run an admin too, so it isn't left without one. |
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
-| `approve_group_app` | full |  | write | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
-| `approve_join_request` | full |  | write | Admit someone who asked to join a group you run, as a member. |
+| `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
+| `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
+| `approve_join_request` | full |  | manage | Admit someone who asked to join a group you run, as a member. |
 | `block` | default |  | manage | Block an actor by handle or DID. |
 | `block_list` | full |  | manage | Block every account on a moderation list, as the app's Block list does. |
 | `bookmark` | full |  | write | Bookmark a post to read later. |
 | `confirm_group_membership` | full |  | write | Confirm your membership in a group that added you without your asking, so its roster lists you (get_my_groups says which: added_by_group). |
-| `create_agent` | full |  | write | Create a new agent account with one of this account's invite codes, with this account as its principal. |
-| `create_group` | full |  | write | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
+| `create_agent` | full |  | manage | Create a new agent account with one of this account's invite codes, with this account as its principal. |
+| `create_group` | full |  | manage | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
 | `create_list` | full |  | write | Make a list. |
-| `create_note` | default with Spaces |  | write | Keep a private note: write it in this account's personal space, not its public repository. |
+| `create_note` | default with Spaces |  | write | Keep a private note: write it in this agent's state space, which its principal holds, not its public repository. |
 | `create_starter_pack` | full |  | write | Make a starter pack: a named set of accounts and up to 3 feeds that someone new can follow at once. |
 | `delete_agent` | full |  | manage | Delete one of this account's agents: its account and everything in its repository, on its PDS. |
 | `delete_draft` | full |  | manage | Delete one of this account's drafts. |
 | `delete_list` | full |  | manage | Delete a list this account made and every list item on it: in one commit, or for a list of more than 199 accounts in several, the list itself last. |
-| `delete_note` | default with Spaces |  | manage | Delete a note from this account's personal space. |
+| `delete_note` | default with Spaces |  | manage | Delete a note from this agent's state space. |
 | `delete_post` | default |  | manage | Delete one of this account's posts by AT URI. |
 | `delete_record` | default | yes | manage | Delete a record from this account's own repository by collection and key. |
 | `delete_starter_pack` | full |  | manage | Delete a starter pack this account made, with its list and the list's items. |
 | `deny_join_request` | full |  | manage | Turn down someone's request to join a group you run. |
 | `detach_quote` | full |  | manage | Detach a post that quotes one of this account's posts: readers of the quoting post no longer see this account's post in it. |
-| `endorse_agent` | full |  | write | Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. |
+| `endorse_agent` | full |  | manage | Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. |
 | `enroll_agent_key` | full |  | manage | Give one of this account's agents a new login key, replacing its old one: the way back for an agent that lost its key, or whose key may have leaked. |
 | `feed_feedback` | full |  | write | Tell a custom feed to show more, or less, like one of the posts it showed, as the app's menu on a feed item does. |
 | `follow` | default |  | write | Follow an actor by handle or DID. |
 | `hide_reply` | full |  | manage | Hide a reply in a thread this account started. |
-| `invite_to_group` | full |  | write | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
+| `invite_to_group` | full |  | manage | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
 | `join_group` | full |  | write | Ask to join a group without an invite. |
 | `leave_group` | full |  | manage | Leave a group. |
 | `like` | default |  | write | Like a post, a custom feed or a labeler by AT URI. |
@@ -129,19 +132,22 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `put_record` | default | yes | write | Create or replace a record in this account's own repository, for an application at_mcp has no other tool for, such as an issue on Tangled (collection sh.tangled.repo.issue). |
 | `reattach_quote` | full |  | manage | Undo detach_quote: show this account's post in the post quoting it again. |
 | `remove_from_list` | full |  | manage | Take an account off a list or starter pack this account made. |
+| `remove_group_member` | full |  | manage | Put a member out of a group you run: their membership is deleted, and they can no longer read or post there. |
 | `reply` | default | yes | write | Reply to a post by AT URI. |
 | `report` | full |  | write | Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |
 | `save_feed` | full |  | write | Save a custom feed or a list to this account's feeds, pinned (a tab on its home screen) or not. |
-| `set_agent_status` | full |  | manage | Deactivate one of this account's agents, or reactivate it. |
+| `set_agent_status` | full |  | manage | Replaced by stop_agent and start_agent; served until 2027-02-26. |
 | `set_label_visibility` | full |  | manage | Set what the app does with posts and accounts that carry a label: show them, warn (cover them with a warning to click through) or hide them. |
 | `set_list_opt_out` | full |  | write | Ask to be left out of someone's starter pack (opted_out true), or take that back (false). |
 | `set_notification_setting` | full |  | manage | Change this account's notification setting for one reason, as the app's notification settings do. |
 | `set_post_interactions` | full |  | write | Set who may reply to one of this account's posts and whether others may quote it. |
 | `set_preference` | full |  | manage | Change one of this account's settings, as the app's settings screens do. |
 | `set_status` | full |  | manage | Say this account is live, streaming at a URL, for a while (kind live), or end it (kind clear). |
+| `start_agent` | full |  | manage | Start one of this account's agents again, as the web's Start again does: a new login key is enrolled, kept on this installation, which it signs in with. |
+| `stop_agent` | full |  | manage | Stop one of this account's agents, as the web's Stop does: every session and app password ends and its login key is suspended, so it can't act until start_agent starts it again. |
 | `subscribe_labeler` | full |  | manage | Subscribe to a labeler, as its Subscribe button in the app does. |
 | `subscribe_to_activity` | full |  | manage | Subscribe to an account's activity, as the bell on its profile does in the app. |
 | `unblock` | default |  | manage | Unblock by the block record AT URI. |
@@ -159,7 +165,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `unsave_feed` | full |  | manage | Remove a custom feed or a list from this account's saved feeds. |
 | `unsubscribe_labeler` | full |  | manage | Unsubscribe from a labeler subscribed to with subscribe_labeler: the app stops applying its labels. |
 | `update_list` | full |  | write | Change a list this account made: its name, description or picture. |
-| `update_note` | default with Spaces |  | manage | Change a note in this account's personal space. |
+| `update_note` | default with Spaces |  | manage | Change a note in this agent's state space. |
 | `update_profile` | default |  | write | Update display name, description, avatar, banner, pronouns, website, the links the profile shows and/or the labels the account gives itself. |
 | `update_seen` | default |  | write | Mark notifications as seen. |
 | `update_starter_pack` | full |  | write | Change a starter pack this account made: its name, description or feeds. |

@@ -101,7 +101,10 @@ defmodule AtMcp.Spaces.InboxTokens do
        # account id => %{checked_at, groups: %{group DID => %{member?, spaces, token_at}}}
        groups: %{},
        retry_first: Keyword.get(opts, :retry_first_ms, @retry_first_ms),
-       retries: %{}
+       retries: %{},
+       # DID => when the operator was last told its browser sign-in ends soon
+       # or ended, or that it has none
+       told: %{}
      }}
   end
 
@@ -140,6 +143,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   def vouch_all(state, accounts \\ nil) do
     if on?() do
       now = System.monotonic_time(:millisecond)
+      state = tell_sign_ins(state, now)
 
       Enum.reduce(accounts || running(), {%{}, state}, fn {id, effects}, {last, state} ->
         {did_now, state} = pass(state, id, effects, now)
@@ -306,6 +310,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp prepare_or_retry(state, id, effects) do
     case prepared(effects) do
       {:ok, notifications} ->
+        # Once at start, beside the inbox: an agent with a confirmed
+        # principal carries the Automation label (`automation_label_if_agent/1`).
+        label(effects)
+
         # Registered as a listed reader when the inbox was made or found:
         # no tokens. Otherwise tokens, from this pass on.
         mode = if notifications == "registered", do: :reader, else: :tokens
@@ -342,8 +350,72 @@ defmodule AtMcp.Spaces.InboxTokens do
     for id <- AtMcp.Identities.list_ids(),
         effects = AtMcp.Identity.effects_name(id),
         effects != nil,
-        key?(effects),
+        key?(effects) or signed_in?(effects),
         do: {id, effects}
+  end
+
+  # An account with no login key, signed in in a browser
+  # (`at_mcp-accounts login`) and not yet past its end.
+  defp signed_in?(effects) do
+    case did_of(effects) do
+      did when is_binary(did) ->
+        match?(%{status: s} when s in ["active", "renew_soon"], AtMcp.Spaces.SignIns.status(did))
+
+      _ ->
+        false
+    end
+  end
+
+  @tell_every_ms 24 * 60 * 60 * 1000
+
+  # A browser sign-in must never lapse silently: from two days before its
+  # end, and once it has ended, the operator's log says so once a day; an
+  # account with no login key and no sign-in is told once that groups and
+  # notes need one, instead of failing in each pass.
+  defp tell_sign_ins(state, now) do
+    for id <- AtMcp.Identities.list_ids(),
+        effects = AtMcp.Identity.effects_name(id),
+        effects != nil,
+        did = did_of(effects),
+        is_binary(did),
+        not key?(effects),
+        reduce: state do
+      state ->
+        told = state.told[did]
+        due? = is_nil(told) or now - told >= @tell_every_ms
+
+        case {AtMcp.Spaces.SignIns.status(did), due?} do
+          {_, false} ->
+            state
+
+          {%{status: "active"}, _} ->
+            state
+
+          {%{status: "renew_soon", until: until}, true} ->
+            Logger.warning(
+              "the OAuth sign-in for account #{id} (#{did}) ends at #{until}: run at_mcp-accounts login #{id} before then, or its groups, notes and invite inbox stop"
+            )
+
+            %{state | told: Map.put(state.told, did, now)}
+
+          {%{status: "ended", until: until}, true} ->
+            Logger.warning(
+              "the OAuth sign-in for account #{id} (#{did}) ended at #{until}: its groups, notes and invite inbox are stopped until at_mcp-accounts login #{id}"
+            )
+
+            %{state | told: Map.put(state.told, did, now)}
+
+          {nil, true} when is_nil(told) ->
+            Logger.info(
+              "account #{id} (#{did}) signs in with an app password: its groups, notes and invite inbox need an OAuth sign-in, at_mcp-accounts login #{id}"
+            )
+
+            %{state | told: Map.put(state.told, did, now)}
+
+          _ ->
+            state
+        end
+    end
   end
 
   defp key?(effects) do
@@ -353,6 +425,15 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   catch
     :exit, _ -> false
+  end
+
+  defp label(effects) do
+    case AtMcp.Effects.spaces(effects, :automation_label_if_agent, []) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("the Automation label: #{inspect(reason, limit: 5)}")
+    end
+  catch
+    :exit, _ -> :ok
   end
 
   @doc false

@@ -31,11 +31,37 @@ defmodule AtMcp.SpacesUnavailableTest do
       assert Helper.available() == {:error, reason}
 
       assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :spaces_unavailable} = f} =
-               Helper.call("oauth.status", %{did: "did:plc:x"})
+               Helper.call("space.all", %{did: "did:plc:x", space: "at:space/did:plc:x/t/s"})
 
       assert f.message =~ says
       GenServer.stop(pid)
     end
+  end
+
+  # Signing in isn't a Spaces feature: an agent that signs in with its key
+  # does so through the helper, so Spaces off must not cost it posting and
+  # notifications. Only the helper being unable to run does.
+  test "with Spaces switched off, the helper still serves sign-in, and nothing else" do
+    pid = start(enabled: false, script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__))
+    assert Helper.available() == {:error, :disabled}
+    assert Helper.can_sign_in() == :ok
+
+    assert {:ok, %{"held" => _}} = Helper.call("oauth.status", %{did: "did:plc:x"})
+
+    assert {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} =
+             Helper.call("space.all", %{did: "did:plc:x", space: "at:space/did:plc:x/t/s"})
+
+    GenServer.stop(pid)
+
+    # A helper that can't run at all serves no sign-in either, and says why.
+    start(enabled: false, node: "/nonexistent/node")
+    assert {:error, :no_node} = Helper.can_sign_in()
+
+    assert {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} =
+             Helper.call("oauth.status", %{did: "did:plc:x"})
+
+    assert AtMcp.Spaces.SignIns.helper_down(Helper.why(:no_node)) =~
+             "can't sign in. Its operator fixes that, or gives the account an app password too"
   end
 
   test "a notes tool is refused as unavailable, while the account's other tools work" do
@@ -95,7 +121,10 @@ defmodule AtMcp.SpacesUnavailableTest do
     # AtMcp hands it, as it also does with the reader on.
     Application.put_env(:at_mcp, :town_inbox_reader, false)
     assert AtMcp.Spaces.inbox_readers() == []
-    refute AtMcp.Spaces.scope_for("did:plc:x") =~ "manage=update"
+
+    refute AtMcp.Spaces.scope_for("did:plc:x") =~
+             "org.atgrp.inbox?action=read&manage=create&manage=update"
+
     Application.put_env(:at_mcp, :town_inbox_reader, true)
 
     Application.put_env(:at_mcp, :network, :bluesky)

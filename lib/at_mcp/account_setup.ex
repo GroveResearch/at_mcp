@@ -10,6 +10,7 @@ defmodule AtMcp.AccountSetup do
     scope: :string,
     format: :string,
     tools: :string,
+    expires_in: :integer,
     password_stdin: :boolean,
     did: :string,
     key_file: :string,
@@ -70,7 +71,13 @@ defmodule AtMcp.AccountSetup do
            descriptor(
              account,
              opts[:transport] || "http",
-             [scope: scope, format: format, tools: tools, path: grants_path(opts)] ++
+             [
+               scope: scope,
+               format: format,
+               tools: tools,
+               path: grants_path(opts),
+               expires_in_days: lifetime(opts)
+             ] ++
                dependencies
            ) do
       {:ok,
@@ -78,7 +85,10 @@ defmodule AtMcp.AccountSetup do
          account: public(account),
          mcp: descriptor,
          grant:
-           Map.reject(%{scope: scope, format: format, tools: tools}, fn {_, v} -> is_nil(v) end),
+           Map.reject(
+             %{scope: scope, format: format, tools: tools, expires_in_days: lifetime(opts)},
+             fn {_, v} -> is_nil(v) end
+           ),
          service_configuration: %{AT_MCP_ACCOUNTS_FILE: path(opts)}
        }}
     end
@@ -207,6 +217,39 @@ defmodule AtMcp.AccountSetup do
        %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}}
     else
       true -> {:error, :duplicate_id}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # An OAuth sign-in a person approves in a browser, for an account with no
+  # login key here (one on any host): groups, notes and the invite inbox
+  # need one. The link is printed; the person approves at their own PDS and
+  # pastes back the address the browser ended on.
+  defp dispatch(["login", who], opts, dependencies) do
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find_account(accounts, who),
+         :ok <-
+           if(is_binary(current["key_file"]),
+             do: {:error, :signs_in_with_key},
+             else: :ok
+           ),
+         sign_in = Keyword.get(dependencies, :browser_sign_in, &browser_sign_in/1),
+         {:ok, %{"did" => did}} <- sign_in.(current),
+         :ok <- same_account(did, current, dependencies) do
+      until = AtMcp.Spaces.SignIns.record(did, current["handle"])
+      date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
+
+      {:ok,
+       %{
+         account: public(current),
+         signed_in: true,
+         until: DateTime.to_iso8601(until),
+         message:
+           "Signed in. This sign-in lasts until #{date}; run the same command again before then.",
+         next: reload_message()
+       }}
+    else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
     end
@@ -515,9 +558,21 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # A connection's grant ends after 90 days unless the command or the
+  # installation (`AT_MCP_GRANT_LIFETIME_DAYS`) says otherwise: a grant that
+  # leaks, or outlives the client it was for, stops working by itself.
+  @connection_days 90
+
+  defp lifetime(opts),
+    do:
+      opts[:expires_in] || Application.get_env(:at_mcp, :grant_lifetime_days) ||
+        @connection_days
+
+  # `write` unless asked: `manage` reaches agent control, app sign-ins and
+  # deletions, which a client gets only when its operator chooses it.
   defp scope(opts) do
     case opts[:scope] do
-      nil -> {:ok, :manage}
+      nil -> {:ok, :write}
       "read" -> {:ok, :read}
       "write" -> {:ok, :write}
       "manage" -> {:ok, :manage}
@@ -546,6 +601,59 @@ defmodule AtMcp.AccountSetup do
         if tools in AtMcp.MCP.ToolSet.sets(),
           do: {:ok, tools},
           else: {:error, :invalid_tools}
+    end
+  end
+
+  # The helper keeps a sign-in as another account than the one named
+  # nowhere (`oauth.finish`); checked here again all the same.
+  defp same_account(did, current, _dependencies) do
+    if did == current["did"], do: :ok, else: {:error, :account_identity_changed}
+  end
+
+  # By name, or by handle (with or without @).
+  defp find_account(accounts, who) do
+    handle = String.trim_leading(who, "@")
+
+    case Enum.find(accounts, &(&1["id"] == who)) ||
+           Enum.find(accounts, &(&1["handle"] == handle)) do
+      nil -> {:error, :not_found}
+      account -> {:ok, account}
+    end
+  end
+
+  # The sign-in itself, with the helper on this installation's state folder,
+  # where the running service's helper finds the session it makes. The
+  # pending sign-in lives only in this process.
+  defp browser_sign_in(account) do
+    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+    call = &AtMcp.Spaces.Helper.call(&1, &2, server: helper)
+
+    try do
+      with {:ok, %{"url" => url}} <-
+             call.("oauth.begin", %{
+               account: account["did"] || account["handle"],
+               did: account["did"],
+               scope: AtMcp.Spaces.scope_for(account["did"], account["service"])
+             }) do
+        IO.puts(:stderr, """
+        Open this link in a browser and approve the sign-in as @#{account["handle"]}:
+
+          #{url}
+
+        The browser then goes to an address starting http://127.0.0.1/callback,
+        which may not load. Copy that whole address and paste it here within
+        10 minutes.
+        """)
+
+        IO.write(:stderr, "Address: ")
+
+        case IO.read(:stdio, :line) do
+          line when is_binary(line) -> call.("oauth.finish", %{url: String.trim(line)})
+          _ -> {:error, :no_address}
+        end
+      end
+    after
+      GenServer.stop(helper)
     end
   end
 
@@ -582,6 +690,7 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
+      login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
       rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
@@ -591,12 +700,23 @@ defmodule AtMcp.AccountSetup do
       list
       connection NAME [--transport http|stdio]
                       [--scope read|write|manage] [--format text|json]
-                      [--tools default|full]
+                      [--tools default|full] [--expires-in DAYS]
+                      (write and 90 days unless given)
       grants
       revoke GRANT_ID
 
     Running service: status | reload | disconnect NAME | reconnect NAME
     """
+
+  defp message(:signs_in_with_key),
+    do:
+      "This account signs in with its login key, which approves its OAuth sessions itself. Nothing was changed."
+
+  defp message(:no_address),
+    do: "No address was pasted. Nothing was saved; run the command again to sign in."
+
+  defp message(%AtMcp.Effects.Failure{message: m}) when is_binary(m),
+    do: "The sign-in didn't finish: #{m}. Nothing was saved."
 
   defp message(:authentication_failed),
     do: "Login failed. Check the handle, app password and PDS URL. No account was saved."

@@ -13,13 +13,22 @@ defmodule AtMcp.ToolSetTest do
   # get_policy. 0.2.18 listed every tool with its output schema in 994,426.
   # A host that loads tool definitions into the model's context pays this
   # on every request; raise it only for a tool or argument agents use.
-  @default_bound 51_000
+  # 2026-11-28: +100 for get_notifications' include_group_posts, which an
+  # agent needs to see the group posts the list now leaves out.
+  # 2026-11-29: +600 for get_account_context, the first view of the account
+  # an outside review asked for, which every session's instructions name.
+  # 2026-11-29: +100 for reply's again, so a second reply to the same post
+  # is asked first (L94).
+  @default_bound 51_800
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
   # else to put it, and without the invites never learned a group asked
   # them in.
-  @default_with_notes_bound 55_000
+  # 2026-11-29: + get_my_groups and get_space_feed (an outside review: a
+  # fresh agent couldn't find the group it joined, nor read it, without the
+  # full set) and get_account_context, the first view of the account.
+  @default_with_notes_bound 60_000
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
@@ -27,7 +36,14 @@ defmodule AtMcp.ToolSetTest do
   # notes and the invites are in the default set. Agents start
   # communities too, so the founding tools count against the full set's
   # room, not the default's.
-  @full_bound 125_000
+  # 2026-11-28: +1,500 for the web's names for a principal's agents
+  # (get_my_agents, stop_agent, start_agent, with set_agent_status kept
+  # until 2027-02-26), full set only.
+  # 2026-11-29: +1,300 for add_group_admin and make_principal_admin, so a
+  # stop or deletion doesn't leave a group without an admin; full set only.
+  # +300 for approve_group_app's deliver, as the console delivers.
+  # +300 for note cids and reply's again (L94-L95).
+  @full_bound 128_400
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
@@ -114,6 +130,28 @@ defmodule AtMcp.ToolSetTest do
 
   test "no tool's output schema is listed" do
     for tool <- listed(%{tools: "full"}), do: refute(Map.has_key?(tool, :outputSchema), tool.name)
+  end
+
+  # Opted in, the contract goes where models read it: each tool lists its
+  # output schema, and a read keeps its structured content, as MCP requires
+  # of a tool with a listed schema.
+  test "with AT_MCP_OUTPUT_SCHEMAS on, every tool lists its schema and a read keeps its structured content" do
+    Application.put_env(:at_mcp, :output_schemas, true)
+    on_exit(fn -> Application.delete_env(:at_mcp, :output_schemas) end)
+
+    schemas = AtMcp.MCP.Server.__output_schemas__()
+
+    for tool <- listed(%{tools: "full"}),
+        do: assert(tool.outputSchema == schemas[tool.name], tool.name)
+
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    {:ok, read, _} =
+      AtMcp.MCP.Server.handle_call_tool("get_timeline", %{}, %{effects: effects})
+
+    assert is_map(read.structuredContent)
+    assert AtMcp.Test.Schema.valid?(read.structuredContent, schemas["get_timeline"])
   end
 
   # Most hosts let a model call only the tools listed to it, so what a
@@ -310,12 +348,18 @@ defmodule AtMcp.ToolSetTest do
       result["instructions"]
     end
 
+    # Every session is pointed to its first view of the account.
+    start = "Start with get_account_context"
+
     Application.put_env(:at_mcp, :network, :delve)
     assert init.(%{}) =~ "need the full tool set (AT_MCP_TOOLS=full); ask the person running you"
-    assert init.(%{tools: "full"}) == nil
+    assert init.(%{}) =~ start
+    assert init.(%{tools: "full"}) =~ start
+    refute init.(%{tools: "full"}) =~ "AT_MCP_TOOLS=full"
 
     Application.put_env(:at_mcp, :network, :bluesky)
-    assert init.(%{}) == nil
+    assert init.(%{}) =~ start
+    refute init.(%{}) =~ "AT_MCP_TOOLS=full"
   end
 
   test "a group's posts are said to be private to it where they are written and read" do

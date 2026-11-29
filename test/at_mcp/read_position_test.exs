@@ -26,11 +26,27 @@ defmodule AtMcp.ReadPositionTest do
             %{"preferences" => []}
 
           String.ends_with?(uri.path, ".notification.listNotifications") ->
-            %{
-              "notifications" =>
-                Application.get_env(:at_mcp, :read_position_test_notifications, []),
-              "seenAt" => Application.get_env(:at_mcp, :read_position_test_seen_at)
-            }
+            all = Application.get_env(:at_mcp, :read_position_test_notifications, [])
+            seen = Application.get_env(:at_mcp, :read_position_test_seen_at)
+            from = String.to_integer(query["cursor"] || "0")
+            limit = String.to_integer(query["limit"] || "50")
+
+            # As the AppView's listNotifications: read only when the marker
+            # is past it (isRead: seenAt > indexedAt), so an item at the
+            # marker's exact time reads as unread, where a test asks it to
+            # work that out.
+            all =
+              if Application.get_env(:at_mcp, :read_position_test_compute_read) && seen,
+                do: Enum.map(all, &Map.put(&1, "isRead", seen > &1["indexedAt"])),
+                else: all
+
+            Map.merge(
+              %{"notifications" => all |> Enum.drop(from) |> Enum.take(limit), "seenAt" => seen},
+              if(from + limit < length(all),
+                do: %{"cursor" => Integer.to_string(from + limit)},
+                else: %{}
+              )
+            )
 
           true ->
             send(Application.fetch_env!(:at_mcp, :read_position_test_owner), {:read, query})
@@ -38,6 +54,23 @@ defmodule AtMcp.ReadPositionTest do
         end
 
       {:ok, %{status: 200, headers: [], body: Jason.encode!(body)}}
+    end
+
+    # updateSeen: the stand-in AppView's marker moves.
+    def request(:post, url, opts) do
+      if String.ends_with?(URI.parse(url).path, ".notification.updateSeen") do
+        body =
+          case Keyword.get(opts, :body) || Keyword.get(opts, :json) do
+            %{} = map -> map
+            raw when is_binary(raw) or is_list(raw) -> Jason.decode!(IO.iodata_to_binary(raw))
+          end
+
+        body = Map.new(body, fn {k, v} -> {to_string(k), v} end)
+        send(Application.fetch_env!(:at_mcp, :read_position_test_owner), {:seen, body["seenAt"]})
+        Application.put_env(:at_mcp, :read_position_test_seen_at, body["seenAt"])
+      end
+
+      {:ok, %{status: 200, headers: [], body: "{}"}}
     end
   end
 
@@ -265,6 +298,11 @@ defmodule AtMcp.ReadPositionTest do
   end
 
   test "a reply indexed after the position is new, though its author dated it earlier", ctx do
+    # at_mcp's own notifications position, apart from the seen marker: the
+    # off switch (AT_MCP_NOTIFICATIONS_SEEN_MARKER=false).
+    Application.put_env(:at_mcp, :notifications_seen_marker, false)
+    on_exit(fn -> Application.delete_env(:at_mcp, :notifications_seen_marker) end)
+
     notifications = fn args ->
       {:ok, result, _} =
         AtMcp.MCP.Server.handle_call_tool(
@@ -298,6 +336,11 @@ defmodule AtMcp.ReadPositionTest do
 
   test "the first notifications read with last_read starts where the account last marked them seen",
        ctx do
+    # at_mcp's own notifications position, apart from the seen marker: the
+    # off switch (AT_MCP_NOTIFICATIONS_SEEN_MARKER=false).
+    Application.put_env(:at_mcp, :notifications_seen_marker, false)
+    on_exit(fn -> Application.delete_env(:at_mcp, :notifications_seen_marker) end)
+
     notifications = fn ->
       {:ok, result, _} =
         AtMcp.MCP.Server.handle_call_tool(
@@ -337,10 +380,272 @@ defmodule AtMcp.ReadPositionTest do
     assert second =~ "read without since to see them again, and update_seen marks them seen"
   end
 
+  describe "with the network's seen marker as the only read position" do
+    setup do
+      Application.put_env(:at_mcp, :notifications_seen_marker, true)
+      Application.put_env(:at_mcp, :read_position_test_compute_read, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :notifications_seen_marker)
+        Application.delete_env(:at_mcp, :read_position_test_compute_read)
+      end)
+
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:02:30.000Z")
+
+      Application.put_env(
+        :at_mcp,
+        :read_position_test_notifications,
+        Enum.map(5..1//-1, &reply(&1, at.(&1), at.(&1)))
+      )
+
+      :ok
+    end
+
+    defp notifications(state, args) do
+      {:ok, result, _} =
+        AtMcp.MCP.Server.handle_call_tool("get_notifications", args, Map.delete(state, :format))
+
+      result
+    end
+
+    defp mark_seen(state, at) do
+      {:ok, result, _} =
+        AtMcp.MCP.Server.handle_call_tool("update_seen", %{"seen_at" => at}, state)
+
+      refute result[:isError], inspect(result)
+    end
+
+    # The AppView's stand-in for an account that never marked anything seen
+    # is its newest notification's time: not a place the account read to.
+    # Read from it, a fresh agent would see only its newest notification and
+    # never be offered mark_seen_at.
+    test "a never-marked account sees all its notifications, and is offered mark_seen_at past the newest",
+         ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(2))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      read = notifications(ctx.state, %{"since" => "last_read", "format" => "json"})
+      text = hd(read.content).text
+      assert text =~ uri(1) and text =~ uri(2)
+      assert read.structuredContent["mark_seen_at"] == "2026-10-29T10:02:00.001Z"
+      refute_received {:seen, _}
+
+      # The stand-in on a group post, which the list holds back: still told
+      # apart, before the post leaves the page (9D on RC3).
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(2))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "space-post", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      held_back = notifications(ctx.state, %{"since" => "last_read", "format" => "json"})
+      assert hd(held_back.content).text =~ uri(1)
+      assert held_back.structuredContent["group_posts_hidden"] == 1
+      refute Map.has_key?(held_back.structuredContent, "seen_stand_in")
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      # The same with the AppView's later stand-in, a millisecond before.
+      Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:01:59.999Z")
+      again = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      assert again =~ uri(1) and again =~ uri(2)
+    end
+
+    # With only the stand-in, there is no previous marker to reach: a mark
+    # is offered only once the read has paged to the end of the list.
+    test "a never-marked account is offered a mark only after reading to the end", ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(3))
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(3, at.(3), at.(3)), %{"reason" => "mention", "isRead" => false}),
+        Map.put(reply(2, at.(2), at.(2)), "isRead", true),
+        Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+      ])
+
+      first =
+        notifications(ctx.state, %{"since" => "last_read", "limit" => 2, "format" => "json"})
+
+      refute Map.has_key?(first.structuredContent, "mark_seen_at")
+      cursor = first.structuredContent["cursor"]
+      assert is_binary(cursor)
+
+      rest =
+        notifications(ctx.state, %{
+          "since" => "last_read",
+          "limit" => 2,
+          "cursor" => cursor,
+          "format" => "json"
+        })
+
+      assert rest.structuredContent["mark_seen_at"] == "2026-10-29T10:03:00.001Z"
+    end
+
+    # As Slack marks read only what the reader saw: with no time, update_seen
+    # marks up to the newest notification this connection read, not now, so
+    # a mention that arrived since stays unread for the person too.
+    test "update_seen with no time marks only up to what this connection read",
+         ctx do
+      fresh = Map.put(ctx.state, :connection, "never-read")
+
+      {:ok, refused, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, fresh)
+      assert refused.isError
+      assert hd(refused.content).text =~ "this connection has read no notifications yet"
+      refute_received {:seen, _}
+
+      reader = Map.put(ctx.state, :connection, "reader")
+      _ = notifications(reader, %{"limit" => 2})
+
+      {:ok, marked, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      refute marked[:isError], inspect(marked)
+      # Its newest read was 10:05: marked just past it, not at the time now.
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
+
+      # Another connection on the same account read nothing: still refused.
+      {:ok, other, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, fresh)
+      assert other.isError
+    end
+
+    test "a last_read read moves nothing; it says where update_seen marks what it returned seen",
+         ctx do
+      first = notifications(ctx.state, %{"since" => "last_read"})
+      text = hd(first.content).text
+      assert text =~ " 3 new since they were marked seen, at "
+      refute text =~ "First read on this account"
+      assert Enum.filter([1, 2, 3, 4, 5], &(text =~ uri(&1))) == [3, 4, 5]
+      # A read, as a read-only grant may make it, leaves the app's marker.
+      refute_received {:seen, _}
+      assert text =~ "update_seen with seen_at 2026-10-29T10:05:00.001Z marks these seen"
+
+      {:ok, contents} = AtMcp.PrivateFile.read(ReadPositions.path())
+      refute Map.has_key?(Jason.decode!(contents)["accounts"][ctx.did] || %{}, "notifications")
+
+      # Read again before marking: the same three, still new.
+      again = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      assert again =~ " 3 new since "
+
+      # update_seen, a write, marks them seen; then nothing is new.
+      mark_seen(ctx.state, "2026-10-29T10:05:00.001Z")
+      assert_received {:seen, "2026-10-29T10:05:00.001Z"}
+      second = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      assert second =~ " 0 new since "
+    end
+
+    test "mark_read true is refused on the notifications before anything is sent; a filtered read offers no mark",
+         ctx do
+      filtered = notifications(ctx.state, %{"since" => "last_read", "reasons" => ["reply"]})
+      refute hd(filtered.content).text =~ "update_seen with seen_at"
+      refute_received {:seen, _}
+
+      refused = notifications(ctx.state, %{"since" => "last_read", "mark_read" => true})
+      assert refused[:isError]
+      assert hd(refused.content).text =~ "never marks them seen; update_seen does"
+      refute_received {:seen, _}
+    end
+
+    test "a page that stops short of the marker offers no mark; the page that reaches it offers the newest of both",
+         ctx do
+      # Two of the three new: nothing to mark yet.
+      short = notifications(ctx.state, %{"since" => "last_read", "limit" => 2})
+      refute short[:isError]
+      refute hd(short.content).text =~ "update_seen with seen_at"
+
+      [_, cursor] =
+        Regex.run(~r/pass cursor: (\S+) with since: last_read/, hd(short.content).text)
+
+      # The rest, reaching the marker: the mark is past the newest the first
+      # page returned, not this page's.
+      rest = notifications(ctx.state, %{"since" => "last_read", "cursor" => cursor})
+      assert hd(rest.content).text =~ "update_seen with seen_at 2026-10-29T10:05:00.001Z"
+      refute_received {:seen, _}
+    end
+
+    test "an earlier file's notifications positions go at the next write; feeds keep theirs",
+         ctx do
+      {:ok, _} =
+        AtMcp.PrivateFile.mutate(ReadPositions.path(), fn _ ->
+          {:ok,
+           Jason.encode!(%{
+             "version" => 1,
+             "accounts" => %{
+               ctx.did => %{
+                 "notifications" => %{"at" => "2026-10-29T09:00:00.000Z"},
+                 "timeline" => %{"at" => "2026-10-29T08:00:00.000Z"}
+               }
+             }
+           }), :ok}
+        end)
+
+      _ = notifications(ctx.state, %{"since" => "last_read"})
+      {:ok, contents} = AtMcp.PrivateFile.read(ReadPositions.path())
+      feeds = Jason.decode!(contents)["accounts"][ctx.did]
+      refute Map.has_key?(feeds, "notifications")
+      assert feeds["timeline"]["at"] == "2026-10-29T08:00:00.000Z"
+    end
+  end
+
+  test "posts in the account's groups aren't listed unless asked for; invites, mentions and replies are",
+       ctx do
+    at = &"2026-10-29T10:0#{&1}:00.000Z"
+    Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T09:00:00.000Z")
+    group_post = Map.put(reply(9, at.(4), at.(4)), "reason", "space-post")
+
+    Application.put_env(:at_mcp, :read_position_test_notifications, [
+      reply(5, at.(5), at.(5)),
+      group_post,
+      reply(3, at.(3), at.(3))
+    ])
+
+    read = fn args ->
+      {:ok, result, _} = AtMcp.MCP.Server.handle_call_tool("get_notifications", args, ctx.state)
+      refute result[:isError], inspect(result)
+      Jason.decode!(hd(result.content).text)
+    end
+
+    plain = read.(%{"mark_read" => false})
+    assert Enum.map(plain["items"], & &1["reason"]) == ["reply", "reply"]
+    assert plain["group_posts_hidden"] == 1
+
+    text =
+      AtMcp.MCP.Server.handle_call_tool(
+        "get_notifications",
+        %{"mark_read" => false},
+        Map.delete(ctx.state, :format)
+      )
+      |> elem(1)
+      |> Map.get(:content)
+      |> hd()
+      |> Map.get(:text)
+
+    assert text =~ "1 new post in your groups not listed: get_my_groups counts them by group"
+
+    all = read.(%{"include_group_posts" => true, "mark_read" => false})
+    assert Enum.map(all["items"], & &1["reason"]) == ["reply", "space-post", "reply"]
+
+    asked = read.(%{"reasons" => ["space-post"], "mark_read" => false})
+    assert "space-post" in Enum.map(asked["items"], & &1["reason"]) or asked["items"] == []
+    refute asked["group_posts_hidden"]
+  end
+
   # An account that never marked its notifications seen: the AppView gives the
   # newest notification's time as seenAt, and counts that one unread.
   test "the first notifications read of a never-seen account returns the newest, which the app counts unread",
        ctx do
+    # at_mcp's own notifications position, apart from the seen marker: the
+    # off switch (AT_MCP_NOTIFICATIONS_SEEN_MARKER=false).
+    Application.put_env(:at_mcp, :notifications_seen_marker, false)
+    on_exit(fn -> Application.delete_env(:at_mcp, :notifications_seen_marker) end)
+
     at = &"2026-10-29T10:0#{&1}:00.000Z"
     Application.put_env(:at_mcp, :read_position_test_seen_at, at.(3))
 
@@ -358,8 +663,10 @@ defmodule AtMcp.ReadPositionTest do
       )
 
     text = hd(result.content).text
-    assert text =~ "1 notification. Seen in the app up to "
-    assert text =~ " 1 new since this account last read here at "
+    # The AppView's seenAt for a never-seen account is its newest
+    # notification's time: said as never seen, not as a marker there.
+    assert text =~ "1 notification. 1 new: this account has never marked its notifications seen."
+    refute text =~ "Seen in the app up to"
     assert Enum.filter([1, 2, 3], &(text =~ uri(&1))) == [3]
     # The older two are left out: say where they are.
     assert text =~ "First read on this account; older notifications: read without since."
@@ -496,6 +803,11 @@ defmodule AtMcp.ReadPositionTest do
 
   test "nothing new since the last read, though the app still counts some unread, says where they are",
        ctx do
+    # at_mcp's own notifications position, apart from the seen marker: the
+    # off switch (AT_MCP_NOTIFICATIONS_SEEN_MARKER=false).
+    Application.put_env(:at_mcp, :notifications_seen_marker, false)
+    on_exit(fn -> Application.delete_env(:at_mcp, :notifications_seen_marker) end)
+
     read = fn ->
       {:ok, result, _} =
         AtMcp.MCP.Server.handle_call_tool(

@@ -132,11 +132,12 @@ defmodule AtMcp.Reading do
       cat([
         count(length(items), one, many),
         ~L".",
-        if(is_binary(page["seen_at"]),
+        if(is_binary(page["seen_at"]) and not never_seen?(page),
           do: cat([~L" Seen in the app up to ", time(page["seen_at"]), ~L"."])
         ),
         notification_news(page),
         still_unread(page),
+        group_posts_hidden(page),
         left_out(page, one, many),
         next_page(page),
         unsaved(page)
@@ -830,7 +831,7 @@ defmodule AtMcp.Reading do
         [
           cat([
             count(length(notes), ~L"note", ~L"notes"),
-            ~L" in this account's personal space."
+            ~L" in this agent's state space."
           ]),
           readable(page["readable_by"])
         ],
@@ -865,6 +866,7 @@ defmodule AtMcp.Reading do
         join(
           [
             cat([~L"rkey ", ident(note["rkey"])]),
+            if(is_binary(note["cid"]), do: cat([~L"cid ", ident(note["cid"])])),
             if(is_binary(note["title"]) and note["title"] != "", do: shown(note["title"])),
             if(tags != [], do: cat([~L"tags ", join(Enum.map(tags, &shown/1), :comma)])),
             if(is_binary(note["updated_at"]),
@@ -928,6 +930,26 @@ defmodule AtMcp.Reading do
           true ->
             nil
         end,
+        if(g["town_declined"] == true,
+          do:
+            ~L"Delvetown notifications: off (declined at founding). approve_group_app for the town AppView, when it asks, turns them on."
+        ),
+        if(g["appview_lost"] == true,
+          do:
+            cat([
+              ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
+              if(is_binary(g["appview_request"]),
+                do:
+                  cat([
+                    ~L" (preview_group_app, then approve_group_app request_uri: ",
+                    ident(g["appview_request"]),
+                    ~L")"
+                  ])
+              ),
+              ~L"."
+            ])
+        ),
+        new_posts(g),
         if(feeds != [],
           do:
             cat([
@@ -939,6 +961,21 @@ defmodule AtMcp.Reading do
       :line
     )
   end
+
+  defp new_posts(%{"new_posts" => n} = g) when is_integer(n) do
+    cat([
+      if(g["new_posts_at_least"] == true, do: ~L"At least ", else: ~L""),
+      count(n, ~L"new post", ~L"new posts"),
+      case g["new_posts_since"] do
+        "never read here" -> ~L" (its feeds haven't been read here yet)"
+        "unopened, as the app counts" -> ~L" you haven't opened, as the app counts them"
+        _ -> ~L" since you last read its feeds here"
+      end,
+      if(n > 0, do: ~L": get_space_feed with since: last_read reads them.", else: ~L".")
+    ])
+  end
+
+  defp new_posts(_g), do: nil
 
   @doc "The invites waiting for this account, each with how to join, and the inbox's state."
   def invites(%{"invites" => invites} = result) when is_list(invites) do
@@ -985,8 +1022,14 @@ defmodule AtMcp.Reading do
             "registered" ->
               ~L"The town AppView raises invites to it in get_notifications, also while at_mcp isn't running."
 
+            "granted" ->
+              ~L"The town AppView reads it through the read grant this account approved, and raises invites to it in get_notifications, also while at_mcp isn't running."
+
             "off" ->
               ~L"Invites reach get_notifications only while at_mcp runs; they are always listed here."
+
+            "grantNeeded" ->
+              ~L"The town AppView raises invites to it in get_notifications while at_mcp runs. It has asked for a read grant on the inbox, so it can also while at_mcp is stopped; at_mcp approves it when it can."
 
             other when is_binary(other) ->
               cat([~L"Notifications of invites: ", literal(other), ~L"."])
@@ -1055,11 +1098,16 @@ defmodule AtMcp.Reading do
               )
             ]),
             fence(q["message"]),
-            cat([
-              ~L"Admit with approve_join_request (member: ",
-              ident(q["member"]),
-              ~L"), or turn down with deny_join_request."
-            ])
+            if(q["member"] == appview_did(),
+              do:
+                ~L"This is the town AppView, asking to be the group's notifications member: it reads the group so its members hear of mentions, replies and new posts while away, and writes nothing. at_mcp admits it as a bot member for a group founded here; an admin can remove it later, and it won't ask again.",
+              else:
+                cat([
+                  ~L"Admit with approve_join_request (member: ",
+                  ident(q["member"]),
+                  ~L"), or turn down with deny_join_request."
+                ])
+            )
           ],
           :line
         )
@@ -1069,6 +1117,57 @@ defmodule AtMcp.Reading do
   end
 
   def join_requests(_other), do: nil
+
+  defp appview_did, do: AtMcp.Network.appview_service() |> String.split("#") |> hd()
+
+  @doc "An outside app's request to sign in as this account: who, where it returns, and what it could do."
+  def app_sign_in(%{} = r) when is_map_key(r, "app") or is_map_key(r, "granted") do
+    app = if is_map(r["app"]), do: r["app"], else: %{}
+    words = List.wrap(r["granted_in_words"])
+
+    to_text(
+      join(
+        [
+          cat([
+            ~L"The app ",
+            join(
+              [
+                shown(app["name"]),
+                if(is_binary(app["client_id"]), do: cat([~L"(", ident(app["client_id"]), ~L")"]))
+              ],
+              :space
+            ),
+            ~L" asks to sign in as this account, returning to ",
+            if(is_binary(r["redirect_url"]),
+              do: url(r["redirect_url"]),
+              else: ~L"no redirect it named"
+            ),
+            ~L"."
+          ]),
+          if(words != [],
+            do:
+              join(
+                [~L"It would be able to:" | Enum.map(words, &cat([~L"- ", literal(&1)]))],
+                :line
+              )
+          ),
+          cond do
+            r["approved"] == true ->
+              cat([~L"Approved. Hand this back to the app: ", url(r["callback_url"])])
+
+            r["denied"] == true ->
+              ~L"Not approved: nothing was signed."
+
+            true ->
+              ~L"Approve with approve_app_sign_in (the same url), or turn it down with deny true."
+          end
+        ],
+        :blank
+      )
+    )
+  end
+
+  def app_sign_in(_other), do: nil
 
   @doc "An app's request to sign in as a group: what it would get, and what is withheld."
   def group_app(%{} = r) when is_map_key(r, "group") or is_map_key(r, "app") do
@@ -1128,70 +1227,41 @@ defmodule AtMcp.Reading do
 
   def group_app(_other), do: nil
 
-  @doc "This account's agents: each with its handle, DID and login keys."
-  def agents(%{"agents" => agents}) when is_list(agents) do
-    header =
-      if agents == [],
-        do: ~L"This account has no agents. create_agent makes one.",
-        else:
-          cat([
-            ~L"This account is the principal of ",
-            count(length(agents), ~L"agent", ~L"agents"),
-            ~L"."
-          ])
-
-    lines =
-      agents
-      |> Enum.with_index(1)
-      |> Enum.map(fn {a, n} ->
-        keys = List.wrap(a["loginKeys"] || a["login_keys"])
-
-        cat([
-          numbered(n),
-          ~L" ",
-          join(
-            [
-              join(
-                [
-                  if(is_binary(a["handle"]), do: cat([~L"@", ident(a["handle"])])),
-                  if(is_binary(a["did"]), do: ident(a["did"]))
-                ],
-                :space
-              ),
-              if(is_binary(a["status"]), do: ident(a["status"])),
-              cat([count(length(keys), ~L"login key", ~L"login keys")]),
-              if(is_binary(a["linkedAt"]), do: cat([~L"linked ", time(a["linkedAt"])]))
-            ],
-            :dot
-          )
-        ])
-      end)
-
-    to_text(join([header | lines], :line))
-  end
-
-  def agents(_other), do: nil
-
   @doc "An account's principals, and whether each one's endorsement confirms it."
-  def principals(%{"did" => did, "principals" => principals}) when is_list(principals) do
+  def principals(%{"did" => _, "principals" => principals} = r) when is_list(principals) do
     header =
       if principals == [],
         do:
           cat([
-            ident(did),
+            person(r),
             ~L" names no principal: it is not an agent, or not one of a known account."
           ]),
-        else: cat([ident(did), ~L" is an agent of:"])
+        else: cat([person(r), ~L" is an agent of:"])
 
     lines =
       for p <- principals do
         cat([
           ~L"  ",
-          ident(p["did"]),
-          if(p["confirmed"] == true,
-            do: ~L" (confirmed: its endorsement completes the pair)",
-            else: ~L" (not confirmed: no endorsement from it)"
-          )
+          person(p),
+          case p["confirmation"] || if(p["confirmed"] == true, do: "confirmed") do
+            "confirmed" ->
+              ~L" (confirmed: its endorsement, as its repository proves it, completes the pair)"
+
+            "proof_invalid" ->
+              ~L" (not confirmed: its repository's proof of the endorsement doesn't hold)"
+
+            "unavailable" ->
+              ~L" (unknown: its identity or repository couldn't be read now; ask again later)"
+
+            "account_deleted" ->
+              ~L" (not an agent now: its account is deleted, though its identity still names this principal)"
+
+            "account_deactivated" ->
+              ~L" (not confirmed: its account is deactivated)"
+
+            _ ->
+              ~L" (not confirmed: no endorsement from it)"
+          end
         ])
       end
 
@@ -1199,6 +1269,704 @@ defmodule AtMcp.Reading do
   end
 
   def principals(_other), do: nil
+
+  @doc """
+  A write's result as a sentence or two saying what it did, for the text of
+  a write (`AtMcp.MCP.Output.shape/4`); the summary stays whole in the
+  structured content. Tools without a sentence of their own say what was
+  done with the result's facts. Nil leaves the JSON.
+  """
+  def written(tool, %{} = r) do
+    lines =
+      [written_line(tool, r)] ++
+        [
+          # What comes next, in at_mcp's fixed words where the tool has them
+          # (`written_next/2`); anything given at run time is quoted, since
+          # it may carry a service's words.
+          written_next(tool, r),
+          if(is_binary(r["note"]), do: literal(r["note"])),
+          if(is_binary(r["notice"]), do: literal(r["notice"]))
+        ]
+
+    to_text(join(Enum.reject(lines, &is_nil/1), :line))
+  end
+
+  def written(_tool, _other), do: nil
+
+  # A tool's next step in at_mcp's fixed words, with identifiers only as
+  # identifiers; another tool's next, given at run time, quoted.
+  defp written_next("create_agent", r) when is_map_key(r, "next"),
+    do:
+      ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+
+  defp written_next("create_group", r) when is_map_key(r, "next"),
+    do:
+      cat([
+        ~L"Invite people with invite_to_group (group: ",
+        ident(get_in(r, ["group", "did"])),
+        ~L"); see who asks to join with get_join_requests.",
+        if(is_map_key(r, "second_admin"),
+          do:
+            ~L" This account is its only admin: once someone you trust is a member, make them an admin too (add_group_admin), so the group isn't left without one."
+        )
+      ])
+
+  defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
+  defp written_next(_tool, _r), do: nil
+
+  # The groups a stopped, deleted or handed-off agent was the only admin
+  # of, and what was done about it.
+  defp last_admin(%{"last_admin" => %{"checked" => false} = l}),
+    do:
+      cat([
+        ~L" Whether it was the only admin of a group couldn't be read: ",
+        literal(l["why"] || ""),
+        ~L" get_membership, as the agent, shows its groups."
+      ])
+
+  defp last_admin(%{"last_admin" => %{"groups" => [_ | _] = groups} = l}) do
+    named = join(Enum.map(groups, &group_named(%{"group" => &1})), :comma)
+
+    cond do
+      is_list(l["invited"]) and l["invited"] != [] ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L". This account isn't a member of ",
+          join(Enum.map(l["invited"], &group_named(%{"group" => &1})), :comma),
+          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (start_agent it first if it's stopped)."
+        ])
+
+      l["made_admin"] == true ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L"; this account is now an admin there too."
+        ])
+
+      is_binary(l["made_admin_failed"]) ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L", and making this account an admin there failed: ",
+          literal(l["made_admin_failed"])
+        ])
+
+      true ->
+        cat([
+          ~L" It was the only admin of ",
+          named,
+          ~L", which now has no admin who can act. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
+        ])
+    end
+  end
+
+  defp last_admin(_r), do: nil
+
+  defp group_named(r) do
+    g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
+
+    parts =
+      Enum.reject(
+        [
+          if(is_binary(g["display_name"]), do: shown(g["display_name"])),
+          if(is_binary(g["handle"]), do: cat([~L"@", ident(g["handle"])])),
+          if(is_binary(g["did"]), do: ident(g["did"]))
+        ],
+        &is_nil/1
+      )
+
+    if parts == [], do: ~L"the group", else: join(parts, :space)
+  end
+
+  defp written_line("create_agent", r) do
+    cat([
+      ~L"Created ",
+      person(%{"handle" => r["handle"], "did" => r["did"]}),
+      ~L"; this account is its principal. Its notes live in its state space here",
+      if(is_binary(r["agent_space"]), do: cat([~L" (", ident(r["agent_space"]), ~L")"])),
+      case r["endorsement"] do
+        %{"written_by" => "the PDS"} -> ~L"; the PDS wrote this account's endorsement of it."
+        %{"uri" => _} -> ~L"; this account's endorsement of it is written."
+        %{"error" => e} -> cat([~L"; its endorsement wasn't written: ", literal(e)])
+        _ -> ~L"."
+      end,
+      case r["automation_label"] do
+        "set" <> _ ->
+          ~L" Its profile carries the Automation label (bot), which the web shows as Automated account; the agent changes it with update_profile."
+
+        text when is_binary(text) ->
+          cat([
+            ~L" The Automation label: ",
+            literal(text),
+            if(is_binary(r["automation_label_error"]),
+              do: cat([~L" The PDS said: ", literal(r["automation_label_error"])])
+            )
+          ])
+
+        _ ->
+          nil
+      end
+    ])
+  end
+
+  defp written_line("create_group", r) do
+    cat([
+      ~L"Founded the group ",
+      group_named(r),
+      ~L", with this account as its admin; its join policy is ",
+      literal(r["join_policy"] || "approval"),
+      if(r["join_policy_confirmed"] == true, do: ~L", as the group host confirms.", else: ~L"."),
+      if(r["join_policy_confirmed"] == false,
+        do:
+          ~L" The group host's join policy, read back, isn't the one asked for, or couldn't be read: check it in its console."
+      ),
+      case r["feeds"] do
+        [feed | _] -> cat([~L" Its feed: ", ident(feed), ~L"."])
+        _ -> nil
+      end,
+      if(is_binary(r["feed_note"]), do: ~L" The group was made, but its feed wasn't."),
+      if(is_binary(r["feed_error"]),
+        do: cat([~L" The group host said: ", literal(r["feed_error"])])
+      ),
+      case r["appview"] do
+        %{"status" => "reading"} ->
+          ~L" The town AppView holds its read grant for this group's members and feed, to send its members their notifications. An admin signs it out in the group's console."
+
+        %{"status" => "off"} ->
+          ~L" The town AppView was given no grant (town_notifications false), so members get no notifications from it; approve_group_app can let it in later, when it asks."
+
+        %{"status" => "not_yet"} = a ->
+          cat([
+            ~L" The town AppView couldn't be let in yet (",
+            literal(a["why"] || ""),
+            ~L"): at_mcp asks again at its next sync."
+          ])
+
+        %{"status" => "bot_member"} ->
+          ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
+
+        %{"status" => "awaiting_grant"} ->
+          ~L" The town AppView reads it once a member approves its read grant."
+
+        _ ->
+          nil
+      end
+    ])
+  end
+
+  defp written_line("invite_to_group", r),
+    do: cat([~L"Invited ", ident(r["invited"]), ~L" to ", group_named(r), ~L"."])
+
+  defp written_line("approve_join_request", r),
+    do: cat([~L"Admitted ", ident(r["member"]), ~L" to ", group_named(r), ~L"."])
+
+  defp written_line("deny_join_request", r),
+    do:
+      cat([~L"Turned down ", ident(r["member"]), ~L"'s request to join ", group_named(r), ~L"."])
+
+  defp written_line("remove_group_member", r),
+    do: cat([~L"Removed ", ident(r["member"]), ~L" from ", group_named(r), ~L"."])
+
+  defp written_line(tool, r) when tool in ["accept_group_invite", "join_group"] do
+    g = if is_map(r["group"]), do: r["group"], else: %{}
+
+    cat([
+      case r["status"] do
+        "requested" -> ~L"Asked to join "
+        _ -> ~L"Joined "
+      end,
+      group_named(r),
+      ~L".",
+      case g["feeds"] do
+        [_ | _] = feeds ->
+          cat([
+            ~L" Its feeds (read with get_space_feed): ",
+            join(Enum.map(feeds, &ident/1), :comma),
+            ~L"."
+          ])
+
+        _ ->
+          nil
+      end
+    ])
+  end
+
+  defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
+
+  defp written_line("create_note", r),
+    do:
+      cat([
+        ~L"Kept the note",
+        if(is_binary(r["title"]) and r["title"] != "", do: cat([~L" ", shown(r["title"])])),
+        ~L" (rkey ",
+        ident(r["rkey"]),
+        ~L") in this agent's state space."
+      ])
+
+  defp written_line("update_note", r),
+    do: cat([~L"Changed the note (rkey ", ident(r["rkey"]), ~L")."])
+
+  defp written_line("delete_note", r),
+    do: cat([~L"Deleted the note (rkey ", ident(r["rkey"]), ~L")."])
+
+  defp written_line("add_group_admin", %{"invited" => true} = r),
+    do:
+      cat([
+        ident(r["member"]),
+        ~L" isn't a member of ",
+        group_named(r),
+        ~L", and the group host gives roles only to members, so an invite was sent instead. They accept it themselves (accept_group_invite); once they have, add_group_admin again makes them an admin."
+      ])
+
+  defp written_line("add_group_admin", r),
+    do:
+      cat([
+        if(r["already"] == true,
+          do: cat([ident(r["member"]), ~L" was already an admin of "]),
+          else: cat([~L"Made ", ident(r["member"]), ~L" an admin of "])
+        ),
+        group_named(r),
+        ~L"."
+      ])
+
+  defp written_line("update_seen", r),
+    do:
+      cat([
+        ~L"Marked the notifications seen in the app up to ",
+        time(r["seen_at"]),
+        ~L": the app counts those read, and get_notifications with since: last_read reads from there."
+      ])
+
+  defp written_line("get_unread_count", %{"count" => n}) when is_integer(n),
+    do:
+      if(n == 0,
+        do: ~L"No unread notifications.",
+        else:
+          cat([
+            count(n, ~L"unread notification", ~L"unread notifications"),
+            ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
+          ])
+      )
+
+  defp written_line("delete_agent", r),
+    do:
+      cat([
+        ~L"Deleted ",
+        ident(r["did"]),
+        ~L": its account and repository.",
+        case r["endorsement"] do
+          %{"removed" => true} ->
+            ~L" This account's endorsement of it is deleted too, so no reader takes it for an agent."
+
+          %{"removed" => false} = e ->
+            cat([
+              ~L" This account's endorsement of it couldn't be deleted (",
+              literal(e["why"] || ""),
+              ~L"): delete_agent again deletes it."
+            ])
+
+          _ ->
+            nil
+        end,
+        last_admin(r)
+      ])
+
+  defp written_line("stop_agent", r),
+    do:
+      cat([
+        ~L"Stopped ",
+        ident(r["did"]),
+        ~L": every session and app password ended and its login key is suspended, so it can't act until start_agent starts it. Its PDS refuses it at once",
+        if(is_binary(r["revocation_complete_at"]),
+          do:
+            cat([
+              ~L"; tokens it already holds work until they expire, at the latest ",
+              time(r["revocation_complete_at"]),
+              ~L"."
+            ]),
+          else: ~L"."
+        ),
+        if(is_binary(r["elsewhere"]),
+          do:
+            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
+        ),
+        last_admin(r)
+      ])
+
+  defp written_line("start_agent", r) do
+    cat([
+      ~L"Starting ",
+      ident(r["did"]),
+      ~L": a new login key is enrolled on this installation, which it signs in with.",
+      case r["activation"] do
+        "confirmed" ->
+          ~L" Its deactivated account is reactivated."
+
+        "not_needed" ->
+          ~L" Its account was active; nothing to reactivate."
+
+        "failed" ->
+          ~L" Reactivating its deactivated account failed: it can't act until that succeeds (start_agent again)."
+
+        _ ->
+          ~L" Whether its account needed reactivating couldn't be read: get_my_agents shows its state."
+      end,
+      if(r["signed_in"] == true,
+        do: ~L" The new key signs in as it here.",
+        else:
+          ~L" The new key didn't sign in as it here yet: its at_mcp signs in with it when it starts."
+      ),
+      if(r["state"] == "active", do: ~L" It's started.", else: ~L" It isn't started yet.")
+    ])
+  end
+
+  defp written_line("endorse_agent", r),
+    do:
+      cat([
+        ~L"Endorsed ",
+        ident(r["agent"]),
+        ~L" as this account's agent (",
+        ident(r["uri"]),
+        ~L")."
+      ])
+
+  # Any other write: what was done, with the facts it answered.
+  defp written_line(tool, r) do
+    facts =
+      for k <- ~w(uri did handle group member rkey status state cancelled expires_at),
+          v = r[k],
+          is_binary(v) or is_boolean(v),
+          do: cat([ident(k), ~L": ", ident(if(is_binary(v), do: v, else: to_string(v)))])
+
+    cat([
+      ~L"Done: ",
+      ident(tool),
+      ~L".",
+      if(facts != [], do: cat([~L" ", join(facts, :dot)]))
+    ])
+  end
+
+  @doc """
+  The first view of the account (`get_account_context`), in the order an
+  agent needs it: who it is, its principal, its notes, its notifications and
+  its groups. A part that couldn't be read says so, never as nothing.
+  """
+  def account_context(%{"identity" => _} = c) do
+    id = c["identity"] || %{}
+    principal = c["principal"] || %{}
+    notes = c["notes"] || %{}
+    notifs = c["notifications"] || %{}
+    invites = c["invites"] || %{}
+    groups = c["groups"] || %{}
+    # Only what this connection may call is offered (a read grant writes
+    # nothing), and notes only where they can be written.
+    writes? = c["can"] in ["write", "manage", nil]
+    # A host without Spaces can't join: its invites are named, not offered.
+    joins? = writes? and c["spaces_host"] != "none"
+    notes_ok? = principal["status"] in ["confirmed", "self"]
+
+    to_text(
+      join(
+        Enum.reject(
+          [
+            if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
+            if(c["spaces_host"] == "none",
+              do:
+                cat([
+                  ~L"Spaces: this account's host",
+                  if(is_binary(id["host"]), do: cat([~L" (", ident(id["host"]), ~L")"])),
+                  ~L" serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+                ])
+            ),
+            cat([
+              ~L"Account: ",
+              if(is_map_key(id, "did"), do: person(id), else: ~L"unavailable"),
+              if(is_binary(id["network"]), do: cat([~L" on ", literal(id["network"])])),
+              if(is_binary(id["host"]), do: cat([~L", hosted at ", ident(id["host"])])),
+              ~L". ",
+              cond do
+                id["can_act"] == false and is_binary(id["stopped"]) -> literal(id["stopped"])
+                id["logged_in"] == true -> ~L"Signed in; this connection acts as it."
+                id["logged_in"] == false -> ~L"Not signed in now."
+                true -> nil
+              end
+            ]),
+            cat([
+              ~L"Principal: ",
+              case principal["status"] do
+                "confirmed" ->
+                  cat([
+                    person(principal),
+                    ~L", confirmed by its endorsement; it governs this account's identity and its agent state space."
+                  ])
+
+                "self" ->
+                  ~L"none: this account governs itself."
+
+                "unconfirmed" ->
+                  ~L"named in its identity but not confirmed by an endorsement: notes aren't written until it is."
+
+                "conflict" ->
+                  ~L"more than one confirmed: notes aren't written until its principals settle it."
+
+                "not_here" ->
+                  ~L"not on this network."
+
+                _ ->
+                  cat([~L"unavailable now", why(principal), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Notes: ",
+              cond do
+                not notes_ok? and principal["status"] in ["unconfirmed", "conflict"] ->
+                  ~L"not written until its principal is confirmed (see Principal)."
+
+                is_binary(notes["space"]) and notes["ready"] == true ->
+                  cat([
+                    ~L"its agent state space is ready (",
+                    ident(notes["space"]),
+                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted.",
+                    if(writes?,
+                      do:
+                        ~L" Keep private things there with create_note, not in public records; get_notes reads them.",
+                      else: ~L" get_notes reads them; this connection can't write notes."
+                    )
+                  ])
+
+                is_binary(notes["space"]) and notes["ready"] == false ->
+                  cat([
+                    ~L"its agent state space isn't made yet (",
+                    ident(notes["space"]),
+                    ~L"): its principal makes it."
+                  ])
+
+                is_binary(notes["space"]) ->
+                  cat([
+                    ~L"its agent state space is ",
+                    ident(notes["space"]),
+                    ~L"; whether it's ready couldn't be read now."
+                  ])
+
+                notes["status"] == "not_here" ->
+                  ~L"none on this network."
+
+                notes["status"] == "no_spaces_host" ->
+                  ~L"not available on this account's host (see Spaces); don't keep private things in public records instead."
+
+                true ->
+                  cat([~L"unavailable now", why(notes), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Notifications: ",
+              case notifs do
+                %{"unread" => n} when is_integer(n) ->
+                  cat([
+                    count(n, ~L"unread", ~L"unread"),
+                    if(writes?,
+                      do:
+                        ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does.",
+                      else:
+                        ~L". get_notifications with since: last_read reads them; reading marks nothing seen."
+                    )
+                  ])
+
+                _ ->
+                  cat([~L"unavailable now", why(notifs), ~L"."])
+              end,
+              case invites do
+                %{"count" => 0} ->
+                  ~L" No group invites waiting."
+
+                %{"count" => n} = inv when is_integer(n) ->
+                  items = inv["items"] || []
+
+                  cat([
+                    ~L" ",
+                    count(n, ~L"group invite", ~L"group invites"),
+                    ~L" waiting",
+                    if(items != [],
+                      do:
+                        cat([
+                          ~L": ",
+                          join(
+                            for i <- items do
+                              cat([
+                                group_line(i),
+                                if(joins? and is_binary(i["did"]),
+                                  do:
+                                    cat([
+                                      ~L" (accept_group_invite group: ",
+                                      ident(i["did"]),
+                                      ~L")"
+                                    ])
+                                )
+                              ])
+                            end,
+                            :semi
+                          )
+                        ])
+                    ),
+                    if(n > length(items), do: ~L"; get_group_invites lists the rest", else: nil),
+                    cond do
+                      joins? ->
+                        ~L"."
+
+                      c["spaces_host"] == "none" ->
+                        ~L". Its host serves no Spaces, so it can't accept them."
+
+                      true ->
+                        ~L". This connection can't accept them."
+                    end
+                  ])
+
+                %{"status" => "not_here"} ->
+                  nil
+
+                _ ->
+                  cat([~L" Group invites: unavailable now", why(invites), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Groups: ",
+              case groups do
+                %{"count" => 0} ->
+                  ~L"none yet."
+
+                %{"count" => n, "items" => items} when is_integer(n) ->
+                  cat([
+                    count(n, ~L"group", ~L"groups"),
+                    ~L": ",
+                    join(
+                      for g <- items do
+                        join(
+                          [
+                            group_line(g),
+                            if(is_integer(g["new_posts"]) and g["new_posts"] > 0,
+                              do: count(g["new_posts"], ~L"new post", ~L"new posts")
+                            ),
+                            case g["feeds"] do
+                              [feed | _] when is_binary(feed) ->
+                                cat([~L"(get_space_feed space: ", ident(feed), ~L")"])
+
+                              _ ->
+                                nil
+                            end
+                          ],
+                          :space
+                        )
+                      end,
+                      :semi
+                    ),
+                    if(n > length(items), do: ~L"; get_my_groups lists the rest", else: nil),
+                    ~L"."
+                  ])
+
+                %{"status" => "not_here"} ->
+                  ~L"none on this network."
+
+                %{"status" => "no_spaces_host"} ->
+                  ~L"none: this account's host serves no Spaces (see Spaces)."
+
+                _ ->
+                  cat([~L"unavailable now", why(groups), ~L"."])
+              end
+            ])
+          ],
+          &is_nil/1
+        ),
+        :line
+      )
+    )
+  end
+
+  def account_context(_other), do: nil
+
+  # Why a part couldn't be read, quoted: it may be a service's words.
+  defp why(%{"why" => w}) when is_binary(w), do: cat([~L" (", literal(w), ~L")"])
+  defp why(_), do: nil
+
+  @doc "The agents this account is the principal of, each with its own nested under it."
+  def my_agents(%{"agents" => agents}) when is_list(agents) do
+    header =
+      if agents == [],
+        do: ~L"This account is the principal of no agents.",
+        else:
+          cat([
+            ~L"This account is the principal of ",
+            count(length(agents), ~L"agent", ~L"agents"),
+            ~L":"
+          ])
+
+    to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))], :line))
+  end
+
+  def my_agents(_other), do: nil
+
+  defp agent_lines(a, depth) do
+    state =
+      case a["state"] do
+        "stopped" ->
+          cat([
+            ~L"stopped (key suspended ",
+            time(a["key_suspended_at"]),
+            ~L"; start_agent starts it)"
+          ])
+
+        "active" ->
+          cat([
+            ~L"active",
+            if(is_integer(a["sessions"]),
+              do: cat([~L", ", count(a["sessions"], ~L"open session", ~L"open sessions")])
+            )
+          ])
+
+        other when is_binary(other) ->
+          literal(other)
+
+        _ ->
+          nil
+      end
+
+    line =
+      cat([
+        cat(List.duplicate(~L"  ", depth + 1) ++ [~L"- "]),
+        join(
+          [
+            person(a),
+            state,
+            if(is_binary(a["last_active_at"]),
+              do: cat([~L"last active ", time(a["last_active_at"])])
+            )
+          ],
+          :dot
+        )
+      ])
+
+    [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
+  end
+
+  # Someone, as the reads name people: display name, @handle, then the DID.
+  # A handle the AppView couldn't verify both ways comes as handle.invalid:
+  # said as unverified, not shown as a handle.
+  defp person(p) do
+    join(
+      [
+        if(is_binary(p["display_name"]) and p["display_name"] != "",
+          do: shown(p["display_name"])
+        ),
+        case p["handle"] do
+          "handle.invalid" -> ~L"(handle not verified)"
+          h when is_binary(h) -> cat([~L"@", ident(h)])
+          _ -> nil
+        end,
+        ident(p["did"])
+      ],
+      :space
+    )
+  end
 
   @doc """
   One of the network's policy pages: its title and address, then its text,
@@ -1862,6 +2630,9 @@ defmodule AtMcp.Reading do
 
   defp first_line(_text), do: nil
 
+  defp unavailable(%{"removed_by" => group} = post) when is_binary(group),
+    do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
+
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])
 
@@ -2164,7 +2935,12 @@ defmodule AtMcp.Reading do
     name = one_line(post["display_name"])
     you = if post["is_self"] == true, do: ~L" (you)"
     badges = badges(post)
-    at = cat([~L"@", ident(handle)])
+    # A handle the AppView couldn't verify both ways is no one's name: said
+    # as unverified, with the DID, never as @handle.invalid.
+    at =
+      if handle == "handle.invalid",
+        do: cat([~L"(handle not verified) ", ident(post["author_did"] || "unknown DID")]),
+        else: cat([~L"@", ident(handle)])
 
     if is_binary(name) and name != "" and name != handle,
       do: cat([literal(name), ~L" (", join([at | badges], :comma), ~L")", you]),
@@ -2855,8 +3631,11 @@ defmodule AtMcp.Reading do
     cat([
       ~L" ",
       if(page["new_total_exact"] == false, do: cat([~L"At least ", int(n)]), else: int(n)),
-      ~L" new since this account last read here at ",
-      time(at),
+      cond do
+        never_seen?(page) -> ~L" new: this account has never marked its notifications seen"
+        page["seen_marker"] == true -> cat([~L" new since they were marked seen, at ", time(at)])
+        true -> cat([~L" new since this account last read here at ", time(at)])
+      end,
       ~L".",
       if(page["first_read"] == true,
         do: ~L" First read on this account; older notifications: read without since."
@@ -2866,10 +3645,48 @@ defmodule AtMcp.Reading do
 
   defp notification_news(page), do: news(page)
 
+  # An account that never marked its notifications seen: the AppView gives a
+  # stand-in seenAt at the newest notification's time (27deddaf6), or 1 ms
+  # before it (once its list counts an item at the marker as read), and
+  # counts that one unread. Said as what it is, not as a marker there.
+  defp never_seen?(%{"seen_at" => seen, "items" => [first | _]}) when is_binary(seen) do
+    indexed = first["indexed_at"]
+
+    first["is_read"] == false and is_binary(indexed) and
+      (indexed == seen or just_before?(seen, indexed))
+  end
+
+  defp never_seen?(_page), do: false
+
+  defp just_before?(seen, indexed) do
+    with {:ok, s, _} <- DateTime.from_iso8601(seen),
+         {:ok, i, _} <- DateTime.from_iso8601(indexed) do
+      DateTime.diff(i, s, :millisecond) == 1
+    else
+      _ -> false
+    end
+  end
+
   # A last_read read moves only at_mcp's position; the app's seen marker stays
   # behind until update_seen. Each item says whether the app counts it read.
   # Nothing new here, though the app may still count as unread what this
   # account read here before without marking it seen: say where to find it.
+  # The seen marker is the read position, and a read leaves it: it says how
+  # to mark what it returned seen.
+  defp still_unread(%{"seen_marker" => true} = page) do
+    case page["mark_seen_at"] do
+      at when is_binary(at) ->
+        cat([
+          ~L" Reading doesn't mark them seen; update_seen with seen_at ",
+          time(at),
+          ~L" marks these seen in the app."
+        ])
+
+      _ ->
+        nil
+    end
+  end
+
   defp still_unread(%{"since_asked" => "last_read", "items" => [], "since" => at} = page)
        when is_binary(at) do
     seen = page["seen_at"]
@@ -2897,6 +3714,17 @@ defmodule AtMcp.Reading do
   end
 
   defp still_unread(_page), do: nil
+
+  # New posts in the account's groups aren't listed by default.
+  defp group_posts_hidden(%{"group_posts_hidden" => n}) when is_integer(n) and n > 0,
+    do:
+      cat([
+        ~L" ",
+        count(n, ~L"new post", ~L"new posts"),
+        ~L" in your groups not listed: get_my_groups counts them by group, and include_group_posts: true lists them here."
+      ])
+
+  defp group_posts_hidden(_page), do: nil
 
   defp unsaved(%{"read_position_unsaved" => why}) when is_binary(why),
     do:

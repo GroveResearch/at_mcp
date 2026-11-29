@@ -29,6 +29,9 @@ defmodule AtMcp.MCP.DSL do
   @doc false
   def status, do: @status
 
+  @doc "Whether tools/list carries each tool's output schema (`AT_MCP_OUTPUT_SCHEMAS`)."
+  def output_schemas?, do: Application.get_env(:at_mcp, :output_schemas, false) == true
+
   # Keep output schemas beside their tools, but do not pass them to ExMCP's
   # post-handler validation. Upstream 1.5.0 converts a validation timeout into
   # isError after a write has already completed. AtMcp validates results itself
@@ -138,13 +141,10 @@ defmodule AtMcp.MCP.DSL do
         {:ok, result, state} = super(params, state)
         result = Map.put(result, "serverInfo", __server_info__())
 
-        # A session on the default set is told what the full set adds, so a
+        # Every session is pointed to get_account_context, its first view;
+        # one on the default set is also told what the full set adds, so a
         # model that finds no tool for a task can tell its person why.
-        result =
-          case AtMcp.MCP.ToolSet.instructions(state) do
-            nil -> result
-            text -> Map.put(result, "instructions", text)
-          end
+        result = Map.put(result, "instructions", AtMcp.MCP.ToolSet.instructions(state))
 
         {:ok, result, state}
       end
@@ -169,6 +169,14 @@ defmodule AtMcp.MCP.DSL do
         # the output schemas would make a list of about 338 KB, 243 KB of it
         # write schemas (#220). `AtMcp.MCP.Output` validates every result
         # against its schema (`__output_schemas__/0`).
+        # With AT_MCP_OUTPUT_SCHEMAS=true the schemas are listed, and every
+        # result keeps its structured content (`AtMcp.MCP.Output.shape/3`),
+        # as MCP then requires.
+        tools =
+          if AtMcp.MCP.DSL.output_schemas?(),
+            do: Enum.map(tools, &Map.put(&1, :outputSchema, __output_schemas__()[&1.name])),
+            else: tools
+
         {:ok, AtMcp.MCP.DSL.offered(tools, state), next, state}
       end
 
@@ -197,8 +205,10 @@ defmodule AtMcp.MCP.DSL do
                     |> AtMcp.MCP.Output.validate(name, unquote(Macro.escape(compiled)))
                     |> AtMcp.MCP.Output.shape(
                       AtMcp.MCP.DSL.format(arguments, state),
-                      MapSet.member?(unquote(Macro.escape(reads)), name)
+                      MapSet.member?(unquote(Macro.escape(reads)), name),
+                      name
                     )
+                    |> AtMcp.MCP.Output.sign_in_notice(name, state)
 
                   {:error, reason} ->
                     AtMcp.MCP.Tools.respond({:error, reason}, state)
@@ -235,8 +245,30 @@ defmodule AtMcp.MCP.DSL do
       tools
       |> AtMcp.MCP.ToolSet.offered(AtMcp.MCP.ToolSet.of(state))
       |> AtMcp.MCP.Served.offered()
+      |> without_spaces_tools(state)
 
   def offered(tools, _state), do: tools
+
+  # An account whose own host serves no Spaces (`AtMcp.Spaces.Host`) isn't
+  # offered the tools that need its host to hold spaces: notes, joining, and
+  # a group's feed. get_group_invites stays, and get_account_context says why.
+  @needs_spaces_host ~w(create_note get_note get_notes update_note delete_note join_group
+                        accept_group_invite confirm_group_membership get_space_feed)
+
+  defp without_spaces_tools(tools, %{effects: effects}) do
+    did =
+      try do
+        AtMcp.Effects.session_did(effects)
+      catch
+        :exit, _ -> nil
+      end
+
+    if AtMcp.Spaces.Host.none?(did),
+      do: Enum.reject(tools, &(&1.name in @needs_spaces_host)),
+      else: tools
+  end
+
+  defp without_spaces_tools(tools, _state), do: tools
 
   # The format a read was asked for, else the grant's default
   # (`AtMcp.Grants`), else text.

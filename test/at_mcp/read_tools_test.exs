@@ -73,9 +73,9 @@ defmodule AtMcp.ReadToolsTest do
   end
 
   # A host confirms which account a connection acts as from identity_status's
-  # structured content, as it did in 0.2, so the status tools keep it, with
-  # their JSON as the text, whatever format says.
-  test "the status tools always return their structured content, with its JSON as the text",
+  # structured content, as it did in 0.2, so the status tools keep it
+  # whatever format says; identity_status's text stays its JSON.
+  test "the status tools always return their structured content, and identity_status its JSON as the text",
        %{tools: tools} do
     {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
     state = %{effects: effects}
@@ -91,7 +91,16 @@ defmodule AtMcp.ReadToolsTest do
         refute result[:isError], "#{name}: #{inspect(result)}"
         assert is_map(result.structuredContent), "#{name} returned no structured content"
         text = Enum.find(result.content, &(&1.type == "text")).text
-        assert Jason.decode!(text) == result.structuredContent, "#{name} text is not its JSON"
+
+        # identity_status's text stays its JSON, which a host reads as a map;
+        # the unread count says itself in words unless asked for json.
+        if name == "identity_status" or arguments["format"] == "json",
+          do:
+            assert(
+              Jason.decode!(text) == result.structuredContent,
+              "#{name} text is not its JSON"
+            ),
+          else: assert(text =~ "unread notification", "#{name}: #{text}")
       end
     end
 

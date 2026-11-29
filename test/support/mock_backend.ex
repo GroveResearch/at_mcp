@@ -42,7 +42,9 @@ defmodule AtMcp.Test.MockBackend do
   def get_membership(_state), do: {:ok, %{enabled: true, membership: nil}}
 
   @impl true
-  def get_unread_count(_state), do: {:ok, %{count: 1}}
+  # A test may say the server refuses the account (:mock_unread_count).
+  def get_unread_count(_state),
+    do: Application.get_env(:at_mcp, :mock_unread_count, {:ok, %{count: 1}})
 
   @impl true
   def get_thread(_state, uri, _opts) do
@@ -51,7 +53,9 @@ defmodule AtMcp.Test.MockBackend do
        uri: uri,
        cid: "bafyTHREADCID",
        text: "hello from thread SECRET_TOKEN_X",
-       author: "alice.bsky.social"
+       author: "alice.bsky.social",
+       # A test's replies to the post, as the thread read returns them.
+       replies: Application.get_env(:at_mcp, :mock_thread_replies, [])
      }}
   end
 
@@ -332,7 +336,7 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:list_notes, _args),
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 
-  defp spaces_summary(:delete_note, [rkey]), do: %{deleted: true, rkey: rkey}
+  defp spaces_summary(:delete_note, [rkey | _]), do: %{deleted: true, rkey: rkey}
 
   defp spaces_summary(:list_group_invites, _),
     do: %{invites: [], inbox: "at:space/did:plc:mock/org.atgrp.inbox/self", notifications: "off"}
@@ -368,8 +372,52 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:approve_join_request, [group, member]),
     do: %{group: group, member: member, admitted: true}
 
+  defp spaces_summary(:preview_app_sign_in, [_url]),
+    do: %{
+      app: %{client_id: "https://app.example/client.json", name: "Example", uri: nil},
+      redirect_url: "https://app.example/cb",
+      granted: ["atproto"],
+      granted_in_words: ["know which account it is (its DID and handle)"],
+      previewed: true,
+      approved: false
+    }
+
+  defp spaces_summary(:approve_app_sign_in, [_url, _deny]),
+    do: %{
+      app: %{client_id: "https://app.example/client.json", name: "Example", uri: nil},
+      redirect_url: "https://app.example/cb",
+      granted: ["atproto"],
+      granted_in_words: ["know which account it is (its DID and handle)"],
+      approved: true,
+      callback_url: "https://app.example/cb?code=c"
+    }
+
+  defp spaces_summary(:remove_group_member, [group, member]),
+    do: %{group: group, member: member, removed: true}
+
+  defp spaces_summary(:add_group_admin, [group, member, _as_agent]),
+    do: %{group: group, member: member, admin: true, already: false}
+
   defp spaces_summary(:deny_join_request, [group, member]),
     do: %{group: group, member: member, denied: true}
+
+  defp spaces_summary(:account_context, []),
+    do: %{
+      principal: %{status: "self"},
+      notes: %{status: "unavailable", why: "mock"},
+      invites: %{count: 1, items: [%{did: "did:plc:g", handle: "g.groups.test"}]},
+      groups: %{
+        count: 1,
+        items: [
+          %{
+            did: "did:plc:h",
+            handle: "h.groups.test",
+            new_posts: 2,
+            feeds: ["at:space/did:plc:h/town.delve.space.feed/general"]
+          }
+        ]
+      }
+    }
 
   defp spaces_summary(:get_my_groups, _),
     do: %{
@@ -403,7 +451,14 @@ defmodule AtMcp.Test.MockBackend do
     }
 
   defp spaces_summary(op, [agent | _])
-       when op in [:enroll_agent_key, :revoke_agent_sessions, :set_agent_status, :delete_agent],
+       when op in [
+              :enroll_agent_key,
+              :revoke_agent_sessions,
+              :set_agent_status,
+              :delete_agent,
+              :stop_agent,
+              :start_agent
+            ],
        do: %{did: agent}
 
   defp spaces_summary(:create_agent, [handle | _]),
@@ -414,7 +469,20 @@ defmodule AtMcp.Test.MockBackend do
       rotation_key: "did:key:zDn"
     }
 
-  defp spaces_summary(:list_my_agents, _), do: %{agents: []}
+  defp spaces_summary(:get_my_agents, []),
+    do: %{
+      count: 2,
+      agents: [
+        %{
+          did: "did:plc:agent",
+          handle: "a.test",
+          state: "active",
+          sessions: 1,
+          agents: [%{did: "did:plc:sub", handle: "b.test", state: "stopped", agents: []}]
+        }
+      ]
+    }
+
   defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
 
   defp spaces_summary(:get_principals, [account]),

@@ -38,9 +38,12 @@ const read = (req: IncomingMessage) =>
 export async function startMockPds(): Promise<MockPds> {
   const did = 'did:plc:agenttestaaaaaaaaaaaaaaa'
   const handle = 'agent.test'
+  // A second account on the same PDS, which a person may choose in the
+  // browser instead of the one asked for.
+  const otherDid = 'did:plc:otheraccountaaaaaaaaaaaa'
   let enrolled: string | null = null
   const requests = new Map<string, { params: URLSearchParams; used: boolean }>()
-  const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string }>()
+  const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string; sub?: string }>()
   const refreshTokens = new Map<string, string>()
   const usedJti = new Set<string>()
   let nonce = randomBytes(8).toString('hex')
@@ -58,6 +61,7 @@ export async function startMockPds(): Promise<MockPds> {
     }
     try {
       if (decodeURIComponent(url.pathname) === `/${did}`) return send(200, didDoc())
+      if (decodeURIComponent(url.pathname) === `/${otherDid}`) return send(200, didDoc(otherDid, 'other.test'))
       if (url.pathname === '/xrpc/com.atproto.identity.resolveHandle') {
         return url.searchParams.get('handle') === handle ? send(200, { did }) : send(400, { error: 'InvalidRequest' })
       }
@@ -80,7 +84,7 @@ export async function startMockPds(): Promise<MockPds> {
           codes.delete(params.get('code')!)
           const challenge = createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url')
           if (challenge !== code.challenge) return send(400, { error: 'invalid_grant', error_description: 'pkce' })
-          return send(200, tokens(code.scope))
+          return send(200, tokens(code.scope, code.sub))
         }
         if (params.get('grant_type') === 'refresh_token') {
           const scope = refreshTokens.get(params.get('refresh_token') ?? '')
@@ -100,13 +104,13 @@ export async function startMockPds(): Promise<MockPds> {
     }
   })
 
-  function tokens(scope: string) {
+  function tokens(scope: string, sub: string = did) {
     const access = `at-${randomBytes(12).toString('hex')}`
     const refresh = `rt-${randomBytes(12).toString('hex')}`
     refreshTokens.set(refresh, scope)
     state.tokensIssued++
     state.lastAccessToken = access
-    return { access_token: access, token_type: 'DPoP', refresh_token: refresh, expires_in: state.accessTokenTtl, scope, sub: did }
+    return { access_token: access, token_type: 'DPoP', refresh_token: refresh, expires_in: state.accessTokenTtl, scope, sub }
   }
 
   async function authorize(
@@ -120,6 +124,8 @@ export async function startMockPds(): Promise<MockPds> {
     if (!pending || pending.used) return send(400, { error: 'invalid_request', error_description: 'unknown or used request_uri' })
     const p = pending.params
     const auth = String(req.headers.authorization ?? '')
+    // A person approving in their browser, signed in at their PDS: no key.
+    if (['1', 'other'].includes(url.searchParams.get('as_person') ?? '')) return consent(p, pending, url, res)
     if (!auth) {
       const accept = String(req.headers.accept ?? '')
       if (state.noExtension || !accept.includes('application/json')) {
@@ -155,6 +161,15 @@ export async function startMockPds(): Promise<MockPds> {
     if (jkt !== enrolled) return send(401, { error: 'invalid_token', error_description: 'key not enrolled' })
     const hint = p.get('login_hint')
     if (hint && hint !== handle && hint !== did) return send(403, { error: 'access_denied' })
+    return consent(p, pending, url, res)
+  }
+
+  function consent(
+    p: URLSearchParams,
+    pending: { used?: boolean },
+    url: URL,
+    res: import('node:http').ServerResponse,
+  ) {
     pending.used = true
     state.consents++
     const redirect = new URL(p.get('redirect_uri')!)
@@ -167,6 +182,7 @@ export async function startMockPds(): Promise<MockPds> {
         clientId: p.get('client_id')!,
         redirect: p.get('redirect_uri')!,
         challenge: p.get('code_challenge')!,
+        sub: url.searchParams.get('as_person') === 'other' ? otherDid : did,
       })
       redirect.searchParams.set('code', code)
     }
@@ -177,11 +193,11 @@ export async function startMockPds(): Promise<MockPds> {
     res.end()
   }
 
-  function didDoc() {
+  function didDoc(id: string = did, alias: string = handle) {
     return {
       '@context': ['https://www.w3.org/ns/did/v1'],
-      id: did,
-      alsoKnownAs: [`at://${handle}`],
+      id,
+      alsoKnownAs: [`at://${alias}`],
       verificationMethod: [],
       service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: origin }],
     }

@@ -394,6 +394,13 @@ defmodule AtMcp.ATProto do
 
   # The town AppView's: asks it to read a space (an inbox) so its activity
   # reaches the notification list.
+  @doc """
+  How many group posts the account hasn't opened, per group, as the
+  AppView counts them for the app's badges (`notification.listGroupUnread`):
+  muted groups left out, each count capped at 100.
+  """
+  def list_group_unread(session), do: read(session, "notification.listGroupUnread", %{})
+
   def register_space(session, params),
     do:
       write(session, "notification.registerSpace", params,

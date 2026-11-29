@@ -16,7 +16,10 @@ defmodule AtMcp.Spaces.Helper do
   later) on the path or at `AT_MCP_NODE`, or no built helper in the release,
   `available/0` answers why, and every Spaces call is refused with
   `spaces_unavailable` before anything is sent. Everything else AtMcp does
-  works the same without it.
+  works the same without it. Signing in is not a Spaces feature: an account
+  that signs in with its login key does so through the helper, so with
+  `AT_MCP_SPACES=false` the helper still runs for sign-in alone (the
+  `oauth.*` and `key.*` methods), where node and the built helper are there.
 
   The helper's own state (sessions, sync copies) is under `spaces/` in the
   state directory, 0600, like AtMcp's other private files.
@@ -47,6 +50,24 @@ defmodule AtMcp.Spaces.Helper do
       _pid -> GenServer.call(server, :available)
     end
   end
+
+  @doc """
+  `:ok` when the helper can serve sign-in (it can run, whether or not
+  Spaces are on), or `{:error, reason}`, and the sentence for it.
+  """
+  def can_sign_in(server \\ __MODULE__) do
+    case GenServer.whereis(server) do
+      nil -> {:error, :not_started}
+      _pid -> GenServer.call(server, :runnable)
+    end
+  end
+
+  @doc "Why the helper can't run, in words."
+  def why(reason), do: describe(reason)
+
+  # Sign-in, which isn't a Spaces feature: served with Spaces switched off.
+  @sign_in ~w(oauth.login oauth.credentials oauth.status oauth.logout oauth.begin oauth.finish
+              key.generate key.public key.prove)
 
   # The helper's methods that change nothing at any server.
   @reads ~w(key.public oauth.status space.get space.list space.authorize space.records.get
@@ -119,6 +140,9 @@ defmodule AtMcp.Spaces.Helper do
 
     state = %{
       opts: opts,
+      # Whether the helper can run at all (node, the built script), apart
+      # from whether Spaces are on: sign-in needs only this.
+      runnable: :starting,
       port: nil,
       buffer: [],
       next_id: 1,
@@ -132,13 +156,20 @@ defmodule AtMcp.Spaces.Helper do
   @impl true
   def handle_continue(:check, state) do
     status = check(state.opts)
+    runnable = check(Keyword.put(state.opts, :enabled, true))
 
     case status do
-      :ok -> :ok
-      {:error, reason} -> Logger.info("Spaces are off: #{describe(reason)}")
+      :ok ->
+        :ok
+
+      {:error, :disabled} when runnable == :ok ->
+        Logger.info("Spaces are off: #{describe(:disabled)}; the helper runs for sign-in alone")
+
+      {:error, reason} ->
+        Logger.info("Spaces are off: #{describe(reason)}")
     end
 
-    {:noreply, %{state | status: status}}
+    {:noreply, %{state | status: status, runnable: runnable}}
   end
 
   @doc false
@@ -147,6 +178,7 @@ defmodule AtMcp.Spaces.Helper do
 
   @impl true
   def handle_call(:available, _from, state), do: {:reply, state.status, state}
+  def handle_call(:runnable, _from, state), do: {:reply, state.runnable, state}
 
   def handle_call(:os_pid, _from, %{port: port} = state) when is_port(port),
     do: {:reply, port |> Port.info(:os_pid) |> elem(1), state}
@@ -154,9 +186,17 @@ defmodule AtMcp.Spaces.Helper do
   def handle_call(:os_pid, _from, state), do: {:reply, nil, state}
 
   def handle_call(
-        {:call, _method, _params, _timeout},
+        {:call, method, _params, _timeout},
         _from,
         %{status: {:error, reason}} = state
+      )
+      when not (method in @sign_in and reason == :disabled),
+      do: {:reply, {:error, unavailable(reason)}, state}
+
+  def handle_call(
+        {:call, _method, _params, _timeout},
+        _from,
+        %{runnable: {:error, reason}} = state
       ),
       do: {:reply, {:error, unavailable(reason)}, state}
 

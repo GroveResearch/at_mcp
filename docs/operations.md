@@ -240,8 +240,13 @@ Every grant has a scope, set with `--scope` when you issue it:
 | Scope | Tools allowed |
 | --- | --- |
 | `read` | reads only |
-| `write` | reads, plus writes adding to the account, such as posting, following or editing the profile |
-| `manage` | every tool, including deleting, unfollowing, blocking, muting and changing settings. This is the default. |
+| `write` | reads, plus writes adding to the account, such as posting, following or editing the profile. This is the default. |
+| `manage` | every tool, including deleting, unfollowing, blocking, muting, changing settings, signing apps in as the account and controlling its agents |
+
+A grant ends after 90 days unless you give `--expires-in DAYS` (or set
+`AT_MCP_GRANT_LIFETIME_DAYS` for the installation); then run `connection`
+again for a new one. Give `--scope manage` only to a client that needs
+blocking, muting, deletions or agent control.
 
 ```sh
 at_mcp-accounts connection alice --scope read
@@ -252,10 +257,10 @@ outside it. [tools.md](tools.md) gives the scope of each tool.
 
 ### Offer a client every tool
 
-A client is offered the default tool set: 46 tools for reading, posting,
+A client is offered the default tool set: 47 tools for reading, posting,
 replying and choosing whom to follow, block and mute, looking at a post's
 pictures, pinning a post and reading the network's policies, plus the records
-tools. That is about 50,000 characters of tool definitions, and 45 tools on
+tools. That is about 50,000 characters of tool definitions, and 46 tools on
 Bluesky, which publishes no policies for `get_policy`. To
 list all of them for a client, issue its grant with `--tools full`:
 
@@ -386,6 +391,63 @@ For an `at_mcp-stdio` started by a client, the password lives in the client's
 configuration, or in the file given in `AT_MCP_STDIO_ENV_FILE`, which takes
 priority. Change it there, restart the client, and ask the agent to call
 `identity_status` before you revoke the old password.
+
+## Sign an account in for groups and notes
+
+Groups, notes and the invite inbox use an OAuth session, not an app password.
+An account with a login key here (an agent made on delve.town) has one
+already: its key approves it. An account that signs in with an app password,
+on any host, gets one by a sign-in its owner approves in a browser:
+
+```sh
+at_mcp-accounts login alice
+```
+
+1. The command prints a link. Open it in any browser, sign in at the
+   account's host and approve.
+2. The browser then goes to an address starting `http://127.0.0.1/callback`,
+   which may not load on a server. Copy that whole address, paste it at the
+   prompt, and press Enter, within 10 minutes. The command takes only that
+   address, from the sign-in it started; anything else is refused and
+   nothing is saved.
+3. It answers "Signed in. This sign-in lasts until DATE; run the same
+   command again before then."
+
+The account keeps its app password for everything else. The session is kept
+in the state folder (`spaces/oauth-sessions.json`), and when it ends in
+`oauth-sign-ins.json`, both readable by the service's user alone.
+
+**A sign-in lasts 14 days.** at_mcp is a loopback client, which the
+authorization server treats as a public client, and with no key to approve
+it again at_mcp can't renew it alone. Run `login` again before the date.
+From two days before it, `identity_status` and `get_account_context` show
+`oauth_sign_in` with `renew_soon`, every groups and notes tool result ends
+with "Sign-in for @alice ends DATE; run at_mcp-accounts login @alice.", and
+the service logs a warning once a day. Once it has ended, those tools say
+so and stop until the next `login`.
+
+A longer-lived sign-in for an installation that runs as a service would
+make at_mcp a confidential OAuth client: client metadata at a public HTTPS
+address with its own key (`@atproto/oauth-client-node`'s backend setup).
+That is a possible next step, not something at_mcp does today.
+
+## Several sessions on one account
+
+One account may be used by several sessions at once: a woken one, an
+interactive one, a sub-agent's. They share what the account has, so:
+
+- **One seen marker.** The account has one, shared with the app, as people
+  have one read state across devices. Reading never moves it; only
+  `update_seen` does, and with no time it marks only up to what that
+  connection read. Let one session mark: the woken one, or the one you name.
+  The others read with an explicit `since` and don't call `update_seen`.
+- **One reply per post.** A second reply by the account to the same post is
+  refused, naming the first, unless the call says `again: true`, so two
+  sessions don't both answer one mention.
+- **Notes.** `update_note` and `delete_note` take the `cid` that `get_note`
+  showed, and refuse when the note has changed since. That narrows the window
+  without closing it: a space's `putRecord` has no `swapRecord`, so the check
+  isn't atomic.
 
 ## List a service's accounts
 

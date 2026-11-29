@@ -222,7 +222,7 @@ defmodule AtMcp.MCP.Schemas do
   defmacro since do
     Macro.escape(
       description:
-        "Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. The first read of the notifications with last_read starts where this account last marked them seen.",
+        "Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. For the notifications, last_read is the app's seen marker; reading never moves it, update_seen does.",
       schema: %{type: "string"}
     )
   end
@@ -1487,11 +1487,32 @@ defmodule AtMcp.MCP.Schemas do
   end
 
   # The account's login state and its write quota.
+  defp oauth_sign_in_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "description" =>
+        "For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends",
+      "properties" => %{
+        "until" => %{"type" => "string"},
+        "status" => %{
+          "type" => "string",
+          "description" =>
+            "active; renew_soon (within 2 days of the end: its operator runs at_mcp-accounts login again); or ended"
+        }
+      }
+    }
+
   defp identity_status_schema do
     object(%{
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
         nullable_string("When the account is logged out: that it is, and what happens next"),
+      "can_act" =>
+        nullable_boolean(
+          "Whether the server lets the account act now; false when its principal stopped it or the server suspended agents"
+        ),
+      "stopped" => nullable_string("When it can't act: why, and who must act"),
+      "oauth_sign_in" => oauth_sign_in_schema(),
       "did" => nullable_string("Account DID"),
       "handle" => nullable_string("Account handle"),
       "login_count" => %{"type" => "integer"},
@@ -1601,6 +1622,19 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "The account's read position in this feed after this read. It stays where it was until a read reaches the old position."
           ),
+        "seen_marker" =>
+          nullable_boolean(
+            "true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)"
+          ),
+        "mark_seen_at" =>
+          nullable_string(
+            "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
+          ),
+        "group_posts_hidden" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
+        },
         "read_position_unsaved" =>
           nullable_string("The error that stopped at_mcp from saving the read position."),
         "since_unread" =>
@@ -1638,7 +1672,7 @@ defmodule AtMcp.MCP.Schemas do
 
   defp note_properties do
     %{
-      "uri" => nullable_string("The note's URI in this account's personal space"),
+      "uri" => nullable_string("The note's URI in this agent's state space"),
       "rkey" =>
         nullable_string("The note's key, which get_note, update_note and delete_note take"),
       "cid" => nullable_string("CID of the note as written"),
@@ -1669,6 +1703,25 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "Whether the group counts this account's own confirmation of its membership, which its roster needs; null when the group host doesn't say"
           ),
+        "new_posts" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Posts others made in the group's feeds since this account last read them here (get_space_feed with since: last_read)"
+        },
+        "new_posts_at_least" =>
+          nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
+        "new_posts_since" =>
+          nullable_string("last read here, or never read here (every post counts as new)"),
+        "town_declined" =>
+          nullable_boolean(
+            "True when the founder chose no town AppView grant (town_notifications false): members get no Delvetown notifications from it"
+          ),
+        "appview_lost" =>
+          nullable_boolean(
+            "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
+          ),
+        "appview_request" =>
+          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"
@@ -1679,6 +1732,39 @@ defmodule AtMcp.MCP.Schemas do
           "description" =>
             "The group's feeds, at:space/ URIs: post there with post's space, read with get_space_feed"
         }
+      }
+    }
+
+  # The groups an agent was the only admin of, read before it is stopped,
+  # deleted or handed off.
+  defp last_admin_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "description" =>
+        "The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none",
+      "properties" => %{
+        "checked" => %{"type" => "boolean"},
+        "groups" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "display_name" => nullable_string()
+            }
+          }
+        },
+        "made_admin" =>
+          nullable_boolean("This account was made an admin of each (make_principal_admin)"),
+        "made_admin_failed" => nullable_string("Why that failed, where it did"),
+        "invited" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "Groups where this account isn't a member, so it was sent an invite as the agent instead: the admin role follows once it accepts",
+          "items" => any_object()
+        },
+        "why" => nullable_string("Why it couldn't be read")
       }
     }
 
@@ -1732,6 +1818,8 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts"
           ),
+        "confirmation_error" =>
+          nullable_string("Why the confirmation wasn't written, as the service said"),
         "confirmation_note" =>
           nullable_string("Why the confirmation isn't written yet, when it isn't"),
         "membership" => any_object(),
@@ -1750,16 +1838,29 @@ defmodule AtMcp.MCP.Schemas do
           "items" => %{"type" => "string"},
           "description" => "The group's feed, an at:space/ URI: post there with post's space"
         },
-        "feed_note" => nullable_string("Why the feed wasn't made, when it wasn't"),
+        "feed_note" => nullable_string("That the feed wasn't made, when it wasn't"),
+        "feed_error" => nullable_string("Why, as the group host said"),
         "confirmed" =>
           nullable_boolean("Whether the founder's confirmation of its membership is written"),
         "notifications_member" =>
           nullable_string(
             "The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it"
           ),
-        "join_policy" =>
-          nullable_string("The join policy the group takes once its notifications member is in"),
-        "next" => nullable_string("What to do next: invite people")
+        "appview" => %{
+          "type" => ["object", "null"],
+          "description" =>
+            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+          "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
+        },
+        "join_policy" => nullable_string("The join policy the group host has for the group"),
+        "join_policy_confirmed" =>
+          nullable_boolean("Whether the group host's policy, read back, is the one asked for"),
+        "join_policy_note" => nullable_string("What to do when it isn't, or couldn't be read"),
+        "next" => nullable_string("What to do next: invite people"),
+        "second_admin" =>
+          nullable_string(
+            "That the group has one admin, and how to add a second (add_group_admin) so it isn't left without one"
+          )
       })
 
   defp spaces_schema(:invited),
@@ -1795,7 +1896,40 @@ defmodule AtMcp.MCP.Schemas do
         "group" => nullable_string(),
         "member" => nullable_string(),
         "admitted" => nullable_boolean(),
-        "denied" => nullable_boolean()
+        "denied" => nullable_boolean(),
+        "removed" => nullable_boolean()
+      })
+
+  defp spaces_schema(:app_sign_in),
+    do:
+      object(%{
+        "app" => %{
+          "type" => ["object", "null"],
+          "description" =>
+            "The app asking: its client_id, and the name and uri its metadata gives",
+          "properties" => %{
+            "client_id" => nullable_string(),
+            "name" => nullable_string(),
+            "uri" => nullable_string()
+          }
+        },
+        "redirect_url" => nullable_string("Where the app's sign-in returns to"),
+        "granted" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" => "The scopes the app asks for (and, approved, gets)"
+        },
+        "granted_in_words" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" => "What each scope lets the app do, in plain words"
+        },
+        "previewed" => nullable_boolean(),
+        "approved" => nullable_boolean(),
+        "denied" => nullable_boolean(),
+        "callback_url" =>
+          nullable_string("Approved: hand this URL back to the app to finish its sign-in"),
+        "note" => nullable_string()
       })
 
   defp spaces_schema(:membership_confirmed),
@@ -1836,7 +1970,10 @@ defmodule AtMcp.MCP.Schemas do
         },
         "approved" => nullable_boolean(),
         "previewed" => nullable_boolean(),
-        "redirect_url" => nullable_string("Hand this to the app to finish its sign-in"),
+        "redirect_url" =>
+          nullable_string(
+            "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
+          ),
         "request" => any_object()
       })
 
@@ -1850,12 +1987,89 @@ defmodule AtMcp.MCP.Schemas do
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
+        "state" =>
+          nullable_string(
+            "active or stopped, after the call; not_started when a step of start_agent didn't happen"
+          ),
+        "key_enrolled" => nullable_boolean("start_agent: the new login key is enrolled"),
+        "activation" =>
+          nullable_string(
+            "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
+          ),
+        "signed_in" => nullable_boolean("start_agent: the new key signs in as the agent here"),
+        "automation_label_error" =>
+          nullable_string("Why the label wasn't set, as the service said"),
+        "automation_label" =>
+          nullable_string(
+            "Whether the agent's profile carries the Automation label (bot), and how it changes"
+          ),
+        "reactivated" => nullable_boolean(),
+        "new_login_key" => nullable_boolean(),
+        "outstanding" => %{
+          "description" => "What the PDS says may outlive the revoke, as it gives it",
+          "type" => ["array", "object", "string", "null"]
+        },
+        "revocation_complete_at" =>
+          nullable_string("When the PDS says nothing it issued works any more"),
+        "elsewhere" => nullable_string("What other services hold, which no PDS ends"),
         "deleted" => nullable_boolean(),
+        "last_admin" => last_admin_schema(),
         "next" => nullable_string("How to run the new agent"),
         "status" => nullable_string()
       })
 
-  defp spaces_schema(:agents), do: object(%{"agents" => any_list()})
+  defp spaces_schema(:account_context), do: account_context_schema()
+
+  defp spaces_schema(:group_admin),
+    do:
+      object(%{
+        "group" => nullable_string(),
+        "member" => nullable_string("Who is now an admin: their DID"),
+        "admin" => nullable_boolean(),
+        "already" => nullable_boolean("They were an admin already; nothing was written"),
+        "invited" =>
+          nullable_boolean(
+            "They weren't a member, and the group host gives roles only to members: an invite was sent instead, which they accept themselves; then add_group_admin again"
+          ),
+        "invite" => nullable_string("The invite's at:space/ URI, in their invite inbox"),
+        "as" => nullable_string("The account that made the change, an admin there")
+      })
+
+  defp spaces_schema(:my_agents),
+    do:
+      object(%{
+        "count" => %{
+          "type" => ["integer", "null"],
+          "description" => "Agents listed, at every depth"
+        },
+        "agents" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "state" =>
+                nullable_string("active, stopped (its key suspended), deactivated or taken down"),
+              "principal" => nullable_string(),
+              "depth" => %{"type" => ["integer", "null"]},
+              "linked_at" => nullable_string(),
+              "key_enrolled_at" => nullable_string(),
+              "key_suspended_at" => nullable_string(),
+              "sessions" => %{"type" => ["integer", "null"]},
+              "last_active_at" =>
+                nullable_string(
+                  "The later of its last repository commit and its last session refresh"
+                ),
+              "agents" => %{
+                "type" => ["array", "null"],
+                "description" => "Its own agents, in the same shape",
+                "items" => any_object()
+              }
+            }
+          }
+        }
+      })
 
   defp spaces_schema(:endorsement),
     do:
@@ -1869,19 +2083,71 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "did" => nullable_string(),
+        "handle" => nullable_string("The account's handle, from its public profile"),
+        "display_name" => nullable_string(),
+        "account" =>
+          nullable_string(
+            "Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)"
+          ),
         "principals" => %{
           "type" => ["array", "null"],
           "items" => %{
             "type" => "object",
             "properties" => %{
               "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",
-                "description" => "true when the principal's endorsement completes the pair"
-              }
+                "description" =>
+                  "true when the principal's endorsement, as its repository proves it, completes the pair"
+              },
+              "confirmation" =>
+                nullable_string(
+                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
+                )
             }
           }
         }
+      })
+
+  @doc "get_account_context's output: each part an object, which may say `status` and `why` instead."
+  def account_context, do: account_context_schema()
+
+  defp account_context_schema,
+    do:
+      object(%{
+        "next" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "The calls this view offers, each with its exact arguments, only tools this connection's grant reaches",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "tool" => %{"type" => "string"},
+              "arguments" => any_object(),
+              "about" => nullable_string()
+            }
+          }
+        },
+        "sign_in" =>
+          nullable_string(
+            "When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon"
+          ),
+        "spaces_host" =>
+          nullable_string(
+            "none: this account's own host serves no Spaces, so no notes or groups here"
+          ),
+        "can" =>
+          nullable_string(
+            "What this connection's grant allows: read, write or manage; the view offers only calls it allows"
+          ),
+        "identity" => any_object(),
+        "principal" => any_object(),
+        "notes" => any_object(),
+        "notifications" => any_object(),
+        "invites" => any_object(),
+        "groups" => any_object()
       })
 
   defp object(properties) do

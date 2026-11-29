@@ -29,6 +29,7 @@ import { withFileLock } from './lock.ts'
 import { join } from 'node:path'
 
 export const REDIRECT_URI = 'http://127.0.0.1/callback'
+const PENDING_MS = 10 * 60 * 1000
 
 export type OAuthConfig = {
   stateDir: string
@@ -64,6 +65,13 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  // Sign-ins a person approves in a browser (`begin`), by their state, until
+  // `finish` takes the address they ended on. In memory: a pending sign-in
+  // lives only in the process that began it, for at most PENDING_MS.
+  #pending = new Map<
+    string,
+    { scope: string; did: string; url: URL; at: number; client: NodeOAuthClient; sessions: MemoryStore<NodeSavedSession> }
+  >()
 
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
@@ -73,6 +81,18 @@ export class OAuthSessions {
   client(scope: string): NodeOAuthClient {
     const known = this.#clients.get(scope)
     if (known) return known
+    const client = this.#make(scope, this.sessions, new MemoryStore<NodeSavedState>())
+    return client
+  }
+
+  // A client for `scope` keeping its sessions and pending requests in the
+  // stores given: the shared session file for logins, or stores of a single
+  // browser sign-in's own until it is known to be the account asked for.
+  #make(
+    scope: string,
+    sessionStore: { get(k: string): Promise<NodeSavedSession | undefined>; set(k: string, v: NodeSavedSession): Promise<void>; del(k: string): Promise<void> },
+    stateStore: MemoryStore<NodeSavedState>,
+  ): NodeOAuthClient {
     const clientId = buildAtprotoLoopbackClientId({
       scope,
       redirect_uris: [REDIRECT_URI],
@@ -88,8 +108,8 @@ export class OAuthSessions {
         application_type: 'native',
         dpop_bound_access_tokens: true,
       },
-      stateStore: new MemoryStore<NodeSavedState>(),
-      sessionStore: this.sessions,
+      stateStore,
+      sessionStore,
       fetch: this.config.fetch,
       allowHttp: this.config.allowHttp,
       plcDirectoryUrl: this.config.plcDirectoryUrl,
@@ -115,8 +135,94 @@ export class OAuthSessions {
           createHash(algorithm.name).update(bytes).digest(),
       },
     } as ConstructorParameters<typeof NodeOAuthClient>[0])
-    this.#clients.set(scope, client)
     return client
+  }
+
+  /**
+   * Starts a sign-in a person approves in a browser, for an account with no
+   * login key here (one on any host): the authorization URL to open. The
+   * browser ends on REDIRECT_URI, which loads nothing on a server; `finish`
+   * takes that address.
+   */
+  async begin({ account, did, scope }: { account: string; did: string; scope: string }) {
+    for (const [state, p] of this.#pending) {
+      if (Date.now() - p.at > PENDING_MS) {
+        this.#pending.delete(state)
+        await p.client.abortRequest(p.url).catch(() => {})
+      }
+    }
+    // A client of this sign-in's own: its session stays here until it is
+    // known to be `did`'s, so a person who chooses another account in the
+    // browser touches no session another account holds.
+    const sessions = new MemoryStore<NodeSavedSession>()
+    const states = new MemoryStore<NodeSavedState>()
+    const client = this.#make(scope, sessions, states)
+    let url: URL
+    try {
+      url = await client.authorize(account, { scope })
+    } catch (err) {
+      const cause = (err as { cause?: Error }).cause
+      throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
+    }
+    const [state, ...more] = await states.keys()
+    if (!state || more.length > 0) {
+      await client.abortRequest(url).catch(() => {})
+      throw indeterminate('state_unknown', 'the sign-in could not be started: start it again')
+    }
+    this.#pending.set(state, { scope, did, url, at: Date.now(), client, sessions })
+    return { url: url.toString(), expiresInSeconds: PENDING_MS / 1000 }
+  }
+
+  /**
+   * Finishes a sign-in `begin` started, from the address the browser ended
+   * on. Only REDIRECT_URI with the state of a pending sign-in from this
+   * process, under PENDING_MS old, is taken; anything else is refused and
+   * nothing is exchanged.
+   */
+  async finish({ url: given }: { url: string }) {
+    let url: URL
+    try {
+      url = new URL(String(given).trim())
+    } catch {
+      throw refused('not_a_redirect', 'that is not an address: paste the whole address the browser ended on')
+    }
+    const expected = new URL(REDIRECT_URI)
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+      throw refused('not_a_redirect', `that is not the address the sign-in ends on (${REDIRECT_URI}?...)`)
+    }
+    const state = url.searchParams.get('state') ?? ''
+    const pending = this.#pending.get(state)
+    if (!state || !pending) throw refused('not_pending', 'that address is not from the sign-in started here: start it again')
+    this.#pending.delete(state)
+    const { client } = pending
+    if (Date.now() - pending.at > PENDING_MS) {
+      await client.abortRequest(pending.url).catch(() => {})
+      throw refused('expired', 'that sign-in was started more than 10 minutes ago: start it again')
+    }
+    const error = url.searchParams.get('error')
+    if (error) {
+      await client.abortRequest(pending.url).catch(() => {})
+      throw refused('denied', `the sign-in wasn't approved (${error}${url.searchParams.get('error_description') ? `: ${url.searchParams.get('error_description')}` : ''})`)
+    }
+    let session: OAuthSession
+    try {
+      ;({ session } = await client.callback(url.searchParams, { redirect_uri: REDIRECT_URI }))
+    } catch (err) {
+      throw refused('callback_failed', `the sign-in couldn't be finished: ${(err as Error).message}`)
+    }
+    // Another account than the one asked for: its new session is revoked,
+    // and nothing is kept.
+    if (session.did !== pending.did) {
+      await session.signOut().catch(() => {})
+      throw refused('wrong_account', `the browser signed in as ${session.did}, not ${pending.did}: nothing was kept; sign in again as the account asked for`)
+    }
+    const saved = await pending.sessions.get(session.did)
+    if (!saved) throw indeterminate('session_missing', 'the sign-in finished, but its session could not be read: start it again')
+    await this.sessions.set(session.did, saved)
+    this.onNewSession(session.did)
+    const info = await session.getTokenInfo(false)
+    this.config.log('info', 'oauth sign-in approved in a browser', { did: session.did, scope: info.scope })
+    return { did: session.did, scope: info.scope, expiresAt: info.expiresAt?.toISOString() ?? null }
   }
 
   /** Logs `account` in with the key at `keyFile`, for `scope`. */
@@ -132,12 +238,15 @@ export class OAuthSessions {
     }
     const code = await this.approve(url, key, {
       clientId: client.clientMetadata.client_id,
+      redirectUri: REDIRECT_URI,
       scope,
       account,
-    }).catch(async (err) => {
-      await client.abortRequest(url).catch(() => {})
-      throw err
     })
+      .then((location) => location.searchParams)
+      .catch(async (err) => {
+        await client.abortRequest(url).catch(() => {})
+        throw err
+      })
     const { session } = await client.callback(code, { redirect_uri: REDIRECT_URI })
     // A new session has a new DPoP key: anything holding the old one goes.
     this.onNewSession(session.did)
@@ -157,8 +266,16 @@ export class OAuthSessions {
   async approve(
     url: URL,
     key: LoginKey,
-    expected: { clientId: string; scope: string; account: string },
-  ): Promise<URLSearchParams> {
+    expected: {
+      clientId: string
+      scope: string
+      account: string
+      /** The exact redirect, for this helper's own client. */
+      redirectUri?: string
+      /** For another client's request: the origin its redirect must be on. */
+      redirectOrigin?: string
+    },
+  ): Promise<URL> {
     const fetch = this.config.fetch
     const preview = await fetch(url, {
       headers: { accept: 'application/json' },
@@ -175,7 +292,14 @@ export class OAuthSessions {
     const req = body.consent_request ?? {}
     const mismatches: string[] = []
     if (req.client_id !== expected.clientId) mismatches.push('client_id')
-    if (req.redirect_uri !== REDIRECT_URI) mismatches.push('redirect_uri')
+    if (expected.redirectUri != null && req.redirect_uri !== expected.redirectUri) mismatches.push('redirect_uri')
+    if (expected.redirectOrigin != null) {
+      let origin: string | undefined
+      try {
+        origin = new URL(String(req.redirect_uri)).origin
+      } catch {}
+      if (origin !== expected.redirectOrigin) mismatches.push('redirect_uri')
+    }
     if (typeof req.scope !== 'string' || !sameScopes(req.scope, expected.scope)) mismatches.push('scope')
     if (req.login_hint != null && req.login_hint !== expected.account) mismatches.push('login_hint')
     if (mismatches.length) {
@@ -201,7 +325,7 @@ export class OAuthSessions {
         if (params.get('error')) {
           throw refused('consent_denied', `the authorization server answered ${params.get('error')}: ${params.get('error_description') ?? ''}`.trim())
         }
-        return params
+        return new URL(location)
       }
       const err = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
       if (res.status === 401 && err.error === 'use_dpop_nonce' && attempt === 0) {
@@ -221,6 +345,87 @@ export class OAuthSessions {
       throw indeterminate('consent_failed', `the consent fetch answered HTTP ${res.status} ${err.error ?? ''}`.trim())
     }
     throw indeterminate('consent_failed', 'the consent fetch kept asking for a new DPoP nonce')
+  }
+
+  /**
+   * Approves another client's pending request for this account (an
+   * app's read grant, such as the town AppView's on the account's inbox)
+   * with the account's login key: the same preview, check and signed
+   * fetch as its own sign-in. Nothing is signed unless the preview names
+   * exactly `clientId`, exactly `scope`, this account, and a redirect on
+   * `clientId`'s own origin. Then the redirect is fetched, so the app's
+   * callback gets its code.
+   */
+  async approveFor({
+    keyFile,
+    account,
+    authorizationUrl,
+    clientId,
+    scope,
+  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope: string }) {
+    const url = new URL(authorizationUrl)
+    if (url.searchParams.get('client_id') !== clientId) {
+      throw refused('preview_mismatch', 'the request is not from the app at_mcp approves; nothing was signed', {
+        mismatches: ['client_id'],
+      })
+    }
+    const key = await loadKey(keyFile)
+    const location = await this.approve(url, key, {
+      clientId,
+      scope,
+      account,
+      redirectOrigin: new URL(clientId).origin,
+    })
+    const delivered = await this.config.fetch(location, { redirect: 'manual' })
+    return { approved: true, delivered: delivered.status < 400, status: delivered.status }
+  }
+
+  /**
+   * What an outside app's authorization request asks, as the authorization
+   * server shows it (the JSON preview of agent authorization): its
+   * client_id, the name and links its metadata gives, the scopes, the
+   * redirect and the login hint. Signs nothing.
+   */
+  async previewApp({ authorizationUrl }: { authorizationUrl: string }) {
+    const url = new URL(authorizationUrl)
+    const res = await this.config.fetch(url, { headers: { accept: 'application/json' }, redirect: 'manual' })
+    const type = res.headers.get('content-type') ?? ''
+    if (!res.ok || !type.includes('application/json')) {
+      throw refused(
+        'signed_authorize_unsupported',
+        `the authorization server at ${url.origin} gave no JSON preview (HTTP ${res.status}); it does not offer agent authorization by key`,
+      )
+    }
+    const body = (await res.json()) as { consent_request?: Record<string, unknown> }
+    const req = body.consent_request ?? {}
+    const meta = (req.client_metadata ?? {}) as Record<string, unknown>
+    return {
+      clientId: req.client_id ?? null,
+      clientName: meta.client_name ?? null,
+      clientUri: meta.client_uri ?? null,
+      scope: req.scope ?? null,
+      redirectUri: req.redirect_uri ?? null,
+      loginHint: req.login_hint ?? null,
+    }
+  }
+
+  /**
+   * Approves an outside app's request with the account's login key, only if
+   * it is still exactly what was previewed (client, scope, redirect, and the
+   * account), and answers the callback URL, which the agent hands back to
+   * the app. The callback is not fetched here.
+   */
+  async approveApp({
+    keyFile,
+    account,
+    authorizationUrl,
+    clientId,
+    scope,
+    redirectUri,
+  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope: string; redirectUri: string }) {
+    const key = await loadKey(keyFile)
+    const location = await this.approve(new URL(authorizationUrl), key, { clientId, scope, account, redirectUri })
+    return { callbackUrl: location.toString() }
   }
 
   async #restore(did: string, refresh: boolean | 'auto'): Promise<OAuthSession> {
