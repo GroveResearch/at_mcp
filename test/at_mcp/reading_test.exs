@@ -1159,7 +1159,36 @@ defmodule AtMcp.ReadingTest do
         ]
       })
 
-    assert principals =~ "@a.test did:plc:a is an agent of:"
+    assert principals =~
+             ~s|@a.test did:plc:a\n  Names "Pat" @p.test did:plc:p as its principal (confirmed:|
+
+    # Not endorsed: said in two sentences, naming it once in full.
+    claimed =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "a.test",
+        "principals" => [
+          %{
+            "did" => "did:plc:m",
+            "handle" => "mira.test",
+            "display_name" => "Mira",
+            "confirmed" => false,
+            "confirmation" => "not_endorsed"
+          },
+          %{"did" => "did:plc:q", "confirmation" => "unavailable", "confirmed" => false}
+        ]
+      })
+
+    assert claimed =~
+             ~s|Names "Mira" @mira.test did:plc:m as its principal. @mira.test hasn't endorsed it.|
+
+    assert claimed =~ "Names did:plc:q as its principal (unknown:"
+    refute claimed =~ "is an agent of"
+
+    nobody =
+      AtMcp.Reading.principals(%{"did" => "did:plc:a", "handle" => "a.test", "principals" => []})
+
+    assert nobody == "@a.test did:plc:a\n  It names no principal."
 
     unverified =
       AtMcp.Reading.principals(%{
@@ -1172,7 +1201,7 @@ defmodule AtMcp.ReadingTest do
     refute unverified =~ "@handle.invalid"
 
     assert principals =~
-             "\"Pat\" @p.test did:plc:p (confirmed: its endorsement, as its repository proves it, completes the pair)"
+             "\"Pat\" @p.test did:plc:p as its principal (confirmed: its endorsement, as its repository proves it, completes the pair)."
   end
 
   test "an account that never marked its notifications seen reads so, with the AppView's stand-in marker at, or 1 ms before, the newest" do

@@ -51,7 +51,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -328,7 +328,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -474,7 +474,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -737,7 +737,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -1509,8 +1509,9 @@ Structured content:
 - `account` (string): Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)
 - `did` (string)
 - `display_name` (string)
-- `handle` (string): The account's handle, from its public profile
-- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`.
+- `handle` (string): The account's handle, from its public profile; null where it didn't verify (handle_verified false)
+- `handle_verified` (boolean): false when the AppView couldn't verify the handle, which is then null
+- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`, `handle_verified`.
 
 ## `get_profile`
 
@@ -2617,7 +2618,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -2818,7 +2819,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -3134,7 +3135,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -3178,7 +3179,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists

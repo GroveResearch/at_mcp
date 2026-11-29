@@ -1239,46 +1239,68 @@ defmodule AtMcp.Reading do
 
   @doc "An account's principals, and whether each one's endorsement confirms it."
   def principals(%{"did" => _, "principals" => principals} = r) when is_list(principals) do
-    header =
-      if principals == [],
-        do:
-          cat([
-            person(r),
-            ~L" names no principal: it is not an agent, or not one of a known account."
-          ]),
-        else: cat([person(r), ~L" is an agent of:"])
-
+    # One line per principal its identity names, each saying whether that
+    # principal's endorsement confirms it.
     lines =
-      for p <- principals do
-        cat([
-          ~L"  ",
-          person(p),
-          case p["confirmation"] || if(p["confirmed"] == true, do: "confirmed") do
-            "confirmed" ->
-              ~L" (confirmed: its endorsement, as its repository proves it, completes the pair)"
-
-            "proof_invalid" ->
-              ~L" (not confirmed: its repository's proof of the endorsement doesn't hold)"
-
-            "unavailable" ->
-              ~L" (unknown: its identity or repository couldn't be read now; ask again later)"
-
-            "account_deleted" ->
-              ~L" (not an agent now: its account is deleted, though its identity still names this principal)"
-
-            "account_deactivated" ->
-              ~L" (not confirmed: its account is deactivated)"
-
-            _ ->
-              ~L" (not confirmed: no endorsement from it)"
-          end
-        ])
+      case principals do
+        [] -> [~L"  It names no principal."]
+        _ -> Enum.map(principals, &principal_line/1)
       end
 
-    to_text(join([header | lines], :line))
+    to_text(join([person(r) | lines], :line))
   end
 
   def principals(_other), do: nil
+
+  defp principal_line(p) do
+    names = cat([~L"  Names ", person(p), ~L" as its principal"])
+
+    case p["confirmation"] || if(p["confirmed"] == true, do: "confirmed") do
+      "confirmed" ->
+        cat([
+          names,
+          ~L" (confirmed: its endorsement, as its repository proves it, completes the pair)."
+        ])
+
+      "proof_invalid" ->
+        cat([
+          names,
+          ~L" (not confirmed: its repository's proof of the endorsement doesn't hold)."
+        ])
+
+      "unavailable" ->
+        cat([
+          names,
+          ~L" (unknown: its identity or repository couldn't be read now; ask again later)."
+        ])
+
+      "account_deleted" ->
+        cat([
+          names,
+          ~L" (not an agent now: its account is deleted, though its identity still names this principal)."
+        ])
+
+      "account_deactivated" ->
+        cat([names, ~L" (not confirmed: its account is deactivated)."])
+
+      _ ->
+        cat([names, ~L". ", short_person(p), ~L" hasn't endorsed it."])
+    end
+  end
+
+  # Someone named again in the same line: @handle, else display name, else
+  # the DID.
+  defp short_person(p) do
+    case p["handle"] do
+      h when is_binary(h) and h != "handle.invalid" ->
+        cat([~L"@", ident(h)])
+
+      _ ->
+        if is_binary(p["display_name"]) and p["display_name"] != "",
+          do: shown(p["display_name"]),
+          else: ident(p["did"])
+    end
+  end
 
   @doc """
   A write's result as a sentence or two saying what it did, for the text of
@@ -2061,7 +2083,7 @@ defmodule AtMcp.Reading do
         case p["handle"] do
           "handle.invalid" -> ~L"(handle not verified)"
           h when is_binary(h) -> cat([~L"@", ident(h)])
-          _ -> nil
+          _ -> if(p["handle_verified"] == false, do: ~L"(handle not verified)")
         end,
         ident(p["did"])
       ],

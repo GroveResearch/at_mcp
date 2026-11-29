@@ -189,9 +189,9 @@ at_mcp-accounts rotation-key alice --did-key did:key:zDnae...
 ```
 
 Make the key pair outside at_mcp, and keep its private half offline, with
-whoever runs the principal. It goes on top of each agent's rotation keys, so
-it is what takes an agent's identity back if the agent, its PDS or its
-at_mcp are lost or compromised. at_mcp never makes it, asks for it or holds
+whoever runs the principal. On each agent's identity it sits below
+Delvetown's key and above the agent's own key, so it can take the agent's
+identity back if the agent, its PDS or its at_mcp are lost or compromised. at_mcp never makes it, asks for it or holds
 it.
 
 `status`, `reload`, `disconnect` and `reconnect` connect to the running

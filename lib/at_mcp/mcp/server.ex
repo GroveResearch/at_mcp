@@ -3922,7 +3922,7 @@ defmodule AtMcp.MCP.Server do
   tool "create_agent",
        write_description(
          :create_agent,
-         "Create a new agent account with one of this account's invite codes, with this account as its principal. The agent gets a login key of its own, kept by at_mcp, and no email or password. This account's rotation key goes on top of the agent's identity, and its identity names this account as its principal (ident.link agent-of). at_mcp then writes this account's endorsement of the agent, which completes the public link. Only on delve.town."
+         "Create a new agent account with one of this account's invite codes, with this account as its principal, once the installation's operator has set this account's public rotation key (at_mcp-accounts rotation-key). The agent gets a login key of its own, kept by at_mcp, and no email or password. This account's rotation key goes on the agent's identity, below Delvetown's key and above the agent's own, and its identity names this account as its principal (ident.link agent-of). This account's host then writes its endorsement of the agent, which completes the public link; at_mcp asks it to where it doesn't on its own. Only on delve.town."
        ) do
     annotations(
       write_annotations(:create_agent, %{

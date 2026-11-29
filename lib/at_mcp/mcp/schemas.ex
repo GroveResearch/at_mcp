@@ -2013,7 +2013,10 @@ defmodule AtMcp.MCP.Schemas do
         "did" => nullable_string(),
         "handle" => nullable_string(),
         "login_key" => nullable_string("The agent's public login key, a did:key"),
-        "rotation_key" => nullable_string("This account's rotation key, on top of the agent's"),
+        "rotation_key" =>
+          nullable_string(
+            "This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own"
+          ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
@@ -2171,7 +2174,14 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "did" => nullable_string(),
-        "handle" => nullable_string("The account's handle, from its public profile"),
+        "handle" =>
+          nullable_string(
+            "The account's handle, from its public profile; null where it didn't verify (handle_verified false)"
+          ),
+        "handle_verified" =>
+          nullable_boolean(
+            "false when the AppView couldn't verify the handle, which is then null"
+          ),
         "display_name" => nullable_string(),
         "account" =>
           nullable_string(
@@ -2183,7 +2193,9 @@ defmodule AtMcp.MCP.Schemas do
             "type" => "object",
             "properties" => %{
               "did" => %{"type" => "string"},
-              "handle" => nullable_string(),
+              "handle" => nullable_string("null where it didn't verify (handle_verified false)"),
+              "handle_verified" =>
+                nullable_boolean("false when the AppView couldn't verify the handle"),
               "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",
