@@ -649,6 +649,48 @@ defmodule AtMcp.SpacesSessionTest do
     assert AtMcp.Spaces.StateHome.principal(agent) == agent
   end
 
+  test "the first view of the account reads each part on its own, and marks nothing seen",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+    assert {:ok, c} = AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+
+    # Its principal, as the setup pins it, and its agent state space there.
+    assert c.principal.status == "confirmed" and c.principal.did == "did:plc:principal"
+
+    assert c.notes.space ==
+             AtMcp.Spaces.agent_space_uri("did:plc:principal", "did:plc:oauthagent")
+
+    assert c.notes.ready == true
+    assert c.notes.readable_by =~ "not encrypted"
+
+    # No group host here: invites and groups say they couldn't be read,
+    # never that there are none.
+    assert c.invites.status == "unavailable" or is_integer(c.invites[:count])
+    assert c.groups.status == "unavailable"
+    refute Map.has_key?(c.groups, :count)
+
+    # Read only: nothing marked seen, nothing registered.
+    refute Enum.any?(receive_requests(), &String.contains?(&1, "updateSeen"))
+  end
+
+  defp receive_requests(acc \\ []) do
+    receive do
+      {:request, _method, url, _, _} -> receive_requests([url | acc])
+    after
+      0 -> acc
+    end
+  end
+
   test "an endorsement is confirmed only as the principal's repository proves it, and a lookup that fails isn't a no",
        ctx do
     Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")

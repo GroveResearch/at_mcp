@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 135 tools, 57 for reading and 78 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 136 tools, 58 for reading and 78 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-A client gets the default set, the 46 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
+A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -25,6 +25,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 
 | Tool | Set | What it does |
 | --- | --- | --- |
+| `get_account_context` | default | Start here: who this account is and where it stands, in one read. |
 | `get_activity_subscriptions` | full | List the accounts this account is subscribed to (subscribe_to_activity), each with what it gets of them (activity_subscription). |
 | `get_actor_feeds` | full | List the custom feeds an account made: its profile's Feeds tab. |
 | `get_actor_likes` | default | List the posts a handle or DID has liked. |

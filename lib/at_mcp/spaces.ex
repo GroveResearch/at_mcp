@@ -2813,6 +2813,102 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # --- the first view of the account (get_account_context) ---
+
+  @doc """
+  The Spaces half of `get_account_context`: who governs this account (its
+  confirmed principal, itself, or why it can't be said), its agent state
+  space (whether it is there, and who can read it), the group invites
+  waiting, and its groups. Each part is read on its own, so one that can't be
+  read says so (`unavailable`, with why) and the others still answer; nothing
+  is marked read or seen.
+  """
+  def account_context(session) do
+    did = Session.did(session)
+
+    principal =
+      case principal_of(session) do
+        {:ok, p} ->
+          profile = author_profiles(session, [p])[p] || %{}
+
+          %{
+            status: "confirmed",
+            did: p,
+            handle: profile["handle"],
+            display_name: profile["displayName"]
+          }
+
+        :none ->
+          %{status: "self", did: did}
+
+        {:error, %Failure{detail: :principal_unavailable}} ->
+          %{status: "unavailable"}
+
+        {:error, %Failure{detail: :principal_conflict, message: m}} ->
+          %{status: "conflict", why: m}
+
+        {:error, %Failure{detail: :principal_unconfirmed, message: m}} ->
+          %{status: "unconfirmed", why: m}
+
+        {:error, f} ->
+          %{status: "unavailable", why: to_failure(f).message}
+      end
+
+    notes =
+      case notes_space_of(session) do
+        {:ok, space} ->
+          ready =
+            case helper(session, "space.records.list", %{space: space, limit: 1}) do
+              {:ok, _} -> true
+              {:error, %Failure{detail: "SpaceNotFound"}} -> false
+              _ -> nil
+            end
+
+          %{space: space, ready: ready, readable_by: @readable_by}
+
+        {:error, f} ->
+          %{status: "unavailable", why: to_failure(f).message}
+      end
+
+    invites =
+      case list_group_invites(session) do
+        {:ok, %{invites: list}} ->
+          %{
+            count: length(list),
+            items:
+              for i <- Enum.take(list, 5) do
+                g = i[:group] || i["group"] || %{}
+
+                %{
+                  did: g[:did] || g["did"],
+                  handle: g[:handle] || g["handle"],
+                  display_name: g[:display_name] || g["display_name"]
+                }
+              end
+          }
+
+        {:error, f} ->
+          %{status: "unavailable", why: to_failure(f).message}
+      end
+
+    groups =
+      case get_my_groups(session) do
+        {:ok, %{groups: list}} ->
+          %{
+            count: length(list),
+            items:
+              for g <- Enum.take(list, 10) do
+                Map.take(g, [:did, :handle, :display_name, :new_posts, :feeds])
+              end
+          }
+
+        {:error, f} ->
+          %{status: "unavailable", why: to_failure(f).message}
+      end
+
+    {:ok, %{principal: principal, notes: notes, invites: invites, groups: groups}}
+  end
+
   # --- the Automation label ---
 
   @doc """

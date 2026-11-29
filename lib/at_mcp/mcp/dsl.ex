@@ -138,13 +138,10 @@ defmodule AtMcp.MCP.DSL do
         {:ok, result, state} = super(params, state)
         result = Map.put(result, "serverInfo", __server_info__())
 
-        # A session on the default set is told what the full set adds, so a
+        # Every session is pointed to get_account_context, its first view;
+        # one on the default set is also told what the full set adds, so a
         # model that finds no tool for a task can tell its person why.
-        result =
-          case AtMcp.MCP.ToolSet.instructions(state) do
-            nil -> result
-            text -> Map.put(result, "instructions", text)
-          end
+        result = Map.put(result, "instructions", AtMcp.MCP.ToolSet.instructions(state))
 
         {:ok, result, state}
       end

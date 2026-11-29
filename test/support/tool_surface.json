@@ -251,6 +251,12 @@
         "actor"
       ]
     },
+    "get_account_context": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
     "get_activity_subscriptions": {
       "arguments": {
         "cursor": "string",

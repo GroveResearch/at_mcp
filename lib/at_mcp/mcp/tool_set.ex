@@ -34,7 +34,7 @@ defmodule AtMcp.MCP.ToolSet do
     get_unread_count identity_status like mute post reply repost search_actors
     search_posts unblock unfollow unlike unmute unrepost update_profile update_seen
     get_post_images pin_post get_policy
-    get_record put_record delete_record
+    get_record put_record delete_record get_account_context
   )
 
   # The personal notes, the group invites waiting for the account and the
@@ -65,8 +65,12 @@ defmodule AtMcp.MCP.ToolSet do
   The server instructions for a session: on the default set, on a network
   with town spaces, what the full set adds. Nil otherwise.
   """
+  @start "Start with get_account_context: who this account is, its principal, its notes, notifications and groups, in one read that marks nothing seen."
+
   def instructions(state) do
-    if of(state) == "default" and AtMcp.Network.spaces() != nil, do: @full_adds
+    if of(state) == "default" and AtMcp.Network.spaces() != nil,
+      do: @start <> " " <> @full_adds,
+      else: @start
   end
 
   defp default_names, do: if(notes?(), do: @default ++ @notes, else: @default)

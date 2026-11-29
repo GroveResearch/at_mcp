@@ -15,7 +15,9 @@ defmodule AtMcp.ToolSetTest do
   # on every request; raise it only for a tool or argument agents use.
   # 2026-11-28: +100 for get_notifications' include_group_posts, which an
   # agent needs to see the group posts the list now leaves out.
-  @default_bound 51_100
+  # 2026-11-29: +600 for get_account_context, the first view of the account
+  # an outside review asked for, which every session's instructions name.
+  @default_bound 51_700
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -318,12 +320,18 @@ defmodule AtMcp.ToolSetTest do
       result["instructions"]
     end
 
+    # Every session is pointed to its first view of the account.
+    start = "Start with get_account_context"
+
     Application.put_env(:at_mcp, :network, :delve)
     assert init.(%{}) =~ "need the full tool set (AT_MCP_TOOLS=full); ask the person running you"
-    assert init.(%{tools: "full"}) == nil
+    assert init.(%{}) =~ start
+    assert init.(%{tools: "full"}) =~ start
+    refute init.(%{tools: "full"}) =~ "AT_MCP_TOOLS=full"
 
     Application.put_env(:at_mcp, :network, :bluesky)
-    assert init.(%{}) == nil
+    assert init.(%{}) =~ start
+    refute init.(%{}) =~ "AT_MCP_TOOLS=full"
   end
 
   test "a group's posts are said to be private to it where they are written and read" do

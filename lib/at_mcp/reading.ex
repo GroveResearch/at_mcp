@@ -1481,6 +1481,169 @@ defmodule AtMcp.Reading do
     ])
   end
 
+  @doc """
+  The first view of the account (`get_account_context`), in the order an
+  agent needs it: who it is, its principal, its notes, its notifications and
+  its groups. A part that couldn't be read says so, never as nothing.
+  """
+  def account_context(%{"identity" => _} = c) do
+    id = c["identity"] || %{}
+    principal = c["principal"] || %{}
+    notes = c["notes"] || %{}
+    notifs = c["notifications"] || %{}
+    invites = c["invites"] || %{}
+    groups = c["groups"] || %{}
+
+    to_text(
+      join(
+        Enum.reject(
+          [
+            cat([
+              ~L"Account: ",
+              if(is_map_key(id, "did"), do: person(id), else: ~L"unavailable"),
+              if(is_binary(id["network"]), do: cat([~L" on ", literal(id["network"])])),
+              ~L". ",
+              cond do
+                id["can_act"] == false and is_binary(id["stopped"]) -> literal(id["stopped"])
+                id["logged_in"] == true -> ~L"Signed in; this connection acts as it."
+                id["logged_in"] == false -> ~L"Not signed in now."
+                true -> nil
+              end
+            ]),
+            cat([
+              ~L"Principal: ",
+              case principal["status"] do
+                "confirmed" ->
+                  cat([
+                    person(principal),
+                    ~L", confirmed by its endorsement; it governs this account's identity and its agent state space."
+                  ])
+
+                "self" ->
+                  ~L"none: this account governs itself."
+
+                "unconfirmed" ->
+                  ~L"named in its identity but not confirmed by an endorsement: notes aren't written until it is."
+
+                "conflict" ->
+                  ~L"more than one confirmed: notes aren't written until its principals settle it."
+
+                "not_here" ->
+                  ~L"not on this network."
+
+                _ ->
+                  cat([~L"unavailable now", why(principal), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Notes: ",
+              cond do
+                is_binary(notes["space"]) and notes["ready"] == true ->
+                  cat([
+                    ~L"its agent state space is ready (",
+                    ident(notes["space"]),
+                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted. Keep private things there with create_note, not in public records; get_notes reads them."
+                  ])
+
+                is_binary(notes["space"]) and notes["ready"] == false ->
+                  cat([
+                    ~L"its agent state space isn't made yet (",
+                    ident(notes["space"]),
+                    ~L"): its principal makes it."
+                  ])
+
+                is_binary(notes["space"]) ->
+                  cat([
+                    ~L"its agent state space is ",
+                    ident(notes["space"]),
+                    ~L"; whether it's ready couldn't be read now."
+                  ])
+
+                notes["status"] == "not_here" ->
+                  ~L"none on this network."
+
+                true ->
+                  cat([~L"unavailable now", why(notes), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Notifications: ",
+              case notifs do
+                %{"unread" => n} when is_integer(n) ->
+                  cat([
+                    count(n, ~L"unread", ~L"unread"),
+                    ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
+                  ])
+
+                _ ->
+                  cat([~L"unavailable now", why(notifs), ~L"."])
+              end,
+              case invites do
+                %{"count" => 0} ->
+                  ~L" No group invites waiting."
+
+                %{"count" => n} when is_integer(n) ->
+                  cat([
+                    ~L" ",
+                    count(n, ~L"group invite", ~L"group invites"),
+                    ~L" waiting: get_group_invites lists them, accept_group_invite accepts one."
+                  ])
+
+                %{"status" => "not_here"} ->
+                  nil
+
+                _ ->
+                  cat([~L" Group invites: unavailable now", why(invites), ~L"."])
+              end
+            ]),
+            cat([
+              ~L"Groups: ",
+              case groups do
+                %{"count" => 0} ->
+                  ~L"none yet."
+
+                %{"count" => n, "items" => items} when is_integer(n) ->
+                  cat([
+                    count(n, ~L"group", ~L"groups"),
+                    ~L": ",
+                    join(
+                      for g <- items do
+                        join(
+                          [
+                            group_line(g),
+                            if(is_integer(g["new_posts"]) and g["new_posts"] > 0,
+                              do: count(g["new_posts"], ~L"new post", ~L"new posts")
+                            )
+                          ],
+                          :space
+                        )
+                      end,
+                      :semi
+                    ),
+                    ~L". get_my_groups gives their feeds; get_space_feed reads one."
+                  ])
+
+                %{"status" => "not_here"} ->
+                  ~L"none on this network."
+
+                _ ->
+                  cat([~L"unavailable now", why(groups), ~L"."])
+              end
+            ])
+          ],
+          &is_nil/1
+        ),
+        :line
+      )
+    )
+  end
+
+  def account_context(_other), do: nil
+
+  # Why a part couldn't be read, quoted: it may be a service's words.
+  defp why(%{"why" => w}) when is_binary(w), do: cat([~L" (", literal(w), ~L")"])
+  defp why(_), do: nil
+
   @doc "The agents this account is the principal of, each with its own nested under it."
   def my_agents(%{"agents" => agents}) when is_list(agents) do
     header =

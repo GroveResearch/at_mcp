@@ -1945,6 +1945,8 @@ defmodule AtMcp.MCP.Schemas do
         "status" => nullable_string()
       })
 
+  defp spaces_schema(:account_context), do: account_context_schema()
+
   defp spaces_schema(:my_agents),
     do:
       object(%{
@@ -2015,6 +2017,20 @@ defmodule AtMcp.MCP.Schemas do
             }
           }
         }
+      })
+
+  @doc "get_account_context's output: each part an object, which may say `status` and `why` instead."
+  def account_context, do: account_context_schema()
+
+  defp account_context_schema,
+    do:
+      object(%{
+        "identity" => any_object(),
+        "principal" => any_object(),
+        "notes" => any_object(),
+        "notifications" => any_object(),
+        "invites" => any_object(),
+        "groups" => any_object()
       })
 
   defp object(properties) do

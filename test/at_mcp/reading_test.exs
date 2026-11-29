@@ -1211,6 +1211,37 @@ defmodule AtMcp.ReadingTest do
     assert marked =~ "Seen in the app up to 2026-11-28T10:04:59.000Z"
   end
 
+  test "the first view of the account says each part, and what it couldn't read as unavailable, not none" do
+    text =
+      AtMcp.Reading.account_context(%{
+        "identity" => %{
+          "did" => "did:plc:a",
+          "handle" => "a.test",
+          "network" => "delve.town",
+          "logged_in" => true,
+          "can_act" => true
+        },
+        "principal" => %{"status" => "confirmed", "did" => "did:plc:p", "handle" => "p.test"},
+        "notes" => %{
+          "space" => "at:space/did:plc:p/town.delve.space.agent/did:plc:a",
+          "ready" => true
+        },
+        "notifications" => %{"unread" => 2},
+        "invites" => %{"count" => 1},
+        "groups" => %{"status" => "unavailable", "why" => "the group host isn't answering"}
+      })
+
+    assert text =~ "Account: @a.test did:plc:a on \"delve.town\". Signed in"
+    assert text =~ "Principal: @p.test did:plc:p, confirmed by its endorsement"
+    assert text =~ "its agent state space is ready"
+    assert text =~ "create_note, not in public records"
+    assert text =~ "2 unread"
+    assert text =~ "reading marks nothing seen, update_seen does"
+    assert text =~ "1 group invite waiting"
+    assert text =~ ~s[Groups: unavailable now ("the group host isn't answering")]
+    refute text =~ "Groups: none"
+  end
+
   test "the town AppView's own request to join a group is said for what it is" do
     appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 

@@ -960,6 +960,7 @@ defmodule AtMcp.Effects do
 
   # The `AtMcp.Spaces` operations that change nothing.
   @spaces_reads [
+    :account_context,
     # at_mcp's housekeeping at an agent's start, not the agent's writing.
     :automation_label_if_agent,
     :get_my_agents,

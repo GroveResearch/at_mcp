@@ -1609,6 +1609,61 @@ defmodule AtMcp.MCP.Tools do
     end
   end
 
+  @doc """
+  The first view of the account, for `get_account_context`: who it is, who
+  its principal is, its notes, its notifications and its groups. Read only:
+  nothing is marked read or seen. Each part answers on its own; one that
+  can't be read says so, never as nothing.
+  """
+  def account_context(effects) do
+    identity =
+      case identity_status(effects) do
+        {:ok, s} ->
+          Map.take(s, [:did, :handle, :logged_in, :can_act, :stopped])
+          |> Map.put(:network, AtMcp.Network.label())
+
+        {:error, _} ->
+          %{status: "unavailable"}
+      end
+
+    unread =
+      case AtMcp.Effects.get_unread_count(effects) do
+        {:ok, %{count: n}} when is_integer(n) -> %{unread: n}
+        {:ok, %{"count" => n}} when is_integer(n) -> %{unread: n}
+        _ -> %{status: "unavailable"}
+      end
+
+    spaces =
+      cond do
+        AtMcp.Network.spaces() == nil ->
+          %{status: "not_here", why: "This network has no Spaces: no notes, groups or invites."}
+
+        not AtMcp.MCP.ToolSet.notes?() ->
+          %{status: "unavailable", why: "at_mcp's Spaces helper isn't running here."}
+
+        true ->
+          case AtMcp.Effects.spaces(effects, :account_context, []) do
+            {:ok, parts} -> parts
+            {:error, f} -> %{status: "unavailable", why: Map.get(f, :message)}
+          end
+      end
+
+    {:ok,
+     %{
+       identity: identity,
+       notifications: unread,
+       principal: Map.get(spaces, :principal, spaces_part(spaces)),
+       notes: Map.get(spaces, :notes, spaces_part(spaces)),
+       invites: Map.get(spaces, :invites, spaces_part(spaces)),
+       groups: Map.get(spaces, :groups, spaces_part(spaces))
+     }}
+  catch
+    :exit, _ -> {:error, :not_connected}
+  end
+
+  defp spaces_part(%{status: _} = why), do: why
+  defp spaces_part(_), do: %{status: "unavailable"}
+
   # Logged in here says nothing about whether the server lets the account
   # act: its principal may have stopped it, or the server suspended agents.
   # One cheap read asks the server (the unread count); only those two

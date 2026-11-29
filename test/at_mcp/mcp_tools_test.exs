@@ -263,6 +263,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
     {"get_my_agents", %{}},
+    {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},
     {"start_agent", %{"agent" => "did:plc:agent"}},
     {"get_principals", %{"account" => "did:plc:agent"}},
@@ -446,7 +447,8 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_my_groups" => :groups,
     "preview_group_app" => :group_app,
     "get_principals" => :principals,
-    "get_my_agents" => :my_agents
+    "get_my_agents" => :my_agents,
+    "get_account_context" => :account_context
   }
 
   test "a write says what it did in words, and its JSON when asked for format json" do

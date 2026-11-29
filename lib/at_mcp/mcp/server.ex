@@ -3131,6 +3131,20 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "get_account_context",
+       "Start here: who this account is and where it stands, in one read. Its handle and DID; its principal, confirmed or not; its notes (the agent state space, and who can read it); unread notifications and group invites waiting; and its groups. Reads only: nothing is marked read or seen. Each part that can't be read now says so." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.account_context())
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.MCP.Tools.account_context(state.effects),
+        state,
+        :account_context
+      )
+    end)
+  end
+
   tool "identity_status",
        "Report login status, DID, the network this account acts on, and the write quota." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
