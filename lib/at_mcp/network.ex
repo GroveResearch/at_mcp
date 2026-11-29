@@ -167,6 +167,11 @@ defmodule AtMcp.Network do
     notification_declaration: "notification.declaration"
   }
 
+  # Collections from lexicons outside any one network, the same NSID on all.
+  @shared_collections %{
+    endorsement: "link.ident.endorsement"
+  }
+
   # The lexicon-defined types AtMcp reads off a record it did not write.
   @types %{
     mention_facet: "richtext.facet#mention",
@@ -429,6 +434,9 @@ defmodule AtMcp.Network do
   def collection(kind) when is_map_key(@collections, kind),
     do: nsid(Map.fetch!(@collections, kind))
 
+  def collection(kind) when is_map_key(@shared_collections, kind),
+    do: Map.fetch!(@shared_collections, kind)
+
   @doc "The identity record collection for one account's verified authority."
   def identity_collection(kind, activated) when kind in [:profile, :follow, :block] do
     if activated,
@@ -445,6 +453,9 @@ defmodule AtMcp.Network do
 
   @doc "Whether a collection names this record kind on any supported network."
   @spec collection?(String.t(), atom()) :: boolean()
+  def collection?(collection, kind) when is_map_key(@shared_collections, kind),
+    do: collection == Map.fetch!(@shared_collections, kind)
+
   def collection?(collection, kind) when is_map_key(@collections, kind) do
     Enum.any?(@networks, fn {_name, network} ->
       collection == network.namespace <> "." <> Map.fetch!(@collections, kind)

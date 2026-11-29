@@ -29,7 +29,9 @@ defmodule AtMcp.Spaces do
 
   `org.atgrp.*`, `link.ident.*` and `com.atproto.*` names are written out
   here: they are the same on every network, as `com.atproto.*` is. The
-  town's own names come from `AtMcp.Network.spaces/0`.
+  town's own names come from `AtMcp.Network.spaces/0`. The endorsement
+  collection, which this account's repository holds, comes from
+  `AtMcp.Network.collection(:endorsement)`, so put_record can refuse it.
   """
 
   require Logger
@@ -3594,7 +3596,7 @@ defmodule AtMcp.Spaces do
   def endorse_agent(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent") do
       record = %{
-        "$type" => "link.ident.endorsement",
+        "$type" => AtMcp.Network.collection(:endorsement),
         "agent" => agent,
         "createdAt" =>
           DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
@@ -3602,7 +3604,7 @@ defmodule AtMcp.Spaces do
 
       case AtMcp.ATProto.put_record(session, %{
              repo: Session.did(session),
-             collection: "link.ident.endorsement",
+             collection: AtMcp.Network.collection(:endorsement),
              rkey: agent,
              record: record
            }) do
@@ -3665,7 +3667,7 @@ defmodule AtMcp.Spaces do
       case Helper.call("record.verify", %{
              pds: pds,
              did: principal,
-             collection: "link.ident.endorsement",
+             collection: AtMcp.Network.collection(:endorsement),
              rkey: agent,
              signingKey: key
            }) do

@@ -1425,8 +1425,14 @@ defmodule AtMcp.Effects do
     postgate: ~w(set_post_interactions),
     status: ~w(set_status),
     content_visibility: ~w(set_preference),
-    notification_declaration: ~w(set_preference)
+    notification_declaration: ~w(set_preference),
+    endorsement: ~w(endorse_agent)
   ]
+
+  @doc false
+  # For the test that every collection a tool beyond a write grant writes is
+  # refused here: put_record is a write tool and mustn't reach past it.
+  def own_tools, do: @own_tools
 
   @doc """
   Creates or replaces a record in this account's own repository. Collections

@@ -3378,7 +3378,7 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:create_group, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true
       })
@@ -3418,7 +3418,7 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:invite_to_group, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true
       })
@@ -3467,7 +3467,7 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:approve_join_request, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -3752,7 +3752,7 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:create_agent, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true
       })
@@ -3967,7 +3967,7 @@ defmodule AtMcp.MCP.Server do
     annotations(
       write_annotations(:endorse_agent, %{
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: true
       })

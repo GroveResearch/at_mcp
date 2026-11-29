@@ -24,6 +24,84 @@ defmodule AtMcp.HostedReviewTest do
     assert AtMcp.Grants.permits_scope?(:manage, "approve_group_app")
   end
 
+  # Each makes or vouches for an identity, or decides who a group holds:
+  # what a write grant handed to a model mustn't decide alone.
+  test "making agents and deciding a group's members needs a manage grant" do
+    for tool <- ~w(create_agent endorse_agent create_group invite_to_group approve_join_request) do
+      refute AtMcp.Grants.permits_scope?(:write, tool), tool
+      assert AtMcp.Grants.permits_scope?(:manage, tool), tool
+    end
+
+    # Joining, accepting an invite and confirming a membership are the
+    # account's own steps, and stay with write.
+    for tool <- ~w(join_group accept_group_invite confirm_group_membership) do
+      assert AtMcp.Grants.permits_scope?(:write, tool), tool
+    end
+  end
+
+  # The records each tool beyond a write grant writes in this account's
+  # repository. put_record and delete_record need only write, so they must
+  # refuse every one of these collections, or a write grant reaches past
+  # its tier through them.
+  @repo_writes %{
+    "block" => [:block],
+    "unblock" => [:block],
+    "block_list" => [:list_block],
+    "unblock_list" => [:list_block],
+    "delete_list" => [:list, :list_item],
+    "remove_from_list" => [:list_item],
+    "delete_post" => [:post],
+    "delete_starter_pack" => [:starter_pack],
+    "detach_quote" => [:postgate],
+    "reattach_quote" => [:postgate],
+    "hide_reply" => [:threadgate],
+    "unhide_reply" => [:threadgate],
+    "endorse_agent" => [:endorsement],
+    # The new agent's profile, with its automation self-label.
+    "create_agent" => [:profile],
+    "set_preference" => [:content_visibility, :notification_declaration],
+    "set_status" => [:status],
+    "unfollow" => [:follow],
+    "unlike" => [:like],
+    "unrepost" => [:repost],
+    "unpin_post" => [:profile]
+  }
+
+  # Tools beyond write that write no record in this account's repository:
+  # they call a service (account, preferences, a group host) or write in a
+  # Spaces space.
+  @no_repo_record ~w(approve_app_sign_in approve_group_app approve_join_request
+    create_group delete_agent delete_draft delete_note delete_record deny_join_request
+    enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
+    remove_group_member revoke_agent_sessions set_agent_status set_label_visibility
+    set_notification_setting start_agent stop_agent subscribe_labeler subscribe_to_activity
+    unbookmark unmute unmute_list unmute_thread unmute_word unsave_feed unsubscribe_labeler
+    update_note)
+
+  test "put_record and delete_record refuse every collection a tool beyond write writes" do
+    beyond_write =
+      for {tool, scope} <- AtMcp.Grants.tool_scopes(),
+          scope != :write and scope != :read,
+          do: tool
+
+    # A new tool beyond write is placed in one list or the other, so this
+    # test sees what it writes.
+    unplaced = Enum.sort(beyond_write -- (Map.keys(@repo_writes) ++ @no_repo_record))
+    assert unplaced == [], "say what these write: #{inspect(unplaced)}"
+
+    for {tool, kinds} <- @repo_writes, kind <- kinds do
+      collection = AtMcp.Network.collection(kind)
+
+      assert {:error, {:own_collection, ^collection, _}} =
+               AtMcp.Effects.put_record(nil, collection, nil, %{}),
+             "#{tool}: #{collection}"
+
+      assert {:error, {:own_collection, ^collection, _}} =
+               AtMcp.Effects.delete_record(nil, collection, "self"),
+             "#{tool}: #{collection}"
+    end
+  end
+
   # Hosted agent platforms share egress addresses. Anyone else sending from
   # the same address (another tenant) can present 10 bad grants a minute and
   # keep a valid grant from that address refused. Grants are 256-bit random,

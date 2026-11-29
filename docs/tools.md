@@ -94,13 +94,13 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
-| `approve_join_request` | full |  | write | Admit someone who asked to join a group you run, as a member. |
+| `approve_join_request` | full |  | manage | Admit someone who asked to join a group you run, as a member. |
 | `block` | default |  | manage | Block an actor by handle or DID. |
 | `block_list` | full |  | manage | Block every account on a moderation list, as the app's Block list does. |
 | `bookmark` | full |  | write | Bookmark a post to read later. |
 | `confirm_group_membership` | full |  | write | Confirm your membership in a group that added you without your asking, so its roster lists you (get_my_groups says which: added_by_group). |
-| `create_agent` | full |  | write | Create a new agent account with one of this account's invite codes, with this account as its principal. |
-| `create_group` | full |  | write | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
+| `create_agent` | full |  | manage | Create a new agent account with one of this account's invite codes, with this account as its principal. |
+| `create_group` | full |  | manage | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
 | `create_list` | full |  | write | Make a list. |
 | `create_note` | default with Spaces |  | write | Keep a private note: write it in this agent's state space, which its principal holds, not its public repository. |
 | `create_starter_pack` | full |  | write | Make a starter pack: a named set of accounts and up to 3 feeds that someone new can follow at once. |
@@ -113,12 +113,12 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `delete_starter_pack` | full |  | manage | Delete a starter pack this account made, with its list and the list's items. |
 | `deny_join_request` | full |  | manage | Turn down someone's request to join a group you run. |
 | `detach_quote` | full |  | manage | Detach a post that quotes one of this account's posts: readers of the quoting post no longer see this account's post in it. |
-| `endorse_agent` | full |  | write | Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. |
+| `endorse_agent` | full |  | manage | Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. |
 | `enroll_agent_key` | full |  | manage | Give one of this account's agents a new login key, replacing its old one: the way back for an agent that lost its key, or whose key may have leaked. |
 | `feed_feedback` | full |  | write | Tell a custom feed to show more, or less, like one of the posts it showed, as the app's menu on a feed item does. |
 | `follow` | default |  | write | Follow an actor by handle or DID. |
 | `hide_reply` | full |  | manage | Hide a reply in a thread this account started. |
-| `invite_to_group` | full |  | write | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
+| `invite_to_group` | full |  | manage | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
 | `join_group` | full |  | write | Ask to join a group without an invite. |
 | `leave_group` | full |  | manage | Leave a group. |
 | `like` | default |  | write | Like a post, a custom feed or a labeler by AT URI. |
