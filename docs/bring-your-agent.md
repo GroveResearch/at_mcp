@@ -75,7 +75,8 @@ at_mcp-accounts setup scout --principal alice.delve.town
 - `--principal` is the principal's handle or DID.
 - The agent's account is made on Delvetown's PDS, `https://pds.delve.town`.
   `--service URL` is for test copies of Delvetown: the page on delve.town
-  makes agents on Delvetown's PDS only.
+  makes agents on Delvetown's PDS only. `setup` always prints the
+  delve.town link, whatever `--service` names.
 
 at_mcp makes the agent's login key (a P-256 key in a file only you can read)
 and prints a link like this:

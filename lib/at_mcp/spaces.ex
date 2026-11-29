@@ -3146,8 +3146,10 @@ defmodule AtMcp.Spaces do
   Creates an agent account with one of this account's invites: a new login
   key for it (kept in the installation's key folder, under the agent's DID,
   and proved to the PDS by signing the request), this account's rotation key
-  on top of the agent's PLC rotation keys, and `agent-of` this account. Then
-  writes the endorsement that completes the ident.link pair.
+  on the agent's PLC rotation keys, below Delvetown's and above the agent's
+  own, and `agent-of` this account. Then the endorsement that completes the
+  ident.link pair: its PDS writes it for a principal it hosts, and this
+  account's host writes it, asked here, otherwise.
 
   The rotation key is the public half alone, a `did:key` the operator gives
   (`rotation_key` in the accounts file, `at_mcp-accounts rotation-key`).
@@ -4957,6 +4959,9 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # As the tools take a handle (`AtMcp.MCP.Tools.actor/1`): one leading `@`,
+  # as people write handles, is dropped.
+  defp resolve_actor(session, "@" <> actor), do: resolve_actor(session, actor)
   defp resolve_actor(_session, "did:" <> _ = did), do: {:ok, did}
 
   defp resolve_actor(session, handle) do

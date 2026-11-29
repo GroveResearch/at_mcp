@@ -23,8 +23,8 @@ defmodule AtMcp.AccountConfig do
   Only deterministic code reads the key: no tool takes or shows its path.
 
   `rotation_key` is a principal's public PLC rotation key, a `did:key`. With
-  it, the account acts as a principal: `create_agent` puts it on top of each
-  agent's rotation keys, and its OAuth session asks for the agent routes.
+  it, the account acts as a principal: `create_agent` puts it on each agent's
+  identity, below Delvetown's key and above the agent's own, and its OAuth session asks for the agent routes.
   Its private half is never given to AtMcp; it stays offline with whoever
   runs the principal.
   """

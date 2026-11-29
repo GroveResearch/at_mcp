@@ -2013,7 +2013,10 @@ defmodule AtMcp.MCP.Schemas do
         "did" => nullable_string(),
         "handle" => nullable_string(),
         "login_key" => nullable_string("The agent's public login key, a did:key"),
-        "rotation_key" => nullable_string("This account's rotation key, on top of the agent's"),
+        "rotation_key" =>
+          nullable_string(
+            "This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own"
+          ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
