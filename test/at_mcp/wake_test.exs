@@ -692,6 +692,43 @@ defmodule AtMcp.WakeTest do
     end)
   end
 
+  test "the wait after a failed wake runs from when it ended, not when it began" do
+    test = self()
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 100,
+        hook: fn did -> {:test, did} end,
+        run: fn _hook, _payload ->
+          send(test, {:began, System.monotonic_time(:millisecond)})
+          # A handler that takes longer than the waits, as one stopped at 30 s does.
+          Process.sleep(300)
+          send(test, {:ended, System.monotonic_time(:millisecond)})
+          {:error, :timeout}
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    capture_log(fn ->
+      send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+      assert_receive {:began, _first}, 1_000
+
+      waits =
+        for _ <- 1..3 do
+          assert_receive {:ended, ended}, 3_000
+          assert_receive {:began, began}, 3_000
+          began - ended
+        end
+
+      # 2, 4, then 8 intervals after each one ended.
+      for {wait, least} <- Enum.zip(waits, [200, 400, 800]),
+          do: assert(wait >= least - 20, inspect(waits))
+    end)
+  end
+
   test "a POST that retries says so in its headers too" do
     {:ok, _} = Plug.Cowboy.http(Receiver, [], port: 0, ref: :wake_retry_receiver)
     on_exit(fn -> Plug.Cowboy.shutdown(:wake_retry_receiver) end)

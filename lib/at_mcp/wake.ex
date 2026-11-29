@@ -210,7 +210,9 @@ defmodule AtMcp.Wake do
         state.accounts[did],
         case result do
           :ok -> %{account | failures: 0, failed_id: nil}
-          _ -> %{account | failures: account.failures + 1, failed_id: id}
+          # The wait before the next try runs from when this one ended:
+          # a wake stopped at 30 s isn't tried again at once.
+          _ -> %{account | failures: account.failures + 1, failed_id: id, last: state.clock.()}
         end
       )
 
@@ -345,7 +347,7 @@ defmodule AtMcp.Wake do
     if n == @timeouts_noticed,
       do:
         Logger.warning(
-          "AtMcp wake handler for #{did} timed out #{n} times in a row: it is stopped each time and woken again a minute later. Start long work detached (setsid … &) and exit 0; docs/operations.md shows how."
+          "AtMcp wake handler for #{did} timed out #{n} times in a row: it is stopped each time, and tried again after a wait that doubles each time, up to #{@backoff_max} intervals. Start long work detached (setsid … &) and exit 0; docs/operations.md shows how."
         )
 
     put_in(state.timeouts[did], n)
