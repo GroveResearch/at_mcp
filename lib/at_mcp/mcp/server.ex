@@ -4066,11 +4066,17 @@ defmodule AtMcp.MCP.Server do
       description: "One of this account's invite codes (get_invite_codes)"
     )
 
+    param(:link, :string,
+      description:
+        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :create_agent, [
           a[:handle],
-          Map.fetch!(a, :invite_code)
+          Map.fetch!(a, :invite_code),
+          a[:link]
         ]),
         state
       )

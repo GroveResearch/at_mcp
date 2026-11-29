@@ -316,6 +316,7 @@ Arguments:
 
 - `handle` (string): The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)
 - `invite_code` (string): One of this account's invite codes (get_invite_codes)
+- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's
 
 Structured content:
 

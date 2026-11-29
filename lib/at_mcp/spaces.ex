@@ -3439,7 +3439,48 @@ defmodule AtMcp.Spaces do
   it, they can take the agent's identity back from anywhere. AtMcp never
   makes or holds it.
   """
-  def create_agent(session, handle, invite_code) do
+  def create_agent(session, handle, invite_code, link \\ nil)
+
+  # A setup link another machine printed (`at_mcp-accounts setup`), for this
+  # account as principal: its login key and proof go into createAgent, so
+  # the agent signs in there, where its key is.
+  def create_agent(session, handle, invite_code, link) when is_binary(link) do
+    with {:ok, names} <- names(),
+         :ok <- text_arg(invite_code, "invite_code"),
+         {:ok, given} <- setup_link(session, link, handle),
+         {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
+         {:ok, %{"did" => did} = created} <-
+           agent_call(session, names, "createAgent", %{
+             "inviteCode" => invite_code,
+             "handle" => given.handle,
+             "loginKey" => given.key,
+             "loginKeyProof" => given.proof,
+             "recoveryKey" => rotation_key,
+             "rotationKey" => rotation_key
+           }) do
+      endorsement = endorse_created(session, did, created)
+      state = make_agent_space(session, did)
+
+      {:ok,
+       %{
+         did: did,
+         handle: created["handle"] || given.handle,
+         login_key: given.key,
+         rotation_key: rotation_key,
+         endorsement: endorsement,
+         agent_space: state,
+         # Its key is on the machine that printed the link: signing in as it
+         # to set its label, keeping its key, and its notes' home are that
+         # at_mcp's, when the agent first signs in there.
+         automation_label:
+           "not set here: the agent's own at_mcp sets it when the agent first signs in, on the machine that ran setup, where its key is.",
+         next:
+           "Its login key stays on the machine that printed the link, and the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it."
+       }}
+    end
+  end
+
+  def create_agent(session, handle, invite_code, nil) do
     with {:ok, names} <- names(),
          :ok <- if(is_nil(handle), do: :ok, else: handle_arg(handle)),
          :ok <- text_arg(invite_code, "invite_code"),
@@ -3481,17 +3522,7 @@ defmodule AtMcp.Spaces do
           # The agent's password, given once, isn't kept: when this
           # principal must sign in as the agent, it gets a fresh one
           # (`signed_in_as_agent/2`).
-          # The PDS writes the principal's endorsement when it hosts the
-          # principal (endorsed); otherwise this account writes it.
-          endorsement =
-            if created["endorsed"] == true do
-              %{uri: created["endorsement"], written_by: "the PDS"}
-            else
-              case endorse_agent(session, did) do
-                {:ok, written} -> written
-                {:error, failure} -> %{error: failure.message}
-              end
-            end
+          endorsement = endorse_created(session, did, created)
 
           state = make_agent_space(session, did)
 
@@ -3530,6 +3561,52 @@ defmodule AtMcp.Spaces do
           File.rm(pending)
           error
       end
+    end
+  end
+
+  # The PDS writes the principal's endorsement when it hosts the principal
+  # (endorsed); otherwise this account writes it.
+  defp endorse_created(session, did, created) do
+    if created["endorsed"] == true do
+      %{uri: created["endorsement"], written_by: "the PDS"}
+    else
+      case endorse_agent(session, did) do
+        {:ok, written} -> written
+        {:error, failure} -> %{error: failure.message}
+      end
+    end
+  end
+
+  # A setup link (`<web origin>/agents/new#v=1&key=…&proof=…&handle=…&
+  # principal=…`, as `AtMcp.Pairing.setup/2` prints it), for this account as
+  # principal and the handle its proof binds. Anything else is refused
+  # before anything is sent.
+  defp setup_link(session, link, handle) do
+    uri = URI.parse(String.trim(link))
+    web = URI.parse(AtMcp.Network.web_origin())
+    fields = URI.decode_query(uri.fragment || "")
+    me = Session.did(session)
+
+    cond do
+      uri.scheme != web.scheme or uri.host != web.host or uri.path != "/agents/new" ->
+        invalid("link", "must be a setup link from #{AtMcp.Network.web_origin()}/agents/new")
+
+      fields["v"] != "1" or not is_binary(fields["proof"]) or
+        not String.starts_with?(fields["key"] || "", "did:key:") or
+          not is_binary(fields["handle"]) ->
+        invalid("link", "is not a whole setup link: copy all of it, with everything after #")
+
+      fields["principal"] != me ->
+        invalid(
+          "link",
+          "names #{fields["principal"] || "no principal"} as the agent's principal, not this account (#{me})"
+        )
+
+      is_binary(handle) and String.downcase(handle) != fields["handle"] ->
+        invalid("handle", "must be the link's handle, #{fields["handle"]}, or left out")
+
+      true ->
+        {:ok, %{key: fields["key"], proof: fields["proof"], handle: fields["handle"]}}
     end
   end
 
