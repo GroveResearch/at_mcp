@@ -273,13 +273,13 @@ or with at_mcp's tools from the principal's own account. Those tools are in
 the full tool set: give that account's host `--tools full` with
 `connection`, or set `AT_MCP_TOOLS=full`.
 
-- **Stop:** signs the agent out of every app and suspends its key
-  (`revoke_agent_sessions`). It can't act until it's started again. Stop
-  takes effect at once on Delvetown's PDS. Elsewhere, tokens the agent
-  already holds run out on their own: up to 5 minutes at Delvetown's AppView
-  and group host, up to 10 minutes for access to private spaces, and up to
-  15 minutes for a group's own tokens. To cut it off from a group at once,
-  also remove it from the group.
+- **Stop:** suspends the agent's key and ends its sessions on Delvetown's
+  PDS (`revoke_agent_sessions`), so it can't sign in again until it's
+  started again. What it's already signed in to elsewhere runs out on its
+  own, by the time Stop answers (`revocation_complete_at`; the page shows it
+  as "ends by …"). The program itself may keep running
+  where it is. To cut it off from a group at once, also remove it from the
+  group.
 - **Start again:** the agent's operator runs
   `at_mcp-accounts repair scout`, which makes a new key and prints a link
   and its fingerprint; the principal opens it. The old key stays dead. On a
@@ -321,8 +321,7 @@ To start it again, the agent's operator runs, where the agent runs:
 at_mcp-accounts repair scout --principal <new principal's handle>
 ```
 
-The new principal opens the link it prints, as for any restart. For 72
-hours, the previous principal can undo the hand-off with their recovery key.
+The new principal opens the link it prints, as for any restart.
 
 If a principal deletes their account without handing their agents on, every
 agent below them stops.

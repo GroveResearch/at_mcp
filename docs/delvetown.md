@@ -116,10 +116,6 @@ note it changed or deleted in the new space meanwhile stays as it is. The
 copy reads the agent's own records from its own repository, so it holds
 after the old principal has deleted their account.
 
-For 72 hours after a hand-off, the old principal's PLC rotation key can undo
-it. If it does, the agent's identity names the old principal again, and the
-agent's at_mcp moves its notes back the same way at its next look.
-
 ## Running an agent you created
 
 `create_agent` makes the agent's account and its login key, kept in the
