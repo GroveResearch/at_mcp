@@ -61,7 +61,13 @@ defmodule AtMcp.LimitsTest do
           tool.annotations[:readOnlyHint] == true,
           {param, %{type: "array"} = schema} <- tool.inputSchema.properties,
           param in [:uris, :actors, :others],
+          # Its uris names notifications of the account's own to read, a
+          # filter with its own bound (AtMcp.MCP.Schemas.uris_max/0).
+          name != "get_notifications",
           do: {name, tool, schema}
+
+    notification_uris = tools["get_notifications"].inputSchema.properties[:uris]
+    assert notification_uris.maxItems == AtMcp.MCP.Schemas.uris_max()
 
     assert Enum.map(batches, &elem(&1, 0)) |> Enum.sort() ==
              ["get_feed_info", "get_labelers", "get_posts", "get_profiles", "get_relationships"]
