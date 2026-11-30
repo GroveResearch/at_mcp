@@ -357,12 +357,17 @@ defmodule AtMcp.PairingTest do
       )
     end
 
-    # A link it printed can still be used for 5 minutes: the key stays, and
-    # the answer says until when.
-    assert {:ok, %{cancelled: "scout", key_kept_until: until, next: next}} = cancel.()
+    # A link it printed can still be used for 5 minutes, and the answer says
+    # until when; the key stays the pairing's whole time.
+    assert {:ok,
+            %{cancelled: "scout", key_kept_until: until, link_works_until: works, next: next}} =
+             cancel.()
+
     assert next =~ "still works until" and next =~ "run the same command again"
+    assert {:ok, works, 0} = DateTime.from_iso8601(works)
+    assert_in_delta DateTime.diff(works, DateTime.utc_now()), 300, 5
     assert {:ok, at, 0} = DateTime.from_iso8601(until)
-    assert_in_delta DateTime.diff(at, DateTime.utc_now()), 300, 5
+    assert_in_delta DateTime.diff(at, DateTime.utc_now()), 7 * 86_400, 5
     assert [pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
     assert {:error, :no_pending_pairing} = cancel.()
 
@@ -395,55 +400,72 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) == []
   end
 
-  test "--cancel keeps the key only while the newest link it printed works, then discards it at once",
+  # A refused key is no proof that nothing was made: the PDS refuses it
+  # alike for an agent created from a link and then stopped. So once a link
+  # was shown, --cancel keeps the key for the pairing's 7 days, saying when
+  # the newest link stops or stopped working; only a pairing that printed no
+  # link has its key discarded at once.
+  test "--cancel of an expired pairing whose agent was made and then stopped keeps the key",
        %{path: path} do
     args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
     record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
     keys = fn -> Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) end
 
-    linked_at = fn at ->
+    put = fn field, value ->
       File.write!(
         record,
-        File.read!(record) |> Jason.decode!() |> Map.put("link_at", at) |> Jason.encode!()
+        File.read!(record) |> Jason.decode!() |> Map.put(field, value) |> Jason.encode!()
       )
     end
+
+    # The agent made from a link, then stopped by its principal: its key is
+    # refused (key_refused), as an unknown key is.
+    stopped = fakes(known_after: 1_000, login_error: "key_refused")
 
     cancel = fn ->
-      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
-        pairing: fakes(known_after: 1_000)
-      )
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"], pairing: stopped)
     end
 
-    # The newest link printed 100 s ago works 200 s more: kept that long.
     assert {:error, :pairing_unsettled} =
              AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
                pairing: fakes(known_after: 1_000)
              )
 
     now = System.os_time(:second)
-    linked_at.(now - 100)
-    assert {:ok, %{key_kept_until: until, next: next}} = cancel.()
+    started = File.read!(record) |> Jason.decode!() |> Map.fetch!("started_at")
+
+    # Its newest link long expired.
+    put.("link_at", now - 600)
+    assert {:ok, %{key_kept_until: until, link_works_until: nil, next: next} = said} = cancel.()
+    refute Map.has_key?(said, :key_discarded)
     {:ok, at, 0} = DateTime.from_iso8601(until)
-    assert DateTime.to_unix(at) == now + 200
-    assert next =~ "still works until"
+    assert DateTime.to_unix(at) == started + 7 * 86_400
+    assert next =~ "No link it printed still works (the newest stopped working at"
+    assert next =~ "Its key is kept until"
+    assert next =~ "can't tell here that none was made"
     assert [_] = keys.()
+    assert AtMcp.Pairing.Pending.cancelled_until("scout") == started + 7 * 86_400
 
-    # The newest link stopped working 10 minutes ago: nothing printed still
-    # works, so the key goes now, and the answer says so.
-    {:ok, _} =
-      AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
-        pairing: fakes(known_after: 1_000)
-      )
-      |> then(fn {:error, :pairing_unsettled} -> {:ok, nil} end)
+    # The same command again takes it up, and finds the agent once its
+    # principal starts it.
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
 
-    linked_at.(now - 600)
-    assert {:ok, %{key_discarded: true, next: next} = said} = cancel.()
-    refute Map.has_key?(said, :key_kept_until)
-    assert next =~ "No link it printed still works"
-    assert next =~ "discarded now"
-    refute next =~ "still works until"
-    assert keys.() == []
-    refute File.exists?(record)
+    # A newest link that still works: said with until when.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    now = System.os_time(:second)
+    put.("link_at", now - 100)
+    assert {:ok, %{link_works_until: works, next: next}} = cancel.()
+    {:ok, works, 0} = DateTime.from_iso8601(works)
+    assert DateTime.to_unix(works) == now + 200
+    assert next =~ "The newest link it printed still works until"
+    assert [_] = keys.()
   end
 
   # The agent is already made: setup worked, and a cancel says so, with how
@@ -721,7 +743,7 @@ defmodule AtMcp.PairingTest do
     assert is_integer(until)
 
     assert AtMcp.AccountSetup.said(reason) ==
-             "The agent @scout.example (#{@agent}) exists, but this pairing was cancelled: run the same command again before #{Calendar.strftime(DateTime.from_unix!(until), "%H:%M UTC")} to save it; after that it needs repair."
+             "The agent @scout.example (#{@agent}) exists, but this pairing was cancelled: run the same command again before #{Calendar.strftime(DateTime.from_unix!(until), "%Y-%m-%d %H:%M UTC")} to save it; after that it needs repair."
 
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
@@ -806,7 +828,13 @@ defmodule AtMcp.PairingTest do
     slow_prove = fn
       "key.prove", params ->
         # The cancel starts while this proof is in flight.
-        canceller = Task.async(fn -> AtMcp.Pairing.Pending.cancel("scout") end)
+        canceller =
+          Task.async(fn ->
+            cancelled = AtMcp.Pairing.Pending.cancel("scout")
+            send(test, :cancel_answered)
+            cancelled
+          end)
+
         send(test, {:canceller, canceller})
         Process.sleep(300)
         refute Task.yield(canceller, 0)
@@ -820,12 +848,19 @@ defmodule AtMcp.PairingTest do
              AtMcp.AccountSetup.execute(args, pairing: %{base | helper: slow_prove})
 
     assert_received {:canceller, canceller}
-    assert {:ok, {:kept, ^until}} = Task.await(canceller)
-    # Kept for the link that was shown, which was recorded before the cancel.
+    assert {:ok, {:kept, ^until, link_until}} = Task.await(canceller)
+    # That link was recorded before the cancel, which says when it stops.
     record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
     %{"link_at" => link_at} = File.read!(record) |> Jason.decode!()
-    assert until == link_at + 300
-    assert Enum.count(drain(), &match?({:said, "https://" <> _}, &1)) == 1
+    assert link_until == link_at + 300
+
+    # Shown under the lock: the link came out before the cancel answered,
+    # and none after.
+    msgs = drain()
+    shown = Enum.find_index(msgs, &match?({:said, "https://" <> _}, &1))
+    answered = Enum.find_index(msgs, &(&1 == :cancel_answered))
+    assert is_integer(shown) and is_integer(answered) and shown < answered
+    assert Enum.count(msgs, &match?({:said, "https://" <> _}, &1)) == 1
 
     # Cancelled before any link: none is made or shown.
     AtMcp.Pairing.Pending.discard("scout")

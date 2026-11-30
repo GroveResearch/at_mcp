@@ -12,12 +12,13 @@ defmodule AtMcp.Pairing.Pending do
   same key, and its first step is a sign-in, which finds the account if
   it exists.
 
-  A cancel doesn't discard the key while a link it printed can still be
-  used: a link works for #{div(300, 60)} minutes (the PDS takes a key proof
-  that long), and an agent made from it would have no key anywhere. So a
-  cancelled pairing keeps its key until the newest link it printed
-  (`link_at`) has expired (`cancelled_until`), or discards it at once when
-  that link already has; a waiting setup stops, and running the same command
+  A cancel doesn't discard the key once a link was shown: a link works for
+  #{div(300, 60)} minutes (the PDS takes a key proof that long), and an
+  agent made from it would have no key anywhere. Nor can a refused sign-in
+  show that none was made: the PDS refuses an unknown key and a stopped
+  agent's alike. So a cancelled pairing that showed a link keeps its key for
+  the pairing's whole time (`cancelled_until`), one that showed none has it
+  discarded at once; a waiting setup stops, and running the same command
   again within that time takes it up again; after it, the next look
   discards the key. A pending pairing older than #{7} days is discarded when next
   looked at: its links expired long ago, and a principal who acted on one
@@ -91,11 +92,11 @@ defmodule AtMcp.Pairing.Pending do
   end
 
   @doc """
-  The operator gives up on it. While the newest link it printed still works,
-  the key is kept until then (`{:ok, {:kept, unix_seconds}}`) and the next
-  look after it discards it. When no link it printed still works, the key is
-  discarded now (`{:ok, {:discarded, unix_seconds | nil}}`: when the last
-  link stopped working, nil if none was printed). One already cancelled is
+  The operator gives up on it. With no link ever shown, the key is
+  discarded now (`{:ok, {:discarded, nil}}`). Once one was, the key is kept
+  until the pairing's #{7} days are up (`{:ok, {:kept, until, link_until}}`,
+  with when the newest link stops or stopped working), and the next look
+  after that discards it: a refused key can be an agent made and stopped. One already cancelled is
   no pending pairing. Under the pairing's lock, so a link being made waits
   for it, or it for the link (`link/2`).
   """
@@ -105,20 +106,23 @@ defmodule AtMcp.Pairing.Pending do
         {:ok, %{"cancelled_until" => _}} ->
           {:error, :no_pending_pairing}
 
+        # No link was ever shown: nothing can have been made with its key.
+        {:ok, %{"link_at" => nil}} ->
+          do_discard(name)
+          {:ok, {:discarded, nil}}
+
+        # A link was shown. Its PDS refuses the key alike when no agent has
+        # it and when one made with it was stopped, so nothing here can
+        # tell that none was made: the key is kept for the pairing's whole
+        # time, and the waiting setup stops.
         {:ok, pending} ->
           now = System.os_time(:second)
+          until = pending["started_at"] + @max_age_s
 
-          case link_expiry(pending, now) do
-            until when is_integer(until) and until > now ->
-              # Kept only if that is on record: a cancel that isn't saved
-              # would let a waiting setup go on printing links.
-              with :ok <- write(name, Map.put(pending, "cancelled_until", until)),
-                   do: {:ok, {:kept, until}}
-
-            expired ->
-              do_discard(name)
-              {:ok, {:discarded, expired}}
-          end
+          # Kept only if that is on record: a cancel that isn't saved would
+          # let a waiting setup go on printing links.
+          with :ok <- write(name, Map.put(pending, "cancelled_until", until)),
+               do: {:ok, {:kept, until, link_expiry(pending, now)}}
 
         :none ->
           {:error, :no_pending_pairing}
@@ -142,18 +146,22 @@ defmodule AtMcp.Pairing.Pending do
 
   @doc """
   Makes a link's proof (`mint`, answering `{:ok, proof}`) under the
-  pairing's lock, and records when, before the link may be shown: only for
+  pairing's lock, records when, and then shows it (`show`), still under
+  the lock: only for
   a pairing still pending and not cancelled, with its key. A cancel waits
   for it and then keeps the key for that link; one before it means no link.
   `{:error, :pairing_cancelled}` when it is gone or cancelled, and
   `{:error, :pairing_state_unwritable}` when the time couldn't be recorded:
   the link isn't shown then either.
   """
-  def link(name, mint) do
+  def link(name, mint, show \\ fn _ -> :ok end) do
     locked(name, fn ->
       with {:ok, pending} <- pending_now(name),
            {:ok, proof} <- mint.(),
            :ok <- write(name, Map.put(pending, "link_at", System.os_time(:second))) do
+        # Shown before the lock goes, so no link appears once a cancel
+        # has answered.
+        show.(proof)
         {:ok, proof}
       end
     end)

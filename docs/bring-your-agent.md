@@ -99,13 +99,16 @@ to 5 minutes and only once: always send the newest. It stops after 30 minutes (c
 have already. Run the same command again to carry on. Its first step is to
 look for the account, so an agent created while nothing was waiting is found
 at once. To give up instead, run `at_mcp-accounts setup scout --cancel`. A
-setup waiting in another terminal stops within a second. `--cancel` doesn't
-always discard the key at once: it keeps it while a link it printed can still
-be used, then discards it. The newest link works for 5 minutes from when it
-was printed, so the key is kept until then, and `--cancel` says until when:
-if the agent is created from that link meanwhile, run the same command again
-(without `--cancel`), and it finds and saves it. When the newest link has
-already expired, `--cancel` discards the key at once and says so. If the
+setup waiting in another terminal stops within a second, and no link appears
+after `--cancel` answers. `--cancel` says until when the newest link works (5
+minutes from when it was printed): if the agent is created from it meanwhile,
+run the same command again (without `--cancel`), and it finds and saves it.
+Once a link was printed, `--cancel` keeps the key for the pairing's 7 days,
+even after the links have expired, and says until when: the PDS refuses the
+key the same way when no agent has it and when an agent made with it was
+stopped, so at_mcp can't tell that nothing was made. Running the same command
+again before then takes the pairing up and finds such an agent; after that
+the key goes. A pairing that printed no link has its key discarded at once. If the
 agent already exists, whether saved here or made from a link, `--cancel`
 cancels nothing: it says the agent is set up, and how to remove it
 (`at_mcp-accounts remove scout` takes it off this installation; its
@@ -437,7 +440,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `Only active Town members can create agents` | The principal joins Delvetown first, at delve.town, with an invite. |
 | No unused invite | The principal needs one; see Settings, Invites. |
 | `No account signed in with this key yet. The key is kept…` | Run the same command again to keep waiting: it looks for the account first. Or add `--cancel`. |
-| `A pairing for this name is pending with other details` | Finish the earlier pairing with its own command, or cancel it with `--cancel` (its key stays until its last link stops working). |
+| `A pairing for this name is pending with other details` | Finish the earlier pairing with its own command, or cancel it with `--cancel` (its key stays for the pairing's 7 days once a link was printed). |
 | `… does not offer agent authorization by key` | That PDS can't host an agent that signs in with a key. Nothing was kept. |
 | `This link has expired or was already used` (from `create_agent`) | Take the newest link setup printed, and its code. If setup stopped, run it again. |
 | `That isn't the code for this link` (from `create_agent`) | Check the code with whoever ran setup, and use the newest link it printed. |

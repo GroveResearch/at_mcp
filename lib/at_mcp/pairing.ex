@@ -305,11 +305,26 @@ defmodule AtMcp.Pairing do
         # The caller's `linking` makes it under the pairing's lock and records
         # it before it is shown, so a cancel keeps the key while it works;
         # a pairing cancelled meanwhile gets no link.
-        case Map.get(opts, :linking, fn mint -> mint.() end).(mint) do
-          {:ok, jwt} ->
-            if minted_at == nil, do: deps.say.(opts.intro)
-            deps.say.(link.(jwt))
-            if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
+        show = fn jwt ->
+          if minted_at == nil, do: deps.say.(opts.intro)
+          deps.say.(link.(jwt))
+          if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
+        end
+
+        # Shown inside `linking` too, under the lock: no link appears after
+        # a cancel has answered.
+        linking =
+          Map.get(opts, :linking, fn mint, show ->
+            with {:ok, jwt} <- mint.(),
+                 do:
+                   (
+                     show.(jwt)
+                     {:ok, jwt}
+                   )
+          end)
+
+        case linking.(mint, show) do
+          {:ok, _jwt} ->
             loop(opts, proof, link, account, deps, deadline, now, wait)
 
           {:error, :pairing_cancelled} ->
@@ -378,15 +393,17 @@ defmodule AtMcp.Pairing do
 
   @doc """
   Whether a pending pairing's key already signs in: `{:ok, did}` when the
-  account it was for exists (or its key is enrolled), `:not_yet` while the
-  PDS doesn't know the key, `{:error, failure}` when it couldn't be told.
+  account it was for exists (or its key is enrolled); `:refused` when the
+  PDS refuses the key, which it does alike for a key no agent has and for
+  an agent made with it and then stopped, so it doesn't show that none was
+  made; `{:error, failure}` when it couldn't be told.
   `account` is the agent's DID for a repair, the PDS URL for a setup.
   """
   def signs_in(account, key_file, scope, deps) do
     case try_login(%{key_file: key_file, scope: scope}, account, deps) do
       {:ok, did} -> {:ok, did}
-      {:error, %Failure{detail: "key_refused"}} -> :not_yet
-      {:error, %Failure{detail: "file_missing"}} -> :not_yet
+      {:error, %Failure{detail: "key_refused"}} -> :refused
+      {:error, %Failure{detail: "file_missing"}} -> :refused
       other -> {:error, other}
     end
   end

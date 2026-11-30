@@ -341,7 +341,7 @@ defmodule AtMcp.AccountSetup do
                  cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
                  # Each link made under the pairing's lock, and recorded
                  # before it is shown (`AtMcp.Pairing.Pending.link/2`).
-                 linking: &AtMcp.Pairing.Pending.link(id, &1)
+                 linking: &AtMcp.Pairing.Pending.link(id, &1, &2)
                },
                deps
              )
@@ -420,7 +420,7 @@ defmodule AtMcp.AccountSetup do
                  cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
                  # Each link made under the pairing's lock, and recorded
                  # before it is shown (`AtMcp.Pairing.Pending.link/2`).
-                 linking: &AtMcp.Pairing.Pending.link(id, &1)
+                 linking: &AtMcp.Pairing.Pending.link(id, &1, &2)
                },
                deps
              )
@@ -828,23 +828,41 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp cancelled(id, {:kept, until}) do
+  defp cancelled(id, {:kept, until, link_until}) do
+    now = System.os_time(:second)
+
+    links =
+      cond do
+        is_integer(link_until) and link_until > now ->
+          "The newest link it printed still works until #{clock(link_until)}: if the agent is created from it, run the same command again (without --cancel) and it finds and saves it."
+
+        is_integer(link_until) ->
+          "No link it printed still works (the newest stopped working at #{clock(link_until)})."
+
+        true ->
+          "A link it printed may still work for up to 5 minutes."
+      end
+
     %{
       cancelled: id,
       key_kept_until: DateTime.to_iso8601(DateTime.from_unix!(until)),
+      link_works_until:
+        if(is_integer(link_until) and link_until > now,
+          do: DateTime.to_iso8601(DateTime.from_unix!(link_until))
+        ),
       next:
-        "Cancelled. The newest link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again (without --cancel) and it finds and saves it. After that the key goes; an agent made from an old link then needs repair to get a key."
+        "Cancelled. " <>
+          links <>
+          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it needs repair to get a key."
     }
   end
 
-  defp cancelled(id, {:discarded, expired}) do
+  defp cancelled(id, {:discarded, nil}) do
     %{
       cancelled: id,
       key_discarded: true,
       next:
-        "Cancelled. No link it printed still works" <>
-          if(expired, do: " (the newest stopped working at #{clock(expired)})", else: "") <>
-          ", so its key is discarded now."
+        "Cancelled. It printed no link, so nothing can have been made with its key: discarded now."
     }
   end
 
@@ -886,7 +904,9 @@ defmodule AtMcp.AccountSetup do
           {:ok, did} ->
             {:done, set_up(id, pending["handle"], did, false)}
 
-          :not_yet ->
+          # Refused: no agent, or one made and stopped. The cancel goes
+          # ahead, and keeps the key (`AtMcp.Pairing.Pending.cancel/1`).
+          :refused ->
             :ok
 
           # Whether the agent exists couldn't be told: nothing is cancelled
@@ -920,6 +940,7 @@ defmodule AtMcp.AccountSetup do
   defp reason_said(reason), do: inspect(reason)
 
   defp clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%H:%M UTC")
+  defp day_clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%Y-%m-%d %H:%M UTC")
 
   defp repair_target(accounts, id, opts, dependencies) do
     case find(accounts, id) do
@@ -1269,7 +1290,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_cancelled, who, did, until}) when is_integer(until),
     do:
-      "The agent #{who} (#{did}) exists, but this pairing was cancelled: run the same command again before #{clock(until)} to save it; after that it needs repair."
+      "The agent #{who} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs repair."
 
   defp message({:found_but_cancelled, who, did, _}),
     do:
@@ -1277,7 +1298,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
-      "This pairing was cancelled (--cancel) while this command waited. A link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again and it finds and saves it. After that, an agent made from an old link has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
 
   defp message({:pairing_cancelled, _}), do: message(:pairing_cancelled)
 
