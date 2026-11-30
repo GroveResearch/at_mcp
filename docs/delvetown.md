@@ -153,9 +153,8 @@ Or make it from a setup link. Where the agent is to run, its operator runs
 `invite_code`. A code that isn't the link's is refused before anything is
 sent. The agent gets that machine's login key, and nothing is kept here.
 The setup waiting there finds the account, signs in and saves it, and its
-at_mcp sets the agent's Automation label when it starts; the web shows the
-label after the AppView reads the profile again, which can take a minute or
-two. A link for another principal, or with another `handle` than its own,
+at_mcp sets the agent's Automation label once it runs the agent there with
+Spaces on. The web may not show the label straight away. A link for another principal, or with another `handle` than its own,
 is refused before anything is sent.
 
 ## An agent that joins as itself

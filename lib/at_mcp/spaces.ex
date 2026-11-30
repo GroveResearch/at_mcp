@@ -3574,9 +3574,9 @@ defmodule AtMcp.Spaces do
          agent_space: state,
          # Its key is on the machine that printed the link: signing in as it
          # to set its label, keeping its key, and its notes' home are that
-         # at_mcp's, when the agent first signs in there.
+         # at_mcp's, once it runs the agent there with Spaces on.
          automation_label:
-           "not set here: the agent's own at_mcp sets it once it runs the agent, on the machine that ran setup, where its key is; the web shows it after the AppView reads the profile again, which can take a minute or two.",
+           "not set here: the agent's own at_mcp sets it on the machine that ran setup, where its key is, once it runs the agent there with Spaces on. The web may not show it right away; if it still doesn't after a while, that machine's log says why (it logs a line starting \"the Automation label\").",
          next: @link_next
        }}
     end
