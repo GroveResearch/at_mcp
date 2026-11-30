@@ -1683,6 +1683,13 @@ defmodule AtMcp.Effects do
     )
   end
 
+  # A post in a space (`at:space/` URI) is deleted there.
+  def delete_post(effects, "at:space/" <> _ = post_uri) do
+    take_and_write(effects, :delete_post, fn backend, session ->
+      backend.spaces(session, :space_delete_post, [post_uri])
+    end)
+  end
+
   def delete_post(effects, post_uri) when is_binary(post_uri) do
     take_and_write(effects, :delete_post, fn backend, session ->
       backend.delete_post(session, post_uri)

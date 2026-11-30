@@ -174,6 +174,8 @@ const methods = {
     // An old space's host that is down, where a test says so.
     if (fixture().refuse_delete) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     keyed.delete(`${p.space} ${p.collection} ${p.rkey}`)
+    const at = written.findIndex((w) => w.rkey === p.rkey && w.space === p.space)
+    if (at >= 0) written.splice(at, 1)
     return {}
   },
   // Calls as a group: each answered as written. FAKE_GROUP_REFUSE, or the

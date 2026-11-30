@@ -1654,8 +1654,18 @@ defmodule AtMcp.Reading do
 
   defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
 
-  defp written_line(tool, %{"unchanged" => true} = r) when tool in ["unlike", "unrepost"],
-    do: cat([~L"Nothing to undo: there is no record at ", ident(r["uri"]), ~L"."])
+  defp written_line(tool, %{"unchanged" => true} = r) when tool in ["like", "repost"],
+    do:
+      cat([
+        if(tool == "like", do: ~L"Already liked", else: ~L"Already reposted"),
+        ~L", so nothing new was made: ",
+        ident(r["uri"]),
+        ~L"."
+      ])
+
+  defp written_line(tool, %{"unchanged" => true} = r)
+       when tool in ["unlike", "unrepost", "delete_post"],
+       do: cat([~L"Nothing to undo: there is no record at ", ident(r["uri"]), ~L"."])
 
   # Only where it went: what the group's moderators do with it is theirs,
   # and the group host tells the reporter nothing more.
@@ -1672,7 +1682,9 @@ defmodule AtMcp.Reading do
               else: ident(r["subject"])
             ),
             if(is_binary(r["reason"]), do: cat([~L" for ", ident(r["reason"])])),
-            if(is_binary(r["event_id"]), do: cat([~L" (report ", ident(r["event_id"]), ~L")"])),
+            if(is_binary(r["event_id"]),
+              do: cat([~L" (its id in the group's queue: ", ident(r["event_id"]), ~L")"])
+            ),
             ~L"."
           ]),
           if(is_binary(r["reported_before"]),

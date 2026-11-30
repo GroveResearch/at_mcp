@@ -1296,6 +1296,7 @@ defmodule AtMcp.Spaces do
     with :ok <- group_reason(reason),
          :ok <- moderation_text(details, "details"),
          {:ok, group} <- group_arg(session, group),
+         :ok <- reporter_member(session, group),
          {:ok, subject, cid} <- report_subject(session, group, subject, cid),
          {:ok, cid} <- reported_exists(session, subject, cid) do
       before = sent_before(session, "report", group, subject)
@@ -1330,6 +1331,28 @@ defmodule AtMcp.Spaces do
         {:error, failure} ->
           {:error, moderation_refusal(failure, :report)}
       end
+    end
+  end
+
+  # Only a member reports in a group, and a non-member gets one answer,
+  # whatever it reports: the group host's own refusals differ by whether
+  # the subject is a member, which would tell a non-member who is in a
+  # private group. Asked before anything about the subject.
+  defp reporter_member(session, group) do
+    case member_now(session, group) do
+      :ok ->
+        :ok
+
+      {:error, %Failure{detail: :not_a_member}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :not_a_member,
+           message:
+             "Only members of #{group_name(session, group)} can report there. Nothing was sent."
+         )}
+
+      error ->
+        error
     end
   end
 
@@ -3197,7 +3220,7 @@ defmodule AtMcp.Spaces do
                  Failure.new(:refused,
                    detail: :not_a_member,
                    message:
-                     "This account isn't a member of #{authority}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. Join it first (join_group, or accept_group_invite for an invite)."
+                     "This account isn't a member of #{group_name(session, authority)}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. join_group asks to join it."
                  )}
 
           # No group host configured here: nothing to ask, so as before.
@@ -3246,7 +3269,8 @@ defmodule AtMcp.Spaces do
   defp space_reply_ref(_session, nil), do: {:ok, nil, nil}
 
   defp space_reply_ref(session, parent_uri) do
-    with {:ok, parent} <- space_record(session, parent_uri) do
+    with {:ok, parent} <- space_record(session, parent_uri),
+         :ok <- may_act_on(session, parent_uri, parent["cid"]) do
       parent_ref = %{uri: parent_uri, cid: parent["cid"]}
       value = parent["value"] || %{}
 
@@ -3258,6 +3282,33 @@ defmodule AtMcp.Spaces do
 
       langs = if is_list(value["langs"]) and value["langs"] != [], do: value["langs"]
       {:ok, %{root: root_ref, parent: parent_ref}, langs}
+    end
+  end
+
+  # A like, repost or reply goes only to a post the group's feed would show:
+  # one its moderators took down, or that can't be checked now, is refused
+  # before a write slot. One by someone this account mutes or blocks is its
+  # own to answer, as in the app.
+  defp may_act_on(session, uri, cid) do
+    case taken_down(session, [{uri, cid}]) do
+      {:ok, %{{^uri, ^cid} => {:removed, group}}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :removed_post,
+           message:
+             "#{group}'s moderators took that post down, so it can't be liked, reposted or replied to. Nothing was sent."
+         )}
+
+      {:ok, %{{^uri, ^cid} => {:unknown, _why}}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :post_unchecked,
+           message:
+             "That post couldn't be checked against its group's moderation just now, so nothing was sent."
+         )}
+
+      _ ->
+        :ok
     end
   end
 
@@ -3289,6 +3340,7 @@ defmodule AtMcp.Spaces do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
          :ok <- may_post_in(session, space),
          {:ok, cid} <- subject_cid(session, uri, cid),
+         :ok <- may_act_on(session, uri, cid),
          {:ok, mine} <- own_records(session, space) do
       collection = AtMcp.Network.collection(kind)
 
@@ -3343,6 +3395,60 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
+  Deletes this account's own post in a space (`delete_post` with its
+  `at:space/` URI). Another account's, or a record that isn't a post, is
+  refused; one already gone says so.
+  """
+  def space_delete_post(session, uri) do
+    case space_uri(uri) do
+      {:record, space, repo, collection, rkey} ->
+        cond do
+          not AtMcp.Network.collection?(collection, :post) ->
+            invalid("uri", "must be a post; #{uri} is a #{collection} record")
+
+          repo != Session.did(session) ->
+            invalid("uri", "is another account's post; only this account's own can be deleted")
+
+          true ->
+            own_delete(session, space, collection, rkey, uri, :delete_post)
+        end
+
+      _ ->
+        invalid(
+          "uri",
+          "must be a post in a space: at:space/<authority>/<type>/<key>/<repo>/<collection>/<rkey>"
+        )
+    end
+  end
+
+  # Deletes one of this account's records in a space, as it is listed there:
+  # one that isn't there (already deleted, or never made) is said so, with
+  # nothing deleted.
+  defp own_delete(session, space, collection, rkey, uri, action) do
+    with {:ok, mine} <- own_records(session, space) do
+      if Enum.any?(mine, &(&1.collection == collection and &1.rkey == rkey)) do
+        with {:ok, _} <-
+               helper(session, "space.records.delete", %{
+                 space: space,
+                 collection: collection,
+                 rkey: rkey
+               }),
+             do: {:ok, %{ok: true, uri: uri, action: action, deleted: [uri]}}
+      else
+        {:ok,
+         %{
+           ok: true,
+           uri: uri,
+           action: action,
+           deleted: [],
+           unchanged: true,
+           note: "There is no record at #{uri}, so nothing was deleted."
+         }}
+      end
+    end
+  end
+
+  @doc """
   Undoes a like or a repost of a post in a space (`unlike`, `unrepost`):
   `uri` is the like or repost record, at:space/…/<this account>/<its
   collection>/<rkey>, as like and repost answer it. Deleted in its space;
@@ -3365,28 +3471,7 @@ defmodule AtMcp.Spaces do
             invalid("uri", "is another account's #{kind}; only this account's own can be undone")
 
           true ->
-            case helper(session, "space.records.delete", %{
-                   space: space,
-                   collection: collection,
-                   rkey: rkey
-                 }) do
-              {:ok, _} ->
-                {:ok, %{ok: true, uri: uri, action: action, deleted: [uri]}}
-
-              {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
-                {:ok,
-                 %{
-                   ok: true,
-                   uri: uri,
-                   action: action,
-                   deleted: [],
-                   unchanged: true,
-                   note: "There is no record at #{uri}, so nothing was deleted."
-                 }}
-
-              error ->
-                error
-            end
+            own_delete(session, space, collection, rkey, uri, action)
         end
 
       _ ->
@@ -3589,7 +3674,9 @@ defmodule AtMcp.Spaces do
           uniq: true,
           do: repo
 
-    profiles = author_profiles_whole(session, authors)
+    # This account's own profile too, read only to name its own posts.
+    own = for uri <- named, base[uri] == :check, by_uri[uri]["repo"] == me, do: me
+    profiles = author_profiles_whole(session, Enum.uniq(authors ++ Enum.take(own, 1)))
 
     final = fn uri ->
       case base[uri] do

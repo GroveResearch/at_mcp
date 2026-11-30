@@ -1208,13 +1208,16 @@ defmodule AtMcp.SpacesSessionTest do
     get "/xrpc/org.atgrp.mod.querySelfHistory" do
       conn = Plug.Conn.fetch_query_params(conn)
 
+      # Down, where a test says so: one answer, and nothing after it.
       if Application.get_env(:at_mcp, :spaces_session_test_self_history) == :down,
         do:
           conn
           |> put_resp_content_type("application/json")
-          |> send_resp(503, ~s({"error":"Unavailable"}))
-          |> halt()
+          |> send_resp(503, ~s({"error":"Unavailable"})),
+        else: self_history(conn)
+    end
 
+    defp self_history(conn) do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
         {:self_history, conn.query_params}
@@ -2290,22 +2293,39 @@ defmodule AtMcp.SpacesSessionTest do
 
     # A like or repost of a group post is a record in its space: unlike and
     # unrepost with the URI they answered delete it there.
-    test "unlike and unrepost undo a like or repost in a group's space", ctx do
+    test "unlike, unrepost and delete_post undo this account's own records in a group's space",
+         ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       feed = "at:space/did:plc:group/town.delve.space.feed/general"
-      like = "#{feed}/did:plc:oauthagent/#{AtMcp.Network.collection(:like)}/3kl"
-      repost = "#{feed}/did:plc:oauthagent/#{AtMcp.Network.collection(:repost)}/3kr"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => [space_record_of(post, "bafy")]}}))
+
+      assert {:ok, %{uri: like}} = AtMcp.Effects.like(ctx.effects, post, "bafy")
+      assert {:ok, %{uri: repost}} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
+      assert {:ok, %{uri: mine}} = AtMcp.Effects.post(ctx.effects, "my own", space: feed)
 
       assert {:ok, %{deleted: [^like]}} = AtMcp.Effects.unlike(ctx.effects, like)
       assert {:ok, %{deleted: [^repost]}} = AtMcp.Effects.unrepost(ctx.effects, repost)
+      assert {:ok, %{deleted: [^mine]}} = AtMcp.Effects.delete_post(ctx.effects, mine)
 
-      # One already gone says there was nothing to undo, not "Done".
-      gone = %{"unchanged" => true, "uri" => like, "deleted" => [], "action" => "unlike"}
-      assert AtMcp.Reading.written("unlike", gone) =~ "Nothing to undo: there is no record at"
+      # Again, or one never made: nothing to undo, and nothing said deleted.
+      made_up = String.replace(like, ~r/[^\/]+$/, "3kmadeup")
+
+      for {undo, uri, tool} <- [
+            {&AtMcp.Effects.unlike/2, like, "unlike"},
+            {&AtMcp.Effects.unrepost/2, repost, "unrepost"},
+            {&AtMcp.Effects.unlike/2, made_up, "unlike"},
+            {&AtMcp.Effects.delete_post/2, mine, "delete_post"}
+          ] do
+        assert {:ok, %{deleted: [], unchanged: true} = r} = undo.(ctx.effects, uri)
+
+        assert AtMcp.Reading.written(tool, Jason.decode!(Jason.encode!(r))) =~
+                 "Nothing to undo: there is no record at"
+      end
 
       deleted = for %{"method" => "space.records.delete", "params" => p} <- calls(ctx.log), do: p
-      assert Enum.map(deleted, & &1["rkey"]) == ["3kl", "3kr"]
+      assert length(deleted) == 3
       assert hd(deleted)["space"] == feed
 
       # Only this account's own, and only a like for unlike.
@@ -2316,6 +2336,67 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{message: "uri must be a like record" <> _}} =
                AtMcp.Effects.unlike(ctx.effects, repost)
+
+      assert {:error, %AtMcp.Effects.Failure{message: "uri is another account's post" <> _}} =
+               AtMcp.Effects.delete_post(ctx.effects, post)
+    end
+
+    # This account's own posts are named by its handle, as everyone else's.
+    test "this account's own group post is named by its handle", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      mine = "#{feed}/did:plc:oauthagent/#{AtMcp.Network.collection(:post)}/3k1"
+      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => [space_record_of(mine, "bafy")]}}))
+
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: "did:plc:oauthagent", handle: "agent.test", viewer: %{}}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profiles) end)
+
+      assert {:ok, %{items: [own]}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+      assert own.author == "agent.test"
+    end
+
+    # The group's moderators took it down: no like, repost or reply goes to
+    # it, and none takes a write slot.
+    test "a post the group took down can't be liked, reposted or replied to", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed => [
+              space_record_of(post, "bafy"),
+              %{
+                "repo" => "did:plc:group",
+                "collection" => "com.atproto.label.record",
+                "rkey" => "l1",
+                "valid" => true,
+                "record" => %{"val" => "!takedown", "uri" => post}
+              }
+            ]
+          },
+          records: %{post => %{cid: "bafy", value: %{text: "taken down"}}}
+        })
+      )
+
+      for write <- [
+            fn -> AtMcp.Effects.like(ctx.effects, post, "bafy") end,
+            fn -> AtMcp.Effects.repost(ctx.effects, post, "bafy") end,
+            fn -> AtMcp.Effects.reply(ctx.effects, post, "a reply") end
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :removed_post, message: m}} = write.()
+        assert m =~ "took that post down"
+      end
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
     # A like or repost made twice is one record: the second is answered as
@@ -2325,13 +2406,15 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       feed = "at:space/did:plc:group/town.delve.space.feed/general"
       post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => [space_record_of(post, "bafy")]}}))
 
       assert {:ok, first} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
       refute first[:unchanged]
       used = AtMcp.Effects.quota_status(ctx.effects).used
       assert {:ok, %{unchanged: true}} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
       assert {:ok, _} = AtMcp.Effects.like(ctx.effects, post, "bafy")
-      assert {:ok, %{unchanged: true}} = AtMcp.Effects.like(ctx.effects, post, "bafy")
+      assert {:ok, %{unchanged: true} = again} = AtMcp.Effects.like(ctx.effects, post, "bafy")
+      assert AtMcp.Reading.written("like", Jason.decode!(Jason.encode!(again))) =~ "Already liked"
 
       creates = for %{"method" => "space.records.create"} <- calls(ctx.log), do: :ok
       assert length(creates) == 2
@@ -3013,7 +3096,7 @@ defmodule AtMcp.SpacesSessionTest do
       text = AtMcp.Reading.written("report_in_group", Jason.decode!(Jason.encode!(sent)))
 
       assert text ==
-               ~s(Sent to "G"'s moderation queue: a report of #{@post} for spam \(report 7\).)
+               ~s(Sent to "G"'s moderation queue: a report of #{@post} for spam \(its id in the group's queue: 7\).)
 
       refute text =~ ~r/moderator|AppView|acted|review/i
       assert is_nil(sent.reported_before)
@@ -3147,6 +3230,37 @@ defmodule AtMcp.SpacesSessionTest do
                  "other",
                  String.duplicate("a", 2001)
                ])
+
+      refute_received {:reported, _}
+    end
+
+    # A non-member reporting in a group gets one answer whatever it reports,
+    # before the group host is asked: the host's own answers differ by
+    # whether the subject is a member, which would show who is in it.
+    test "a non-member's report gets one answer whatever the subject, and asks the host nothing",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_viewer, %{member: false})
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_viewer) end)
+      state = %{effects: ctx.effects, tools: "full"}
+
+      answers =
+        for subject <- ["did:plc:friend", "did:plc:stranger", @post] do
+          assert {:ok, %{isError: true} = refused, _} =
+                   AtMcp.MCP.Server.handle_call_tool(
+                     "report_in_group",
+                     %{"group" => "did:plc:group", "subject" => subject, "reason" => "spam"},
+                     state
+                   )
+
+          refused.content
+        end
+
+      assert [one] = Enum.uniq(answers)
+      [%{text: text}] = one
+
+      assert text =~ ~s(Only members of "G" can report there. Nothing was sent.) or
+               text =~ "Only members of G can report there. Nothing was sent."
 
       refute_received {:reported, _}
     end
