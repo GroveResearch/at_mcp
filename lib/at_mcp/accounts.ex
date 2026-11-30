@@ -117,18 +117,39 @@ defmodule AtMcp.Accounts do
   complete the call. The result is a snapshot, not a reservation for later work.
   """
   @spec status() :: {:ok, [account_status()]} | {:error, :account_control_unavailable}
+  # How long one account's look beside the status snapshot may take.
+  @standing_ms 2_000
+
   def status(opts \\ []) do
     wake = Keyword.get(opts, :wake, AtMcp.Wake)
 
     case call(:status) do
-      {:ok, rows} -> {:ok, Enum.map(rows, &standing(&1, wake))}
-      other -> other
+      {:ok, rows} ->
+        # Each account's look at once, each with its own 2 s: a busy
+        # account's Effects holds up no other, and a row that doesn't
+        # answer in time is shown as the snapshot has it.
+        {:ok,
+         rows
+         |> Task.async_stream(&standing(&1, wake),
+           timeout: @standing_ms,
+           on_timeout: :kill_task,
+           max_concurrency: max(length(rows), 1),
+           ordered: true
+         )
+         |> Enum.zip(rows)
+         |> Enum.map(fn
+           {{:ok, row}, _} -> row
+           {{:exit, _}, row} -> row
+         end)}
+
+      other ->
+        other
     end
   end
 
-  # Read beside the snapshot, apart from this server so a busy account holds
-  # up no other: an agent its principal stopped isn't ready, whatever its
-  # stream says, and a wake that keeps failing (AtMcp.Wake.health/1) is said.
+  # Read beside the snapshot, outside this server: an agent its principal
+  # stopped isn't ready, whatever its stream says, and a wake that keeps
+  # failing (AtMcp.Wake.health/1) is said.
   defp standing(%{id: id, did: did} = row, wake) do
     stopped =
       case AtMcp.Identity.effects_name(id) do

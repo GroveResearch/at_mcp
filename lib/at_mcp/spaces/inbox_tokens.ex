@@ -162,7 +162,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     state = %{state | renewed: MapSet.delete(state.renewed, did_of(effects))}
     {status, state} = inbox_pass(state, id, effects, now, renewed?)
     state = groups_pass(state, id, effects, now, renewed?)
-    carry(effects)
+    carry(id, effects)
     {status, state}
   end
 
@@ -171,10 +171,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   # while it runs, not only at its next note: the old space goes with the
   # old principal's account. Nothing is sent unless its principal changed,
   # which is looked at every 5 minutes.
-  defp carry(effects) do
+  defp carry(id, effects) do
     case AtMcp.Effects.spaces(effects, :carry_agent_state, []) do
-      {:ok, _} = ok -> told(effects, :carry, ok, "carrying the agent's state")
-      error -> told(effects, :carry, error, "carrying the agent's state")
+      {:ok, _} = ok -> told(id, :carry, ok, "carrying the agent's state")
+      error -> told(id, :carry, error, "carrying the agent's state")
     end
   catch
     :exit, _ -> :ok
@@ -191,8 +191,8 @@ defmodule AtMcp.Spaces.InboxTokens do
 
     entry =
       cond do
-        is_nil(entry) or renewed? -> check_groups(effects, true, entry, now)
-        now - entry.checked_at >= state.keepalive -> check_groups(effects, :new, entry, now)
+        is_nil(entry) or renewed? -> check_groups(id, effects, true, entry, now)
+        now - entry.checked_at >= state.keepalive -> check_groups(id, effects, :new, entry, now)
         true -> entry
       end
 
@@ -219,7 +219,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  defp check_groups(effects, register, previous, now) do
+  defp check_groups(id, effects, register, previous, now) do
     known = if previous, do: previous.groups, else: %{}
 
     register =
@@ -244,11 +244,11 @@ defmodule AtMcp.Spaces.InboxTokens do
              }}
           end)
 
-        told(effects, :groups, {:ok, found}, nil)
+        told(id, :groups, {:ok, found}, nil)
         %{checked_at: now, groups: groups}
 
       {:error, _} = error ->
-        told(effects, :groups, error, "reading the account's groups failed")
+        told(id, :groups, error, "reading the account's groups failed")
         # Tried again at the next pass when nothing was known yet.
         previous && %{previous | checked_at: now}
     end
@@ -328,11 +328,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp pending_retry?(state, id), do: match?(%{timer: t} when t != nil, state.retries[id])
 
   defp prepare_or_retry(state, id, effects) do
-    case prepared(effects) do
+    case prepared(id, effects) do
       {:ok, notifications} ->
         # Once at start, beside the inbox: an agent with a confirmed
         # principal carries the Automation label (`automation_label_if_agent/1`).
-        label(effects)
+        label(id, effects)
 
         # Registered as a listed reader when the inbox was made or found:
         # no tokens. Otherwise tokens, from this pass on.
@@ -447,10 +447,10 @@ defmodule AtMcp.Spaces.InboxTokens do
     :exit, _ -> false
   end
 
-  defp label(effects) do
+  defp label(id, effects) do
     case AtMcp.Effects.spaces(effects, :automation_label_if_agent, []) do
-      {:ok, _} = ok -> told(effects, :label, ok, "the Automation label")
-      error -> told(effects, :label, error, "the Automation label")
+      {:ok, _} = ok -> told(id, :label, ok, "the Automation label")
+      error -> told(id, :label, error, "the Automation label")
     end
   catch
     :exit, _ -> :ok
@@ -460,7 +460,8 @@ defmodule AtMcp.Spaces.InboxTokens do
   # Makes the account's inbox, with the town AppView as its listed reader
   # where that is on, and registers it with the AppView.
   def prepare(effects) do
-    case prepared(effects) do
+    # Called on its own, with no account id: keyed on its Effects server.
+    case prepared({:effects, effects}, effects) do
       {:ok, _notifications} -> :ok
       :failed -> :failed
     end
@@ -468,14 +469,14 @@ defmodule AtMcp.Spaces.InboxTokens do
 
   # As prepare/1, with whether the AppView then reads the inbox as a member
   # (`"registered"`) or not.
-  defp prepared(effects) do
+  defp prepared(id, effects) do
     case AtMcp.Effects.spaces(effects, :prepare_inbox, []) do
       {:ok, %{notifications: notifications}} = ok ->
-        told(effects, :inbox, ok, nil)
+        told(id, :inbox, ok, nil)
         {:ok, notifications}
 
       {:error, _} = error ->
-        told(effects, :inbox, error, "making the account's invite inbox failed")
+        told(id, :inbox, error, "making the account's invite inbox failed")
         :failed
     end
   catch
@@ -521,8 +522,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   # A pass that fails says so once, in words, and not again each pass until
   # the same step has worked again: a session that can't be refreshed
   # otherwise fills the log every pass with the same line.
-  defp told(effects, what, result, words) do
-    key = {__MODULE__, :failing, what, did_of(effects)}
+  # Keyed on the account's id, which stays the same across its sessions.
+  @doc false
+  def told(id, what, result, words) do
+    key = {__MODULE__, :failing, what, id}
 
     case result do
       {:error, reason} ->
