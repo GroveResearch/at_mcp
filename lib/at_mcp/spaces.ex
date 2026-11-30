@@ -1047,6 +1047,10 @@ defmodule AtMcp.Spaces do
   # an hour. On the notifications path it is read once per service (its
   # first page with a group post) and then only remembered.
   @levels_cache_ms 3_600_000
+  # A levels read that failed some other way (refused, timed out) teaches
+  # nothing: nothing is left out, and the service isn't asked again for
+  # five minutes, so a failing read costs one request per service a window.
+  @levels_unknown_ms 300_000
 
   def levels_not_served?(session) do
     key = levels_route(session)
@@ -1055,6 +1059,11 @@ defmodule AtMcp.Spaces do
       {served?, at} when is_boolean(served?) ->
         if System.monotonic_time(:millisecond) - at < @levels_cache_ms,
           do: not served?,
+          else: probe_levels(session, key)
+
+      {:unknown, at} ->
+        if System.monotonic_time(:millisecond) - at < @levels_unknown_ms,
+          do: false,
           else: probe_levels(session, key)
 
       _ ->
@@ -1076,10 +1085,12 @@ defmodule AtMcp.Spaces do
           true
         else
           # Neither: nothing learned, and nothing left out.
+          remember_levels(key, :unknown)
           false
         end
 
       _ ->
+        remember_levels(key, :unknown)
         false
     end
   end
@@ -1223,7 +1234,7 @@ defmodule AtMcp.Spaces do
         rows_ok? =
           Enum.all?(
             groups,
-            &(is_map(&1) and is_binary(&1["did"]) and String.starts_with?(&1["did"], "did:"))
+            &(is_map(&1) and AtMcp.WebLink.did?(&1["did"]))
           )
 
         case Map.get(body, "cursor") do
@@ -1284,7 +1295,7 @@ defmodule AtMcp.Spaces do
         group = s["group"] || s[:group]
         level = s["level"] || s[:level]
 
-        if is_binary(group) and String.starts_with?(group, "did:") and level in @group_levels,
+        if AtMcp.WebLink.did?(group) and level in @group_levels,
           do: {:cont, {:ok, Map.put(acc, group, level)}},
           else: {:halt, :unavailable}
 
@@ -1295,13 +1306,11 @@ defmodule AtMcp.Spaces do
 
   defp level_settings(_settings), do: :unavailable
 
-  # As the web tells the methods apart from a refusal: not served (501,
-  # MethodNotImplemented, or an InvalidRequest saying so) means the AppView
-  # doesn't have them yet.
+  # Not served means the service answered HTTP 501: the AppView doesn't have
+  # the methods yet. Any other status, whatever its error name, is something
+  # else, and nothing is left out for it.
   defp levels_missing?(%Failure{status: 501}), do: true
-
-  defp levels_missing?(%Failure{detail: detail}),
-    do: detail in ["MethodNotImplemented", :method_not_implemented]
+  defp levels_missing?(_failure), do: false
 
   defp levels_unavailable,
     do:

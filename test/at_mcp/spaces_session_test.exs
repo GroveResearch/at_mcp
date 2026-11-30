@@ -46,7 +46,26 @@ defmodule AtMcp.SpacesSessionTest do
         String.contains?(url, ".notification.getGroupNotificationPrefs") and
           Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :invalid_request
 
+      # The levels' read answered with another status: MethodNotImplemented
+      # by name at 400, or a plain 403, where a test says so.
+      levels_other =
+        String.contains?(url, ".notification.getGroupNotificationPrefs") &&
+          case Application.get_env(:at_mcp, :spaces_session_test_group_levels) do
+            :named_not_implemented ->
+              {400, %{error: "MethodNotImplemented", message: "Method Not Implemented"}}
+
+            :forbidden ->
+              {403, %{error: "Forbidden", message: "Forbidden"}}
+
+            _ ->
+              nil
+          end
+
       case headers["authorization"] do
+        _ when is_tuple(levels_other) ->
+          {status, body} = levels_other
+          {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
         _ when levels_invalid? ->
           {:ok,
            %{
@@ -2403,6 +2422,8 @@ defmodule AtMcp.SpacesSessionTest do
             %{"not" => "a list"},
             ["did:plc:group"],
             [%{group: 7, level: "all"}],
+            [%{group: "did:", level: "all"}],
+            [%{group: "did:plc:", level: "all"}],
             :empty_object
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_group_levels, bad)
@@ -2495,7 +2516,12 @@ defmodule AtMcp.SpacesSessionTest do
 
       # A page that isn't one, or a row without a DID: couldn't tell, so
       # nothing is sent.
-      for bad <- [%{cursor: "p3"}, %{groups: [%{handle: "no-did.groups.test"}]}] do
+      for bad <- [
+            %{cursor: "p3"},
+            %{groups: [%{handle: "no-did.groups.test"}]},
+            %{groups: [%{did: "did:"}]},
+            %{groups: [%{did: "did:plc:"}]}
+          ] do
         pages.(bad)
 
         assert {:error, %AtMcp.Effects.Failure{detail: :membership_unknown}} =
@@ -2578,6 +2604,30 @@ defmodule AtMcp.SpacesSessionTest do
       end
 
       assert asked.() == 1
+
+      # MethodNotImplemented by name, but not at 501, isn't "not served"; a
+      # 403 isn't either. Neither leaves anything out, and each is asked
+      # once per service in five minutes, not on every page.
+      for answer <- [:named_not_implemented, :forbidden] do
+        for {k, _} <- :persistent_term.get(),
+            match?({AtMcp.Spaces, :levels, _}, k),
+            do: :persistent_term.erase(k)
+
+        Application.put_env(:at_mcp, :spaces_session_test_group_levels, answer)
+
+        for _ <- 1..3 do
+          assert {:ok, %{items: [%{reason: "space-post"}]}} = read.()
+        end
+
+        assert asked.() == 1
+
+        # Five minutes on, it is asked again, once.
+        for {{AtMcp.Spaces, :levels, _} = k, {:unknown, at}} <- :persistent_term.get(),
+            do: :persistent_term.put(k, {:unknown, at - 300_001})
+
+        for _ <- 1..2, do: read.()
+        assert asked.() == 1
+      end
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",
