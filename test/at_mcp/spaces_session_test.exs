@@ -1193,6 +1193,12 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
+      # Each group's own read, told to a test that counts them.
+      with pid when is_pid(pid) <- Application.get_env(:at_mcp, :spaces_session_test_group_reads) do
+        conn = Plug.Conn.fetch_query_params(conn)
+        send(pid, {:group_read, conn.query_params["group"]})
+      end
+
       json(conn, %{
         group: %{
           did: "did:plc:group",
@@ -2575,6 +2581,40 @@ defmodule AtMcp.SpacesSessionTest do
           ] do
         assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} = page.(bad)
       end
+
+      # The account's context names ten of thirty groups, and reads only
+      # those ten's own details; the count is all thirty.
+      thirty =
+        for n <- 1..30,
+            do: %{did: "did:plc:g#{String.pad_leading("#{n}", 2, "0")}", handle: "g#{n}.test"}
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: thirty}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_reads, self())
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_group_reads) end)
+
+      assert {:ok, %{groups: %{count: 30, items: items}}} =
+               AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+
+      assert length(items) == 10
+      Application.delete_env(:at_mcp, :spaces_session_test_group_reads)
+
+      reads =
+        Stream.repeatedly(fn ->
+          receive do
+            {:group_read, g} -> g
+          after
+            100 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+
+      # Only the shown ten are read; the context's own read of the account's
+      # group isn't one of the thirty.
+      dids = MapSet.new(thirty, & &1.did)
+      assert reads |> Enum.filter(&(&1 in dids)) |> length() == 10
     end
 
     test "the notifications path asks whether the levels are served once per service, an hour, through the real read",

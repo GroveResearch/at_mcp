@@ -4183,13 +4183,15 @@ defmodule AtMcp.Spaces do
           %{status: "unavailable", why: to_failure(f).message}
       end
 
+    # One page of ten: each group's own reads only for those it shows, and
+    # the count from the whole list.
     groups =
-      case get_my_groups(session) do
-        {:ok, %{groups: list}} ->
+      case get_my_groups(session, false, %{limit: 10, cursor: nil}) do
+        {:ok, %{groups: list, total: total}} ->
           %{
-            count: length(list),
+            count: total,
             items:
-              for g <- Enum.take(list, 10) do
+              for g <- list do
                 Map.take(g, [:did, :handle, :display_name, :new_posts, :feeds])
               end
           }
