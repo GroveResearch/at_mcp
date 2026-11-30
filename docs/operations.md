@@ -135,6 +135,37 @@ restarts it after an exit with an error. To stop it, run
 `sudo systemctl stop at_mcp` on Linux or
 `launchctl bootout "gui/$(id -u)/li.example.at_mcp"` on a Mac.
 
+### Without systemd or launchd
+
+On a machine with neither, such as a container or a server where you can't
+install a unit, start the release yourself. `AT_MCP_ENV_FILE` names the
+environment file (an absolute path), which the release loads before it
+starts, as it does for every command run from a shell. In the foreground,
+with its log in the terminal:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/current/bin/at_mcp start
+```
+
+Ctrl-C, or SIGTERM from another terminal, stops it. To keep it running
+after you log out, start it with `nohup` and its log in a file:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env nohup /opt/at_mcp/current/bin/at_mcp start \
+  >> /var/log/at_mcp.log 2>&1 &
+```
+
+Stop it with the release's own command, which reaches the running service
+with the environment file's cookie:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/current/bin/at_mcp stop
+```
+
+Nothing restarts it after a failure or a reboot, so check on it
+(`at_mcp-accounts status`) and start it again yourself. Run it as the user
+that owns the state folder, never as root.
+
 ## Add accounts
 
 `at_mcp-accounts` manages the service's accounts. It reads the environment

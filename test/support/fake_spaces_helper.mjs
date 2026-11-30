@@ -204,7 +204,24 @@ const methods = {
   // fixture's group_refuse, names an error the host gives instead.
   'group.act': (p) => {
     const refuse = process.env.FAKE_GROUP_REFUSE ?? fixture().group_refuse
-    if (refuse) throw { class: 'refused', code: refuse, status: 400, message: 'refused' }
+    // A refusal after the first `group_refuse_after` calls went through.
+    if (refuse && fixture().group_refuse_after > 0 && p.calls.length > fixture().group_refuse_after) {
+      const f = fixture()
+      throw {
+        class: f.group_refuse_class ?? 'refused',
+        code: refuse,
+        message: f.group_refuse_message ?? 'refused',
+        // As many as went through, or a count a test gives.
+        completed: f.group_refuse_completed ?? f.group_refuse_after,
+      }
+    }
+    if (refuse) {
+      // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".
+      const f = fixture()
+      // A status of null: a refusal the host never answered (its name doesn't resolve).
+      const status = 'group_refuse_status' in f ? (f.group_refuse_status ?? undefined) : 400
+      throw { class: 'refused', code: refuse, status, message: f.group_refuse_message ?? 'refused' }
+    }
     return {
       results: p.calls.map((c) => ({
         uri: `${c.body.space ?? 'at:space/x'}/${c.body.repo ?? 'x'}/${c.body.collection ?? 'x'}/${c.body.rkey ?? '3kgroupfake'}`,
@@ -304,7 +321,7 @@ rl.on('line', async (line) => {
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }
   } catch (e) {
-    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status } } }
+    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status, completed: e.completed } } }
   }
   process.stdout.write(JSON.stringify(out) + '\n')
 })

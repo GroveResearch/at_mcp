@@ -1360,7 +1360,7 @@ defmodule AtMcp.Spaces do
     case AtMcp.ATProto.register_space(session, %{space: members}) do
       {:ok, answer} ->
         case grant_needed(answer) do
-          %{request_uri: uri} when is_binary(uri) -> %{appview_lost: true, appview_request: uri}
+          %{request_uri: uri} when is_binary(uri) -> appview_request(session, did, uri)
           %{} -> %{appview_lost: true}
           nil -> %{}
         end
@@ -1368,6 +1368,124 @@ defmodule AtMcp.Spaces do
       _ ->
         %{}
     end
+  end
+
+  # The AppView's request to reconnect, offered only while it can still be
+  # approved. One used here (approved and delivered) is said as used: the
+  # AppView still asking means it doesn't read the group, so it is never
+  # said as done. One the group host says expired (`ExpiredRequest`) is
+  # said as expired; one it turns down otherwise isn't offered, and isn't
+  # called expired. One that couldn't be checked isn't offered either.
+  defp appview_request(session, group, uri) do
+    case AtMcp.Spaces.Previews.peek(used_request(session, uri)) do
+      {:ok, %{delivery: delivery}} ->
+        %{appview_lost: true, appview_request_used: true, appview_delivery: delivery}
+
+      _ ->
+        case authorization(session, uri) do
+          {:ok, preview} ->
+            case offered_group(preview, group) do
+              {:ok, _} -> %{appview_lost: true, appview_request: uri}
+              _ -> %{appview_lost: true}
+            end
+
+          {:error, %Failure{detail: :request_expired}} ->
+            %{appview_lost: true, appview_request_expired: true}
+
+          {:error, %Failure{kind: :refused}} ->
+            %{appview_lost: true, appview_request_unavailable: true}
+
+          _ ->
+            %{appview_lost: true}
+        end
+    end
+  end
+
+  # A request approved here, kept for as long as a preview is, so a group
+  # whose AppView hasn't picked it up yet isn't offered it again.
+  defp used_request(session, uri), do: {:group_app_used, Session.did(session), uri}
+
+  # getAuthorization for an app's request. group-host (0.6.1) answers 400
+  # `ExpiredRequest` for a request that expired or was used: that error
+  # alone is said as expired. Any other refusal is said as a request the
+  # host doesn't offer, and a rate limit as a rate limit. All in at_mcp's
+  # own words, never the host's: its words for these tell a person to go
+  # back to an app, which an agent can't do.
+  defp authorization(session, uri) do
+    case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
+      {:error, %Failure{kind: :refused, status: 400, detail: "ExpiredRequest"} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :request_expired,
+             service: nil,
+             message:
+               "The group host no longer has that request (it expired, or was used), so there is nothing to preview or approve. Nothing was approved."
+         }}
+
+      {:error, %Failure{kind: :refused, status: 429} = f} ->
+        {:error, %{f | message: nil}}
+
+      # A 5xx, 501 (not implemented) included, or a name that doesn't
+      # resolve: the host couldn't check it, not a request it doesn't offer.
+      {:error, %Failure{service: :group_host, status: status} = f}
+      when is_integer(status) and status >= 500 ->
+        {:error, unavailable(f)}
+
+      {:error, %Failure{service: :group_host, detail: detail} = f}
+      when detail in [:no_such_host, :dns_unavailable] ->
+        {:error, unavailable(f)}
+
+      {:error, %Failure{kind: :refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :request_not_offered,
+             service: nil,
+             message:
+               "The group host doesn't offer that request to this account, so there is nothing to preview or approve. Nothing was approved."
+         }}
+
+      # The group host refusing this account's credentials (401): kept an
+      # auth refusal, so the session is recovered as for any other, and said
+      # in at_mcp's words with the sign-in guidance.
+      {:error, %Failure{kind: :auth_refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :group_host_auth_refused,
+             service: nil,
+             message:
+               "The group host refused this account's credentials, so the request couldn't be checked. Nothing was approved."
+         }}
+
+      # No answer, or a failure of its own (5xx, a timeout): a read, made
+      # before anything is approved, so a refusal to try again later, never
+      # an unknown outcome.
+      {:error, %Failure{service: :group_host} = f} ->
+        {:error, unavailable(f)}
+
+      other ->
+        other
+    end
+  end
+
+  defp unavailable(%Failure{} = f) do
+    why =
+      cond do
+        is_integer(f.status) -> "it answered #{f.status}"
+        f.detail == :no_such_host -> "its address doesn't resolve"
+        f.detail == :dns_unavailable -> "its address couldn't be looked up just now"
+        true -> "it didn't answer"
+      end
+
+    %{
+      f
+      | kind: :refused,
+        detail: :group_host_unavailable,
+        service: nil,
+        message: "The group host couldn't check that request now (#{why}). Nothing was approved."
+    }
   end
 
   # A group as the host shows it to this account (getGroup): who it is,
@@ -2174,22 +2292,27 @@ defmodule AtMcp.Spaces do
             # grant is pending. So an approval that fails leaves the
             # registration as it was, and the next one asks again.
             case approve_grant(session, space, request) do
-              {:ok, _} ->
-                # Registered again, now that the grant is held.
-                # Connected means the AppView says it holds the grant
-                # (registered, asking for nothing), not that the callback
-                # answered.
+              {:ok, approval} ->
+                # Registered again, now that the grant is held. Approved
+                # means the AppView says it reads the space (`reading?/1`),
+                # not that the group host took the approval or that the
+                # callback answered: each is said apart.
+                delivered = approval[:delivered] || approval["delivered"]
+
                 case AtMcp.ATProto.register_space(
                        session,
                        Map.delete(params, :delegationToken)
                      ) do
                   {:ok, again} ->
                     grant =
-                      if is_nil(grant_needed(again)),
-                        do: %{approved: true},
+                      if reading?(again),
+                        do: %{approved: true, delivered: delivered, reading: true},
                         else: %{
                           approved: false,
-                          why: "the town AppView doesn't hold the grant yet after its approval"
+                          delivered: delivered,
+                          reading: false,
+                          why:
+                            "the approval was delivered, but the town AppView doesn't say it reads the space yet"
                         }
 
                     {:ok, Map.put(again, :grant, grant)}
@@ -2205,7 +2328,7 @@ defmodule AtMcp.Spaces do
 
               {:error, reason} ->
                 Logger.info(
-                  "approving the town AppView's read grant for #{space} failed; it stays registered meanwhile: #{inspect(reason, limit: 5)}"
+                  "approving the town AppView's read grant for #{space} failed; it stays registered meanwhile: #{to_failure(reason).message}"
                 )
 
                 {:ok,
@@ -2225,6 +2348,23 @@ defmodule AtMcp.Spaces do
   """
   def registration(session, space) when is_binary(space),
     do: AtMcp.ATProto.register_space(session, %{space: space})
+
+  # Positive evidence that the AppView reads a space: registerSpace answers
+  # `registered` and asks for nothing. Anything else (an empty or unknown
+  # answer, or `grantNeeded` with or without its request) isn't.
+  defp reading?(answer) when is_map(answer) do
+    status = answer[:status] || answer["status"]
+
+    asks? =
+      Enum.any?(
+        [:requestUri, "requestUri", :request_uri, :authorizationUrl, "authorizationUrl"],
+        &(not is_nil(answer[&1]))
+      )
+
+    status == "registered" and not asks?
+  end
+
+  defp reading?(_answer), do: false
 
   defp grant_needed(answer) do
     status = answer[:status] || answer["status"]
@@ -2318,17 +2458,19 @@ defmodule AtMcp.Spaces do
                 )},
              else: :ok
            ),
-         {:ok, asked} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}),
+         {:ok, asked} <- authorization(session, uri),
          :ok <- appview_asking(session, asked, group),
          {:ok, %{"redirectUrl" => redirect}} <-
            group_host_post(session, "org.atgrp.internal.approveAuthorization", %{
              "requestUri" => uri,
              "group" => group
            }) do
-      # The code in it lives 60 seconds: delivered at once.
-      with {:ok, status} <- deliver_redirect(redirect),
-           do: {:ok, %{approved: true, group: group, delivered: true, callback_status: status}}
+      # The code in it lives 60 seconds: delivered at once, and only to
+      # the town AppView's own callback.
+      # Taken by the group host and delivered: whether the AppView then
+      # reads the group is registerSpace's to say (`register_space/2`).
+      with {:ok, status} <- deliver_to_appview(redirect),
+           do: {:ok, %{consumed: true, group: group, delivered: true, callback_status: status}}
     end
   end
 
@@ -2362,32 +2504,48 @@ defmodule AtMcp.Spaces do
          )}
 
       true ->
-        case Req.get(url, redirect: false, retry: false, receive_timeout: 10_000) do
+        case Req.get(url,
+               redirect: false,
+               retry: false,
+               receive_timeout: Application.get_env(:at_mcp, :callback_timeout_ms, 10_000)
+             ) do
           {:ok, %{status: status}} when status in 200..399 ->
             {:ok, status}
 
+          # The app answered, and turned its sign-in down: not delivered.
           {:ok, %{status: status}} ->
             {:error,
-             Failure.new(:indeterminate,
-               detail: :callback_failed,
+             Failure.new(:refused,
+               detail: :callback_refused,
                message: "The app answered #{status} when its sign-in was delivered."
              )}
 
           {:error, reason} ->
-            {:error,
-             Failure.new(:indeterminate,
-               detail: :callback_failed,
-               message:
-                 "The app couldn't be reached to deliver its sign-in (#{inspect(reason, limit: 3)})."
-             )}
+            if never_reached?(reason) do
+              {:error,
+               Failure.new(:refused,
+                 detail: :callback_unreached,
+                 message:
+                   "#{unreached(uri.host, reason)} The app's sign-in wasn't delivered, so nothing was sent to it."
+               )}
+            else
+              # A timeout or a dropped connection: the request may have
+              # reached the app, so whether it was delivered is unknown.
+              {:error,
+               Failure.new(:indeterminate,
+                 detail: :callback_unknown,
+                 message:
+                   "#{unreached(uri.host, reason)} Whether the app's sign-in reached it is unknown."
+               )}
+            end
         end
     end
   rescue
-    e ->
+    _ ->
       {:error,
        Failure.new(:refused,
          detail: :redirect_refused,
-         message: "The app's redirect couldn't be delivered: #{Exception.message(e)}."
+         message: "The app's redirect isn't an address it can be delivered to. Nothing was sent."
        )}
   end
 
@@ -2398,6 +2556,136 @@ defmodule AtMcp.Spaces do
          detail: :redirect_refused,
          message: "The group host gave no redirect."
        )}
+
+  @doc """
+  Delivers an approval's redirect to the town AppView, only where its client
+  metadata (`appview_client_id/0`, the document the client id names) says
+  its callback is: the same scheme, host, port and path as one of its
+  `redirect_uris`. A redirect anywhere else is refused before any request
+  is made to it. Then as `deliver_redirect/1`, never following redirects.
+  """
+  def deliver_to_appview(redirect) when is_binary(redirect) do
+    with :ok <- appview_address(redirect, "redirect"),
+         {:ok, callbacks} <- appview_callbacks(),
+         :ok <- at_appview_callback(redirect, callbacks),
+         do: deliver_redirect(redirect)
+  end
+
+  def deliver_to_appview(redirect), do: deliver_redirect(redirect)
+
+  # The town AppView is reached over https, never on this machine: only a
+  # local test network (`AT_MCP_SPACES_ALLOW_HTTP`) lets it be http or
+  # loopback.
+  defp appview_address(url, what) do
+    uri = URI.parse(url)
+    test_network? = Application.get_env(:at_mcp, :spaces_allow_http) == true
+    loopback? = uri.host in ["127.0.0.1", "localhost", "::1", "[::1]"]
+
+    cond do
+      not is_binary(uri.host) or uri.host == "" ->
+        appview_address_refused(what)
+
+      test_network? and uri.scheme in ["https", "http"] ->
+        :ok
+
+      uri.scheme == "https" and not loopback? ->
+        :ok
+
+      true ->
+        appview_address_refused(what)
+    end
+  end
+
+  defp appview_address_refused(what),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :redirect_refused,
+         message:
+           "The town AppView's #{what} isn't an https address off this machine, so nothing was sent to it."
+       )}
+
+  defp at_appview_callback(redirect, callbacks) do
+    at = fn url ->
+      u = URI.parse(url)
+      {u.scheme, u.host, u.port, u.path || "/"}
+    end
+
+    if at.(redirect) in Enum.map(callbacks, at),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :redirect_refused,
+           message:
+             "The group host's redirect isn't the town AppView's callback (as its client metadata at #{appview_client_id()} names it), so it wasn't delivered. Nothing was sent."
+         )}
+  end
+
+  # The town AppView's callbacks, from its client metadata. Read at each
+  # delivery, which happens only when it asks for a grant.
+  defp appview_callbacks do
+    id = appview_client_id()
+
+    unreadable =
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :appview_metadata_unreadable,
+         message:
+           "The town AppView's client metadata (#{id}) couldn't be read, so its callback isn't known and nothing was sent to it."
+       )}
+
+    with :ok <- appview_address(id, "client metadata") do
+      case Req.get(id, redirect: false, retry: false, receive_timeout: 10_000) do
+        {:ok, %{status: 200, body: %{"client_id" => ^id, "redirect_uris" => [_ | _] = uris}}} ->
+          if Enum.all?(uris, &is_binary/1), do: {:ok, uris}, else: unreadable
+
+        _ ->
+          unreadable
+      end
+    end
+  end
+
+  @doc """
+  Why `host` couldn't be reached, in a plain sentence, from a transport
+  failure (`Req.TransportError`, or its reason): never the term itself.
+  """
+  def unreached(host, %{__exception__: true, reason: reason}), do: unreached(host, reason)
+
+  def unreached(host, reason) do
+    host = host || "the address"
+
+    cond do
+      tls?(reason) ->
+        "Couldn't reach #{host} securely (its certificate isn't trusted here)."
+
+      reason == :nxdomain ->
+        "Couldn't reach #{host}: DNS has no such name."
+
+      reason == :econnrefused ->
+        "Couldn't reach #{host}: it refused the connection."
+
+      reason == :timeout ->
+        "Couldn't reach #{host}: it didn't answer in time."
+
+      reason == :closed ->
+        "Couldn't reach #{host}: it closed the connection before answering."
+
+      true ->
+        "Couldn't reach #{host}."
+    end
+  end
+
+  # A failure that shows the request never reached the host: no name, a
+  # refused connection, or a handshake that failed before anything was sent.
+  defp never_reached?(%{__exception__: true, reason: reason}), do: never_reached?(reason)
+  defp never_reached?(reason), do: reason in [:nxdomain, :econnrefused] or tls?(reason)
+
+  defp tls?({:tls_alert, _}), do: true
+  defp tls?({:options, _}), do: false
+  defp tls?({:bad_cert, _}), do: true
+  defp tls?(reason) when is_tuple(reason), do: reason |> Tuple.to_list() |> Enum.any?(&tls?/1)
+  defp tls?(_reason), do: false
 
   defp appview_asking(session, asked, group) do
     client = get_in(asked, ["client", "clientId"]) || get_in(asked, ["client", "client_id"])
@@ -2416,7 +2704,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :not_the_appview,
          message:
-           "The request to sign in as the group isn't the town AppView's (#{inspect(client)}); nothing was approved."
+           "The request to sign in as the group comes from #{if is_binary(client), do: client, else: "an app that names no client"}, not the town AppView at_mcp approves (#{appview_client_id()}, the setting AT_MCP_APPVIEW_CLIENT_ID); nothing was approved. If that is your town's AppView, set AT_MCP_APPVIEW_CLIENT_ID to its client id and restart at_mcp."
        )}
     else
       with :ok <- read_only_spaces(session, requested, group, "asks for"),
@@ -2718,14 +3006,16 @@ defmodule AtMcp.Spaces do
   def create_group(session, %{} = args) do
     policy = args[:join_policy] || "approval"
 
-    with {:ok, handle} <- group_handle(args[:name]),
+    with {:ok, display_name} <- display_name_arg(args[:display_name]),
+         {:ok, handle} <- group_handle(args[:name]),
+         same_name = same_name_note(session, display_name),
          {:ok, made} <-
            group_host_post(
              session,
              "org.atgrp.internal.createGroup",
              %{
                "handle" => handle,
-               "displayName" => args[:display_name],
+               "displayName" => display_name,
                "joinPolicy" => policy
              }
              |> put_present("description", args[:description])
@@ -2811,7 +3101,8 @@ defmodule AtMcp.Spaces do
 
       {:ok,
        %{
-         group: %{did: group, handle: handle, display_name: args[:display_name]},
+         group: %{did: group, handle: handle, display_name: display_name},
+         name_note: same_name,
          role: "admin",
          members_space: members,
          feeds: if(match?({:ok, _}, feed_made), do: [feed], else: []),
@@ -2912,6 +3203,67 @@ defmodule AtMcp.Spaces do
 
   defp group_handle(_name), do: invalid("name", "is required")
 
+  # The name people see, trimmed: a blank one is refused before anything is
+  # sent, since a group founded with it has no name to show.
+  defp display_name_arg(name) when is_binary(name) do
+    case String.trim(name) do
+      "" -> invalid("display_name", "is blank: give the group's name as people see it")
+      trimmed -> {:ok, trimmed}
+    end
+  end
+
+  defp display_name_arg(_name), do: invalid("display_name", "is required")
+
+  # A group this account already runs (is an admin of) with the same name,
+  # as people see it: founding goes ahead, and the answer says so, since two
+  # groups with one name are easy to mix up. Best-effort: a read that fails
+  # says nothing.
+  defp same_name_note(session, name) do
+    wanted = String.downcase(name)
+
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+           "actor" => Session.did(session),
+           "limit" => 50
+         }) do
+      {:ok, %{"groups" => groups}} when is_list(groups) ->
+        groups
+        |> Enum.filter(fn g ->
+          is_binary(g["displayName"]) and String.downcase(String.trim(g["displayName"])) == wanted
+        end)
+        # At most three roles looked up, however many share the name.
+        |> Enum.take(3)
+        |> Enum.find_value(fn g ->
+          if admin_of?(session, g["did"]),
+            do:
+              "You already run a group called #{name} (#{g["handle"] || g["did"]}); this one is a second group with the same name."
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp admin_of?(session, group) when is_binary(group) do
+    did = Session.did(session)
+
+    case group_host_get(session, "org.atgrp.internal.listMembers", %{
+           "group" => group,
+           "q" => did,
+           "limit" => 1
+         }) do
+      {:ok, %{"members" => found}} when is_list(found) ->
+        Enum.any?(
+          found,
+          &(get_in(&1, ["actor", "did"]) == did and "admin" in role_names(&1["roles"]))
+        )
+
+      _ ->
+        false
+    end
+  end
+
+  defp admin_of?(_session, _group), do: false
+
   # createGroup's refusals, said as they are, with what to do.
   defp founding_failure({:ok, _} = ok, _handle), do: ok
 
@@ -2943,7 +3295,18 @@ defmodule AtMcp.Spaces do
     # The host's founder check comes before createGroup: a group was surely
     # not made, so it isn't an unknown outcome.
     kind = if detail == "FounderCheckUnavailable", do: :refused, else: f.kind
-    {:error, if(message, do: %{f | message: message, kind: kind}, else: f)}
+
+    {:error,
+     if(message,
+       do: %{
+         f
+         | message: message,
+           kind: kind,
+           detail: {:founding, detail},
+           service: nil
+       },
+       else: f
+     )}
   end
 
   defp founding_failure(other, _handle), do: other
@@ -3056,10 +3419,13 @@ defmodule AtMcp.Spaces do
 
         {:error, %Failure{detail: detail} = f}
         when detail in ["SpaceNotFound", "InboxNotFound"] ->
+          # at_mcp's words, so no longer marked as the group host's.
           {:error,
            %{
              f
-             | message:
+             | detail: :no_invite_inbox,
+               service: nil,
+               message:
                  "#{who} has no invite inbox yet, so no group can invite them: it's made when they first open groups in their app, or when at_mcp runs for them. Nothing was sent."
            }}
 
@@ -4662,7 +5028,10 @@ defmodule AtMcp.Spaces do
   def preview_group_app(session, request_uri, group) do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, facts} <- app_request(session, request_uri, group) do
-      AtMcp.Spaces.Previews.put({:group_app, Session.did(session), request_uri}, facts.group)
+      AtMcp.Spaces.Previews.put({:group_app, Session.did(session), request_uri}, %{
+        group: facts.group,
+        granted: Enum.sort(facts.granted)
+      })
 
       {:ok, Map.merge(facts, %{approved: false, previewed: true})}
     end
@@ -4670,9 +5039,7 @@ defmodule AtMcp.Spaces do
 
   defp app_request(session, request_uri, group) do
     with {:ok, preview} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{
-             "requestUri" => request_uri
-           }),
+           authorization(session, request_uri),
          {:ok, offered} <- offered_group(preview, group) do
       client = preview["client"] || %{}
 
@@ -4707,9 +5074,17 @@ defmodule AtMcp.Spaces do
   end
 
   defp same_as_previewed(_offered, nil), do: :ok
-  defp same_as_previewed(%{"did" => did}, did), do: :ok
 
-  defp same_as_previewed(%{"did" => did}, shown),
+  defp same_as_previewed(%{"did" => did} = offered, %{group: did, granted: granted}) do
+    if Enum.sort(scopes(offered["granted"])) == granted,
+      do: :ok,
+      else:
+        not_previewed(
+          "The request would now grant something other than its preview showed: preview it again first."
+        )
+  end
+
+  defp same_as_previewed(%{"did" => did}, %{group: shown}),
     do:
       not_previewed(
         "The preview was for #{shown}, not #{did}: preview the request for that group first."
@@ -4736,11 +5111,10 @@ defmodule AtMcp.Spaces do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, shown} <- if(approve?, do: previewed(session, request_uri), else: {:ok, nil}),
          {:ok, preview} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{
-             "requestUri" => request_uri
-           }),
-         {:ok, offered} <- offered_group(preview, group || shown),
-         :ok <- same_as_previewed(offered, shown) do
+           authorization(session, request_uri),
+         {:ok, offered} <- offered_group(preview, group || (shown && shown.group)),
+         :ok <- same_as_previewed(offered, shown),
+         :ok <- town_request_read_only(session, preview, offered, approve?) do
       AtMcp.Spaces.Previews.take({:group_app, Session.did(session), request_uri})
       group = offered["did"]
       client = preview["client"] || %{}
@@ -4768,15 +5142,20 @@ defmodule AtMcp.Spaces do
               )
           )
 
-          # The town AppView let in by a member's explicit approval: a
-          # founder's earlier "no" (town_notifications false) is undone.
-          if facts.app.client_id == appview_client_id(),
-            do: AtMcp.Spaces.TownChoice.allow(group)
+          if facts.app.client_id == appview_client_id() do
+            # The town AppView let in by a member's explicit approval: a
+            # founder's earlier "no" (town_notifications false) is undone.
+            AtMcp.Spaces.TownChoice.allow(group)
 
-          # Handed back to the app that was previewed, never delivered from
-          # here: at_mcp delivers only to the pinned Town AppView, on its
-          # own path (`approve_group_grant/3`).
-          {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
+            # The pinned town AppView can't be handed anything by an agent,
+            # and its code lives 60 seconds: delivered from here, only to
+            # its own callback, as `approve_group_grant/3` does.
+            {:ok, Map.merge(facts, town_approval(session, request_uri, group, approved))}
+          else
+            # Handed back to the app that was previewed, never delivered
+            # from here.
+            {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
+          end
         end
       else
         with {:ok, declined} <-
@@ -4792,6 +5171,80 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # The town AppView's request, approved at the group host (so used: it
+  # can't be approved again), then delivered to its callback, then checked:
+  # done only when the AppView says it reads the group (registerSpace asking
+  # for nothing). Each step is said as it went: a delivery that may or may
+  # not have arrived is unknown, never delivered.
+  defp town_approval(session, request_uri, group, approved) do
+    delivery =
+      case deliver_to_appview(approved["redirectUrl"]) do
+        {:ok, _} -> {"yes", nil}
+        {:error, %Failure{kind: :indeterminate} = f} -> {"unknown", f.message}
+        {:error, f} -> {"no", f.message}
+      end
+
+    {delivered, why} = delivery
+
+    # Used here only once its approval reached the AppView: get_my_groups
+    # doesn't offer it again (`appview_request/3`). Not delivered, or not
+    # known to be, it is checked with the group host again like any other.
+    if delivered == "yes",
+      do:
+        AtMcp.Spaces.Previews.put(used_request(session, request_uri), %{
+          group: group,
+          delivery: delivered
+        })
+
+    reading =
+      if delivered != "no" do
+        case AtMcp.ATProto.register_space(session, %{space: members_space(group)}) do
+          {:ok, answer} -> reading?(answer)
+          _ -> nil
+        end
+      end
+
+    why = if why, do: String.trim_trailing(why, ".")
+
+    note =
+      cond do
+        reading == true and delivered == "yes" ->
+          "Done: the group host took the approval, it was delivered to the town AppView, and the AppView says it reads the group again."
+
+        reading == true ->
+          "Done: the group host took the approval, and the town AppView says it reads the group again. Whether at_mcp's delivery of the approval arrived is unknown (#{why}), but the AppView reading the group is what counts."
+
+        delivered == "yes" ->
+          "The group host took the approval and it was delivered to the town AppView, but the AppView doesn't say it reads the group yet. get_my_groups shows whether it does; this request is used, so there is nothing more to approve on it."
+
+        delivered == "unknown" ->
+          "Approved at the group host, but whether it reached the town AppView is unknown (#{why}). get_my_groups shows whether the AppView reads the group, and any request it still makes; at_mcp approves its next one at its next sync."
+
+        true ->
+          "Approved at the group host, but the approval wasn't delivered to the town AppView (#{why}), so whether it reads the group wasn't checked. get_my_groups shows whether it does, and any request it still makes; at_mcp approves its next one at its next sync."
+      end
+
+    %{
+      approved: reading == true,
+      consumed: true,
+      delivered: delivered,
+      reading: reading,
+      note: note
+    }
+  end
+
+  # The town AppView's request, approved by hand, is held to what at_mcp's
+  # own sync approves for it (`appview_asking/3`): read alone, of the
+  # group's members space and feeds, in what it asks and what the host
+  # would grant. Another app's, or a denial, isn't.
+  defp town_request_read_only(session, preview, offered, true) do
+    if get_in(preview, ["client", "clientId"]) == appview_client_id(),
+      do: appview_asking(session, preview, offered["did"]),
+      else: :ok
+  end
+
+  defp town_request_read_only(_session, _preview, _offered, _deny), do: :ok
 
   # The group the approval is for: the one named (DID or handle), else the
   # one the app asked for (its login hint), else the only one offered. Only a
@@ -4871,7 +5324,8 @@ defmodule AtMcp.Spaces do
         case :persistent_term.get({__MODULE__, :group_host, url}, nil) do
           nil ->
             with {:ok, %{"did" => did} = described} <-
-                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
+                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{})
+                   |> from_group_host() do
               :persistent_term.put({__MODULE__, :group_host, url}, {url, did})
 
               :persistent_term.put(
@@ -4891,9 +5345,33 @@ defmodule AtMcp.Spaces do
   defp group_host_get(session, method, params) do
     with {:ok, {url, did}} <- group_host(),
          {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:get, "#{url}/xrpc/#{method}", token, params)
+      http(:get, "#{url}/xrpc/#{method}", token, params) |> from_group_host()
     end
   end
+
+  # The group host's refusals are its own, not the account's service's:
+  # marked so at the boundary where they arrive, and said with at_mcp's own
+  # codes and words (`AtMcp.MCP.Tools.respond/2`).
+  # Every answer of the group host's is marked, and so is one that didn't
+  # come (a transport failure): whatever its kind, it is the group host's,
+  # never the account's service's.
+  # The helper's word for the group host's name not resolving (`group.act`
+  # once the host's describeServer is known): the same as at_mcp's own.
+  defp from_group_host({:error, %Failure{detail: "no_such_host"} = f}),
+    do: {:error, %{f | detail: :no_such_host, service: :group_host}}
+
+  # A lookup of its name that failed for now (EAI_AGAIN).
+  defp from_group_host({:error, %Failure{detail: "dns_unavailable"} = f}),
+    do: {:error, %{f | detail: :dns_unavailable, service: :group_host}}
+
+  defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
+    do: {:error, %{f | service: :group_host}}
+
+  defp from_group_host({:error, %Failure{detail: detail} = f})
+       when detail in [:transport, :no_such_host],
+       do: {:error, %{f | service: :group_host}}
+
+  defp from_group_host(result), do: result
 
   # The handle domain the group host gives new groups (its describeServer's
   # first `availableUserDomains`), as ".groups.example".
@@ -4927,13 +5405,86 @@ defmodule AtMcp.Spaces do
         space: space,
         calls: for({method, body} <- calls, do: %{method: method, body: body})
       })
+      |> partly_done(calls)
+      |> from_group_host()
     end
   end
+
+  # A batch that failed after some of its writes went through: said as what
+  # was done and what wasn't (refused: surely not done) or may have been
+  # (no answer), never as nothing changed.
+  # A count that isn't one of the batch's own (not a positive number, or all
+  # of it or more): how much went through isn't known.
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls)
+       when not is_integer(n) or n < 1 or n >= length(calls) do
+    {:error,
+     %{
+       f
+       | kind: :indeterminate,
+         detail: {:partially_done, nil, code},
+         message:
+           "Some of this may have been done: the group helper returned a count of completed calls at_mcp couldn't use, so how much was done isn't known.",
+         service: :group_host
+     }}
+  end
+
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls) do
+    {done, [failed | _]} = Enum.split(calls, n)
+
+    inner =
+      case code do
+        "no_such_host" -> :no_such_host
+        "dns_unavailable" -> :dns_unavailable
+        other -> other
+      end
+
+    did = Enum.map_join(done, " and ", &step/1)
+
+    why =
+      cond do
+        inner == :no_such_host -> "the group host's address stopped resolving"
+        inner == :dns_unavailable -> "the group host's address couldn't be looked up just now"
+        f.kind == :auth_refused -> "the group host refused this account's credentials"
+        f.kind == :refused and is_integer(f.status) -> "the group host refused it (#{f.status})"
+        f.kind == :refused -> "the group host refused it"
+        true -> "the group host didn't answer"
+      end
+
+    # A refusal, the credentials' included, surely left the rest undone.
+    definite? = f.kind in [:refused, :auth_refused]
+
+    message =
+      if definite?,
+        do:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; #{step(failed)} wasn't, because #{why}. Nothing after it was sent.",
+        else:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; whether #{step(failed)} was is unknown, because #{why}. Nothing after it was sent."
+
+    # A refusal of the credentials after a write is kept a refusal: nothing
+    # recovers the session and sends the batch again, which would write
+    # what was written twice.
+    {:error,
+     %{
+       f
+       | kind: if(definite?, do: :refused, else: f.kind),
+         detail: {:partially_done, n, inner},
+         message: message,
+         service: :group_host
+     }}
+  end
+
+  defp partly_done(result, _calls), do: result
+
+  # A write as the group, named by what it writes.
+  defp step({_method, %{"collection" => collection}}) when is_binary(collection),
+    do: "the group's #{collection |> String.split(".") |> List.last()} record"
+
+  defp step({method, _body}), do: "the call #{method |> String.split(".") |> List.last()}"
 
   defp group_host_post(session, method, body) do
     with {:ok, {url, did}} <- group_host(),
          {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:post, "#{url}/xrpc/#{method}", token, body)
+      http(:post, "#{url}/xrpc/#{method}", token, body) |> from_group_host()
     end
   end
 
@@ -6388,7 +6939,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -6414,7 +6968,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -7237,7 +7794,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -7254,7 +7814,22 @@ defmodule AtMcp.Spaces do
     Failure.new(kind, status: e.http_status, message: e.message, detail: e.reason)
   end
 
-  defp to_failure(other), do: Failure.new(:indeterminate, message: inspect(other))
+  # A reason with no shape of its own is never shown as the term it is.
+  defp to_failure(%{__exception__: true, reason: _} = e),
+    do: Failure.new(:indeterminate, message: unreached(nil, e))
+
+  defp to_failure(other) do
+    Logger.info(["an unclassified failure, of type ", type_of(other)])
+    Failure.new(:indeterminate, message: "It failed in a way at_mcp doesn't recognize.")
+  end
+
+  # A term's type, for a log: never its contents.
+  defp type_of(%{__struct__: module}), do: inspect(module)
+  defp type_of(t) when is_tuple(t), do: "tuple"
+  defp type_of(t) when is_map(t), do: "map"
+  defp type_of(t) when is_atom(t), do: "atom"
+  defp type_of(t) when is_binary(t), do: "string"
+  defp type_of(_t), do: "other"
 
   # --- arguments ---
 

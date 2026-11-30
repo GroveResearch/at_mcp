@@ -949,7 +949,22 @@ defmodule AtMcp.Reading do
           do:
             ~L"Delvetown notifications: off (declined at founding). approve_group_app for the town AppView, when it asks, turns them on."
         ),
-        if(g["appview_lost"] == true,
+        cond do
+          g["appview_lost"] == true and g["appview_request_used"] == true ->
+            ~L"Delvetown isn't hearing from this group yet. Its request to reconnect was approved here and delivered to it, so that request is used and there is nothing to approve on it: at_mcp approves Delvetown's next request at its next sync, and get_my_groups shows it if it waits for a member."
+
+          g["appview_lost"] == true and g["appview_request_expired"] == true ->
+            ~L"Delvetown isn't hearing from this group, so its members get no notifications from it. The group host no longer has its last request to reconnect (it expired, or was used), so there is nothing to approve now: at_mcp approves its next request at its next sync, and get_my_groups shows it if it waits for a member."
+
+          g["appview_lost"] == true and g["appview_request_unavailable"] == true ->
+            ~L"Delvetown isn't hearing from this group, so its members get no notifications from it. The group host turned down a check of its last request to reconnect, so it isn't offered here: at_mcp approves its next request at its next sync, and get_my_groups shows it if it waits for a member."
+
+          true ->
+            nil
+        end,
+        if(
+          g["appview_lost"] == true and g["appview_request_used"] != true and
+            g["appview_request_expired"] != true and g["appview_request_unavailable"] != true,
           do:
             cat([
               ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
@@ -1219,11 +1234,14 @@ defmodule AtMcp.Reading do
                 ident(r["group"]),
                 ~L"."
               ]),
-              case r["approved"] do
-                true ->
+              case {r["consumed"], r["approved"]} do
+                {true, _} ->
+                  nil
+
+                {_, true} ->
                   ~L"Approved."
 
-                false ->
+                {_, false} ->
                   ~L"Not approved yet: approve_group_app approves it, or with deny true turns it down."
 
                 _ ->
@@ -1242,7 +1260,8 @@ defmodule AtMcp.Reading do
           ),
           if(is_binary(r["redirect_url"]),
             do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-          )
+          ),
+          if(is_binary(r["note"]), do: literal(r["note"]))
         ],
         :line
       )
@@ -1608,7 +1627,8 @@ defmodule AtMcp.Reading do
 
         _ ->
           nil
-      end
+      end,
+      if(is_binary(r["name_note"]), do: cat([~L" ", literal(r["name_note"])]))
     ])
   end
 

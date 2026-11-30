@@ -28,20 +28,26 @@ defmodule AtMcp.Effects.Failure do
   a classification of a service's error: the backend returns it only when its
   own parsing cannot read an answer, as `AtMcp.Effects.ProtoRune` does.
 
+  `service` names the service that answered when it isn't the account's own:
+  `:group_host` for a group host's answers (`AtMcp.Spaces`), whose refusals
+  are said as the group host's, with at_mcp's own codes, never as the
+  account's service's. nil otherwise.
+
   `status` and `message` carry what the service said, for an agent to act on.
   `detail` is retained for logs, not published wholesale. Tool handlers may expose
   explicitly selected record references needed to reconcile an uncertain write.
   """
 
   @enforce_keys [:kind]
-  defstruct [:kind, :status, :message, :detail]
+  defstruct [:kind, :status, :message, :detail, :service]
 
   @type kind :: :refused | :auth_refused | :indeterminate | :unreadable
   @type t :: %__MODULE__{
           kind: kind(),
           status: pos_integer() | nil,
           message: String.t() | nil,
-          detail: term()
+          detail: term(),
+          service: :group_host | nil
         }
 
   @doc "Build a failure of one kind."
@@ -51,7 +57,8 @@ defmodule AtMcp.Effects.Failure do
       kind: kind,
       status: Keyword.get(opts, :status),
       message: Keyword.get(opts, :message),
-      detail: Keyword.get(opts, :detail)
+      detail: Keyword.get(opts, :detail),
+      service: Keyword.get(opts, :service)
     }
   end
 

@@ -238,6 +238,50 @@ test("another app's grant is approved with the account's key only when it is exa
   }
 })
 
+// The app's callback behind a certificate this machine doesn't trust: the
+// failure is said in plain words, with no error object in it.
+test("a grant whose app can't be reached securely says so plainly, and that its code wasn't delivered", async () => {
+  const { createServer } = await import('node:https')
+  const { execFileSync } = await import('node:child_process')
+  const { readFile } = await import('node:fs/promises')
+  const keyPem = join(dir, 'tls-key.pem')
+  const certPem = join(dir, 'tls-cert.pem')
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+    '-keyout', keyPem, '-out', certPem, '-days', '1', '-subj', '/CN=127.0.0.1',
+  ], { stdio: 'ignore' })
+  const app = createServer({ key: await readFile(keyPem), cert: await readFile(certPem) }, (_req, res) => {
+    res.writeHead(200)
+    res.end('done')
+  })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+  const origin = `https://127.0.0.1:${(app.address() as { port: number }).port}`
+  const clientId = `${origin}/oauth/client-metadata.json`
+  const scope = `atproto space:org.atgrp.inbox?authority=self&action=read`
+  const keyFile = join(dir, 'tls-grant-key.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+  const params = { client_id: clientId, scope, redirect_uri: `${origin}/oauth/callback`, login_hint: pds.did, state: 's1' }
+  const res = await fetch(`${pds.url}/oauth/par`, { method: 'POST', body: new URLSearchParams(params) })
+  const { request_uri } = (await res.json()) as { request_uri: string }
+  const url = new URL(`${pds.url}/oauth/authorize`)
+  url.searchParams.set('client_id', clientId)
+  url.searchParams.set('request_uri', request_uri)
+
+  try {
+    const out = await call('oauth.approveFor', { keyFile, account: pds.did, clientId, scope, authorizationUrl: url.toString() })
+    assert.equal(out.error?.data?.code, 'callback_failed')
+    assert.equal(out.error?.data?.class, 'indeterminate')
+    assert.equal(
+      out.error.message,
+      `Couldn't reach ${new URL(origin).host} securely (its certificate isn't trusted here). The approval's code wasn't delivered, so nothing was sent to the app and it holds no grant.`,
+    )
+    assert.doesNotMatch(out.error.message, /Error|\{|\[object/)
+  } finally {
+    app.close()
+  }
+})
+
 // An outside app, a stock @atproto/oauth-client-node client that isn't
 // at_mcp's own, signs in as the account: the helper shows what it asks,
 // then approves exactly that with the account's key, and the app finishes
