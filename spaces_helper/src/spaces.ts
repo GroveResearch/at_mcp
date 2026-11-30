@@ -131,7 +131,7 @@ export class Spaces {
    * of the configured readers the inbox lists now (`listed`), so AtMcp knows
    * whether the AppView reads it as a member or needs client tokens.
    */
-  async ensureInbox(did: string, addReaders = false) {
+  async ensureInbox(did: string, addReaders = false, vetoed = false) {
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const client = await this.client(did)
     let created = false
@@ -148,7 +148,7 @@ export class Spaces {
       created = true
     }
     const manager = await SpaceManager.open(client.agent, uri as never, { policies: [MemberspacePolicyManager] })
-    return { space: uri, created, ...(await listReaders(manager as never, this.config.inboxReaders, created, addReaders)) }
+    return { space: uri, created, ...(await listReaders(manager as never, this.config.inboxReaders, created, addReaders, vetoed)) }
   }
 
   /**
@@ -338,12 +338,13 @@ export interface MembersManager {
  * so (`readersRefused`); any other failure is thrown, for the call to be
  * tried again.
  */
-export async function listReaders(manager: MembersManager, readers: string[], created: boolean, addReaders: boolean) {
+export async function listReaders(manager: MembersManager, readers: string[], created: boolean, addReaders: boolean, vetoed = false) {
   const have = new Set<string>()
   if (!created) for await (const m of manager.members()) have.add(m.did)
   const missing = readers.filter((d) => !have.has(d))
   const listed = readers.filter((d) => have.has(d))
-  if ((created || addReaders) && missing.length) {
+  // The account took the reader off: never listed again, a new inbox's too.
+  if (!vetoed && (created || addReaders) && missing.length) {
     try {
       await manager.putMembers(missing.map((d) => ({ did: d, read: true, write: false })))
       return { readers, added: missing, listed: readers }

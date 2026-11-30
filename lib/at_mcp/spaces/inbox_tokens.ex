@@ -107,7 +107,11 @@ defmodule AtMcp.Spaces.InboxTokens do
        retries: %{},
        # DID => when the operator was last told its browser sign-in ends soon
        # or ended, or that it has none
-       told: %{}
+       told: %{},
+       # DID => when its browser sign-in was last recorded (at_mcp-accounts
+       # login, in another process): a newer one is a session established
+       # anew.
+       signed_in: %{}
      }}
   end
 
@@ -158,8 +162,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   end
 
   defp pass(state, id, effects, now) do
-    renewed? = MapSet.member?(state.renewed, did_of(effects))
-    state = %{state | renewed: MapSet.delete(state.renewed, did_of(effects))}
+    did = did_of(effects)
+    {signed_anew?, state} = signed_in_anew(state, did)
+    renewed? = signed_anew? or MapSet.member?(state.renewed, did)
+    state = %{state | renewed: MapSet.delete(state.renewed, did)}
     {status, state} = inbox_pass(state, id, effects, now, renewed?)
     state = groups_pass(state, id, effects, now, renewed?)
     carry(effects)
@@ -403,6 +409,25 @@ defmodule AtMcp.Spaces.InboxTokens do
   # end, and once it has ended, the operator's log says so once a day; an
   # account with no login key and no sign-in is told once that groups and
   # notes need one, instead of failing in each pass.
+  # A browser sign-in saved by at_mcp-accounts login (its own process) since
+  # the last pass: the running service treats it as a session established
+  # anew. The first look only notes it.
+  defp signed_in_anew(state, did) when is_binary(did) do
+    at =
+      case AtMcp.Spaces.SignIns.get(did) do
+        %{signed_in_at: at} -> DateTime.to_unix(at)
+        _ -> nil
+      end
+
+    seen = Map.get(state.signed_in, did, :unseen)
+    anew? = seen != :unseen and is_integer(at) and at != seen
+    {anew?, %{state | signed_in: Map.put(state.signed_in, did, at)}}
+  rescue
+    _ -> {false, state}
+  end
+
+  defp signed_in_anew(state, _did), do: {false, state}
+
   defp tell_sign_ins(state, now) do
     for id <- AtMcp.Identities.list_ids(),
         effects = AtMcp.Identity.effects_name(id),

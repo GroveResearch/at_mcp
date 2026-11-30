@@ -136,6 +136,12 @@ defmodule AtMcp.SpacesSessionTest do
   setup ctx do
     if is_nil(System.find_executable("node")), do: raise("these tests need node on the path")
 
+    # What an account's operator decided about its inbox's reader, and the
+    # marks for it, start empty for each test.
+    marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+    File.rm(marks)
+    on_exit(fn -> File.rm(marks) end)
+
     log = Path.join(System.tmp_dir!(), "fake-helper-#{System.unique_integer([:positive])}.log")
     System.put_env("FAKE_LOG", log)
     System.put_env("FAKE_DID", "did:plc:oauthagent")
@@ -707,7 +713,97 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(members, &(&1["did"] == "did:web:api.delve.town"))
     end
 
-    test "a mark older than 14 days, or one for an account that took the reader off, adds nothing",
+    test "a removal and a renewal never cross, and a new inbox after the removal doesn't list the reader",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      session = session_of()
+      did = "did:plc:oauthagent"
+      inbox = "at:space/#{did}/org.atgrp.inbox/self"
+      reader = "did:web:api.delve.town"
+      test = self()
+
+      # Made without the reader, refused for the scope: marked for the next
+      # sign-in.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session)
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+
+      # The operator's removal holds the lock while a renewal comes.
+      holder =
+        spawn(fn ->
+          AtMcp.Spaces.with_reader_lock(did, fn ->
+            :ok = AtMcp.Spaces.reader_removed(did)
+            send(test, :removing)
+
+            receive do
+              :done -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :removing, 1_000
+      renewal = Task.async(fn -> AtMcp.Spaces.ensure_inbox(session) end)
+      refute Task.yield(renewal, 300)
+      send(holder, :done)
+      # The renewal ran after, and saw the removal: nothing listed.
+      assert {:ok, _, "off", nil} = Task.await(renewal, 15_000)
+
+      list = fn ->
+        {:ok, %{"members" => m}} =
+          AtMcp.Spaces.Helper.call("space.members.list", %{did: did, space: inbox})
+
+        Enum.map(m, & &1["did"])
+      end
+
+      refute reader in list.()
+
+      # The inbox made again: the removal holds for it too.
+      {:ok, _} = AtMcp.Spaces.Helper.call("test.inbox.forget", %{})
+      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session)
+      refute reader in list.()
+    end
+
+    test "a browser sign-in saved by at_mcp-accounts login is a session anew for the running service",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+
+      # Made without the reader, refused for the scope.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      {%{agent: :tokens}, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      {%{agent: :tokens}, state} = InboxTokens.vouch_all(state, accounts)
+
+      # The operator signs it in again, in another process, as at_mcp-accounts.
+      file = Path.join(System.tmp_dir!(), "login-#{System.unique_integer([:positive])}.json")
+      on_exit(fn -> File.rm(file) end)
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(file, %{
+          "id" => "agent",
+          "did" => "did:plc:oauthagent",
+          "handle" => "agent.test",
+          "password" => "fixture-password",
+          "service" => "https://pds.example"
+        })
+
+      Process.sleep(1_100)
+
+      assert {:ok, %{signed_in: true}} =
+               AtMcp.AccountSetup.execute(["--file", file, "login", "agent"],
+                 browser_sign_in: fn _ -> {:ok, %{"did" => "did:plc:oauthagent"}} end
+               )
+
+      # The running service's next pass lists the reader, with no restart.
+      {%{agent: :reader}, _} = InboxTokens.vouch_all(state, accounts)
+    end
+
+    test "a key account's mark older than 14 days, or one for an account that took the reader off, adds nothing",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
       on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
@@ -725,11 +821,24 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _, "off", _notice} = AtMcp.Spaces.ensure_inbox(session)
       File.write!(ctx.fixture, Jason.encode!(%{}))
 
-      # Stale: let go, and nothing added.
+      # Older than 14 days: a key account's is let go (it signs in anew
+      # itself); one waiting for a person to sign in again isn't.
       old = System.system_time(:second) - 15 * 86_400
       write_marks.(%{"version" => 1, "accounts" => %{"did:plc:oauthagent" => old}})
-      assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
-      refute File.read!(marks) =~ "did:plc:oauthagent"
+
+      if AtMcp.Spaces.Login.key?("did:plc:oauthagent") do
+        assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+        refute File.read!(marks) =~ "did:plc:oauthagent"
+      else
+        assert {:ok, _, "registered", _} = AtMcp.Spaces.ensure_inbox(session)
+        # Listed now: the mark is spent. Take it off again for what follows.
+        {:ok, _} =
+          AtMcp.Spaces.Helper.call("space.members.remove", %{
+            did: "did:plc:oauthagent",
+            space: "at:space/did:plc:oauthagent/org.atgrp.inbox/self",
+            members: ["did:web:api.delve.town"]
+          })
+      end
 
       # Marked, but the account took it off since: nothing added.
       write_marks.(%{

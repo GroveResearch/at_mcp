@@ -143,6 +143,15 @@ defmodule AtMcp.SpacesUnavailableTest do
     assert AtMcp.Spaces.inbox_readers() == []
   end
 
+  test "whether a sign-in can update the inbox is read from its granted scope, in any order" do
+    can = &AtMcp.Spaces.inbox_updatable?(%{scope: &1})
+    assert can.("atproto space:org.atgrp.inbox?action=read&manage=create&manage=update")
+    assert can.("atproto space:org.atgrp.inbox?manage=update&action=read&manage=create")
+    refute can.("atproto space:org.atgrp.inbox?action=read&manage=create")
+    refute can.("space:org.atgrp.members?authority=*&manage=update")
+    refute can.(nil)
+  end
+
   test "identity_status says plainly when the account is logged out" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(

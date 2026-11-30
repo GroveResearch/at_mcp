@@ -682,15 +682,30 @@ defmodule AtMcp.Spaces do
   then). A refused registration leaves the inbox as it is, and says so.
   """
   def ensure_inbox(session) do
+    with_reader_lock(Session.did(session), fn -> ensure_inbox_locked(session) end)
+  end
+
+  defp ensure_inbox_locked(session) do
     did = Session.did(session)
     # The reader is added to an inbox that has one only where a sign-in was
     # refused it for its scope (the mark), once, when this session's scope
     # can, and never once the account took it off.
     removed? = reader_removed?(did)
-    add? = not removed? and reader_pending?(did) and inbox_update_scope?(session)
+    marked? = not removed? and reader_pending?(did)
 
+    # A key account with a mark signs in anew when its session can't update
+    # the inbox (its stored session may be an older one's).
+    session =
+      if marked? and not inbox_update_scope?(session) and AtMcp.Spaces.Login.key?(did),
+        do: fresh_session(did, session),
+        else: session
+
+    add? = marked? and inbox_update_scope?(session)
+
+    # A reader the account took off is never listed again, a new inbox's
+    # included (vetoed).
     with {:ok, %{"space" => space} = inbox} <-
-           helper(session, "inbox.ensure", %{addReaders: add?}) do
+           helper(session, "inbox.ensure", %{addReaders: add?, vetoed: removed?}) do
       if add? or removed? or inbox["readers"] in [nil, []], do: reader_pending(did, false)
 
       inbox =
@@ -739,28 +754,104 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  Takes the town AppView off this account's invite inbox, at the account's
-  operator's word (`at_mcp-accounts inbox NAME --remove-reader`), and records
-  it, so at_mcp never lists it there again.
+  Records that the account's operator took the town AppView off this
+  account's invite inbox (`at_mcp-accounts inbox NAME --remove-reader`), so
+  at_mcp never lists it again, on this inbox or a new one. Recorded before
+  the removal is sent: `:ok`, or `{:error, reason}` when it couldn't be.
   """
   def reader_removed(did) when is_binary(did) do
     reader_pending(did, false)
 
-    AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
-      data = decoded_marks(current)
-      removed = Enum.uniq([did | data["removed"]])
-      {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
-    end)
+    case AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+           data = decoded_marks(current)
+           removed = Enum.uniq([did | data["removed"]])
+           {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   catch
-    _, _ -> :error
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  @doc """
+  Runs `fun` holding this account's lock for its inbox's readers, shared by
+  the running service and at_mcp-accounts, so a removal and a renewal never
+  cross. Waits up to 10 seconds.
+  """
+  def with_reader_lock(did, fun) when is_binary(did) do
+    dir = AtMcp.Inbound.Store.default_dir()
+    File.mkdir_p!(dir)
+    lock = Path.join(dir, "inbox-reader-" <> String.replace(did, ":", "_") <> ".lock")
+    unless File.exists?(lock), do: File.write!(lock, "")
+    File.chmod(lock, 0o600)
+
+    case acquire(lock, 100) do
+      {:ok, held} ->
+        try do
+          fun.()
+        after
+          AtMcp.NativeLock.unflock(held)
+        end
+
+      :busy ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :inbox_busy,
+           message:
+             "Another at_mcp command is changing this account's invite inbox; nothing was done. Try again."
+         )}
+    end
+  end
+
+  def with_reader_lock(_did, fun), do: fun.()
+
+  defp acquire(lock, tries) do
+    case AtMcp.NativeLock.flock(lock, wait: false) do
+      {:ok, held} ->
+        {:ok, held}
+
+      _ when tries > 0 ->
+        Process.sleep(100)
+        acquire(lock, tries - 1)
+
+      _ ->
+        :busy
+    end
   end
 
   defp reader_removed?(did), do: did in (decoded_marks(read_marks())["removed"] || [])
 
-  defp inbox_update_scope?(%{scope: scope}) when is_binary(scope),
-    do: String.contains?(scope, "org.atgrp.inbox?action=read&manage=create&manage=update")
+  @doc false
+  def inbox_updatable?(session), do: inbox_update_scope?(session)
+
+  # Whether the session's granted scope lets it update the inbox: a
+  # space:org.atgrp.inbox entry whose manage values include update, in any
+  # order.
+  defp inbox_update_scope?(%{scope: scope}) when is_binary(scope) do
+    scope
+    |> String.split(" ", trim: true)
+    |> Enum.any?(fn token ->
+      case String.split(token, "?", parts: 2) do
+        ["space:org.atgrp.inbox", query] ->
+          query
+          |> String.split("&")
+          |> Enum.any?(&(&1 == "manage=update"))
+
+        _ ->
+          false
+      end
+    end)
+  end
 
   defp inbox_update_scope?(_session), do: false
+
+  defp fresh_session(did, session) do
+    case AtMcp.Spaces.Login.fresh(did) do
+      {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
+      _ -> session
+    end
+  end
 
   defp reader_refused_notice(session),
     do:
@@ -776,8 +867,7 @@ defmodule AtMcp.Spaces do
   end
 
   # The accounts whose inbox was made without the reader, refused for the
-  # sign-in's scope, and when: in the state folder. A mark acts once, and
-  # one older than 14 days is let go.
+  # sign-in's scope, and when: in the state folder. A mark acts once.
   @reader_mark_days 14
 
   defp reader_pending_path,
@@ -802,12 +892,16 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # A mark waits for a person to sign the account in again, for as long as
+  # that takes; only a key account's, which signs in anew itself, is let go
+  # after 14 days.
   defp reader_pending?(did) do
     case decoded_marks(read_marks())["accounts"][did] do
       at when is_integer(at) ->
-        if System.system_time(:second) - at <= @reader_mark_days * 86_400,
-          do: true,
-          else: reader_pending(did, false) && false
+        if not AtMcp.Spaces.Login.key?(did) or
+             System.system_time(:second) - at <= @reader_mark_days * 86_400,
+           do: true,
+           else: reader_pending(did, false) && false
 
       _ ->
         false

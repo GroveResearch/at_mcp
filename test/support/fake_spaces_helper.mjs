@@ -198,7 +198,7 @@ const methods = {
     const created = !spaces.has(uri)
     spaces.add(uri)
     const missing = inboxReaders.filter((r) => !inboxMembers.has(r))
-    if ((created || p.addReaders) && missing.length) {
+    if (!p.vetoed && (created || p.addReaders) && missing.length) {
       if (fixture().inbox_readers_refused) {
         return { space: uri, created, readers: inboxReaders, added: [], listed: [], readersRefused: 'scope does not allow updating this space' }
       }
@@ -223,6 +223,12 @@ const methods = {
     return { members: [...inboxMembers].map((d) => ({ did: d })) }
   },
   'space.members.list': (p) => ({ members: [...inboxMembers].map((d) => ({ did: d })) }),
+  // For tests: the account's inbox gone, as if deleted, so the next is new.
+  'test.inbox.forget': (p) => {
+    spaces.delete(`at:space/${did}/org.atgrp.inbox/self`)
+    inboxMembers.clear()
+    return {}
+  },
   'init': (p) => {
     inboxReaders = p.inboxReaders ?? []
     return { protocol: 1, version: 'fake' }

@@ -681,8 +681,9 @@ and the client tokens at_mcp hands it while it runs, as they are.
 An account signed in before this setting asked to update the inbox can make
 the inbox but not list the reader. at_mcp makes it without the reader, tells
 the account, and lists the reader once when the account is next signed in
-anew (`at_mcp-accounts login NAME`, or for an account with a login key, at
-once), with no restart or reload. An answer that leaves unclear whether the
+anew: for an account with a login key, at once; for one that signs in in a
+browser, after `at_mcp-accounts login NAME`, at the running service's next
+look at the inbox, within about two minutes, with no restart or reload. An answer that leaves unclear whether the
 reader was listed is never tried again on its own: `at_mcp-accounts inbox
 NAME` shows the members.
 

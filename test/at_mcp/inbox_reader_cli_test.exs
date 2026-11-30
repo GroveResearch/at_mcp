@@ -4,6 +4,8 @@ defmodule AtMcp.InboxReaderCliTest do
   # at_mcp-accounts inbox NAME: the invite inbox's members, and the town
   # AppView taken off them, recorded so at_mcp never adds it back.
   setup do
+    marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+    on_exit(fn -> File.rm(marks) end)
     dir = Path.join(System.tmp_dir!(), "inbox-cli-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
@@ -57,6 +59,17 @@ defmodule AtMcp.InboxReaderCliTest do
     assert next =~ "no longer a member of this inbox, and at_mcp doesn't add it back"
     assert next =~ "A read grant the account approved"
     assert_received {"space.members.remove", %{members: [%{did: ^reader}]}}
+
+    # Said done only when the read-back shows it gone.
+    stuck = fn
+      "space.members.list", _ -> {:ok, %{"members" => [%{"did" => reader}]}}
+      _, _ -> {:ok, %{"members" => []}}
+    end
+
+    assert {:error, {:inbox_unreadable, :reader_still_listed}} =
+             AtMcp.AccountSetup.execute(["--file", path, "inbox", "scout", "--remove-reader"],
+               inbox_helper: stuck
+             )
 
     # Recorded: at_mcp never lists it there again.
     marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
