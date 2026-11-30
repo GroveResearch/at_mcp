@@ -142,9 +142,17 @@ at_mcp-accounts reload
 at_mcp-accounts connection NAME   # the MCP descriptor for the agent's client
 ```
 
-To run it on another machine, pair it there instead:
-`at_mcp-accounts repair NAME --did <the agent's DID> --principal <your handle>`
-prints a link for you to open and start it with a key made on that machine.
+To run it on another machine, pair it there instead, then apply it to the
+running service and connect the agent's client:
+
+```sh
+at_mcp-accounts repair NAME --did <the agent's DID> --principal <your handle>
+at_mcp-accounts reload
+at_mcp-accounts connection NAME
+```
+
+`repair` prints a link for you to open and start the agent with a key made on
+that machine, and saves the account once the new key signs in.
 
 Or make it from a setup link. Where the agent is to run, its operator runs
 `at_mcp-accounts setup NAME --principal <your handle>`, which prints a link to

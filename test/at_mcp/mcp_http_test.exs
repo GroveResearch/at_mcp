@@ -207,16 +207,112 @@ defmodule AtMcp.MCP.HTTPTest do
 
     assert post(write, "post", %{"text" => "mock only"}).status == 200
 
-    # delete_post declares destructiveHint, so :write does not reach it and the
+    # block declares destructiveHint, so :write does not reach it and the
     # classification comes from the tool rather than from a list of verbs.
-    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).body["result"][
-             "isError"
-           ] == true
+    blocked = post(write, "block", %{"actor" => "did:plc:someone"})
 
-    assert AtMcp.Grants.permits_scope?(:manage, "delete_post")
+    assert %{"result" => %{"isError" => true, "structuredContent" => %{"code" => "out_of_scope"}}} =
+             blocked.body
+
+    assert AtMcp.Grants.permits_scope?(:manage, "block")
+
+    # Taking back the account's own action is a write: delete_post,
+    # unfollow, unlike and unrepost declare at_mcp/undoesOwn, so :write reaches
+    # them, while :read doesn't.
+    for tool <- ~w(delete_post unfollow unlike unrepost) do
+      assert AtMcp.Grants.permits_scope?(:write, tool), tool
+      refute AtMcp.Grants.permits_scope?(:read, tool), tool
+    end
 
     # A tool nobody declares is reached by no scope, so a rename fails closed.
     refute AtMcp.Grants.permits_scope?(:manage, "post_but_renamed")
+  end
+
+  # A PDS that answers every call and records it, for a backend that talks to
+  # one (AtMcp.Effects.ProtoRune).
+  defmodule RecordingPDS do
+    @behaviour Plug
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, opts) do
+      conn = Plug.Conn.fetch_query_params(conn)
+      {:ok, body, conn} = read_body(conn)
+      method = String.replace_prefix(conn.request_path, "/xrpc/", "")
+
+      Agent.update(
+        opts[:calls],
+        &(&1 ++ [%{method: method, query: conn.query_params, body: body}])
+      )
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Jason.encode!(%{}))
+    end
+  end
+
+  # A write grant reaches the undo tools because they take back this account's
+  # own action, so a record of another account's is refused before the
+  # account's PDS is asked anything; this account's own goes through.
+  test "under a write grant, the undo tools refuse another account's record and send nothing" do
+    calls = start_supervised!({Agent, fn -> [] end})
+    ref = :"http_undo_pds_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      Plug.Cowboy.child_spec(
+        scheme: :http,
+        plug: {RecordingPDS, calls: calls},
+        options: [port: 0, ip: {127, 0, 0, 1}, ref: ref]
+      )
+    )
+
+    session = %ProtoRune.Atproto.Session{
+      access_jwt: "access",
+      refresh_jwt: "refresh",
+      did: "did:plc:undoer",
+      handle: "undoer.example",
+      service_url: "http://127.0.0.1:#{:ranch.get_port(ref)}/xrpc"
+    }
+
+    {:ok, _} =
+      AtMcp.Identities.start_identity(
+        id: "http_undoer",
+        listen_enabled: false,
+        backend: AtMcp.Effects.ProtoRune,
+        backend_state: session,
+        write_quota: AtMcp.Test.QuotaFixture.quota(10)
+      )
+
+    on_exit(fn -> AtMcp.Identities.stop_identity("http_undoer") end)
+    write = Grant.session!(Grant.token("http_undoer", :write))
+
+    for {tool, collection} <- [
+          {"delete_post", "app.bsky.feed.post"},
+          {"unlike", "app.bsky.feed.like"},
+          {"unrepost", "app.bsky.feed.repost"}
+        ] do
+      refused = post(write, tool, %{"uri" => "at://did:plc:someone-else/#{collection}/3kabc"})
+
+      assert %{"result" => %{"isError" => true, "structuredContent" => structured}} = refused.body,
+             tool
+
+      refute structured["code"] == "out_of_scope", tool
+      assert structured["message"] =~ "only this account's own records", tool
+      assert Agent.get(calls, & &1) == [], tool
+    end
+
+    # This account's own post is deleted, from its own repository.
+    assert %{"result" => result} =
+             post(write, "delete_post", %{"uri" => "at://did:plc:undoer/app.bsky.feed.post/3kabc"}).body
+
+    refute result["isError"]
+
+    assert [%{method: "com.atproto.repo.deleteRecord", body: body}] =
+             Enum.filter(Agent.get(calls, & &1), &(&1.method == "com.atproto.repo.deleteRecord"))
+
+    assert %{"repo" => "did:plc:undoer", "collection" => "app.bsky.feed.post"} =
+             Jason.decode!(body)
   end
 
   test "tools/list offers only the tools a grant's scope reaches" do
@@ -253,7 +349,13 @@ defmodule AtMcp.MCP.HTTPTest do
 
     names = fn tools -> tools |> Enum.map(& &1["name"]) |> Enum.sort() end
     read_only = Enum.filter(everything, &hint.(&1, "readOnlyHint"))
-    not_destructive = Enum.reject(everything, &hint.(&1, "destructiveHint"))
+    # A destructive tool that only undoes the account's own action is a write
+    # (at_mcp/undoesOwn).
+    not_destructive =
+      Enum.reject(
+        everything,
+        &(hint.(&1, "destructiveHint") and not hint.(&1, "at_mcp/undoesOwn"))
+      )
 
     assert names.(listed.read) == names.(read_only)
     assert names.(listed.write) == names.(not_destructive)

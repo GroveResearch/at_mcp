@@ -1096,11 +1096,11 @@ defmodule AtMcp.ReadingTest do
       })
 
     # A page with a cursor after it isn't the count of notes.
-    assert notes =~ "Showing 1 note from this agent's state space, newest first; there are more"
-    refute notes =~ "1 note in this agent's state space."
+    assert notes =~ "Showing 1 note kept for this agent, newest first; there are more"
+    refute notes =~ "1 note kept for this agent."
 
     assert AtMcp.Reading.notes(%{"notes" => [], "cursor" => nil, "readable_by" => readable}) =~
-             "0 notes in this agent's state space."
+             "0 notes kept for this agent."
 
     # Five 30,000-character notes read as a page near 40,000 characters.
     long = String.duplicate("a", 30_000)
@@ -1123,8 +1123,8 @@ defmodule AtMcp.ReadingTest do
         "readable_by" => readable
       })
 
-    assert last =~ "Showing the last 1 note in this agent's state space"
-    refute last =~ "1 note in this agent's state space."
+    assert last =~ "Showing the last 1 note kept for this agent"
+    refute last =~ "1 note kept for this agent."
 
     # Cut, it says so plainly: an edit starts from the whole note.
     assert page =~ "Cut here: read it with get_note before changing it"
@@ -1297,7 +1297,7 @@ defmodule AtMcp.ReadingTest do
 
     assert text =~ "Account: @a.test did:plc:a on \"delve.town\". Signed in"
     assert text =~ "Principal: @p.test did:plc:p, confirmed by its endorsement"
-    assert text =~ "its agent state space is ready"
+    assert text =~ "Notes: the place for them is ready"
     assert text =~ "create_note, not in public records"
     assert text =~ "2 unread"
     assert text =~ "reading marks nothing seen, update_seen does"

@@ -38,9 +38,12 @@ defmodule AtMcp.Grants do
 
     * `:read` — every tool whose `readOnlyHint` is true.
     * `:write` — those, plus tools that write without destroying anything
-      (`post`, `like`, `follow`).
-    * `:manage` — those, plus every tool whose `destructiveHint` is true
-      (`delete_post`, `block`, `unfollow`).
+      (`post`, `like`, `follow`), and the destructive tools that only undo
+      what the account itself did (`at_mcp/undoesOwn`: `unfollow`, `unlike`,
+      `unrepost`, `delete_post`), since an agent that may post may take its
+      own post back.
+    * `:manage` — those, plus every other tool whose `destructiveHint` is
+      true (`block`, `delete_agent`).
 
   A tool AtMcp does not declare is permitted by no scope, so a renamed tool fails
   closed instead of inheriting the last classification it had.
@@ -436,6 +439,7 @@ defmodule AtMcp.Grants do
 
       required =
         cond do
+          Map.get(annotations, :"at_mcp/undoesOwn") == true -> :write
           Map.get(annotations, :destructiveHint) == true -> :manage
           Map.get(annotations, :readOnlyHint) == true -> :read
           true -> :write

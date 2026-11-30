@@ -621,8 +621,11 @@ defmodule AtMcp.AccountSetup do
        %{
          account: public(saved),
          rotation_key: key,
+         # at_mcp reads the key from this file each time it creates or takes
+         # on an agent (AtMcp.Spaces.principal_rotation_key/1), so there is
+         # nothing to reload; a reload would say the account is unchanged.
          next:
-           reload_message() <>
+           "Saved. It takes effect the next time this account creates or takes on an agent; the running service needs no reload." <>
              " Keep the private half of this key offline: it is what takes an agent's identity back. at_mcp never holds it."
        }}
     else
@@ -726,7 +729,7 @@ defmodule AtMcp.AccountSetup do
   defp same_identity(_, _), do: {:error, :account_identity_changed}
 
   defp reload_message do
-    "Saved configuration changed. The running service is unchanged; reload or restart it to apply this file."
+    "Saved configuration changed. The running service is unchanged; apply this file with at_mcp-accounts reload, or restart it."
   end
 
   # Account verification logs in through the same backend the account runtime

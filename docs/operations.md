@@ -130,6 +130,14 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/li.example.at_mcp.plis
 tail -f ~/Library/Logs/AtMcp/at_mcp.log
 ```
 
+To try it in a terminal first, start it in the foreground with the same
+environment file (on Linux, as the `at_mcp` user with the paths above); Ctrl-C
+stops it:
+
+```sh
+AT_MCP_ENV_FILE=~/at_mcp/at_mcp.env ~/at_mcp/current/bin/at_mcp start
+```
+
 systemd restarts the service after a failure. launchd starts it at login and
 restarts it after an exit with an error. To stop it, run
 `sudo systemctl stop at_mcp` on Linux or
@@ -306,8 +314,8 @@ Every grant has a scope, set with `--scope` when you issue it:
 | Scope | Tools allowed |
 | --- | --- |
 | `read` | reads only |
-| `write` | reads, plus writes adding to the account, such as posting, following or editing the profile. This is the default. |
-| `manage` | every tool, including deleting, unfollowing, blocking, muting, changing settings, signing apps in as the account and controlling its agents |
+| `write` | reads, plus writes adding to the account, such as posting, following or editing the profile, and taking back the account's own action: unfollowing, unliking, un-reposting and deleting its own posts. This is the default. |
+| `manage` | every tool, including blocking, muting, changing settings, signing apps in as the account and controlling its agents |
 
 A grant ends after 90 days unless you give `--expires-in DAYS` (or set
 `AT_MCP_GRANT_LIFETIME_DAYS` for the installation); then run `connection`
