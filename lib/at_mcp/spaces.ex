@@ -4093,7 +4093,7 @@ defmodule AtMcp.Spaces do
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
       # An agent's own agent: only its direct principal signs in as it.
-      %{checked: false, why: why} when is_binary(why) and why =~ "direct agents" ->
+      %{checked: false, why: "agent must be one of this account's direct agents" <> _} ->
         {:error,
          Failure.new(:refused,
            detail: :last_admin_unchecked,
@@ -4215,12 +4215,8 @@ defmodule AtMcp.Spaces do
   defp sole_admin_groups(session) do
     me = Session.did(session)
 
-    with {:ok, body} <-
-           group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-             "actor" => me,
-             "limit" => 50
-           }) do
-      Enum.reduce_while(body["groups"] || [], {:ok, []}, fn g, {:ok, acc} ->
+    with {:ok, all} <- actor_groups(session, me) do
+      Enum.reduce_while(all, {:ok, []}, fn g, {:ok, acc} ->
         case group_admin_dids(session, g["did"]) do
           {:ok, [^me]} ->
             group = %{did: g["did"], handle: g["handle"], display_name: g["displayName"]}
@@ -4235,6 +4231,53 @@ defmodule AtMcp.Spaces do
       end)
     end
   end
+
+  # Every group the account is in, page by page to the end. An answer
+  # without its groups, or a cursor that's missing its pages' sense (not a
+  # string, or one seen before), is "couldn't tell": never read as fewer
+  # groups.
+  @actor_group_pages 50
+
+  defp actor_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
+
+  defp actor_groups(_session, _me, _cursor, _acc, _seen, @actor_group_pages),
+    do: {:error, groups_unread("more groups than at_mcp reads")}
+
+  defp actor_groups(session, me, cursor, acc, seen, page) do
+    params = %{"actor" => me, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
+      {:ok, %{"groups" => groups} = body} when is_list(groups) ->
+        acc = acc ++ groups
+
+        case Map.get(body, "cursor") do
+          nil ->
+            {:ok, acc}
+
+          next when is_binary(next) and next != "" ->
+            if MapSet.member?(seen, next) or groups == [],
+              do: {:error, groups_unread("a page cursor that repeats")},
+              else: actor_groups(session, me, next, acc, MapSet.put(seen, next), page + 1)
+
+          _ ->
+            {:error, groups_unread("a page cursor that isn't one")}
+        end
+
+      {:ok, _} ->
+        {:error, groups_unread("an answer without its groups")}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp groups_unread(why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :groups_unknown,
+        message: "The group host's list of this agent's groups couldn't be read whole (#{why})."
+      )
 
   # Every admin of `group`, over the host's member list, at most
   # @admin_pages pages of 100; more than that is "couldn't tell".

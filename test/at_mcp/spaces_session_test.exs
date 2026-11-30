@@ -1061,7 +1061,17 @@ defmodule AtMcp.SpacesSessionTest do
         case conn.query_params["q"] do
           # The whole list: the members a test gives, as {did, roles}.
           nil ->
-            for {did, rs} <- Application.get_env(:at_mcp, :spaces_session_test_members, []),
+            # Per group where a test gives them so, else the same for every group.
+            by_group = Application.get_env(:at_mcp, :spaces_session_test_members_by_group, %{})
+
+            members =
+              Map.get(
+                by_group,
+                conn.query_params["group"],
+                Application.get_env(:at_mcp, :spaces_session_test_members, [])
+              )
+
+            for {did, rs} <- members,
                 do: %{actor: %{did: did}, roles: Enum.map(rs, &%{role: &1})}
 
           q ->
@@ -1074,8 +1084,21 @@ defmodule AtMcp.SpacesSessionTest do
     # The account is in the group unless a test says it isn't yet; joining
     # makes it one.
     get "/xrpc/org.atgrp.internal.getActorGroups" do
+      conn = Plug.Conn.fetch_query_params(conn)
       status = Application.get_env(:at_mcp, :spaces_session_test_actor_groups_status, 200)
 
+      # Pages, where a test gives them: by cursor, each %{groups, cursor}, or
+      # a raw answer.
+      case Application.get_env(:at_mcp, :spaces_session_test_actor_group_pages) do
+        %{} = pages ->
+          json(conn, Map.fetch!(pages, conn.query_params["cursor"]))
+
+        nil ->
+          actor_groups_answer(conn, status)
+      end
+    end
+
+    defp actor_groups_answer(conn, status) do
       groups =
         if Application.get_env(:at_mcp, :spaces_session_test_member, true),
           do: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}],
@@ -4118,6 +4141,52 @@ defmodule AtMcp.SpacesSessionTest do
         assert message =~
                  "only its direct principal can check its groups; ask them, or give the group another admin first."
       end
+    end
+
+    test "every page of the agent's groups is read: a sole-admin group on page 2 refuses the deletion, and a bad page fails closed",
+         ctx do
+      start_group_host(:paged_groups_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagent"
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+
+      on_exit(fn ->
+        for k <- [:spaces_session_test_actor_group_pages, :spaces_session_test_members_by_group],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_members_by_group, %{
+        "did:plc:one" => [{agent, ["admin"]}, {"did:plc:other", ["admin"]}],
+        "did:plc:two" => [{agent, ["admin"]}]
+      })
+
+      pages = fn second ->
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{groups: [%{did: "did:plc:one", handle: "one.groups.test"}], cursor: "p2"},
+          "p2" => second
+        })
+      end
+
+      # Page 2 holds a group the agent is the only admin of.
+      pages.(%{groups: [%{did: "did:plc:two", handle: "two.groups.test"}]})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+
+      assert message =~ "two.groups.test"
+      refute message =~ "one.groups.test"
+      refute_received {:agent_route, :delete, _}
+
+      # A page without its groups, or a cursor that comes again: couldn't tell.
+      for bad <- [%{cursor: "p3"}, %{groups: [%{did: "did:plc:three"}], cursor: "p2"}] do
+        pages.(bad)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+      end
+
+      refute_received {:agent_route, :delete, _}
     end
 
     # Not read, or not made an admin, is not a no: a deletion can't be
