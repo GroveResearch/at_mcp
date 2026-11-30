@@ -4281,7 +4281,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again; keep this account until the agent has carried its notes over. Only on delve.town."
+         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4320,7 +4320,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_agent_handoff_offers",
-       "Read the agents other accounts have offered to this account, to become their principal: each agent, who offers it and until when. Accept one with accept_agent_handoff. Only on delve.town." do
+       "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Read the agents other accounts have offered to this account, to become their principal: each agent, who offers it and until when. Accept one with accept_agent_handoff." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff_offers))
 
@@ -4336,7 +4336,7 @@ defmodule AtMcp.MCP.Server do
   tool "accept_agent_handoff",
        write_description(
          :accept_agent_handoff,
-         "Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes the agent's state space here, which the agent fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how. Only on delve.town."
+         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes the agent's state space here, which the agent's at_mcp fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how."
        ) do
     annotations(
       write_annotations(:accept_agent_handoff, %{

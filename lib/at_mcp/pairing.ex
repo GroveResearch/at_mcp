@@ -223,7 +223,9 @@ defmodule AtMcp.Pairing do
       do: deps.say.("Resuming the pairing started earlier, with the same key."),
       else: deps.say.("Made the agent's login key. It stays on this machine.")
 
-    deps.say.("Key fingerprint: #{fingerprint(key["didKey"])}. Enter this code on the page.")
+    deps.say.(
+      "Key fingerprint: #{fingerprint(key["didKey"])}. Enter this code on the page: it tells the principal the link is for this key."
+    )
   end
 
   @doc """
@@ -390,7 +392,8 @@ defmodule AtMcp.Pairing do
   end
 
   # The principal as given (a handle, say), else the DID it resolved to.
-  defp given_or(%{principal: p}, _did) when is_binary(p), do: p
+  # The principal as it was given (a handle, say), beside the DID it is.
+  defp given_or(%{principal: p}, did) when is_binary(p) and p != did, do: "#{p}, #{did}"
   defp given_or(_opts, did), do: did
 
   defp repair_principal(%{principal: p} = opts, deps) when is_binary(p),
