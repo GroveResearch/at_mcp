@@ -61,7 +61,20 @@ defmodule AtMcp.SpacesSessionTest do
               nil
           end
 
+      # The AppView failing a registration, where a test says so.
+      register_fails? =
+        String.ends_with?(url, ".notification.registerSpace") and
+          Application.get_env(:at_mcp, :spaces_session_test_register_status) == :fail
+
       case headers["authorization"] do
+        _ when register_fails? ->
+          {:ok,
+           %{
+             status: 503,
+             headers: [],
+             body: Jason.encode!(%{error: "Unavailable", message: "down"})
+           }}
+
         _ when is_tuple(levels_other) ->
           {status, body} = levels_other
           {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
@@ -1952,7 +1965,86 @@ defmodule AtMcp.SpacesSessionTest do
       {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
       assert g.appview_check_stale == true
       text = AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))
-      assert text =~ "not checked since #{DateTime.to_iso8601(old)}"
+      assert text =~ "When at_mcp last checked (#{DateTime.to_iso8601(old)})"
+      assert text =~ "weren't getting notifications from it then. It hasn't been checked since."
+      refute text =~ "get no notifications"
+
+      # A check that fails leaves the last check as it was, and is tried
+      # again sooner than the keepalive.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, :fail)
+
+      state =
+        InboxTokens.initial(keepalive_ms: 3_600_000)
+        |> Map.put(:groups, %{
+          agent: %{
+            checked_at: System.monotonic_time(:millisecond),
+            keepalive: 3_600_000,
+            groups: %{
+              "did:plc:group" => %{
+                member?: true,
+                spaces: ["at:space/did:plc:group/org.atgrp.members/self"],
+                token_at: nil,
+                hearing_due: System.monotonic_time(:millisecond) - 1
+              }
+            }
+          }
+        })
+
+      before = AtMcp.Spaces.Hearing.get("did:plc:oauthagent", "did:plc:group")
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+      assert AtMcp.Spaces.Hearing.get("did:plc:oauthagent", "did:plc:group") == before
+      due = state.groups.agent.groups["did:plc:group"].hearing_due
+      assert due - System.monotonic_time(:millisecond) <= 5 * 60_000
+    end
+
+    test "the keepalive checks each of 18 groups again within its interval, spread out", ctx do
+      delve(ctx)
+      start_group_host(:recheck_host)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
+
+      on_exit(fn ->
+        for k <- [:spaces_session_test_actor_group_pages, :spaces_session_test_register_status],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      eighteen =
+        for n <- 1..18,
+            do: %{did: "did:plc:k#{String.pad_leading("#{n}", 2, "0")}", handle: "k#{n}.test"}
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: eighteen}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+      keepalive = 900
+
+      t0 = System.monotonic_time(:millisecond)
+      {_, state} = InboxTokens.vouch_all(InboxTokens.initial(keepalive_ms: keepalive), accounts)
+      dues = state.groups.agent.groups |> Map.values() |> Enum.map(& &1.hearing_due)
+
+      # First deadlines spread across the interval, none past it.
+      assert length(Enum.uniq(dues)) == 18
+      assert Enum.all?(dues, &(&1 > t0 and &1 <= System.monotonic_time(:millisecond) + keepalive))
+
+      # Passes through the interval: every group checked again within it.
+      state =
+        Enum.reduce_while(Stream.repeatedly(fn -> :pass end), state, fn _, state ->
+          if System.monotonic_time(:millisecond) > t0 + keepalive + 100 do
+            {:halt, state}
+          else
+            Process.sleep(40)
+            {_, state} = InboxTokens.vouch_all(state, accounts)
+            {:cont, state}
+          end
+        end)
+
+      assert state.groups.agent.groups
+             |> Map.values()
+             |> Enum.all?(&(&1.hearing_due > t0 + keepalive))
     end
 
     test "get_my_groups flags a group the AppView no longer reads", ctx do
@@ -1980,7 +2072,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert receive_all_registers(0) == 0
 
       assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
-               "Delvetown wasn't hearing from this group when at_mcp last checked"
+               "Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then"
 
       # Approved since (here, by the next sync): no longer said.
       Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")

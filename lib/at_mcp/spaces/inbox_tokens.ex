@@ -191,9 +191,14 @@ defmodule AtMcp.Spaces.InboxTokens do
 
     entry =
       cond do
-        is_nil(entry) or renewed? -> check_groups(effects, true, entry, now)
-        now - entry.checked_at >= state.keepalive -> check_groups(effects, :new, entry, now)
-        true -> entry
+        is_nil(entry) or renewed? ->
+          check_groups(effects, true, entry, now, state.keepalive)
+
+        now - entry.checked_at >= state.keepalive ->
+          check_groups(effects, :new, entry, now, state.keepalive)
+
+        true ->
+          entry
       end
 
     entry = entry && recheck_appview(effects, entry, now, state)
@@ -221,7 +226,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  defp check_groups(effects, register, previous, now) do
+  defp check_groups(effects, register, previous, now, keepalive) do
     known = if previous, do: previous.groups, else: %{}
 
     register =
@@ -236,21 +241,27 @@ defmodule AtMcp.Spaces.InboxTokens do
             not Map.has_key?(known, g),
             do: AtMcp.Effects.spaces(effects, :ensure_confirmed, [g])
 
+        registered =
+          for %{group: g} <- found, registers?(register, g), do: g
+
+        # The groups registered together now are next checked spread across
+        # the keepalive, the last at its end, so none waits longer than it and
+        # they never all come due at once.
+        spread =
+          registered
+          |> Enum.sort()
+          |> Enum.with_index(1)
+          |> Map.new(fn {g, i} -> {g, now + div(keepalive * i, max(length(registered), 1))} end)
+
         groups =
           Map.new(found, fn %{group: g} = info ->
-            registered? =
-              case register do
-                {:except, skip} -> g not in skip
-                register -> register == true
-              end
-
             {g,
              %{
                member?: info.member?,
                spaces: info.spaces,
                token_at: get_in(known, [g, :token_at]),
-               # When the town AppView's reading of it was last checked.
-               hearing_at: if(registered?, do: now, else: get_in(known, [g, :hearing_at]) || now)
+               # When the town AppView's reading of it is next checked.
+               hearing_due: spread[g] || get_in(known, [g, :hearing_due]) || now + keepalive
              }}
           end)
 
@@ -265,35 +276,40 @@ defmodule AtMcp.Spaces.InboxTokens do
     :exit, _ -> previous
   end
 
-  # Every known group's registration is checked again within the keepalive,
-  # a few a pass, the longest unchecked first, so a grant that lapses after
-  # start is found within it without asking for every group at once.
-  defp recheck_appview(effects, entry, now, state) do
-    n = map_size(entry.groups)
-    batch = max(1, ceil(n * state.every / max(state.keepalive, 1)))
+  defp registers?({:except, skip}, g), do: g not in skip
+  defp registers?(register, _g), do: register == true
 
-    due =
-      entry.groups
-      |> Enum.filter(fn {_g, info} -> now - (info[:hearing_at] || 0) >= state.keepalive end)
-      |> Enum.sort_by(fn {_g, info} -> info[:hearing_at] || 0 end)
-      |> Enum.take(batch)
+  # Every known group's registration is checked again once it comes due:
+  # within the keepalive of its last check, as their first checks are spread
+  # across it. A check that fails is tried again sooner, and leaves the last
+  # check's record (AtMcp.Spaces.Hearing) as it was.
+  @recheck_retry_ms 5 * 60_000
+
+  defp recheck_appview(effects, entry, now, state) do
+    due = for {g, info} <- entry.groups, now >= (info[:hearing_due] || now), do: {g, info}
 
     Enum.reduce(due, entry, fn {g, info}, entry ->
-      case info.spaces do
-        [members | _] when is_binary(members) ->
-          case AtMcp.Effects.spaces(effects, :recheck_appview, [g, members]) do
-            {:ok, _} ->
-              :ok
+      ok? =
+        case info.spaces do
+          [members | _] when is_binary(members) ->
+            case AtMcp.Effects.spaces(effects, :recheck_appview, [g, members]) do
+              {:ok, _} ->
+                true
 
-            {:error, reason} ->
-              Logger.info("checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}")
-          end
+              {:error, reason} ->
+                Logger.info(
+                  "checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}"
+                )
 
-        _ ->
-          :ok
-      end
+                false
+            end
 
-      put_in(entry, [:groups, g, :hearing_at], now)
+          _ ->
+            false
+        end
+
+      next = if ok?, do: state.keepalive, else: min(@recheck_retry_ms, state.keepalive)
+      put_in(entry, [:groups, g, :hearing_due], now + next)
     end)
   catch
     :exit, _ -> entry
