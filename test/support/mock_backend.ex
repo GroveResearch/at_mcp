@@ -4,6 +4,8 @@ defmodule AtMcp.Test.MockBackend do
 
   @impl true
   def login(_opts) do
+    # A test may make the sign-in slow (:mock_login_delay_ms).
+    Process.sleep(Application.get_env(:at_mcp, :mock_login_delay_ms, 0))
     {:ok, %{mock: true, posts: [], did: "did:plc:mock"}}
   end
 
@@ -340,6 +342,10 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, _args) when op in [:create_note, :get_note, :update_note], do: @note
 
+  # Every group post's notification visible.
+  defp spaces_summary(:taken_down, [asked]),
+    do: Map.new(asked, &{&1, :visible})
+
   defp spaces_summary(:list_notes, _args),
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 
@@ -349,6 +355,7 @@ defmodule AtMcp.Test.MockBackend do
     do: %{invites: [], inbox: "at:space/did:plc:mock/org.atgrp.inbox/self", notifications: "off"}
 
   defp spaces_summary(:join_group, _), do: %{status: "admitted", membership: %{}, request: nil}
+  defp spaces_summary(:accept_group_invite, _), do: spaces_summary(:join_group, [])
   defp spaces_summary(:leave_group, [group]), do: %{left: true, group: group}
 
   defp spaces_summary(:report_in_group, [group, subject, reason | _]),

@@ -45,7 +45,27 @@ defmodule AtMcp.Spaces do
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
   @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView has read-only access to it through the read grant this account approves when the AppView asks; until then it reads it with the short-lived tokens at_mcp hands it while it runs, and group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @tokens_notice_no_key "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView reads it, read-only, with the short-lived tokens at_mcp hands it while it runs. Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
-  @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can tell this account about group invites in get_notifications, also while at_mcp isn't running. It reads only the invites; nothing else in the account becomes readable. To remove it, take the AppView off the inbox's members; the installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
+  @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can read the invites there and tell this account about them in get_notifications. It reads only the invites; nothing else in the account becomes readable. To remove it, the account's operator runs at_mcp-accounts inbox NAME --remove-reader, and at_mcp doesn't add it back; a read grant the account approved and the tokens at_mcp hands the AppView while it runs stay as they are. The installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
+
+  # How many records a group space's read takes before it counts as cut off
+  # (`more`): the helper reads a space's records whole, up to this many, and
+  # a read past it decides nothing (`:unknown`), so nothing is shown from
+  # part of the evidence.
+  @whole_read 20_000
+
+  # atproto's syntax for an NSID (a space's type) and a record key (a space's
+  # key, and a record's), as its specs give them.
+  @nsid ~r/\A[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+\.[a-zA-Z][a-zA-Z0-9]{0,62}\z/
+  @record_key ~r/\A[A-Za-z0-9._:~-]{1,512}\z/
+
+  # An NSID: its pattern, at most 317 characters, and its domain authority
+  # (all but the last segment, the name) at most 253, as a domain name is.
+  defp nsid?(s) do
+    is_binary(s) and byte_size(s) <= 317 and Regex.match?(@nsid, s) and
+      byte_size(s) - byte_size(s |> String.split(".") |> List.last()) - 1 <= 253
+  end
+
+  defp record_key?(s), do: is_binary(s) and s not in [".", ".."] and Regex.match?(@record_key, s)
 
   @doc "What a note result says about who can read it."
   def readable_by, do: @readable_by
@@ -166,28 +186,26 @@ defmodule AtMcp.Spaces do
 
   @doc """
   The accounts added to every new inbox as read-only members: with
-  `AT_MCP_TOWN_INBOX_READER` set (off unless set, as the web app's
-  spacesInboxReader), the town AppView's own DID, on the network that has
-  town spaces, listed among the inbox's members, where it can be seen and
-  removed. Off, the default, an inbox has no members: the AppView reads it
-  through the read grant the account approves with its login key, and
-  otherwise only with the tokens AtMcp hands it while it runs
-  (`AtMcp.Spaces.InboxTokens`), which it does either way.
+  `AT_MCP_TOWN_INBOX_READER` on (the default), the town AppView's own DID,
+  on the network that has town spaces, listed among the inbox's members,
+  where it can be seen and removed. Off, an inbox has no members: the
+  AppView reads it through the read grant the account approves with its
+  login key, and otherwise only with the tokens AtMcp hands it while it
+  runs (`AtMcp.Spaces.InboxTokens`), which it does either way.
   """
   def inbox_readers do
-    if AtMcp.Network.spaces() && inbox_reader?() do
-      [AtMcp.Network.appview_service() |> String.split("#") |> hd()]
-    else
-      []
-    end
+    if AtMcp.Network.spaces() && inbox_reader?(), do: [town_reader()], else: []
   end
+
+  @doc "The town AppView's DID, as an inbox lists it."
+  def town_reader, do: AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
   @doc """
   Whether new inboxes list the town AppView as a reader
-  (`AT_MCP_TOWN_INBOX_READER`): off unless set, apart from the member path
-  for groups (`member_path?/0`).
+  (`AT_MCP_TOWN_INBOX_READER`): on unless set to false. Apart from the member
+  path for groups (`member_path?/0`), which stays off.
   """
-  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, false) == true
+  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, true) != false
 
   # --- an agent's notes, in its state space ---
 
@@ -684,30 +702,343 @@ defmodule AtMcp.Spaces do
   then). A refused registration leaves the inbox as it is, and says so.
   """
   def ensure_inbox(session) do
-    with {:ok, %{"space" => space} = inbox} <- helper(session, "inbox.ensure", %{}) do
+    with_reader_lock(Session.did(session), fn -> ensure_inbox_locked(session) end)
+  end
+
+  defp ensure_inbox_locked(session) do
+    did = Session.did(session)
+    # The reader is added to an inbox that has one only where a sign-in was
+    # refused it for its scope (the mark), once, when this session's scope
+    # can, and never once the account took it off.
+    # Read once: the decision applied here is the one the notice names.
+    veto = reader_veto(did)
+    removed? = veto != :none
+    marked? = not removed? and reader_pending?(did)
+
+    # The scope that counts is the sign-in the helper holds for Spaces (a
+    # browser sign-in, or a key's), not this session's, which may be the
+    # account's app password one. Unknown is unknown: never this session's.
+    granted = granted_session(did)
+
+    # A key account with a mark signs in anew when its sign-in can't update
+    # the inbox (its stored one may be an older one's).
+    granted =
+      if marked? and not inbox_update_scope?(granted) and AtMcp.Spaces.Login.key?(did),
+        do: fresh_session(did, session),
+        else: granted
+
+    add? = marked? and inbox_update_scope?(granted)
+
+    # A reader the account took off is never listed again, a new inbox's
+    # included (vetoed).
+    with {:ok, %{"space" => space} = inbox} <-
+           helper(session, "inbox.ensure", %{addReaders: add?, vetoed: removed?}) do
+      # The mark goes once the reader is listed, or can't be any more.
+      if removed? or inbox["readers"] in [nil, []] or inbox["listed"] not in [nil, []],
+        do: reader_pending(did, false)
+
+      inbox =
+        if is_binary(inbox["readersRefused"]) and AtMcp.Spaces.Login.key?(did),
+          do: with_fresh_sign_in(did, session, inbox),
+          else: inbox
+
       {notifications, notice} =
-        case inbox["listed"] || inbox["readers"] do
-          [_ | _] ->
+        cond do
+          # Refused for its scope when the inbox was made: the inbox stands
+          # without the reader, and a later sign-in that can adds it.
+          is_binary(inbox["readersRefused"]) and inbox["created"] == true ->
+            reader_pending(did, true)
+            {"off", reader_refused_notice(session)}
+
+          is_binary(inbox["readersRefused"]) ->
+            {"off", nil}
+
+          inbox["listed"] not in [nil, []] ->
             # Said once, when the inbox is made with the reader, or when the
             # reader is first added to an inbox that had none.
             {register_inbox(session, space),
              if(inbox["added"] not in [nil, []], do: @reader_notice)}
 
-          _ ->
+          true ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: tokens_notice(session))}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session, veto))}
         end
 
       {:ok, space, notifications, notice}
     end
   end
 
-  # Only an account with a login key approves the AppView's read grant.
-  defp tokens_notice(session) do
+  # An account with a login key signs in anew with the scope it needs now
+  # (its stored session may be an older one's), and the reader is tried
+  # once more with it, as at the inbox's making.
+  defp with_fresh_sign_in(did, session, inbox) do
+    with {:ok, creds} <- AtMcp.Spaces.Login.fresh(did),
+         fresh = AtMcp.Spaces.Login.session(creds, session.handle),
+         true <- inbox_update_scope?(fresh),
+         {:ok, again} <- helper(fresh, "inbox.ensure", %{addReaders: true}) do
+      Map.put(again, "created", inbox["created"])
+    else
+      _ -> inbox
+    end
+  end
+
+  @doc """
+  Records that the account's operator took the town AppView off this
+  account's invite inbox (`at_mcp-accounts inbox NAME --remove-reader`), so
+  at_mcp never lists it again, on this inbox or a new one. Recorded before
+  the removal is sent: `:ok`, or `{:error, reason}` when it couldn't be.
+  """
+  def reader_removed(did) when is_binary(did) do
+    reader_pending(did, false)
+
+    case AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+           with {:ok, data} <- marks_to_change(current) do
+             removed = Enum.uniq([did | data["removed"]])
+             {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
+           end
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  @doc """
+  Runs `fun` holding this account's lock for its inbox's readers, shared by
+  the running service and at_mcp-accounts, so a removal and a renewal never
+  cross. Waits up to 10 seconds.
+  """
+  def with_reader_lock(did, fun) when is_binary(did) do
+    dir = AtMcp.Inbound.Store.default_dir()
+    File.mkdir_p!(dir)
+    lock = Path.join(dir, "inbox-reader-" <> String.replace(did, ":", "_") <> ".lock")
+    unless File.exists?(lock), do: File.write!(lock, "")
+    File.chmod(lock, 0o600)
+
+    case acquire(lock, 100) do
+      {:ok, held} ->
+        try do
+          fun.()
+        after
+          AtMcp.NativeLock.unflock(held)
+        end
+
+      :busy ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :inbox_busy,
+           message:
+             "Another at_mcp command is changing this account's invite inbox; nothing was done. Try again."
+         )}
+    end
+  end
+
+  def with_reader_lock(_did, fun), do: fun.()
+
+  defp acquire(lock, tries) do
+    case AtMcp.NativeLock.flock(lock, wait: false) do
+      {:ok, held} ->
+        {:ok, held}
+
+      _ when tries > 0 ->
+        Process.sleep(100)
+        acquire(lock, tries - 1)
+
+      _ ->
+        :busy
+    end
+  end
+
+  # A record that can't be read says nothing either way, so the reader is
+  # never added then (fail closed), and the log says why.
+  # Why the reader isn't listed for this account: it took it off
+  # (`:removed`), the record of that can't be read or checked
+  # (`:record_unreadable`, fail-closed), or neither (`:none`).
+  defp reader_veto(did) do
+    case read_marks() do
+      :missing ->
+        :none
+
+      {:ok, body} ->
+        case checked_marks(body) do
+          {:ok, data} ->
+            if did in data["removed"], do: :removed, else: :none
+
+          :invalid ->
+            Logger.warning(
+              "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{reader_pending_path()} isn't valid); it lists the reader for none until it can"
+            )
+
+            :record_unreadable
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{inspect(reason)}); it lists the reader for none until it can"
+        )
+
+        :record_unreadable
+    end
+  end
+
+  @doc false
+  def inbox_updatable?(session), do: inbox_update_scope?(session)
+
+  # Whether the session's granted scope lets it update the inbox: a
+  # space:org.atgrp.inbox entry whose manage values include update, in any
+  # order.
+  defp inbox_update_scope?(%{scope: scope}) when is_binary(scope) do
+    scope
+    |> String.split(" ", trim: true)
+    |> Enum.any?(fn token ->
+      case String.split(token, "?", parts: 2) do
+        ["space:org.atgrp.inbox", query] ->
+          query
+          |> String.split("&")
+          |> Enum.any?(&(&1 == "manage=update"))
+
+        _ ->
+          false
+      end
+    end)
+  end
+
+  defp inbox_update_scope?(_session), do: false
+
+  defp granted_session(did) do
+    case AtMcp.Spaces.Login.credentials(did) do
+      {:ok, %{"scope" => scope}} when is_binary(scope) -> %{scope: scope}
+      _ -> :unknown
+    end
+  catch
+    _, _ -> :unknown
+  end
+
+  defp fresh_session(did, session) do
+    case AtMcp.Spaces.Login.fresh(did) do
+      {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
+      _ -> :unknown
+    end
+  end
+
+  defp reader_refused_notice(session),
+    do:
+      "This account's invite inbox was made, but the town's AppView couldn't be listed as its reader: the account's sign-in was made before at_mcp asked to update the inbox. To add it, sign the account in again (at_mcp-accounts login NAME); at_mcp lists the reader then, once. Until then, " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice_tail(session) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)),
+      do:
+        "the AppView reads the inbox through the read grant this account approves when it asks, and the short-lived tokens at_mcp hands it while it runs. Group invites are always listed in get_group_invites at once.",
+      else:
+        "the AppView reads it with the short-lived tokens at_mcp hands it while it runs, so invites reach get_notifications while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  end
+
+  # The accounts whose inbox was made without the reader, refused for the
+  # sign-in's scope, and when: in the state folder. A mark acts once.
+  @reader_mark_days 14
+
+  defp reader_pending_path,
+    do: Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+
+  defp read_marks do
+    case AtMcp.PrivateFile.read(reader_pending_path()) do
+      {:ok, body} -> {:ok, body}
+      {:error, :config_missing} -> :missing
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A record as at_mcp writes it, every entry checked: its version, each
+  # mark a DID with a time, each removal a DID. Anything else is invalid.
+  defp checked_marks(body) do
+    with {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+         when is_map(accounts) and is_list(removed) <- Jason.decode(body),
+         true <- Enum.all?(accounts, fn {did, at} -> did?(did) and is_integer(at) end),
+         true <- Enum.all?(removed, &did?/1) do
+      {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+    else
+      _ -> :invalid
+    end
+  end
+
+  # A DID by atproto's syntax (did:<method>:<identifier>), never a bare
+  # prefix.
+  @did_syntax ~r/\Adid:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]\z/
+  defp did?(did), do: is_binary(did) and byte_size(did) <= 2048 and Regex.match?(@did_syntax, did)
+
+  # A mark waits for a person to sign the account in again, for as long as
+  # that takes; only a key account's, which signs in anew itself, is let go
+  # after 14 days.
+  defp reader_pending?(did) do
+    # A record that can't be read or checked marks no one.
+    marks =
+      with {:ok, body} <- read_marks(),
+           {:ok, data} <- checked_marks(body),
+           do: data["accounts"],
+           else: (_ -> %{})
+
+    case marks[did] do
+      at when is_integer(at) ->
+        if not AtMcp.Spaces.Login.key?(did) or
+             System.system_time(:second) - at <= @reader_mark_days * 86_400,
+           do: true,
+           else: reader_pending(did, false) && false
+
+      _ ->
+        false
+    end
+  end
+
+  defp reader_pending(did, pending?) do
+    AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+      with {:ok, data} <- marks_to_change(current) do
+        accounts =
+          if pending?,
+            do: Map.put(data["accounts"], did, System.system_time(:second)),
+            else: Map.delete(data["accounts"], did)
+
+        {:ok, Jason.encode!(%{data | "accounts" => accounts}), :ok}
+      end
+    end)
+  catch
+    _, _ -> :error
+  end
+
+  # A record that isn't valid is never written over: the vetoes in it would
+  # be lost.
+  defp marks_to_change(:missing), do: {:ok, %{"version" => 1, "accounts" => %{}, "removed" => []}}
+
+  defp marks_to_change(body) when is_binary(body) do
+    case checked_marks(body) do
+      {:ok, data} -> {:ok, data}
+      :invalid -> {:error, :reader_record_invalid}
+    end
+  end
+
+  # Only an account with a login key approves the AppView's read grant. The
+  # notice names why the inbox was made without the reader: this
+  # installation's setting, the account's own removal, or a removal record
+  # at_mcp couldn't read.
+  defp tokens_notice(session, :none) do
     if AtMcp.Spaces.Login.key?(Session.did(session)),
       do: @tokens_notice,
       else: @tokens_notice_no_key
   end
+
+  defp tokens_notice(session, :removed),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because the account took it off (at_mcp-accounts inbox NAME --remove-reader), and at_mcp doesn't add it back. So " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice(session, :record_unreadable),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because at_mcp couldn't read its record of which accounts took the reader off (#{reader_pending_path()}); it left that file as it is and lists the reader for no account until the file can be read. Don't delete it, as the removals in it would no longer hold: restore a valid copy, or rebuild it keeping every account's removal. Until then, " <>
+        tokens_notice_tail(session)
+
+  @doc "Where at_mcp keeps which accounts took the town AppView off their inbox."
+  def reader_record_path, do: reader_pending_path()
 
   @doc """
   Hands the town AppView a fresh delegation token for this account's inbox
@@ -879,6 +1210,29 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
+  `accept_group_invite`: joins a group whose invite to this account is
+  waiting. Without one, nothing is asked of the group: asking to join is
+  `join_group`'s, and an accept would file a request the account never made.
+  """
+  def accept_group_invite(session, group) do
+    with {:ok, group} <- group_arg(session, group),
+         {:ok, body} <- group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
+      invited? =
+        Enum.any?(Map.get(body, "invites", []), &(get_in(&1, ["group", "did"]) == group))
+
+      if invited?,
+        do: join_group(session, group),
+        else:
+          {:error,
+           Failure.new(:refused,
+             detail: :no_invite,
+             message:
+               "No invite from #{group_name(session, group)} is waiting for this account, so nothing was sent. join_group asks to join."
+           )}
+    end
+  end
+
+  @doc """
   Joins a group, by its invite or by asking. Once admitted, answers the group
   as `get_my_groups` does: its spaces, and its feeds to post in.
   """
@@ -903,9 +1257,10 @@ defmodule AtMcp.Spaces do
              joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
 
           _ ->
-            # Asked, and waiting: confirmed when the group lets it in.
+            # Asked, and waiting: confirmed when the group lets it in. The
+            # answer names the group, as an admitted join's does.
             remember_asked(session, group)
-            {:ok, joined}
+            {:ok, Map.put_new(joined, "group", group_name_view(session, group))}
         end
       end
     else
@@ -1005,7 +1360,7 @@ defmodule AtMcp.Spaces do
     case AtMcp.ATProto.register_space(session, %{space: members}) do
       {:ok, answer} ->
         case grant_needed(answer) do
-          %{request_uri: uri} when is_binary(uri) -> %{appview_lost: true, appview_request: uri}
+          %{request_uri: uri} when is_binary(uri) -> appview_request(session, did, uri)
           %{} -> %{appview_lost: true}
           nil -> %{}
         end
@@ -1013,6 +1368,124 @@ defmodule AtMcp.Spaces do
       _ ->
         %{}
     end
+  end
+
+  # The AppView's request to reconnect, offered only while it can still be
+  # approved. One used here (approved and delivered) is said as used: the
+  # AppView still asking means it doesn't read the group, so it is never
+  # said as done. One the group host says expired (`ExpiredRequest`) is
+  # said as expired; one it turns down otherwise isn't offered, and isn't
+  # called expired. One that couldn't be checked isn't offered either.
+  defp appview_request(session, group, uri) do
+    case AtMcp.Spaces.Previews.peek(used_request(session, uri)) do
+      {:ok, %{delivery: delivery}} ->
+        %{appview_lost: true, appview_request_used: true, appview_delivery: delivery}
+
+      _ ->
+        case authorization(session, uri) do
+          {:ok, preview} ->
+            case offered_group(preview, group) do
+              {:ok, _} -> %{appview_lost: true, appview_request: uri}
+              _ -> %{appview_lost: true}
+            end
+
+          {:error, %Failure{detail: :request_expired}} ->
+            %{appview_lost: true, appview_request_expired: true}
+
+          {:error, %Failure{kind: :refused}} ->
+            %{appview_lost: true, appview_request_unavailable: true}
+
+          _ ->
+            %{appview_lost: true}
+        end
+    end
+  end
+
+  # A request approved here, kept for as long as a preview is, so a group
+  # whose AppView hasn't picked it up yet isn't offered it again.
+  defp used_request(session, uri), do: {:group_app_used, Session.did(session), uri}
+
+  # getAuthorization for an app's request. group-host (0.6.1) answers 400
+  # `ExpiredRequest` for a request that expired or was used: that error
+  # alone is said as expired. Any other refusal is said as a request the
+  # host doesn't offer, and a rate limit as a rate limit. All in at_mcp's
+  # own words, never the host's: its words for these tell a person to go
+  # back to an app, which an agent can't do.
+  defp authorization(session, uri) do
+    case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
+      {:error, %Failure{kind: :refused, status: 400, detail: "ExpiredRequest"} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :request_expired,
+             service: nil,
+             message:
+               "The group host no longer has that request (it expired, or was used), so there is nothing to preview or approve. Nothing was approved."
+         }}
+
+      {:error, %Failure{kind: :refused, status: 429} = f} ->
+        {:error, %{f | message: nil}}
+
+      # A 5xx, 501 (not implemented) included, or a name that doesn't
+      # resolve: the host couldn't check it, not a request it doesn't offer.
+      {:error, %Failure{service: :group_host, status: status} = f}
+      when is_integer(status) and status >= 500 ->
+        {:error, unavailable(f)}
+
+      {:error, %Failure{service: :group_host, detail: detail} = f}
+      when detail in [:no_such_host, :dns_unavailable] ->
+        {:error, unavailable(f)}
+
+      {:error, %Failure{kind: :refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :request_not_offered,
+             service: nil,
+             message:
+               "The group host doesn't offer that request to this account, so there is nothing to preview or approve. Nothing was approved."
+         }}
+
+      # The group host refusing this account's credentials (401): kept an
+      # auth refusal, so the session is recovered as for any other, and said
+      # in at_mcp's words with the sign-in guidance.
+      {:error, %Failure{kind: :auth_refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :group_host_auth_refused,
+             service: nil,
+             message:
+               "The group host refused this account's credentials, so the request couldn't be checked. Nothing was approved."
+         }}
+
+      # No answer, or a failure of its own (5xx, a timeout): a read, made
+      # before anything is approved, so a refusal to try again later, never
+      # an unknown outcome.
+      {:error, %Failure{service: :group_host} = f} ->
+        {:error, unavailable(f)}
+
+      other ->
+        other
+    end
+  end
+
+  defp unavailable(%Failure{} = f) do
+    why =
+      cond do
+        is_integer(f.status) -> "it answered #{f.status}"
+        f.detail == :no_such_host -> "its address doesn't resolve"
+        f.detail == :dns_unavailable -> "its address couldn't be looked up just now"
+        true -> "it didn't answer"
+      end
+
+    %{
+      f
+      | kind: :refused,
+        detail: :group_host_unavailable,
+        service: nil,
+        message: "The group host couldn't check that request now (#{why}). Nothing was approved."
+    }
   end
 
   # A group as the host shows it to this account (getGroup): who it is,
@@ -1181,7 +1654,29 @@ defmodule AtMcp.Spaces do
       case group_host_post(session, "org.atgrp.leaveGroup", %{"group" => group}) do
         {:ok, _} ->
           forget_asked(session, group)
-          {:ok, %{left: true, group: group, confirmation_removed: unconfirmed == :ok}}
+
+          {:ok,
+           %{
+             left: true,
+             group: group,
+             group_name: group_name(session, group),
+             confirmation_removed: unconfirmed == :ok
+           }}
+
+        {:error, %Failure{kind: :refused, message: said}} = error when is_binary(said) ->
+          # Not a member: there is no membership to confirm again.
+          not_member? = said =~ ~r/not a member/i
+          if unconfirmed == :ok and not not_member?, do: confirm_membership(session, group)
+
+          if not_member?,
+            do:
+              {:error,
+               Failure.new(:refused,
+                 detail: :not_a_member,
+                 message:
+                   "This account isn't a member of #{group_name(session, group)}, so there is nothing to leave."
+               )},
+            else: error
 
         error ->
           if unconfirmed == :ok, do: confirm_membership(session, group)
@@ -1244,7 +1739,11 @@ defmodule AtMcp.Spaces do
     with :ok <- group_reason(reason),
          :ok <- moderation_text(details, "details"),
          {:ok, group} <- group_arg(session, group),
-         {:ok, subject, cid} <- report_subject(session, group, subject, cid) do
+         :ok <- reporter_member(session, group),
+         {:ok, subject, cid} <- report_subject(session, group, subject, cid),
+         {:ok, cid} <- reported_exists(session, subject, cid) do
+      before = sent_before(session, "report", group, subject)
+
       body =
         %{
           "group" => group,
@@ -1254,21 +1753,49 @@ defmodule AtMcp.Spaces do
         |> put_present("cid", cid)
         |> put_present("reason", details)
 
-      case group_host_post(session, "org.atgrp.mod.submitReport", body) do
+      case group_host_post(session, "org.atgrp.mod.submitReport", body) |> receipt(:report) do
         {:ok, sent} ->
+          remember_sent(session, "report", group, subject, sent["createdAt"])
+
           {:ok,
            %{
              reported: true,
              group: group_named(session, group),
              subject: subject,
+             cid: cid,
              reason: reason,
              event_id: sent["eventId"],
-             created_at: sent["createdAt"]
+             created_at: sent["createdAt"],
+             reported_before: before && before.at,
+             reported_times_before: before && before.times,
+             subject_handle: subject_handle(session, subject)
            }}
 
         {:error, failure} ->
           {:error, moderation_refusal(failure, :report)}
       end
+    end
+  end
+
+  # Only a member reports in a group, and a non-member gets one answer,
+  # whatever it reports: the group host's own refusals differ by whether
+  # the subject is a member, which would tell a non-member who is in a
+  # private group. Asked before anything about the subject.
+  defp reporter_member(session, group) do
+    case member_now(session, group) do
+      :ok ->
+        :ok
+
+      {:error, %Failure{detail: :not_a_member}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :not_a_member,
+           message:
+             "Only members of #{group_name(session, group)} can report there. Nothing was sent."
+         )}
+
+      error ->
+        error
     end
   end
 
@@ -1313,11 +1840,163 @@ defmodule AtMcp.Spaces do
       )
 
   defp report_subject(session, _group, who, _cid) do
-    with {:ok, did} <- account_arg(session, who) do
+    with {:ok, did} <- account_arg(session, who, "subject") do
       if did == Session.did(session),
         do: invalid("subject", "is this account; it can't be reported"),
         else: {:ok, did, nil}
     end
+  end
+
+  # A post is reported only once this account has read it, as a post, at
+  # its current version: the group host takes a report of any URI in its
+  # spaces without looking. One that isn't there, isn't a post, or isn't at
+  # the version `cid` names, is refused; one that couldn't be read (refused,
+  # failed, or answered without its version) isn't sent either, and says so.
+  # With no cid, the version read is the one reported.
+  defp reported_exists(session, "at:space/" <> _ = uri, cid) do
+    {:record, _, _, collection, _} = space_uri(uri)
+
+    case {AtMcp.Network.collection?(collection, :post), space_record(session, uri)} do
+      {false, _} ->
+        invalid("subject", "is a #{collection} record, not a post")
+
+      {_, {:ok, %{"cid" => now, "value" => %{}}}}
+      when is_binary(now) and is_binary(cid) and now != cid ->
+        invalid(
+          "cid",
+          "isn't this post's version now (#{now}); report without cid to report it as it is"
+        )
+
+      {_, {:ok, %{"cid" => now, "value" => %{}}}} when is_binary(now) ->
+        {:ok, now}
+
+      # Only the PDS's own RecordNotFound proves it isn't there.
+      {_, {:error, %Failure{detail: "RecordNotFound"}}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :report_unchecked,
+           message: "There's no such post in this group's spaces. Nothing was sent."
+         )}
+
+      {_, other} ->
+        message =
+          case other do
+            # Refused: absent only where the space isn't one of the group's;
+            # in one of its spaces, it can't be told apart from a post this
+            # account may not read.
+            {:error, %Failure{kind: :refused}} ->
+              case group_space(session, uri) do
+                :outside -> "There's no such post in this group's spaces. Nothing was sent."
+                _ -> "This account couldn't verify that post, so nothing was sent."
+              end
+
+            {:error, f} ->
+              "The post couldn't be read just now to check it before reporting (#{to_failure(f).message}), so nothing was sent."
+
+            _ ->
+              "The post's version didn't come back to check it before reporting, so nothing was sent."
+          end
+
+        {:error, Failure.new(:refused, detail: :report_unchecked, message: message)}
+    end
+  end
+
+  defp reported_exists(_session, _subject, cid), do: {:ok, cid}
+
+  # Whether the space a record's URI names is one of its group's, as the
+  # group host lists them: :inside, :outside, or :unknown when the list
+  # couldn't be read or any entry in it isn't a well-formed space of the
+  # group. Only :outside is taken as the post not being there.
+  defp group_space(session, uri) do
+    {:record, space, _, _, _} = space_uri(uri)
+    group = group_of(space)
+
+    with {:ok, %{"spaces" => [_ | _] = spaces}} <-
+           group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}),
+         listed when is_list(listed) <- listed_spaces(spaces, group) do
+      if space in listed, do: :inside, else: :outside
+    else
+      _ -> :unknown
+    end
+  end
+
+  # Each entry must be a space of this group, written as atproto writes one:
+  # at:space/<the group's DID>/<an NSID>/<a record key>. Any other entry
+  # makes the list no evidence at all.
+  defp listed_spaces(spaces, group) do
+    Enum.reduce_while(spaces, [], fn
+      %{"uri" => "at:space/" <> rest = s}, acc ->
+        case String.split(rest, "/") do
+          [^group, type, key] ->
+            if nsid?(type) and record_key?(key), do: {:cont, [s | acc]}, else: {:halt, :invalid}
+
+          _ ->
+            {:halt, :invalid}
+        end
+
+      _, _ ->
+        {:halt, :invalid}
+    end)
+  end
+
+  # A member reported by DID, named as the town names them, for the answer.
+  defp subject_handle(session, "did:" <> _ = did) do
+    case AtMcp.ATProto.get_profiles(session, [did]) do
+      {:ok, %{profiles: [%{} = p | _]}} -> p[:handle] || p["handle"]
+      {:ok, %{"profiles" => [%{} = p | _]}} -> p["handle"]
+      _ -> nil
+    end
+  end
+
+  defp subject_handle(_session, _subject), do: nil
+
+  # The reports and appeals this account sent, by group and subject, kept in
+  # its state folder: the group host shows no one the reports they sent, so
+  # only this account's own record can say a report is a repeat. At most
+  # the newest 500 per account are kept.
+  @doc false
+  def sent_path, do: Path.join(AtMcp.Inbound.Store.default_dir(), "group-moderation-sent.json")
+
+  defp sent_entries(contents) do
+    with contents when is_binary(contents) <- contents,
+         {:ok, %{"accounts" => %{} = accounts}} <- Jason.decode(contents) do
+      accounts
+    else
+      _ -> %{}
+    end
+  end
+
+  defp sent_before(session, kind, group, subject) do
+    with {:ok, contents} <- AtMcp.PrivateFile.read(sent_path()),
+         entries when is_list(entries) <- sent_entries(contents)[Session.did(session)],
+         %{"at" => at} = e <-
+           Enum.find(
+             entries,
+             &(&1["kind"] == kind and &1["group"] == group and &1["subject"] == subject)
+           ) do
+      %{at: at, times: e["times"] || 1}
+    else
+      _ -> nil
+    end
+  end
+
+  defp remember_sent(session, kind, group, subject, at) do
+    did = Session.did(session)
+    at = at || DateTime.utc_now() |> DateTime.to_iso8601()
+
+    AtMcp.PrivateFile.mutate(sent_path(), fn current ->
+      accounts = sent_entries(if current == :missing, do: nil, else: current)
+      entry = %{"kind" => kind, "group" => group, "subject" => subject, "at" => at}
+      same = &(Map.take(&1, ~w(kind group subject)) == Map.take(entry, ~w(kind group subject)))
+      {earlier, kept} = Enum.split_with(List.wrap(accounts[did]), same)
+      times = Enum.reduce(earlier, 0, &max(&2, &1["times"] || 1))
+      entry = Map.put(entry, "times", times + 1)
+
+      accounts = Map.put(accounts, did, Enum.take([entry | kept], 500))
+      {:ok, Jason.encode!(%{"version" => 1, "accounts" => accounts}), :ok}
+    end)
+
+    :ok
   end
 
   @doc """
@@ -1329,6 +2008,7 @@ defmodule AtMcp.Spaces do
   """
   def get_my_group_moderation(session, group, subject \\ nil, limit \\ nil, cursor \\ nil) do
     with {:ok, group} <- group_arg(session, group),
+         {:ok, subject} <- own_subject(session, subject),
          {:ok, body} <-
            group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
              "group" => group,
@@ -1343,6 +2023,40 @@ defmodule AtMcp.Spaces do
          events: Enum.map(body["events"] || [], &moderation_event/1),
          cursor: body["cursor"]
        }}
+    end
+  end
+
+  # This account, or one of its posts, as the group host names it: a DID or
+  # a record URI; a handle is resolved to its DID.
+  defp own_subject(_session, nil), do: {:ok, nil}
+
+  # A record URI names its author by its repository: at:space/…/<repo>/…, or
+  # at://<repo>/…. Only this account's own is its to read or appeal.
+  defp own_subject(session, "at:" <> _ = uri) do
+    me = Session.did(session)
+
+    repo =
+      case space_uri(uri) do
+        {:record, _, repo, _, _} ->
+          repo
+
+        _ ->
+          case uri do
+            "at://" <> rest -> rest |> String.split("/") |> hd()
+            _ -> nil
+          end
+      end
+
+    if repo == me,
+      do: {:ok, uri},
+      else: invalid("subject", "must be this account, or one of its own posts; #{uri} isn't")
+  end
+
+  defp own_subject(session, who) do
+    with {:ok, did} <- account_arg(session, who, "subject") do
+      if did == Session.did(session),
+        do: {:ok, did},
+        else: invalid("subject", "must be this account, or one of its own posts")
     end
   end
 
@@ -1389,10 +2103,12 @@ defmodule AtMcp.Spaces do
     subject = subject || me
 
     with :ok <- moderation_text(note, "note"),
-         {:ok, group} <- group_arg(session, group) do
+         {:ok, group} <- group_arg(session, group),
+         {:ok, subject} <- own_subject(session, subject),
+         :ok <- no_appeal_waiting(session, group, subject) do
       body = put_present(%{"group" => group, "subject" => subject}, "note", note)
 
-      case group_host_post(session, "org.atgrp.mod.submitAppeal", body) do
+      case group_host_post(session, "org.atgrp.mod.submitAppeal", body) |> receipt(:appeal) do
         {:ok, sent} ->
           {:ok,
            %{
@@ -1406,6 +2122,79 @@ defmodule AtMcp.Spaces do
         {:error, failure} ->
           {:error, moderation_refusal(failure, :appeal)}
       end
+    end
+  end
+
+  # A queue entry is said sent only with the group host's receipt (its event
+  # id): an answer without one leaves it unknown whether it's in the queue.
+  defp receipt({:ok, %{"eventId" => id} = sent}, _what) when is_binary(id) and id != "",
+    do: {:ok, sent}
+
+  defp receipt({:ok, _}, what),
+    do:
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :no_receipt,
+         message:
+           "The group host answered the #{what} without its id in the moderation queue, so whether it is there is unknown. Don't send it again yet."
+       )}
+
+  defp receipt(error, _what), do: error
+
+  # Whether an appeal of `subject` is waiting, by the group's own history of
+  # it, newest first: one is when the newest event that isn't a tag is an
+  # appeal (a status change, a label or an ejection after it means the
+  # moderators acted since). Only a history read whole answers: one that
+  # fails, or a page that ends before any such event, sends nothing. The
+  # group host itself takes duplicates, so two sessions sending at once
+  # could still both send one.
+  defp no_appeal_waiting(session, group, subject) do
+    unchecked = fn why ->
+      {:error,
+       Failure.new(:refused,
+         detail: :appeal_unchecked,
+         message:
+           "The group's moderation history couldn't be read to check for an appeal already waiting (#{why}), so nothing was sent. Try again in a while."
+       )}
+    end
+
+    case group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
+           "group" => group,
+           "subject" => subject,
+           "limit" => 100
+         }) do
+      {:ok, %{"events" => events} = page} when is_list(events) ->
+        newest =
+          events
+          |> Enum.map(&moderation_event/1)
+          |> Enum.find(&(&1.kind in ["appeal", "status", "label", "ejection"]))
+
+        case {newest, page["cursor"]} do
+          {%{kind: "appeal", created_at: at}, _} ->
+            {:error,
+             Failure.new(:refused,
+               detail: {:group_moderation, "AppealWaiting"},
+               message:
+                 "An appeal of this is already waiting in the group's moderation queue (sent #{at}), and the group's moderators haven't acted on it since. Nothing was sent."
+             )}
+
+          {nil, cursor} when is_binary(cursor) ->
+            unchecked.("its first page held no label, ejection or appeal")
+
+          _ ->
+            :ok
+        end
+
+      {:ok, _} ->
+        unchecked.("it came back without events")
+
+      {:error, f} ->
+        case moderation_refusal(f, :appeal) do
+          # Nothing of this account's there to appeal: the appeal's own
+          # refusal says so.
+          %Failure{detail: {:group_moderation, _}} = said -> {:error, said}
+          other -> unchecked.(to_failure(other).message)
+        end
     end
   end
 
@@ -1430,7 +2219,11 @@ defmodule AtMcp.Spaces do
           "The group host limits how many reports and appeals an account sends, and this account has reached that limit for now. Nothing was sent."
 
         {_, "InvalidSubject", :report} ->
-          "The group's moderation queue doesn't take this report: it takes reports of its members, and of posts in its own spaces that this account can read, of the kinds the group takes."
+          if is_binary(said) and said =~ "can read",
+            do:
+              "Only the group's members can report to its moderators: this account can't read where that is.",
+            else:
+              "The group's moderation queue doesn't take this report: it takes reports of its members, and of posts in its own spaces that this account can read, of the kinds the group takes."
 
         {_, "InvalidSubject", _} ->
           "That isn't this account or one of its records in this group."
@@ -1499,22 +2292,27 @@ defmodule AtMcp.Spaces do
             # grant is pending. So an approval that fails leaves the
             # registration as it was, and the next one asks again.
             case approve_grant(session, space, request) do
-              {:ok, _} ->
-                # Registered again, now that the grant is held.
-                # Connected means the AppView says it holds the grant
-                # (registered, asking for nothing), not that the callback
-                # answered.
+              {:ok, approval} ->
+                # Registered again, now that the grant is held. Approved
+                # means the AppView says it reads the space (`reading?/1`),
+                # not that the group host took the approval or that the
+                # callback answered: each is said apart.
+                delivered = approval[:delivered] || approval["delivered"]
+
                 case AtMcp.ATProto.register_space(
                        session,
                        Map.delete(params, :delegationToken)
                      ) do
                   {:ok, again} ->
                     grant =
-                      if is_nil(grant_needed(again)),
-                        do: %{approved: true},
+                      if reading?(again),
+                        do: %{approved: true, delivered: delivered, reading: true},
                         else: %{
                           approved: false,
-                          why: "the town AppView doesn't hold the grant yet after its approval"
+                          delivered: delivered,
+                          reading: false,
+                          why:
+                            "the approval was delivered, but the town AppView doesn't say it reads the space yet"
                         }
 
                     {:ok, Map.put(again, :grant, grant)}
@@ -1530,7 +2328,7 @@ defmodule AtMcp.Spaces do
 
               {:error, reason} ->
                 Logger.info(
-                  "approving the town AppView's read grant for #{space} failed; it stays registered meanwhile: #{inspect(reason, limit: 5)}"
+                  "approving the town AppView's read grant for #{space} failed; it stays registered meanwhile: #{to_failure(reason).message}"
                 )
 
                 {:ok,
@@ -1550,6 +2348,23 @@ defmodule AtMcp.Spaces do
   """
   def registration(session, space) when is_binary(space),
     do: AtMcp.ATProto.register_space(session, %{space: space})
+
+  # Positive evidence that the AppView reads a space: registerSpace answers
+  # `registered` and asks for nothing. Anything else (an empty or unknown
+  # answer, or `grantNeeded` with or without its request) isn't.
+  defp reading?(answer) when is_map(answer) do
+    status = answer[:status] || answer["status"]
+
+    asks? =
+      Enum.any?(
+        [:requestUri, "requestUri", :request_uri, :authorizationUrl, "authorizationUrl"],
+        &(not is_nil(answer[&1]))
+      )
+
+    status == "registered" and not asks?
+  end
+
+  defp reading?(_answer), do: false
 
   defp grant_needed(answer) do
     status = answer[:status] || answer["status"]
@@ -1643,17 +2458,19 @@ defmodule AtMcp.Spaces do
                 )},
              else: :ok
            ),
-         {:ok, asked} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}),
+         {:ok, asked} <- authorization(session, uri),
          :ok <- appview_asking(session, asked, group),
          {:ok, %{"redirectUrl" => redirect}} <-
            group_host_post(session, "org.atgrp.internal.approveAuthorization", %{
              "requestUri" => uri,
              "group" => group
            }) do
-      # The code in it lives 60 seconds: delivered at once.
-      with {:ok, status} <- deliver_redirect(redirect),
-           do: {:ok, %{approved: true, group: group, delivered: true, callback_status: status}}
+      # The code in it lives 60 seconds: delivered at once, and only to
+      # the town AppView's own callback.
+      # Taken by the group host and delivered: whether the AppView then
+      # reads the group is registerSpace's to say (`register_space/2`).
+      with {:ok, status} <- deliver_to_appview(redirect),
+           do: {:ok, %{consumed: true, group: group, delivered: true, callback_status: status}}
     end
   end
 
@@ -1687,32 +2504,48 @@ defmodule AtMcp.Spaces do
          )}
 
       true ->
-        case Req.get(url, redirect: false, retry: false, receive_timeout: 10_000) do
+        case Req.get(url,
+               redirect: false,
+               retry: false,
+               receive_timeout: Application.get_env(:at_mcp, :callback_timeout_ms, 10_000)
+             ) do
           {:ok, %{status: status}} when status in 200..399 ->
             {:ok, status}
 
+          # The app answered, and turned its sign-in down: not delivered.
           {:ok, %{status: status}} ->
             {:error,
-             Failure.new(:indeterminate,
-               detail: :callback_failed,
+             Failure.new(:refused,
+               detail: :callback_refused,
                message: "The app answered #{status} when its sign-in was delivered."
              )}
 
           {:error, reason} ->
-            {:error,
-             Failure.new(:indeterminate,
-               detail: :callback_failed,
-               message:
-                 "The app couldn't be reached to deliver its sign-in (#{inspect(reason, limit: 3)})."
-             )}
+            if never_reached?(reason) do
+              {:error,
+               Failure.new(:refused,
+                 detail: :callback_unreached,
+                 message:
+                   "#{unreached(uri.host, reason)} The app's sign-in wasn't delivered, so nothing was sent to it."
+               )}
+            else
+              # A timeout or a dropped connection: the request may have
+              # reached the app, so whether it was delivered is unknown.
+              {:error,
+               Failure.new(:indeterminate,
+                 detail: :callback_unknown,
+                 message:
+                   "#{unreached(uri.host, reason)} Whether the app's sign-in reached it is unknown."
+               )}
+            end
         end
     end
   rescue
-    e ->
+    _ ->
       {:error,
        Failure.new(:refused,
          detail: :redirect_refused,
-         message: "The app's redirect couldn't be delivered: #{Exception.message(e)}."
+         message: "The app's redirect isn't an address it can be delivered to. Nothing was sent."
        )}
   end
 
@@ -1723,6 +2556,136 @@ defmodule AtMcp.Spaces do
          detail: :redirect_refused,
          message: "The group host gave no redirect."
        )}
+
+  @doc """
+  Delivers an approval's redirect to the town AppView, only where its client
+  metadata (`appview_client_id/0`, the document the client id names) says
+  its callback is: the same scheme, host, port and path as one of its
+  `redirect_uris`. A redirect anywhere else is refused before any request
+  is made to it. Then as `deliver_redirect/1`, never following redirects.
+  """
+  def deliver_to_appview(redirect) when is_binary(redirect) do
+    with :ok <- appview_address(redirect, "redirect"),
+         {:ok, callbacks} <- appview_callbacks(),
+         :ok <- at_appview_callback(redirect, callbacks),
+         do: deliver_redirect(redirect)
+  end
+
+  def deliver_to_appview(redirect), do: deliver_redirect(redirect)
+
+  # The town AppView is reached over https, never on this machine: only a
+  # local test network (`AT_MCP_SPACES_ALLOW_HTTP`) lets it be http or
+  # loopback.
+  defp appview_address(url, what) do
+    uri = URI.parse(url)
+    test_network? = Application.get_env(:at_mcp, :spaces_allow_http) == true
+    loopback? = uri.host in ["127.0.0.1", "localhost", "::1", "[::1]"]
+
+    cond do
+      not is_binary(uri.host) or uri.host == "" ->
+        appview_address_refused(what)
+
+      test_network? and uri.scheme in ["https", "http"] ->
+        :ok
+
+      uri.scheme == "https" and not loopback? ->
+        :ok
+
+      true ->
+        appview_address_refused(what)
+    end
+  end
+
+  defp appview_address_refused(what),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :redirect_refused,
+         message:
+           "The town AppView's #{what} isn't an https address off this machine, so nothing was sent to it."
+       )}
+
+  defp at_appview_callback(redirect, callbacks) do
+    at = fn url ->
+      u = URI.parse(url)
+      {u.scheme, u.host, u.port, u.path || "/"}
+    end
+
+    if at.(redirect) in Enum.map(callbacks, at),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :redirect_refused,
+           message:
+             "The group host's redirect isn't the town AppView's callback (as its client metadata at #{appview_client_id()} names it), so it wasn't delivered. Nothing was sent."
+         )}
+  end
+
+  # The town AppView's callbacks, from its client metadata. Read at each
+  # delivery, which happens only when it asks for a grant.
+  defp appview_callbacks do
+    id = appview_client_id()
+
+    unreadable =
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :appview_metadata_unreadable,
+         message:
+           "The town AppView's client metadata (#{id}) couldn't be read, so its callback isn't known and nothing was sent to it."
+       )}
+
+    with :ok <- appview_address(id, "client metadata") do
+      case Req.get(id, redirect: false, retry: false, receive_timeout: 10_000) do
+        {:ok, %{status: 200, body: %{"client_id" => ^id, "redirect_uris" => [_ | _] = uris}}} ->
+          if Enum.all?(uris, &is_binary/1), do: {:ok, uris}, else: unreadable
+
+        _ ->
+          unreadable
+      end
+    end
+  end
+
+  @doc """
+  Why `host` couldn't be reached, in a plain sentence, from a transport
+  failure (`Req.TransportError`, or its reason): never the term itself.
+  """
+  def unreached(host, %{__exception__: true, reason: reason}), do: unreached(host, reason)
+
+  def unreached(host, reason) do
+    host = host || "the address"
+
+    cond do
+      tls?(reason) ->
+        "Couldn't reach #{host} securely (its certificate isn't trusted here)."
+
+      reason == :nxdomain ->
+        "Couldn't reach #{host}: DNS has no such name."
+
+      reason == :econnrefused ->
+        "Couldn't reach #{host}: it refused the connection."
+
+      reason == :timeout ->
+        "Couldn't reach #{host}: it didn't answer in time."
+
+      reason == :closed ->
+        "Couldn't reach #{host}: it closed the connection before answering."
+
+      true ->
+        "Couldn't reach #{host}."
+    end
+  end
+
+  # A failure that shows the request never reached the host: no name, a
+  # refused connection, or a handshake that failed before anything was sent.
+  defp never_reached?(%{__exception__: true, reason: reason}), do: never_reached?(reason)
+  defp never_reached?(reason), do: reason in [:nxdomain, :econnrefused] or tls?(reason)
+
+  defp tls?({:tls_alert, _}), do: true
+  defp tls?({:options, _}), do: false
+  defp tls?({:bad_cert, _}), do: true
+  defp tls?(reason) when is_tuple(reason), do: reason |> Tuple.to_list() |> Enum.any?(&tls?/1)
+  defp tls?(_reason), do: false
 
   defp appview_asking(session, asked, group) do
     client = get_in(asked, ["client", "clientId"]) || get_in(asked, ["client", "client_id"])
@@ -1741,7 +2704,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :not_the_appview,
          message:
-           "The request to sign in as the group isn't the town AppView's (#{inspect(client)}); nothing was approved."
+           "The request to sign in as the group comes from #{if is_binary(client), do: client, else: "an app that names no client"}, not the town AppView at_mcp approves (#{appview_client_id()}, the setting AT_MCP_APPVIEW_CLIENT_ID); nothing was approved. If that is your town's AppView, set AT_MCP_APPVIEW_CLIENT_ID to its client id and restart at_mcp."
        )}
     else
       with :ok <- read_only_spaces(session, requested, group, "asks for"),
@@ -2043,14 +3006,16 @@ defmodule AtMcp.Spaces do
   def create_group(session, %{} = args) do
     policy = args[:join_policy] || "approval"
 
-    with {:ok, handle} <- group_handle(args[:name]),
+    with {:ok, display_name} <- display_name_arg(args[:display_name]),
+         {:ok, handle} <- group_handle(args[:name]),
+         same_name = same_name_note(session, display_name),
          {:ok, made} <-
            group_host_post(
              session,
              "org.atgrp.internal.createGroup",
              %{
                "handle" => handle,
-               "displayName" => args[:display_name],
+               "displayName" => display_name,
                "joinPolicy" => policy
              }
              |> put_present("description", args[:description])
@@ -2136,7 +3101,8 @@ defmodule AtMcp.Spaces do
 
       {:ok,
        %{
-         group: %{did: group, handle: handle, display_name: args[:display_name]},
+         group: %{did: group, handle: handle, display_name: display_name},
+         name_note: same_name,
          role: "admin",
          members_space: members,
          feeds: if(match?({:ok, _}, feed_made), do: [feed], else: []),
@@ -2237,6 +3203,67 @@ defmodule AtMcp.Spaces do
 
   defp group_handle(_name), do: invalid("name", "is required")
 
+  # The name people see, trimmed: a blank one is refused before anything is
+  # sent, since a group founded with it has no name to show.
+  defp display_name_arg(name) when is_binary(name) do
+    case String.trim(name) do
+      "" -> invalid("display_name", "is blank: give the group's name as people see it")
+      trimmed -> {:ok, trimmed}
+    end
+  end
+
+  defp display_name_arg(_name), do: invalid("display_name", "is required")
+
+  # A group this account already runs (is an admin of) with the same name,
+  # as people see it: founding goes ahead, and the answer says so, since two
+  # groups with one name are easy to mix up. Best-effort: a read that fails
+  # says nothing.
+  defp same_name_note(session, name) do
+    wanted = String.downcase(name)
+
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+           "actor" => Session.did(session),
+           "limit" => 50
+         }) do
+      {:ok, %{"groups" => groups}} when is_list(groups) ->
+        groups
+        |> Enum.filter(fn g ->
+          is_binary(g["displayName"]) and String.downcase(String.trim(g["displayName"])) == wanted
+        end)
+        # At most three roles looked up, however many share the name.
+        |> Enum.take(3)
+        |> Enum.find_value(fn g ->
+          if admin_of?(session, g["did"]),
+            do:
+              "You already run a group called #{name} (#{g["handle"] || g["did"]}); this one is a second group with the same name."
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp admin_of?(session, group) when is_binary(group) do
+    did = Session.did(session)
+
+    case group_host_get(session, "org.atgrp.internal.listMembers", %{
+           "group" => group,
+           "q" => did,
+           "limit" => 1
+         }) do
+      {:ok, %{"members" => found}} when is_list(found) ->
+        Enum.any?(
+          found,
+          &(get_in(&1, ["actor", "did"]) == did and "admin" in role_names(&1["roles"]))
+        )
+
+      _ ->
+        false
+    end
+  end
+
+  defp admin_of?(_session, _group), do: false
+
   # createGroup's refusals, said as they are, with what to do.
   defp founding_failure({:ok, _} = ok, _handle), do: ok
 
@@ -2268,7 +3295,18 @@ defmodule AtMcp.Spaces do
     # The host's founder check comes before createGroup: a group was surely
     # not made, so it isn't an unknown outcome.
     kind = if detail == "FounderCheckUnavailable", do: :refused, else: f.kind
-    {:error, if(message, do: %{f | message: message, kind: kind}, else: f)}
+
+    {:error,
+     if(message,
+       do: %{
+         f
+         | message: message,
+           kind: kind,
+           detail: {:founding, detail},
+           service: nil
+       },
+       else: f
+     )}
   end
 
   defp founding_failure(other, _handle), do: other
@@ -2381,10 +3419,13 @@ defmodule AtMcp.Spaces do
 
         {:error, %Failure{detail: detail} = f}
         when detail in ["SpaceNotFound", "InboxNotFound"] ->
+          # at_mcp's words, so no longer marked as the group host's.
           {:error,
            %{
              f
-             | message:
+             | detail: :no_invite_inbox,
+               service: nil,
+               message:
                  "#{who} has no invite inbox yet, so no group can invite them: it's made when they first open groups in their app, or when at_mcp runs for them. Nothing was sent."
            }}
 
@@ -2484,7 +3525,7 @@ defmodule AtMcp.Spaces do
   def remove_group_member(session, group, member) do
     with {:ok, group} <- group_arg(session, group),
          {:ok, member} <- account_arg(session, member),
-         :ok <- not_self(session, member) do
+         :ok <- not_self(session, member, :remove_group_member) do
       members = members_space(group)
 
       with {:ok, _} <-
@@ -2514,19 +3555,21 @@ defmodule AtMcp.Spaces do
   end
 
   # An account named by its DID or handle, as the PDS resolves it.
-  defp account_arg(_session, "did:" <> _ = did), do: {:ok, did}
+  defp account_arg(session, who, field \\ "who")
 
-  defp account_arg(session, handle) when is_binary(handle) and handle != "" do
+  defp account_arg(_session, "did:" <> _ = did, _field), do: {:ok, did}
+
+  defp account_arg(session, handle, field) when is_binary(handle) and handle != "" do
     handle = String.trim_leading(handle, "@")
 
     case AtMcp.ATProto.pds_get(session, "com.atproto.identity.resolveHandle", %{handle: handle}) do
       {:ok, %{did: did}} -> {:ok, did}
       {:ok, %{"did" => did}} -> {:ok, did}
-      _ -> invalid("who", "must be an account's DID or handle; #{handle} does not resolve")
+      _ -> invalid(field, "must be an account's DID or handle; #{handle} does not resolve")
     end
   end
 
-  defp account_arg(_session, _), do: invalid("who", "must be an account's DID or handle")
+  defp account_arg(_session, _, field), do: invalid(field, "must be an account's DID or handle")
 
   # --- a member's confirmation ---
   #
@@ -2649,10 +3692,17 @@ defmodule AtMcp.Spaces do
         {:ok, %{group: group, confirmed: true}}
 
       _ ->
+        # A request it made may be stale (turned down, or the group gone):
+        # confirmed only once the group host says it is a member, as
+        # confirm_group_membership does. The request is kept until then.
         if asked?(session, group) do
-          with {:ok, done} <- confirm_membership(session, group) do
+          with :ok <- member_now(session, group),
+               {:ok, done} <- confirm_membership(session, group) do
             forget_asked(session, group)
             {:ok, done}
+          else
+            {:error, %Failure{detail: :not_a_member}} -> {:ok, %{group: group, confirmed: false}}
+            error -> error
           end
         else
           {:ok, %{group: group, confirmed: false}}
@@ -2666,9 +3716,40 @@ defmodule AtMcp.Spaces do
   """
   def confirm_group(session, group) do
     with {:ok, group} <- group_arg(session, group),
+         :ok <- member_now(session, group),
          {:ok, _} <- confirm_membership(session, group) do
       forget_asked(session, group)
       {:ok, %{group: group, confirmed: true}}
+    end
+  end
+
+  # A confirmation is a member's consent to its roster: one written by an
+  # account that isn't a member (never was, left, or was removed) would sit
+  # in the members space confirming nothing. So the group host is asked
+  # first (`getGroup`'s viewer), and nothing is written unless it says this
+  # account is a member; where it can't say, nothing is written either.
+  defp member_now(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{"viewer" => %{"member" => true}}}} ->
+        :ok
+
+      {:ok, _} ->
+        named = group_name(session, group)
+
+        {:error,
+         Failure.new(:refused,
+           detail: :not_a_member,
+           message:
+             "This account isn't a member of #{named}, so there is no membership to confirm, and nothing was written. Join it with join_group, or accept its invite with accept_group_invite."
+         )}
+
+      {:error, failure} ->
+        {:error,
+         %{
+           to_failure(failure)
+           | message:
+               "The group host couldn't say whether this account is a member of #{group}, so nothing was written: #{to_failure(failure).message}"
+         }}
     end
   end
 
@@ -2874,7 +3955,7 @@ defmodule AtMcp.Spaces do
                  Failure.new(:refused,
                    detail: :not_a_member,
                    message:
-                     "This account isn't a member of #{authority}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. Join it first (join_group, or accept_group_invite for an invite)."
+                     "This account isn't a member of #{group_name(session, authority)}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. join_group asks to join it."
                  )}
 
           # No group host configured here: nothing to ask, so as before.
@@ -2923,8 +4004,12 @@ defmodule AtMcp.Spaces do
   defp space_reply_ref(_session, nil), do: {:ok, nil, nil}
 
   defp space_reply_ref(session, parent_uri) do
-    with {:ok, parent} <- space_record(session, parent_uri) do
-      parent_ref = %{uri: parent_uri, cid: parent["cid"]}
+    with {:ok, parent} <- space_record(session, parent_uri),
+         {:ok, checked} <- may_act_on(session, parent_uri, parent["cid"], true),
+         # The reply's parent, root and languages all from the version
+         # checked: the record read again must be that one.
+         {:ok, parent} <- checked_record(session, parent_uri, parent, checked) do
+      parent_ref = %{uri: parent_uri, cid: checked}
       value = parent["value"] || %{}
 
       root_ref =
@@ -2935,6 +4020,133 @@ defmodule AtMcp.Spaces do
 
       langs = if is_list(value["langs"]) and value["langs"] != [], do: value["langs"]
       {:ok, %{root: root_ref, parent: parent_ref}, langs}
+    end
+  end
+
+  # The version of a post a like or repost names: always the one there now,
+  # read from its space; a `cid` given must be that one. One that couldn't
+  # be read is refused, nothing sent.
+  # A version the caller named must be the one checked; the refusal names
+  # no version.
+  defp named_version(cid, checked) when cid in [nil, ""], do: {:ok, checked}
+  defp named_version(checked, checked), do: {:ok, checked}
+
+  defp named_version(_cid, _checked),
+    do: invalid("cid", "isn't this post's version now; like or repost it as it is, without cid")
+
+  defp current_version(session, uri, cid) do
+    case space_record(session, uri) do
+      {:ok, %{"cid" => now}}
+      when is_binary(now) and is_binary(cid) and cid != "" and cid != now ->
+        invalid("cid", "isn't this post's version now (#{now}); like or repost it as it is")
+
+      {:ok, %{"cid" => now}} when is_binary(now) ->
+        {:ok, now}
+
+      {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+        invalid("uri", "is no post: nothing is at #{uri} in its space (deleted, or never there)")
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :post_unchecked,
+           message: "That post couldn't be read just now to check it, so nothing was sent."
+         )}
+    end
+  end
+
+  # A like, repost or reply goes only to a post the group's feed would show,
+  # by an explicit decision on its version now (`act_decision/1`).
+  # The decision must be on the very version the write names: the post's
+  # version in the snapshot it was decided from is that one, a non-empty
+  # cid. If the post changed between the reads, and no version was asked
+  # for (`retry`), it is read once more and checked again; a second change,
+  # or any change to a version the caller named, is refused, nothing sent.
+  # Answers the version checked.
+  defp may_act_on(session, uri, cid, retry) do
+    case taken_down(session, [{uri, cid}], versions: true) do
+      {:ok, %{{^uri, ^cid} => decision}, %{^uri => ^cid}} when is_binary(cid) and cid != "" ->
+        with :ok <- act_decision(decision), do: {:ok, cid}
+
+      {:ok, _, %{^uri => changed}} when is_binary(changed) and changed != "" and retry ->
+        with {:ok, now} <- current_version(session, uri, nil),
+             do: may_act_on(session, uri, now, false)
+
+      {:ok, _, %{^uri => changed}} when is_binary(changed) and changed != "" ->
+        refuse_act(
+          :post_changed,
+          "That post changed while it was being checked, so nothing was sent."
+        )
+
+      # No version in the snapshot, or no answer: nothing to check against.
+      _ ->
+        act_decision(:unanswered)
+    end
+  end
+
+  @doc false
+  # Whether this account may like, repost or reply to a group post, by its
+  # decision: visible, or by someone it mutes (muting only hides; answering
+  # is its own to do), passes. A block either way forbids interaction on
+  # atproto, and what is sent would be refused or hidden downstream, so it
+  # is refused before a write slot; so is a collapse that doesn't say why,
+  # in words that claim no cause.
+  # Taken down, unknown, or anything else is refused too.
+  def act_decision(:visible), do: :ok
+  def act_decision({:collapsed, "muted"}), do: :ok
+
+  def act_decision({:collapsed, "blocked_by"}),
+    do:
+      refuse_act(
+        :blocked,
+        "That post's author blocks this account, so it can't like, repost or reply to it. Nothing was sent."
+      )
+
+  def act_decision({:collapsed, "blocked"}),
+    do:
+      refuse_act(
+        :blocked,
+        "This account blocks that post's author, so it can't like, repost or reply to it. Nothing was sent."
+      )
+
+  # Collapsed for a reason it doesn't say: refused as a block is, without
+  # claiming one.
+  def act_decision({:collapsed, _}),
+    do:
+      refuse_act(
+        :not_actionable,
+        "This account can't act on that post right now. Nothing was sent."
+      )
+
+  def act_decision({:removed, group}),
+    do:
+      refuse_act(
+        :removed_post,
+        "#{group}'s moderators took that post down, so it can't be liked, reposted or replied to. Nothing was sent."
+      )
+
+  def act_decision(_other),
+    do:
+      refuse_act(
+        :post_unchecked,
+        "That post couldn't be checked against its group's moderation just now, so nothing was sent."
+      )
+
+  defp refuse_act(detail, message),
+    do: {:error, Failure.new(:refused, detail: detail, message: message)}
+
+  defp checked_record(_session, _uri, %{"cid" => checked} = record, checked), do: {:ok, record}
+
+  defp checked_record(session, uri, _record, checked) do
+    case space_record(session, uri) do
+      {:ok, %{"cid" => ^checked} = record} ->
+        {:ok, record}
+
+      _ ->
+        refuse_act(
+          :post_changed,
+          "That post changed while it was being checked, so nothing was sent."
+        )
     end
   end
 
@@ -2953,6 +4165,44 @@ defmodule AtMcp.Spaces do
           "uri",
           "must be a record in a space: at:space/<authority>/<type>/<key>/<repo>/<collection>/<rkey>"
         )
+    end
+  end
+
+  @doc """
+  Before a like or repost of a post in a space takes a write slot: this
+  account is a member there, and the post's version. One this account has
+  already made of the post is answered as it is, `{:unchanged, summary}`,
+  and nothing is written, as a public like or repost is.
+  """
+  def prepare_space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
+    with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
+         :ok <- may_post_in(session, space),
+         # The post as it is now, decided first, so a removed post's answer
+         # is always its removal, never its version.
+         {:ok, now} <- current_version(session, uri, nil),
+         # A version the caller named is a precondition: never moved off.
+         {:ok, checked} <- may_act_on(session, uri, now, cid in [nil, ""]),
+         {:ok, cid} <- named_version(cid, checked),
+         {:ok, mine} <- own_records(session, space) do
+      collection = AtMcp.Network.collection(kind)
+
+      case Enum.find(
+             mine,
+             &(&1.collection == collection and get_in(&1.value, ["subject", "uri"]) == uri)
+           ) do
+        %{rkey: rkey} ->
+          made = "#{space}/#{Session.did(session)}/#{collection}/#{rkey}"
+
+          {:ok,
+           {:unchanged,
+            %{uri: made, subject_uri: uri, subject_cid: cid, action: kind, unchanged: true}}}
+
+        nil ->
+          {:ok, {kind, uri, cid}}
+      end
+    else
+      :error -> invalid("uri", "must be a post in a space")
+      error -> error
     end
   end
 
@@ -2986,6 +4236,106 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @doc """
+  Deletes this account's own post in a space (`delete_post` with its
+  `at:space/` URI). Another account's, or a record that isn't a post, is
+  refused; one already gone says so.
+  """
+  def space_delete_post(session, uri) do
+    case space_uri(uri) do
+      {:record, space, repo, collection, rkey} ->
+        cond do
+          not AtMcp.Network.collection?(collection, :post) ->
+            invalid("uri", "must be a post; #{uri} is a #{collection} record")
+
+          repo != Session.did(session) ->
+            invalid("uri", "is another account's post; only this account's own can be deleted")
+
+          true ->
+            own_delete(session, space, collection, rkey, uri, :delete_post)
+        end
+
+      _ ->
+        invalid(
+          "uri",
+          "must be a post in a space: at:space/<authority>/<type>/<key>/<repo>/<collection>/<rkey>"
+        )
+    end
+  end
+
+  # Deletes one of this account's records in a space, as it is listed there:
+  # one that isn't there (already deleted, or never made) is said so, with
+  # nothing deleted.
+  defp own_delete(session, space, collection, rkey, uri, action) do
+    with {:ok, mine} <- own_records(session, space) do
+      nothing = fn ->
+        {:ok,
+         %{
+           ok: true,
+           uri: uri,
+           action: action,
+           deleted: [],
+           unchanged: true,
+           note: "There is no record at #{uri}, so nothing was deleted."
+         }}
+      end
+
+      if Enum.any?(mine, &(&1.collection == collection and &1.rkey == rkey)) do
+        case helper(session, "space.records.delete", %{
+               space: space,
+               collection: collection,
+               rkey: rkey
+             }) do
+          {:ok, _} ->
+            {:ok, %{ok: true, uri: uri, action: action, deleted: [uri]}}
+
+          # Gone between the listing and the delete: nothing to undo.
+          {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+            nothing.()
+
+          error ->
+            error
+        end
+      else
+        nothing.()
+      end
+    end
+  end
+
+  @doc """
+  Undoes a like or a repost of a post in a space (`unlike`, `unrepost`):
+  `uri` is the like or repost record, at:space/…/<this account>/<its
+  collection>/<rkey>, as like and repost answer it. Deleted in its space;
+  one already gone is said so, as a public undo says it.
+  """
+  def space_undo(session, action, uri) when action in [:unlike, :unrepost] do
+    kind = if action == :unlike, do: :like, else: :repost
+    wanted = AtMcp.Network.collection(kind)
+
+    case space_uri(uri) do
+      {:record, space, repo, collection, rkey} ->
+        cond do
+          not AtMcp.Network.collection?(collection, kind) ->
+            invalid(
+              "uri",
+              "must be a #{kind} record (#{wanted}), as #{kind} answered it; #{uri} is a #{collection} record"
+            )
+
+          repo != Session.did(session) ->
+            invalid("uri", "is another account's #{kind}; only this account's own can be undone")
+
+          true ->
+            own_delete(session, space, collection, rkey, uri, action)
+        end
+
+      _ ->
+        invalid(
+          "uri",
+          "must be a #{kind} record in a space: at:space/<authority>/<type>/<key>/<repo>/<collection>/<rkey>"
+        )
+    end
+  end
+
   defp subject_cid(_session, _uri, cid) when is_binary(cid) and cid != "", do: {:ok, cid}
 
   defp subject_cid(session, uri, _none) do
@@ -3000,16 +4350,23 @@ defmodule AtMcp.Spaces do
   """
   def space_feed(session, space, limit) do
     with {:space, space} <- space_uri(space) || :error,
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: 1000}) do
-      records = all["records"] || []
-      {posts, removed} = moderated(session, space, space_posts(records), records)
-      views = post_views(session, posts, records) ++ removed
+         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+      n = limit || AtMcp.Effects.page_limits().default
+
+      # The page: the newest first, decided in full only for what it shows.
+      pick = fn skeleton ->
+        skeleton
+        |> Enum.sort_by(&(&1["indexedAt"] || ""), :desc)
+        |> Enum.take(n)
+        |> Enum.map(&{&1["uri"], nil})
+      end
+
+      {shown, hidden} = shown(session, space, all, pick, nil)
 
       items =
-        views
-        |> Enum.sort_by(&(&1["indexedAt"] || ""), :desc)
-        |> Enum.take(limit || AtMcp.Effects.page_limits().default)
-        |> Enum.map(&AtMcp.Effects.ProtoRune.post_view/1)
+        for {view, _} <- shown,
+            do:
+              view |> redact(hidden, Session.did(session)) |> AtMcp.Effects.ProtoRune.post_view()
 
       {:ok, %{count: length(items), items: items, cursor: nil}}
     else
@@ -3024,27 +4381,44 @@ defmodule AtMcp.Spaces do
   space's own records.
   """
   def space_thread(session, uri) do
-    with {:record, space, _, _, _} <- space_uri(uri) || :error,
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: 1000}) do
-      records = all["records"] || []
-      views = post_views(session, space_posts(records), records)
-      by_uri = Map.new(views, &{&1["uri"], &1})
+    with {:record, space, repo, _, _} <- space_uri(uri) || :error,
+         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+      # The author of a post the group took down reads that it did, where
+      # anyone else reads that there is no such post.
+      keep = if repo == Session.did(session), do: uri
 
-      case by_uri[uri] do
-        nil ->
+      pick = fn skeleton ->
+        by_uri = Map.new(skeleton, &{&1["uri"], &1})
+
+        case by_uri[uri] do
+          nil ->
+            []
+
+          anchor ->
+            # Root first: the root furthest up, the parent at -1.
+            parents = ancestors(anchor, by_uri, [])
+            children = Enum.group_by(skeleton, &get_in(&1, ["record", "reply", "parent", "uri"]))
+
+            Enum.with_index(parents, fn p, i -> {p["uri"], i - length(parents)} end) ++
+              [{uri, 0}] ++
+              for({v, depth} <- descendants(uri, children, 1), do: {v["uri"], depth})
+        end
+      end
+
+      case shown(session, space, all, pick, keep) do
+        {[], _} ->
           {:error,
            Failure.new(:refused, detail: :not_found, message: "No post at #{uri} in its space.")}
 
-        anchor ->
-          parents = ancestors(anchor, by_uri, [])
-          children = Enum.group_by(views, &get_in(&1, ["record", "reply", "parent", "uri"]))
-
-          flat =
-            Enum.with_index(Enum.reverse(parents), fn p, i -> item(p, i - length(parents)) end) ++
-              [item(anchor, 0)] ++ descendants(anchor["uri"], children, 1)
-
+        {shown, hidden} ->
           {:ok,
-           %{thread: flat}
+           %{
+             thread:
+               for(
+                 {view, depth} <- shown,
+                 do: item(redact(view, hidden, Session.did(session)), depth)
+               )
+           }
            |> AtMcp.Effects.ProtoRune.summarize_thread()
            |> Map.put(:context, %{space: space})}
       end
@@ -3055,8 +4429,9 @@ defmodule AtMcp.Spaces do
   end
 
   defp item(view, depth),
-    do: %{"uri" => view["uri"], "depth" => depth, "value" => %{"post" => view}}
+    do: %{"uri" => view["uri"] || view["ref"], "depth" => depth, "value" => %{"post" => view}}
 
+  # Root first.
   defp ancestors(view, by_uri, acc) do
     case by_uri[get_in(view, ["record", "reply", "parent", "uri"])] do
       nil -> acc
@@ -3067,60 +4442,426 @@ defmodule AtMcp.Spaces do
   defp descendants(uri, children, depth) when depth <= 10 do
     (children[uri] || [])
     |> Enum.sort_by(&(&1["indexedAt"] || ""))
-    |> Enum.flat_map(&[item(&1, depth) | descendants(&1["uri"], children, depth + 1)])
+    |> Enum.flat_map(&[{&1, depth} | descendants(&1["uri"], children, depth + 1)])
   end
 
   defp descendants(_uri, _children, _depth), do: []
 
-  # What the group's moderators took down, as group-host's moderation reads
-  # it (and the web app's moderation): `com.atproto.label.record` labels
-  # `!takedown`, from the group's own repository only, in the feed (a post,
-  # or one version of it with `cid`) and in the members space (an account:
-  # everything it wrote in the group). Taken-down posts leave the feed; one
-  # that has replies stays as a placeholder, "Removed by …'s moderators",
-  # with none of its text, so its replies read as replies.
-  defp moderated(session, space, posts, records) do
-    ["at:space", group | _] = String.split(space, "/")
+  defp group_of(space), do: space |> String.split("/") |> Enum.at(1)
 
-    members =
-      case given(session, "space.all", %{space: members_space(group), limit: 1000}) do
-        {:ok, %{"records" => r}} when is_list(r) -> r
-        _ -> []
-      end
+  # --- what a group's posts may show ---
+  #
+  # Each post in a group's space is decided from evidence read whole, once
+  # per read, and every read that returns group posts (the feed, a thread, a
+  # post's notification) shows it as decided, as the web app does:
+  #
+  # - `:removed`: the group's moderators took it down. `!takedown` labels
+  #   (`com.atproto.label.record`) from the group's own repository count:
+  #   in the post's space, on the post (or the version `cid` names), and in
+  #   the members space, on its author's account. One that has replies
+  #   stays as "Removed by {group}'s moderators" so its replies read as
+  #   replies; one without leaves the read.
+  # - `{:collapsed, why}`: its author is someone this account mutes or
+  #   blocks, or who blocks it, by list too (the town's own mute and block,
+  #   the web's GroupPostModeration, the same for people and agents).
+  # - `{:unknown, why}`: what decides it couldn't be read whole: the space's
+  #   or members space's records failed or were refused ("unreadable"), or
+  #   the space is past one read of @whole_read records ("too_large"); the
+  #   author's profile didn't come back ("profile"); a version of it was
+  #   taken down and the version read is unknown ("unversioned"); or it
+  #   isn't there ("missing": deleted by its author). It is withheld, never
+  #   shown as if it passed.
+  # - `:visible`.
+  #
+  # Takedowns are decided for the whole space; mute and block (a profile
+  # read) only for the posts a read shows, and those their replies name.
+  # Whatever isn't visible is shown from an allowlist (`redact/2`): an
+  # opaque reference in place of its URI, whose repository is its author's
+  # DID, and where it sits in its thread; no author, text or embed. Any
+  # reply naming it, rendered or not, names it by that reference.
 
-    labels = takedowns(records ++ members, group)
-
-    taken? = fn p ->
-      MapSet.member?(labels.accounts, p["repo"]) or
-        Enum.any?(labels.posts, fn {uri, cid} ->
-          uri == p["uri"] and (is_nil(cid) or cid == p["cid"])
-        end)
-    end
-
-    {gone, kept} = Enum.split_with(posts, taken?)
+  # The views a read shows, in the order `pick` chooses them from the
+  # read's skeleton (each post as it may stand: every post but those
+  # removed without replies, and `keep`), each with what `pick` gave beside
+  # it; and the URIs hidden among those they and their replies name.
+  defp shown(session, space, all, pick, keep) do
+    records = all["records"] || []
+    posts = space_posts(records)
+    by_uri = Map.new(posts, &{&1["uri"], &1})
+    me = Session.did(session)
+    found = evidence(session, space, all)
+    base = Map.new(posts, &{&1["uri"], base_decision(found, &1)})
 
     replied =
-      for p <- kept,
+      for p <- posts,
+          base[p["uri"]] != :removed,
           parent = get_in(p, ["record", "reply", "parent", "uri"]),
           is_binary(parent),
           into: MapSet.new(),
           do: parent
 
-    named = group_name(session, group)
+    absent =
+      case found do
+        {:ok, labels} ->
+          for {uri, _} <- labels.posts, not Map.has_key?(by_uri, uri), into: MapSet.new(), do: uri
 
-    removed =
-      for uri <- Enum.uniq(Enum.map(gone, & &1["uri"]) ++ Enum.map(labels.posts, &elem(&1, 0))),
-          MapSet.member?(replied, uri) do
-        at =
-          Enum.find_value(gone, fn p ->
-            if p["uri"] == uri, do: (p["record"] || %{})["createdAt"]
-          end)
-
-        %{"uri" => uri, "removed_by" => named, "indexedAt" => at}
+        _ ->
+          MapSet.new()
       end
 
-    {kept, removed}
+    skeleton =
+      for(
+        p <- posts,
+        base[p["uri"]] != :removed or MapSet.member?(replied, p["uri"]) or p["uri"] == keep,
+        do: bare_view(p)
+      ) ++
+        for uri <- absent, MapSet.member?(replied, uri), do: %{"uri" => uri, "record" => %{}}
+
+    chosen = pick.(skeleton)
+    skel = Map.new(skeleton, &{&1["uri"], &1})
+
+    named =
+      for {uri, _} <- chosen,
+          r = get_in(skel, [uri, "record", "reply"]) || %{},
+          ref <- [uri, get_in(r, ["parent", "uri"]), get_in(r, ["root", "uri"])],
+          is_binary(ref),
+          uniq: true,
+          do: ref
+
+    authors =
+      for uri <- named,
+          base[uri] == :check,
+          repo = by_uri[uri]["repo"],
+          repo != me,
+          uniq: true,
+          do: repo
+
+    # This account's own profile too, read only to name its own posts.
+    own = for uri <- named, base[uri] == :check, by_uri[uri]["repo"] == me, do: me
+    profiles = author_profiles_whole(session, Enum.uniq(authors ++ Enum.take(own, 1)))
+
+    final = fn uri ->
+      case base[uri] do
+        nil ->
+          if MapSet.member?(absent, uri), do: :removed, else: {:unknown, "missing"}
+
+        :check ->
+          repo = by_uri[uri]["repo"]
+
+          cond do
+            repo == me ->
+              :visible
+
+            profiles == :unknown ->
+              {:unknown, "profile"}
+
+            true ->
+              case profiles[repo] do
+                %{"viewer" => %{} = viewer} -> viewer_decision(viewer)
+                # No profile, or one without this account's view of them.
+                _ -> {:unknown, "profile"}
+              end
+          end
+
+        decided ->
+          decided
+      end
+    end
+
+    decided = Map.new(named, &{&1, final.(&1)})
+    hidden = for {uri, d} <- decided, d != :visible, into: MapSet.new(), do: uri
+
+    group =
+      if Enum.any?(chosen, fn {uri, _} -> decided[uri] == :removed end),
+        do: group_name(session, group_of(space))
+
+    visible = for {uri, _} <- chosen, decided[uri] == :visible, do: by_uri[uri]
+
+    views =
+      post_views(visible, records, if(profiles == :unknown, do: %{}, else: profiles))
+      |> Map.new(&{&1["uri"], &1})
+
+    shown =
+      for {uri, beside} <- chosen do
+        bare = skel[uri] || %{"uri" => uri, "record" => %{}}
+
+        view =
+          case decided[uri] do
+            :visible -> views[uri]
+            :removed -> Map.put(bare, "removed_by", group)
+            {:collapsed, why} -> Map.put(bare, "collapsed", why)
+            {:unknown, why} -> Map.merge(bare, %{"withheld" => "unknown", "withheld_why" => why})
+          end
+
+        {view, beside}
+      end
+
+    {shown, hidden}
   end
+
+  defp bare_view(p) do
+    reply = get_in(p, ["record", "reply"])
+
+    %{
+      "uri" => p["uri"],
+      "indexedAt" => get_in(p, ["record", "createdAt"]),
+      "record" => if(is_map(reply), do: %{"reply" => reply}, else: %{})
+    }
+  end
+
+  # What a post's takedowns decide, before any profile: removed, unknown
+  # with why, or :check (mute and block still to read).
+  defp base_decision({:unknown, why}, _p), do: {:unknown, why}
+
+  defp base_decision({:ok, labels}, p) do
+    case taken(labels, p["uri"], p["cid"], p["repo"]) do
+      :removed -> :removed
+      :unknown -> {:unknown, "unversioned"}
+      :visible -> :check
+    end
+  end
+
+  defp viewer_decision(viewer) do
+    cond do
+      present?(viewer["blocking"]) or present?(viewer["blockingByList"]) ->
+        {:collapsed, "blocked"}
+
+      viewer["blockedBy"] == true ->
+        {:collapsed, "blocked_by"}
+
+      viewer["muted"] == true or present?(viewer["mutedByList"]) ->
+        {:collapsed, "muted"}
+
+      true ->
+        :visible
+    end
+  end
+
+  # A takedown of the post (`:removed`): of its author's account, of the
+  # post, or of the version `cid` is. A version taken down when the version
+  # read is unknown (no cid) can't be told apart: `:unknown`.
+  defp taken(labels, uri, cid, repo) do
+    on_post = for {^uri, c} <- labels.posts, do: c
+
+    cond do
+      MapSet.member?(labels.accounts, repo) -> :removed
+      nil in on_post -> :removed
+      is_binary(cid) and cid in on_post -> :removed
+      on_post != [] and not is_binary(cid) -> :unknown
+      true -> :visible
+    end
+  end
+
+  # The group's takedowns, from the space's records and its members space,
+  # each read whole: `{:ok, labels}`, or `{:unknown, why}` when a read
+  # failed or was refused ("unreadable") or was cut off ("too_large").
+  defp evidence(session, space, all) do
+    group = group_of(space)
+
+    if all["more"] == true do
+      {:unknown, "too_large"}
+    else
+      case given(session, "space.all", %{space: members_space(group), limit: @whole_read}) do
+        {:ok, %{"records" => members, "more" => true}} when is_list(members) ->
+          {:unknown, "too_large"}
+
+        {:ok, %{"records" => members}} when is_list(members) ->
+          {:ok, takedowns((all["records"] || []) ++ members, group)}
+
+        _ ->
+          {:unknown, "unreadable"}
+      end
+    end
+  end
+
+  # A view shown from the allowlist when it isn't visible, and any reply
+  # reference to a hidden post given as its reference.
+  # This account's own post keeps its URI, which names no one else: its
+  # author reads which of its posts the group removed, as its moderation
+  # history names it.
+  defp redact(view, hidden, me) do
+    own? = fn uri -> match?({:record, _, ^me, _, _}, space_uri(uri)) end
+
+    ref = fn
+      %{"uri" => uri} = r when is_binary(uri) ->
+        if MapSet.member?(hidden, uri) and not own?.(uri),
+          do: %{"uri" => hidden_ref(uri)},
+          else: r
+
+      r ->
+        r
+    end
+
+    reply =
+      case get_in(view, ["record", "reply"]) do
+        %{} = r ->
+          r
+          |> Map.update("parent", nil, ref)
+          |> Map.update("root", nil, ref)
+          |> Map.reject(fn {_, v} -> is_nil(v) end)
+
+        _ ->
+          nil
+      end
+
+    view = if reply, do: put_in(view, ["record", "reply"], reply), else: view
+
+    if visible?(view) do
+      view
+    else
+      # No time: with the feed's order, a time could tell which post it was
+      # to someone who saw it before. Its place in the list is its order.
+      Map.take(view, [
+        "record",
+        "removed_by",
+        "collapsed",
+        "withheld",
+        "withheld_why"
+      ])
+      |> Map.put("ref", hidden_ref(view["uri"]))
+      |> then(
+        &if(own?.(view["uri"]),
+          do: Map.merge(&1, %{"uri" => view["uri"], "own" => true}),
+          else: &1
+        )
+      )
+      |> Map.update("record", %{}, &Map.take(&1, ["reply"]))
+    end
+  end
+
+  defp visible?(v),
+    do: not Enum.any?(["removed_by", "collapsed", "withheld"], &Map.has_key?(v, &1))
+
+  @doc false
+  # An opaque reference to a hidden group post, stable while at_mcp runs so a
+  # thread's replies name their parent by it, and keyed with a secret of
+  # this run's so that no one can find whose post it is by hashing URIs.
+  def hidden_ref(uri) do
+    key =
+      case :persistent_term.get({__MODULE__, :hidden_ref_key}, nil) do
+        nil ->
+          k = :crypto.strong_rand_bytes(32)
+          :persistent_term.put({__MODULE__, :hidden_ref_key}, k)
+          k
+
+        k ->
+          k
+      end
+
+    mac = Base.encode32(:crypto.mac(:hmac, :sha256, key, uri), case: :lower, padding: false)
+    "hidden:" <> binary_part(mac, 0, 16)
+  end
+
+  @doc """
+  How each of `asked` (`{uri, cid}`: a group post's `at:space/` record URI
+  and the version its notification names, or nil) may show in a
+  notification, keyed by that same `{uri, cid}`, so two versions of one
+  post are decided apart: `:visible`, `{:removed, group_name}`, or
+  `{:unknown, why}` as the feed decides it ("unreadable", "too_large",
+  "unversioned"), where the post isn't in its space ("missing": its author
+  deleted it), or where the URI isn't a group post's ("malformed"); and
+  `{:collapsed, why}` for one by someone this account mutes or blocks, or
+  who blocks it, as the feed decides it. Each space is read once, and the
+  authors' profiles once. Every pair asked is answered.
+  """
+  def taken_down(session, uris), do: taken_down(session, uris, [])
+
+  @doc false
+  # With `versions: true`, also each post's version (cid) in the snapshot
+  # decided from, by URI: `{:ok, decided, versions}`. A write checks that it
+  # names that same version.
+  def taken_down(session, uris, opts) do
+    by_space =
+      Enum.group_by(uris, fn {uri, _cid} ->
+        case space_uri(uri) do
+          {:record, space, _repo, _collection, _rkey} -> space
+          _ -> nil
+        end
+      end)
+
+    decided =
+      Enum.flat_map(by_space, fn
+        {nil, asked} ->
+          for key <- asked, do: {key, {:unknown, "malformed"}, nil}
+
+        {space, asked} ->
+          {found, present} =
+            case given(session, "space.all", %{space: space, limit: @whole_read}) do
+              {:ok, %{"records" => r} = all} when is_list(r) ->
+                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]})}
+
+              _ ->
+                {{:unknown, "unreadable"}, %{}}
+            end
+
+          named = if match?({:ok, _}, found), do: group_name(session, group_of(space))
+
+          for {uri, cid} = key <- asked do
+            {:record, _, repo, _, _} = space_uri(uri)
+
+            {key,
+             case found do
+               {:unknown, why} ->
+                 {:unknown, why}
+
+               {:ok, labels} ->
+                 case taken(labels, uri, cid, repo) do
+                   :removed ->
+                     {:removed, named}
+
+                   :unknown ->
+                     {:unknown, "unversioned"}
+
+                   :visible ->
+                     if Map.has_key?(present, uri), do: :visible, else: {:unknown, "missing"}
+                 end
+             end, present[uri]}
+          end
+      end)
+
+    versions = for {{uri, _}, _, v} <- decided, into: %{}, do: {uri, v}
+    decided = for {key, d, _} <- decided, do: {key, d}
+
+    # Mute and block of each visible one's author, as the feed decides it:
+    # one profile read for the page, and an author it didn't return is
+    # unknown. The notification's own row also has its author view; a
+    # parent or root it names has only this.
+    me = Session.did(session)
+
+    authors =
+      for {{uri, _}, :visible} <- decided,
+          {:record, _, repo, _, _} <- [space_uri(uri)],
+          repo != me,
+          uniq: true,
+          do: repo
+
+    profiles = author_profiles_whole(session, authors)
+
+    # Only a visible one is parsed for its author: anything else, a
+    # malformed URI among them, stays as decided.
+    decided =
+      for {{uri, _} = key, d} <- decided do
+        {key, if(d == :visible, do: by_viewer(space_uri(uri), me, profiles), else: d)}
+      end
+
+    if opts[:versions],
+      do: {:ok, Map.new(decided), versions},
+      else: {:ok, Map.new(decided)}
+  end
+
+  # A visible post's decision by its author's viewer, as the feed's: its
+  # own author's is visible; another's needs a profile with a viewer, and
+  # one without either is unknown.
+  defp by_viewer({:record, _, me, _, _}, me, _profiles), do: :visible
+
+  defp by_viewer({:record, _, repo, _, _}, _me, %{} = profiles) do
+    case profiles[repo] do
+      %{"viewer" => %{} = viewer} -> viewer_decision(viewer)
+      _ -> {:unknown, "profile"}
+    end
+  end
+
+  defp by_viewer(_parsed, _me, _profiles), do: {:unknown, "profile"}
 
   defp takedowns(records, group) do
     now = DateTime.utc_now()
@@ -3149,6 +4890,18 @@ defmodule AtMcp.Spaces do
 
   defp expired?(_exp, _now), do: false
 
+  # The group as getGroup shows it to anyone, member or not: its DID, and its
+  # name and handle where the host gives them.
+  defp group_name_view(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{} = g}} ->
+        %{"did" => group, "display_name" => g["displayName"], "handle" => g["handle"]}
+
+      _ ->
+        %{"did" => group}
+    end
+  end
+
   # The group as people know it, as the web names it: its name, else its
   # handle, else its DID.
   defp group_name(session, group) do
@@ -3171,8 +4924,7 @@ defmodule AtMcp.Spaces do
   # Posts as an AppView's postView, so the summaries and readings of public
   # posts serve: the author's public profile (one read for every author),
   # the record, and counts from the likes, reposts and replies in the space.
-  defp post_views(session, posts, records) do
-    profiles = author_profiles(session, posts |> Enum.map(& &1["repo"]) |> Enum.uniq())
+  defp post_views(posts, records, profiles) do
     like = AtMcp.Network.collection(:like)
     repost = AtMcp.Network.collection(:repost)
 
@@ -3203,22 +4955,55 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp author_profiles(_session, []), do: %{}
+  defp present?(value), do: value not in [nil, false, ""]
 
-  defp author_profiles(session, dids) do
-    dids
-    |> Enum.chunk_every(25)
-    |> Enum.flat_map(fn chunk ->
-      case AtMcp.ATProto.get_profiles(session, chunk) do
-        {:ok, %{profiles: profiles}} -> profiles
-        {:ok, %{"profiles" => profiles}} -> profiles
-        _ -> []
+  # Each author's profile, by DID, its viewer being this account's mute and
+  # block of them: :unknown unless every batch came back. An author missing
+  # from a batch that did is left out, so their post is decided unknown.
+  defp author_profiles_whole(_session, []), do: %{}
+
+  defp author_profiles_whole(session, dids) do
+    got =
+      for chunk <- Enum.chunk_every(dids, 25) do
+        case AtMcp.ATProto.get_profiles(session, chunk) do
+          {:ok, %{profiles: profiles}} when is_list(profiles) -> profiles
+          {:ok, %{"profiles" => profiles}} when is_list(profiles) -> profiles
+          _ -> :unknown
+        end
       end
-    end)
-    |> Map.new(fn p ->
-      p = stringify_keys(p)
-      {p["did"], p}
-    end)
+
+    if Enum.member?(got, :unknown),
+      do: :unknown,
+      else:
+        got
+        |> List.flatten()
+        |> Map.new(fn p ->
+          p = stringify_keys(p)
+          {p["did"], p}
+        end)
+  end
+
+  # The profiles that came back, by DID, for a read that names authors.
+  defp author_profiles(session, dids) do
+    case author_profiles_whole(session, dids) do
+      :unknown ->
+        dids
+        |> Enum.chunk_every(25)
+        |> Enum.flat_map(fn chunk ->
+          case AtMcp.ATProto.get_profiles(session, chunk) do
+            {:ok, %{profiles: profiles}} when is_list(profiles) -> profiles
+            {:ok, %{"profiles" => profiles}} when is_list(profiles) -> profiles
+            _ -> []
+          end
+        end)
+        |> Map.new(fn p ->
+          p = stringify_keys(p)
+          {p["did"], p}
+        end)
+
+      profiles ->
+        profiles
+    end
   end
 
   defp stringify_keys(%{} = m),
@@ -3243,7 +5028,10 @@ defmodule AtMcp.Spaces do
   def preview_group_app(session, request_uri, group) do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, facts} <- app_request(session, request_uri, group) do
-      AtMcp.Spaces.Previews.put({:group_app, Session.did(session), request_uri}, facts.group)
+      AtMcp.Spaces.Previews.put({:group_app, Session.did(session), request_uri}, %{
+        group: facts.group,
+        granted: Enum.sort(facts.granted)
+      })
 
       {:ok, Map.merge(facts, %{approved: false, previewed: true})}
     end
@@ -3251,9 +5039,7 @@ defmodule AtMcp.Spaces do
 
   defp app_request(session, request_uri, group) do
     with {:ok, preview} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{
-             "requestUri" => request_uri
-           }),
+           authorization(session, request_uri),
          {:ok, offered} <- offered_group(preview, group) do
       client = preview["client"] || %{}
 
@@ -3288,9 +5074,17 @@ defmodule AtMcp.Spaces do
   end
 
   defp same_as_previewed(_offered, nil), do: :ok
-  defp same_as_previewed(%{"did" => did}, did), do: :ok
 
-  defp same_as_previewed(%{"did" => did}, shown),
+  defp same_as_previewed(%{"did" => did} = offered, %{group: did, granted: granted}) do
+    if Enum.sort(scopes(offered["granted"])) == granted,
+      do: :ok,
+      else:
+        not_previewed(
+          "The request would now grant something other than its preview showed: preview it again first."
+        )
+  end
+
+  defp same_as_previewed(%{"did" => did}, %{group: shown}),
     do:
       not_previewed(
         "The preview was for #{shown}, not #{did}: preview the request for that group first."
@@ -3317,11 +5111,10 @@ defmodule AtMcp.Spaces do
     with :ok <- text_arg(request_uri, "request_uri"),
          {:ok, shown} <- if(approve?, do: previewed(session, request_uri), else: {:ok, nil}),
          {:ok, preview} <-
-           group_host_get(session, "org.atgrp.internal.getAuthorization", %{
-             "requestUri" => request_uri
-           }),
-         {:ok, offered} <- offered_group(preview, group || shown),
-         :ok <- same_as_previewed(offered, shown) do
+           authorization(session, request_uri),
+         {:ok, offered} <- offered_group(preview, group || (shown && shown.group)),
+         :ok <- same_as_previewed(offered, shown),
+         :ok <- town_request_read_only(session, preview, offered, approve?) do
       AtMcp.Spaces.Previews.take({:group_app, Session.did(session), request_uri})
       group = offered["did"]
       client = preview["client"] || %{}
@@ -3349,15 +5142,20 @@ defmodule AtMcp.Spaces do
               )
           )
 
-          # The town AppView let in by a member's explicit approval: a
-          # founder's earlier "no" (town_notifications false) is undone.
-          if facts.app.client_id == appview_client_id(),
-            do: AtMcp.Spaces.TownChoice.allow(group)
+          if facts.app.client_id == appview_client_id() do
+            # The town AppView let in by a member's explicit approval: a
+            # founder's earlier "no" (town_notifications false) is undone.
+            AtMcp.Spaces.TownChoice.allow(group)
 
-          # Handed back to the app that was previewed, never delivered from
-          # here: at_mcp delivers only to the pinned Town AppView, on its
-          # own path (`approve_group_grant/3`).
-          {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
+            # The pinned town AppView can't be handed anything by an agent,
+            # and its code lives 60 seconds: delivered from here, only to
+            # its own callback, as `approve_group_grant/3` does.
+            {:ok, Map.merge(facts, town_approval(session, request_uri, group, approved))}
+          else
+            # Handed back to the app that was previewed, never delivered
+            # from here.
+            {:ok, Map.merge(facts, %{approved: true, redirect_url: approved["redirectUrl"]})}
+          end
         end
       else
         with {:ok, declined} <-
@@ -3373,6 +5171,80 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # The town AppView's request, approved at the group host (so used: it
+  # can't be approved again), then delivered to its callback, then checked:
+  # done only when the AppView says it reads the group (registerSpace asking
+  # for nothing). Each step is said as it went: a delivery that may or may
+  # not have arrived is unknown, never delivered.
+  defp town_approval(session, request_uri, group, approved) do
+    delivery =
+      case deliver_to_appview(approved["redirectUrl"]) do
+        {:ok, _} -> {"yes", nil}
+        {:error, %Failure{kind: :indeterminate} = f} -> {"unknown", f.message}
+        {:error, f} -> {"no", f.message}
+      end
+
+    {delivered, why} = delivery
+
+    # Used here only once its approval reached the AppView: get_my_groups
+    # doesn't offer it again (`appview_request/3`). Not delivered, or not
+    # known to be, it is checked with the group host again like any other.
+    if delivered == "yes",
+      do:
+        AtMcp.Spaces.Previews.put(used_request(session, request_uri), %{
+          group: group,
+          delivery: delivered
+        })
+
+    reading =
+      if delivered != "no" do
+        case AtMcp.ATProto.register_space(session, %{space: members_space(group)}) do
+          {:ok, answer} -> reading?(answer)
+          _ -> nil
+        end
+      end
+
+    why = if why, do: String.trim_trailing(why, ".")
+
+    note =
+      cond do
+        reading == true and delivered == "yes" ->
+          "Done: the group host took the approval, it was delivered to the town AppView, and the AppView says it reads the group again."
+
+        reading == true ->
+          "Done: the group host took the approval, and the town AppView says it reads the group again. Whether at_mcp's delivery of the approval arrived is unknown (#{why}), but the AppView reading the group is what counts."
+
+        delivered == "yes" ->
+          "The group host took the approval and it was delivered to the town AppView, but the AppView doesn't say it reads the group yet. get_my_groups shows whether it does; this request is used, so there is nothing more to approve on it."
+
+        delivered == "unknown" ->
+          "Approved at the group host, but whether it reached the town AppView is unknown (#{why}). get_my_groups shows whether the AppView reads the group, and any request it still makes; at_mcp approves its next one at its next sync."
+
+        true ->
+          "Approved at the group host, but the approval wasn't delivered to the town AppView (#{why}), so whether it reads the group wasn't checked. get_my_groups shows whether it does, and any request it still makes; at_mcp approves its next one at its next sync."
+      end
+
+    %{
+      approved: reading == true,
+      consumed: true,
+      delivered: delivered,
+      reading: reading,
+      note: note
+    }
+  end
+
+  # The town AppView's request, approved by hand, is held to what at_mcp's
+  # own sync approves for it (`appview_asking/3`): read alone, of the
+  # group's members space and feeds, in what it asks and what the host
+  # would grant. Another app's, or a denial, isn't.
+  defp town_request_read_only(session, preview, offered, true) do
+    if get_in(preview, ["client", "clientId"]) == appview_client_id(),
+      do: appview_asking(session, preview, offered["did"]),
+      else: :ok
+  end
+
+  defp town_request_read_only(_session, _preview, _offered, _deny), do: :ok
 
   # The group the approval is for: the one named (DID or handle), else the
   # one the app asked for (its login hint), else the only one offered. Only a
@@ -3452,7 +5324,8 @@ defmodule AtMcp.Spaces do
         case :persistent_term.get({__MODULE__, :group_host, url}, nil) do
           nil ->
             with {:ok, %{"did" => did} = described} <-
-                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
+                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{})
+                   |> from_group_host() do
               :persistent_term.put({__MODULE__, :group_host, url}, {url, did})
 
               :persistent_term.put(
@@ -3472,9 +5345,33 @@ defmodule AtMcp.Spaces do
   defp group_host_get(session, method, params) do
     with {:ok, {url, did}} <- group_host(),
          {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:get, "#{url}/xrpc/#{method}", token, params)
+      http(:get, "#{url}/xrpc/#{method}", token, params) |> from_group_host()
     end
   end
+
+  # The group host's refusals are its own, not the account's service's:
+  # marked so at the boundary where they arrive, and said with at_mcp's own
+  # codes and words (`AtMcp.MCP.Tools.respond/2`).
+  # Every answer of the group host's is marked, and so is one that didn't
+  # come (a transport failure): whatever its kind, it is the group host's,
+  # never the account's service's.
+  # The helper's word for the group host's name not resolving (`group.act`
+  # once the host's describeServer is known): the same as at_mcp's own.
+  defp from_group_host({:error, %Failure{detail: "no_such_host"} = f}),
+    do: {:error, %{f | detail: :no_such_host, service: :group_host}}
+
+  # A lookup of its name that failed for now (EAI_AGAIN).
+  defp from_group_host({:error, %Failure{detail: "dns_unavailable"} = f}),
+    do: {:error, %{f | detail: :dns_unavailable, service: :group_host}}
+
+  defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
+    do: {:error, %{f | service: :group_host}}
+
+  defp from_group_host({:error, %Failure{detail: detail} = f})
+       when detail in [:transport, :no_such_host],
+       do: {:error, %{f | service: :group_host}}
+
+  defp from_group_host(result), do: result
 
   # The handle domain the group host gives new groups (its describeServer's
   # first `availableUserDomains`), as ".groups.example".
@@ -3508,17 +5405,95 @@ defmodule AtMcp.Spaces do
         space: space,
         calls: for({method, body} <- calls, do: %{method: method, body: body})
       })
+      |> partly_done(calls)
+      |> from_group_host()
     end
   end
+
+  # A batch that failed after some of its writes went through: said as what
+  # was done and what wasn't (refused: surely not done) or may have been
+  # (no answer), never as nothing changed.
+  # A count that isn't one of the batch's own (not a positive number, or all
+  # of it or more): how much went through isn't known.
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls)
+       when not is_integer(n) or n < 1 or n >= length(calls) do
+    {:error,
+     %{
+       f
+       | kind: :indeterminate,
+         detail: {:partially_done, nil, code},
+         message:
+           "Some of this may have been done: the group helper returned a count of completed calls at_mcp couldn't use, so how much was done isn't known.",
+         service: :group_host
+     }}
+  end
+
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls) do
+    {done, [failed | _]} = Enum.split(calls, n)
+
+    inner =
+      case code do
+        "no_such_host" -> :no_such_host
+        "dns_unavailable" -> :dns_unavailable
+        other -> other
+      end
+
+    did = Enum.map_join(done, " and ", &step/1)
+
+    why =
+      cond do
+        inner == :no_such_host -> "the group host's address stopped resolving"
+        inner == :dns_unavailable -> "the group host's address couldn't be looked up just now"
+        f.kind == :auth_refused -> "the group host refused this account's credentials"
+        f.kind == :refused and is_integer(f.status) -> "the group host refused it (#{f.status})"
+        f.kind == :refused -> "the group host refused it"
+        true -> "the group host didn't answer"
+      end
+
+    # A refusal, the credentials' included, surely left the rest undone.
+    definite? = f.kind in [:refused, :auth_refused]
+
+    message =
+      if definite?,
+        do:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; #{step(failed)} wasn't, because #{why}. Nothing after it was sent.",
+        else:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; whether #{step(failed)} was is unknown, because #{why}. Nothing after it was sent."
+
+    # A refusal of the credentials after a write is kept a refusal: nothing
+    # recovers the session and sends the batch again, which would write
+    # what was written twice.
+    {:error,
+     %{
+       f
+       | kind: if(definite?, do: :refused, else: f.kind),
+         detail: {:partially_done, n, inner},
+         message: message,
+         service: :group_host
+     }}
+  end
+
+  defp partly_done(result, _calls), do: result
+
+  # A write as the group, named by what it writes.
+  defp step({_method, %{"collection" => collection}}) when is_binary(collection),
+    do: "the group's #{collection |> String.split(".") |> List.last()} record"
+
+  defp step({method, _body}), do: "the call #{method |> String.split(".") |> List.last()}"
 
   defp group_host_post(session, method, body) do
     with {:ok, {url, did}} <- group_host(),
          {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:post, "#{url}/xrpc/#{method}", token, body)
+      http(:post, "#{url}/xrpc/#{method}", token, body) |> from_group_host()
     end
   end
 
   # --- principal ---
+
+  @link_next "Its login key stays on the machine that printed the link, and the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it."
+
+  @doc "What create_agent with a setup link says comes next (`next`)."
+  def create_agent_link_next, do: @link_next
 
   @doc """
   Creates an agent account with one of this account's invites: a new login
@@ -3535,15 +5510,16 @@ defmodule AtMcp.Spaces do
   it, they can take the agent's identity back from anywhere. AtMcp never
   makes or holds it.
   """
-  def create_agent(session, handle, invite_code, link \\ nil)
+  def create_agent(session, handle, invite_code, link \\ nil, code \\ nil)
 
   # A setup link another machine printed (`at_mcp-accounts setup`), for this
   # account as principal: its login key and proof go into createAgent, so
   # the agent signs in there, where its key is.
-  def create_agent(session, handle, invite_code, link) when is_binary(link) do
+  def create_agent(session, handle, invite_code, link, code) when is_binary(link) do
     with {:ok, names} <- names(),
          :ok <- text_arg(invite_code, "invite_code"),
          {:ok, given} <- setup_link(session, link, handle),
+         :ok <- link_code(given, code),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
          {:ok, %{"did" => did} = created} <-
            agent_call(session, names, "createAgent", %{
@@ -3553,7 +5529,8 @@ defmodule AtMcp.Spaces do
              "loginKeyProof" => given.proof,
              "recoveryKey" => rotation_key,
              "rotationKey" => rotation_key
-           }) do
+           })
+           |> link_spent() do
       endorsement = endorse_created(session, did, created)
       state = make_agent_space(session, did)
 
@@ -3567,16 +5544,18 @@ defmodule AtMcp.Spaces do
          agent_space: state,
          # Its key is on the machine that printed the link: signing in as it
          # to set its label, keeping its key, and its notes' home are that
-         # at_mcp's, when the agent first signs in there.
+         # at_mcp's, once it runs the agent there with Spaces on.
          automation_label:
-           "not set here: the agent's own at_mcp sets it when the agent first signs in, on the machine that ran setup, where its key is.",
-         next:
-           "Its login key stays on the machine that printed the link, and the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it."
+           "not set here: the agent's own at_mcp sets it on the machine that ran setup, where its key is, once it runs the agent there with Spaces on. The web may not show it right away; if it still doesn't after a while, that machine's log says why (it logs a line starting \"the Automation label\").",
+         next: @link_next
        }}
     end
   end
 
-  def create_agent(session, handle, invite_code, nil) do
+  def create_agent(_session, _handle, _invite_code, nil, code) when not is_nil(code),
+    do: invalid("code", "goes with link: it is the code at_mcp-accounts setup printed for it")
+
+  def create_agent(session, handle, invite_code, nil, nil) do
     with {:ok, names} <- names(),
          :ok <- if(is_nil(handle), do: :ok, else: handle_arg(handle)),
          :ok <- text_arg(invite_code, "invite_code"),
@@ -3672,6 +5651,43 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # The code setup printed beside the link (`AtMcp.Pairing.fingerprint/1` of
+  # its key), as the principal's page asks for it: a link that isn't the
+  # one setup printed is refused before anything is sent.
+  defp link_code(_given, code) when not is_binary(code) or code == "",
+    do:
+      invalid(
+        "code",
+        "is required with link: the code (XXXX-XXXX) at_mcp-accounts setup printed beside it"
+      )
+
+  defp link_code(given, code) do
+    typed = code |> String.trim() |> String.upcase() |> String.replace(~r/[\s-]/, "")
+
+    if typed == String.replace(AtMcp.Pairing.fingerprint(given.key), "-", ""),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :link_code_mismatch,
+           message:
+             "That isn't the code for this link. Check it with whoever ran at_mcp setup, and use the newest link it printed."
+         )}
+  end
+
+  # A link's proof works once and for 5 minutes: the PDS refuses one spent
+  # (by any earlier createAgent with it, even a refused one) or expired.
+  @link_spent "This link has expired or was already used. Open the newest link setup printed."
+
+  defp link_spent({:error, %Failure{message: m}} = error) when is_binary(m) do
+    if m =~ "loginKeyProof was replayed" or
+         (m =~ "Invalid loginKeyProof" and m =~ ~r/"(iat|exp)" claim/),
+       do: {:error, Failure.new(:refused, detail: :setup_link_spent, message: @link_spent)},
+       else: error
+  end
+
+  defp link_spent(result), do: result
 
   # A setup link (`<web origin>/agents/new#v=1&key=…&proof=…&handle=…&
   # principal=…`, as `AtMcp.Pairing.setup/2` prints it), for this account as
@@ -3939,7 +5955,7 @@ defmodule AtMcp.Spaces do
   def enroll_agent_key(session, agent) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :enroll_agent_key),
          {:ok, pds_did} <- pds_did(session) do
       next = key_path(agent) <> ".next"
       File.rm(next)
@@ -3988,17 +6004,32 @@ defmodule AtMcp.Spaces do
 
   defp handle_arg(_), do: invalid("handle", "is required")
 
-  defp not_self(session, agent) do
+  # The DID is this account's own: each tool says why it can't act on it.
+  defp not_self(session, agent, tool) do
     if agent == Session.did(session),
-      do:
-        {:error,
-         Failure.new(:refused,
-           detail: :not_an_agent,
-           message:
-             "enroll_agent_key gives one of this account's agents a new key; it can't enroll a key for this account itself, which takes the account's full password session (at_mcp-accounts key, after enrolling it at the PDS)."
-         )},
+      do: {:error, Failure.new(:refused, detail: :not_an_agent, message: self_refusal(tool))},
       else: :ok
   end
+
+  defp self_refusal(:enroll_agent_key),
+    do:
+      "enroll_agent_key gives one of this account's agents a new key; it can't enroll a key for this account itself, which takes the account's full password session (at_mcp-accounts key, after enrolling it at the PDS)."
+
+  defp self_refusal(:endorse_agent),
+    do:
+      "An account can't endorse itself as its own agent: endorse_agent writes this account's half of the ident.link pair for one of its agents, and that DID is this account."
+
+  defp self_refusal(:remove_group_member),
+    do:
+      "remove_group_member puts another member out of the group; that DID is this account. To leave the group, use leave_group."
+
+  defp self_refusal(:as_agent),
+    do:
+      "That DID is this account, not one of its agents: name the agent to act as, or leave as_agent out to act as this account."
+
+  defp self_refusal(tool),
+    do:
+      "#{tool} acts on one of this account's agents; that DID is this account itself, which it can't act on."
 
   @doc """
   The public rotation key (a `did:key`) the accounts file gives for the
@@ -4041,15 +6072,16 @@ defmodule AtMcp.Spaces do
   def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :delete_agent),
          :ok <-
            if(confirm? == true,
              do: :ok,
              else: invalid("confirm", "must be true: deleting an agent can't be undone")
            ),
          # A deletion can't be undone, so a group it would leave without an
-         # admin is named before anything is deleted, and the principal says
-         # which: make_principal_admin true, or false to delete anyway.
+         # admin is named before anything is deleted, and nothing is deleted
+         # until another admin exists (make_principal_admin true makes this
+         # account one).
          {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
          {:ok, _} <- deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent})) do
       key = key_path(agent)
@@ -4085,14 +6117,37 @@ defmodule AtMcp.Spaces do
 
   defp deleted_agent(other), do: other
 
+  # A deletion can't be undone, so it never leaves a group without an
+  # admin: whatever make_principal_admin says, it waits until the check has
+  # run and shows another admin in each group the agent is the only admin
+  # of. There is no way to delete without that.
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
-      %{groups: [_ | _] = groups, made_admin: false} when is_nil(make?) ->
+      # Not an agent of this account's at all: said so, owning nothing.
+      %{checked: false, detail: :not_own_agent} ->
         {:error,
          Failure.new(:refused,
-           detail: :last_admin,
+           detail: :not_own_agent,
            message:
-             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it leaves #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Give make_principal_admin true to make this account an admin there first, or false to delete it anyway."
+             "Nothing was deleted: that DID isn't one of this account's agents, or of its agents' (get_my_agents lists them)."
+         )}
+
+      # An agent's own agent: only its direct principal signs in as it.
+      %{checked: false, detail: :not_direct_agent} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :last_admin_unchecked,
+           message:
+             "Nothing was deleted: this is an agent of one of this account's agents, and only its direct principal can check its groups; ask them, or give the group another admin first."
+         )}
+
+      # Not read is not a no.
+      %{checked: false, why: why} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :last_admin_unchecked,
+           message:
+             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). A deletion can't be undone, so it waits for that check. If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). If its login key is on another installation, delete it there."
          )}
 
       # Only invited, the principal can't configure the group yet: deleted
@@ -4107,22 +6162,20 @@ defmodule AtMcp.Spaces do
 
       # Asked to make the principal an admin, and that failed: deleted now,
       # the agent could leave a group with nobody who can configure it.
-      %{made_admin_failed: why} when make? != false ->
+      %{made_admin_failed: why} ->
         {:error,
          Failure.new(:refused,
            detail: :made_admin_failed,
            message:
-             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it an admin with add_group_admin (as_agent the agent), then delete_agent again; or give make_principal_admin false to delete it anyway, knowing those groups may be left with no admin."
+             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it, or someone else, an admin there (add_group_admin, as_agent the agent), then delete_agent again."
          )}
 
-      # Not read is not a no: a deletion can't be undone, so it waits until
-      # the check runs, or the principal says to go ahead without it.
-      %{checked: false, why: why} when make? != false ->
+      %{groups: [_ | _] = groups, made_admin: false} ->
         {:error,
          Failure.new(:refused,
-           detail: :last_admin_unchecked,
+           detail: :last_admin,
            message:
-             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). Where the check can't run, give make_principal_admin false to delete it anyway, knowing a group may be left with no admin."
+             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it would leave #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Another admin has to exist first: give make_principal_admin true to make this account one, or make someone else an admin (add_group_admin, as_agent the agent), then delete_agent again."
          )}
 
       last ->
@@ -4148,7 +6201,8 @@ defmodule AtMcp.Spaces do
          {:ok, groups} <- sole_admin_groups(as_agent) do
       made =
         if make? and groups != [] do
-          for g <- groups, do: add_admin(as_agent, g.did, Session.did(session))
+          # Confirmed as this account sees the group too: its own actions.
+          for g <- groups, do: add_admin(as_agent, g.did, Session.did(session), session)
         else
           []
         end
@@ -4169,9 +6223,12 @@ defmodule AtMcp.Spaces do
       }
       |> Map.reject(fn {_, v} -> is_nil(v) end)
     else
-      {:error, f} -> %{checked: false, why: failure_text(f)}
+      {:error, f} -> %{checked: false, why: failure_text(f), detail: failure_detail(f)}
     end
   end
+
+  defp failure_detail(%Failure{detail: d}), do: d
+  defp failure_detail(_), do: nil
 
   defp failure_text(%Failure{message: m}) when is_binary(m), do: m
   defp failure_text(other), do: inspect(other)
@@ -4183,7 +6240,7 @@ defmodule AtMcp.Spaces do
   # login key on this installation.
   defp agent_login(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :as_agent) do
       key = key_path(agent)
 
       if File.exists?(key),
@@ -4202,12 +6259,8 @@ defmodule AtMcp.Spaces do
   defp sole_admin_groups(session) do
     me = Session.did(session)
 
-    with {:ok, body} <-
-           group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-             "actor" => me,
-             "limit" => 50
-           }) do
-      Enum.reduce_while(body["groups"] || [], {:ok, []}, fn g, {:ok, acc} ->
+    with {:ok, all} <- actor_groups(session, me) do
+      Enum.reduce_while(all, {:ok, []}, fn g, {:ok, acc} ->
         case group_admin_dids(session, g["did"]) do
           {:ok, [^me]} ->
             group = %{did: g["did"], handle: g["handle"], display_name: g["displayName"]}
@@ -4223,52 +6276,187 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Every admin of `group`, over the host's member list, at most
-  # @admin_pages pages of 100; more than that is "couldn't tell".
-  @admin_pages 20
+  # Every group the account is in, page by page to the end. An answer
+  # without its groups, or a cursor that's missing its pages' sense (not a
+  # string, or one seen before), is "couldn't tell": never read as fewer
+  # groups.
+  @actor_group_pages 50
 
-  defp group_admin_dids(session, group, cursor \\ nil, acc \\ [], page \\ 0)
+  defp actor_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
 
-  defp group_admin_dids(_session, group, _cursor, _acc, @admin_pages),
-    do:
-      {:error,
-       Failure.new(:indeterminate,
-         detail: :too_many_members,
-         message: "#{group} has more members than at_mcp reads to find its admins."
-       )}
+  defp actor_groups(_session, _me, _cursor, _acc, _seen, @actor_group_pages),
+    do: {:error, groups_unread("more groups than at_mcp reads")}
 
-  defp group_admin_dids(session, group, cursor, acc, page) do
-    params = %{"group" => group, "limit" => 100}
+  defp actor_groups(session, me, cursor, acc, seen, page) do
+    params = %{"actor" => me, "limit" => 100}
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
-    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
-      {:ok, %{"members" => found} = body} when is_list(found) ->
-        admins =
-          for m <- found,
-              "admin" in role_names(m["roles"]),
-              did = get_in(m, ["actor", "did"]),
-              is_binary(did),
-              do: did
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
+      {:ok, %{"groups" => groups} = body} when is_list(groups) ->
+        acc = acc ++ groups
 
-        case body["cursor"] do
-          next when is_binary(next) and next != "" and found != [] ->
-            group_admin_dids(session, group, next, acc ++ admins, page + 1)
+        case Map.get(body, "cursor") do
+          nil ->
+            {:ok, acc}
+
+          # The lexicon's cursor is "present while there are more", and
+          # group-host 0.6.1 (getActorGroups, listMembers) sets it only then,
+          # to the page's last key, never empty: "" or anything else that
+          # isn't a key is "couldn't tell", failing closed.
+          next when is_binary(next) and next != "" ->
+            if MapSet.member?(seen, next) or groups == [],
+              do: {:error, groups_unread("a page cursor that repeats")},
+              else: actor_groups(session, me, next, acc, MapSet.put(seen, next), page + 1)
 
           _ ->
-            {:ok, Enum.uniq(acc ++ admins)}
+            {:error, groups_unread("a page cursor that isn't one")}
         end
+
+      {:ok, _} ->
+        {:error, groups_unread("an answer without its groups")}
 
       {:error, _} = error ->
         error
-
-      _ ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :roles_unknown,
-           message: "The group host didn't list #{group}'s members."
-         )}
     end
   end
+
+  defp groups_unread(why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :groups_unknown,
+        message: "The group host's list of this agent's groups couldn't be read whole (#{why})."
+      )
+
+  # The actions a group-host 0.6.1 role binding can hold (org.atgrp
+  # internal defs#action): any other is "couldn't tell".
+  @group_actions ~w(mod.read mod.resolve label invite admit eject role.assign space.create space.configure space.delete group.configure)
+
+  # Every admin of `group`: a member holding a role whose binding (getGroup
+  # bindings) carries group.configure, over the host's member list, page by
+  # page to the end, at most @admin_pages pages of 100. Anything that leaves
+  # the count unsure (an unknown action, bindings missing, a member without
+  # roles or with a role that has no binding, a repeated cursor, a failed
+  # page) is "couldn't tell", never "not the only admin".
+  @admin_pages 20
+
+  defp group_admin_dids(session, group) do
+    with {:ok, bindings} <- group_bindings(session, group) do
+      admin_roles =
+        for {role, actions} <- bindings,
+            "group.configure" in actions,
+            into: MapSet.new(),
+            do: role
+
+      member_admins(
+        session,
+        group,
+        Map.keys(bindings) |> MapSet.new(),
+        admin_roles,
+        nil,
+        [],
+        MapSet.new(),
+        0
+      )
+    end
+  end
+
+  defp group_bindings(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"bindings" => bindings}} when is_list(bindings) ->
+        Enum.reduce_while(bindings, {:ok, %{}}, fn
+          %{"role" => role, "actions" => actions}, {:ok, acc}
+          when is_binary(role) and is_list(actions) ->
+            if Enum.all?(actions, &(&1 in @group_actions)),
+              do: {:cont, {:ok, Map.put(acc, role, actions)}},
+              else:
+                {:halt,
+                 {:error, admins_unknown(group, "a role with an action at_mcp doesn't know")}}
+
+          _, _ ->
+            {:halt, {:error, admins_unknown(group, "a role binding it couldn't read")}}
+        end)
+
+      {:ok, _} ->
+        {:error, admins_unknown(group, "no role bindings in its answer")}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp member_admins(_session, group, _roles, _admin_roles, _cursor, _acc, _seen, @admin_pages),
+    do: {:error, admins_unknown(group, "more members than at_mcp reads")}
+
+  defp member_admins(session, group, roles, admin_roles, cursor, acc, seen, page) do
+    params = %{"group" => group, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    with {:ok, %{"members" => found} = body} when is_list(found) <-
+           group_host_get(session, "org.atgrp.internal.listMembers", params),
+         {:ok, admins} <- page_admins(found, group, roles, admin_roles) do
+      acc = acc ++ admins
+
+      case Map.get(body, "cursor") do
+        nil ->
+          {:ok, Enum.uniq(acc)}
+
+        # As in actor_groups/6: never empty while more remain.
+        next when is_binary(next) and next != "" ->
+          if MapSet.member?(seen, next),
+            do: {:error, admins_unknown(group, "a page cursor that repeats")},
+            else:
+              member_admins(
+                session,
+                group,
+                roles,
+                admin_roles,
+                next,
+                acc,
+                MapSet.put(seen, next),
+                page + 1
+              )
+
+        _ ->
+          {:error, admins_unknown(group, "a page cursor that isn't one")}
+      end
+    else
+      {:error, %Failure{}} = error -> error
+      {:error, _} = error -> error
+      _ -> {:error, admins_unknown(group, "a member list it couldn't read")}
+    end
+  end
+
+  defp page_admins(found, group, roles, admin_roles) do
+    Enum.reduce_while(found, {:ok, []}, fn m, {:ok, acc} ->
+      did = get_in(m, ["actor", "did"])
+      held = for r <- List.wrap(m["roles"]), is_map(r), do: r["role"]
+
+      cond do
+        # A member row whose DID isn't one: the count can't be trusted.
+        not did?(did) ->
+          {:halt, {:error, admins_unknown(group, "a member without a valid DID")}}
+
+        held == [] or Enum.any?(held, &(not is_binary(&1))) ->
+          {:halt, {:error, admins_unknown(group, "a member without roles")}}
+
+        Enum.any?(held, &(not MapSet.member?(roles, &1))) ->
+          {:halt, {:error, admins_unknown(group, "a member with a role that has no binding")}}
+
+        Enum.any?(held, &MapSet.member?(admin_roles, &1)) ->
+          {:cont, {:ok, [did | acc]}}
+
+        true ->
+          {:cont, {:ok, acc}}
+      end
+    end)
+  end
+
+  defp admins_unknown(group, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :roles_unknown,
+        message: "The group host didn't say clearly who can configure #{group} (#{why})."
+      )
 
   @doc """
   Makes `member` an admin of `group`, as the group in its members space:
@@ -4284,7 +6472,9 @@ defmodule AtMcp.Spaces do
          {:ok, member} <- account_arg(session, member),
          {:ok, actor} <-
            if(is_nil(as_agent), do: {:ok, session}, else: own_agent_login(session, as_agent)) do
-      case add_admin(actor, group, member) do
+      viewer = if member == Session.did(session), do: session
+
+      case add_admin(actor, group, member, viewer) do
         {:ok, added} -> {:ok, Map.put(added, :as, Session.did(actor))}
         error -> error
       end
@@ -4309,98 +6499,226 @@ defmodule AtMcp.Spaces do
         %{principal: ^me} ->
           :ok
 
+        # Its own detail, which callers match on (never on its words).
         %{} ->
-          invalid(
+          not_direct(
             field,
             "must be one of this account's direct agents: #{agent} is an agent of one of them, which signs in as it"
           )
 
+        # Not among this account's agents at all: its own detail.
         nil ->
-          invalid(field, "must be one of this account's direct agents")
+          {:error,
+           Failure.new(:refused,
+             detail: :not_own_agent,
+             message: "#{field} must be one of this account's direct agents"
+           )}
       end
     end
   end
 
-  defp add_admin(actor, group, member) do
+  defp not_direct(field, why),
+    do: {:error, Failure.new(:refused, detail: :not_direct_agent, message: "#{field} #{why}")}
+
+  # `viewer`, when given, is the member's own session: the promotion is
+  # confirmed by its own actions in the group as well.
+  defp add_admin(actor, group, member, viewer) do
     members = members_space(group)
 
-    # A membership that couldn't be read isn't a missing one: no invite is
-    # sent on a guess.
-    read =
-      case helper(actor, "space.records.get", %{
-             space: members,
-             collection: "org.atgrp.membership",
-             rkey: member,
-             repo: group
-           }) do
-        {:ok, %{"value" => %{} = v}} ->
-          {:ok, v}
-
-        {:ok, _} ->
-          {:ok, nil}
-
-        {:error, reason} ->
-          if not_found?(reason), do: {:ok, nil}, else: {:error, to_failure(reason)}
-      end
-
-    with {:ok, existing} <- read, do: add_admin(actor, group, member, members, existing)
+    with {:ok, bindings} <- group_bindings(actor, group),
+         {:ok, existing} <- membership_of(actor, group, member, members),
+         do: add_admin(actor, group, member, members, existing, bindings, viewer)
   end
 
-  defp add_admin(actor, group, member, members, existing) do
+  # A membership that couldn't be read isn't a missing one: no invite is
+  # sent on a guess.
+  defp membership_of(actor, group, member, members) do
+    case helper(actor, "space.records.get", %{
+           space: members,
+           collection: "org.atgrp.membership",
+           rkey: member,
+           repo: group
+         }) do
+      {:ok, %{"value" => %{} = v}} ->
+        {:ok, v}
+
+      {:ok, _} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        if not_found?(reason), do: {:ok, nil}, else: {:error, to_failure(reason)}
+    end
+  end
+
+  # The roles whose binding carries group.configure: an admin holds one.
+  defp configure_roles(bindings),
+    do: for({role, actions} <- bindings, "group.configure" in actions, do: role)
+
+  # The role to give: the one role that can configure the group, or, of
+  # several, the one named admin. None, or several and none so named, is no
+  # safe choice: refused, nothing written.
+  defp admin_role(bindings, group) do
+    case configure_roles(bindings) do
+      [role] ->
+        {:ok, role}
+
+      [] ->
+        {:error, no_admin_role(group, "no role in it can configure the group")}
+
+      several ->
+        if "admin" in several,
+          do: {:ok, "admin"},
+          else:
+            {:error,
+             no_admin_role(
+               group,
+               "several roles can configure it (#{Enum.join(Enum.sort(several), ", ")}) and none is named admin, so which to give isn't at_mcp's to choose"
+             )}
+    end
+  end
+
+  defp no_admin_role(group, why),
+    do:
+      Failure.new(:refused,
+        detail: :no_admin_role,
+        message:
+          "Nothing was changed: #{group}'s roles don't let at_mcp pick one that makes an admin (#{why}). One of its admins gives the role in the group host's console."
+      )
+
+  # Written, then read back, bindings and membership both, after the write:
+  # the member must hold a role that can configure the group as the host
+  # says now, and, given its own session, have group.configure among its
+  # own actions there (getGroup viewer.actions), or it isn't said to be an
+  # admin.
+  defp confirm_admin(actor, group, member, members, viewer) do
+    with {:ok, bindings} <- reread_bindings(actor, group),
+         :ok <- holds_configure(actor, group, member, members, configure_roles(bindings)),
+         do: viewer_configures(viewer, group)
+  end
+
+  defp reread_bindings(actor, group) do
+    case group_bindings(actor, group) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, f} ->
+        {:error, not_confirmed(group, "its roles couldn't be read again: #{failure_text(f)}")}
+    end
+  end
+
+  defp viewer_configures(nil, _group), do: :ok
+
+  defp viewer_configures(viewer, group) do
+    case group_host_get(viewer, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{"viewer" => %{"actions" => actions}}}} when is_list(actions) ->
+        if "group.configure" in actions,
+          do: :ok,
+          else:
+            {:error, not_confirmed(group, "its own actions there don't include group.configure")}
+
+      {:ok, _} ->
+        {:error, not_confirmed(group, "the group host didn't say what it may do there")}
+
+      {:error, f} ->
+        {:error,
+         not_confirmed(group, "what it may do there couldn't be read: #{failure_text(f)}")}
+    end
+  end
+
+  defp holds_configure(actor, group, member, members, admin_roles) do
+    case membership_of(actor, group, member, members) do
+      {:ok, %{} = now} ->
+        if Enum.any?(role_names(now["roles"]), &(&1 in admin_roles)),
+          do: :ok,
+          else:
+            {:error,
+             not_confirmed(group, "the membership read back holds no role that configures it now")}
+
+      {:ok, nil} ->
+        {:error, not_confirmed(group, "the membership read back isn't there")}
+
+      {:error, f} ->
+        {:error, not_confirmed(group, "it couldn't be read back: #{failure_text(f)}")}
+    end
+  end
+
+  defp not_confirmed(group, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :admin_unconfirmed,
+        message: "Whether this account can now configure #{group} couldn't be confirmed (#{why})."
+      )
+
+  defp add_admin(actor, group, member, members, existing, bindings, viewer) do
     roles = role_names((existing || %{})["roles"])
+    admin_roles = configure_roles(bindings)
 
     cond do
-      # The group host gives a role only to a member, and a principal who
-      # isn't one becomes one by accepting an invite themselves: at_mcp sends
-      # it and never accepts it for them.
-      is_nil(existing) ->
-        case invite_to_group(
-               actor,
-               group,
-               member,
-               "An invite to run this group: accept it, and you can be made an admin."
-             ) do
-          {:ok, invited} ->
-            {:ok,
-             %{
-               group: group,
-               member: member,
-               admin: false,
-               invited: true,
-               invite: invited[:invite]
-             }}
-
-          error ->
-            error
-        end
-
-      "admin" in roles ->
-        {:ok, %{group: group, member: member, admin: true, already: true}}
+      # Already holds a role whose binding carries group.configure (it may
+      # have gained it since the scan): confirmed as a new one is, wherever
+      # the member's own session is at hand.
+      Enum.any?(roles, &(&1 in admin_roles)) ->
+        with :ok <-
+               if(viewer, do: confirm_admin(actor, group, member, members, viewer), else: :ok),
+             do: {:ok, %{group: group, member: member, admin: true, already: true}}
 
       true ->
-        now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
-
-        record =
-          (existing || %{})
-          |> Map.merge(%{
-            "$type" => "org.atgrp.membership",
-            "roles" => Enum.uniq(["member" | roles] ++ ["admin"])
-          })
-          |> Map.put_new("createdAt", now)
-
-        with {:ok, _} <-
-               as_group(actor, group, members, [
-                 {"com.atproto.space.putRecord",
-                  %{
-                    "repo" => group,
-                    "space" => members,
-                    "collection" => "org.atgrp.membership",
-                    "rkey" => member,
-                    "record" => record
-                  }}
-               ]),
-             do: {:ok, %{group: group, member: member, admin: true, already: false}}
+        # The role first, before an invite or a write: no safe role, no
+        # invite on its promise either.
+        with {:ok, role} <- admin_role(bindings, group) do
+          promote(actor, group, member, members, existing, roles, role, viewer)
+        end
     end
+  end
+
+  defp promote(actor, group, member, _members, nil, _roles, _role, _viewer) do
+    # The group host gives a role only to a member, and a principal who
+    # isn't one becomes one by accepting an invite themselves: at_mcp sends
+    # it and never accepts it for them.
+    case invite_to_group(
+           actor,
+           group,
+           member,
+           "An invite to run this group: accept it, and you can be made an admin."
+         ) do
+      {:ok, invited} ->
+        {:ok,
+         %{
+           group: group,
+           member: member,
+           admin: false,
+           invited: true,
+           invite: invited[:invite]
+         }}
+
+      error ->
+        error
+    end
+  end
+
+  defp promote(actor, group, member, members, existing, roles, role, viewer) do
+    now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+    with record =
+           (existing || %{})
+           |> Map.merge(%{
+             "$type" => "org.atgrp.membership",
+             "roles" => Enum.uniq(["member" | roles] ++ [role])
+           })
+           |> Map.put_new("createdAt", now),
+         {:ok, _} <-
+           as_group(actor, group, members, [
+             {"com.atproto.space.putRecord",
+              %{
+                "repo" => group,
+                "space" => members,
+                "collection" => "org.atgrp.membership",
+                "rkey" => member,
+                "record" => record
+              }}
+           ]),
+         :ok <- confirm_admin(actor, group, member, members, viewer),
+         do: {:ok, %{group: group, member: member, admin: true, already: false, role: role}}
   end
 
   # --- handing an agent to another principal ---
@@ -4425,7 +6743,7 @@ defmodule AtMcp.Spaces do
   def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :offer_agent_handoff) do
       if cancel? == true do
         with {:ok, _} <-
                transfer_call(session, names, "offerTransfer", %{
@@ -4480,7 +6798,7 @@ defmodule AtMcp.Spaces do
   def accept_agent_handoff(session, agent) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :accept_agent_handoff),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
          {:ok, accepted} <-
            transfer_call(session, names, "acceptTransfer", %{
@@ -4770,7 +7088,7 @@ defmodule AtMcp.Spaces do
     # it leaves without an admin is read first, while the agent's key still
     # signs in, and said in the result.
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :stop_agent) do
       last = last_admin(session, agent, make_principal_admin == true)
 
       with {:ok, revoked} <- revoke_agent_sessions(session, agent) do
@@ -4789,7 +7107,7 @@ defmodule AtMcp.Spaces do
   def start_agent(session, agent) do
     with {:ok, _names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :start_agent),
          {:ok, enrolled} <- enroll_agent_key(session, agent) do
       # Each step as it happened, never assumed: the account's activation
       # (only a deactivated account needs it), and whether the new key signs
@@ -4849,7 +7167,7 @@ defmodule AtMcp.Spaces do
   """
   def set_agent_status(session, agent, status) when status in ["active", "deactivated"] do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :set_agent_status),
          revoked_before? = AtMcp.Spaces.AgentRevocations.revoked?(Session.did(session), agent),
          {:ok, token} <- signed_in_as_agent(session, agent),
          {:ok, _} <-
@@ -4908,7 +7226,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -4934,7 +7255,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -5283,7 +7607,7 @@ defmodule AtMcp.Spaces do
   """
   def endorse_check(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
          :ok <- claims_agent_of(session, agent),
          do: {:ok, agent}
@@ -5291,11 +7615,14 @@ defmodule AtMcp.Spaces do
 
   defp not_own_principal(session, agent) do
     case principal_of(session) do
+      # A check of at_mcp's own, before anything is sent, as the others are.
       {:ok, ^agent} ->
-        invalid(
-          "agent",
-          "is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal"
-        )
+        {:error,
+         Failure.new(:refused,
+           detail: :own_principal,
+           message:
+             "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
+         )}
 
       _ ->
         :ok
@@ -5631,14 +7958,14 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Run at_mcp-accounts login #{who} on this installation to sign in again."
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
         )
 
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}; it signs in here with an app password, and at_mcp-accounts login gives it one. Run at_mcp-accounts login #{who} on this installation."
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}; it signs in here with an app password, and at_mcp-accounts login gives it one. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation."
         )
     end
   end
@@ -5754,7 +8081,10 @@ defmodule AtMcp.Spaces do
 
       {:error, error} ->
         {:error,
-         Failure.new(:indeterminate, detail: :transport, message: Exception.message(error))}
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -5771,7 +8101,22 @@ defmodule AtMcp.Spaces do
     Failure.new(kind, status: e.http_status, message: e.message, detail: e.reason)
   end
 
-  defp to_failure(other), do: Failure.new(:indeterminate, message: inspect(other))
+  # A reason with no shape of its own is never shown as the term it is.
+  defp to_failure(%{__exception__: true, reason: _} = e),
+    do: Failure.new(:indeterminate, message: unreached(nil, e))
+
+  defp to_failure(other) do
+    Logger.info(["an unclassified failure, of type ", type_of(other)])
+    Failure.new(:indeterminate, message: "It failed in a way at_mcp doesn't recognize.")
+  end
+
+  # A term's type, for a log: never its contents.
+  defp type_of(%{__struct__: module}), do: inspect(module)
+  defp type_of(t) when is_tuple(t), do: "tuple"
+  defp type_of(t) when is_map(t), do: "map"
+  defp type_of(t) when is_atom(t), do: "atom"
+  defp type_of(t) when is_binary(t), do: "string"
+  defp type_of(_t), do: "other"
 
   # --- arguments ---
 
@@ -5794,7 +8139,7 @@ defmodule AtMcp.Spaces do
   defp did_arg(_other, field), do: invalid(field, "must be a DID")
 
   defp rkey_arg(rkey) when is_binary(rkey) and rkey != "" do
-    if Regex.match?(~r/\A[A-Za-z0-9._:~-]{1,512}\z/, rkey) and rkey not in [".", ".."],
+    if record_key?(rkey),
       do: :ok,
       else: invalid("rkey", "must be a record key")
   end

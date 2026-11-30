@@ -382,6 +382,12 @@ defmodule AtMcp.SummaryTest do
             "uri" => "at://author.test/app.bsky.feed.post/1",
             # In a group's feed: a post its moderators took down.
             "removed_by" => "Garden Club",
+            # In a group: a post by someone the account mutes.
+            "collapsed" => "muted",
+            "withheld" => "unknown",
+            "withheld_why" => "unreadable",
+            "ref" => "hidden:abc",
+            "own" => true,
             "embed" => %{
               "$type" => "app.bsky.embed.recordWithMedia#view",
               "record" => %{"record" => %{"uri" => "at://author.test/app.bsky.feed.post/q"}},

@@ -183,6 +183,70 @@ defmodule AtMcp.AccountsTest do
     assert eventually(fn -> row(id).delivery == nil end, 400)
   end
 
+  # Ready says the account can act: an agent its principal stopped can't,
+  # whatever its stream says, and a wake that keeps failing is said too.
+  test "status shows an agent its principal stopped as not ready, and a failing wake" do
+    id = unique()
+    did = "did:plc:#{id}"
+    start!(id, did)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_unread_count) end)
+    test = self()
+
+    {:ok, wake} =
+      AtMcp.Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 20,
+        hook: fn _ -> {:test, did} end,
+        run: fn _hook, _payload ->
+          send(test, :woke)
+          {:error, {:status, 503}}
+        end,
+        notify: fn _ -> :ok end,
+        sign_in_dids: fn -> [] end
+      )
+
+    on_exit(fn -> if Process.alive?(wake), do: GenServer.stop(wake) end)
+
+    assert eventually(fn -> row(id).ready end)
+    refute Map.has_key?(row(id), :stopped)
+    refute Map.has_key?(row(id), :wake)
+
+    Application.put_env(
+      :at_mcp,
+      :mock_unread_count,
+      {:error,
+       AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
+    )
+
+    effects = AtMcp.Identity.effects_name(id)
+    assert {:error, _} = AtMcp.Effects.get_unread_count(effects)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      send(
+        wake,
+        {:at_mcp_listen,
+         %{
+           source: :notifications,
+           matched_did: did,
+           reason: "mention",
+           uri: "at://did:plc:friend/app.bsky.feed.post/1",
+           author: %{did: "did:plc:friend"},
+           indexed_at: "2026-11-28T10:01:00.000Z"
+         }}
+      )
+
+      for _ <- 1..3, do: assert_receive(:woke, 3_000)
+      Process.sleep(10)
+    end)
+
+    {:ok, rows} = Accounts.status(wake: wake)
+    row = Enum.find(rows, &(&1.id == id))
+    assert row.ready == false
+    assert row.stopped =~ "its principal stopped it"
+    assert row.wake =~ "Wake handler failing"
+    assert Jason.encode!(rows) =~ ~s("ready":false)
+  end
+
   test "owner restart finishes a committed disconnect before its identity was stopped" do
     id = unique()
     did = "did:plc:#{id}"

@@ -36,6 +36,8 @@ defmodule AtMcp.Pairing do
   # default 30-minute wait.
   @poll_ms 20_000
   @limited_ms 60_000
+  # How often a wait looks for a cancel from another terminal.
+  @nap_ms 250
   @limit_window_ms 5 * 60_000
   @default_wait_ms 30 * 60_000
   # Errors that waiting will not fix.
@@ -62,10 +64,14 @@ defmodule AtMcp.Pairing do
     deps = defaults(deps)
     deps.say.("Contacting #{opts.service}, the server the agent's account is made on.")
 
-    with {:ok, server} <- describe(opts.service, deps),
-         {:ok, handle} <- agent_handle(opts, server),
-         {:ok, principal} <- resolve(opts.principal, opts.service, deps),
-         {:ok, key} <- key(opts, deps) do
+    # Anything refused before the key is made, on a new pairing, is
+    # `before_link`: nothing was made or shown, and the caller removes the
+    # record it just wrote. A resumed one keeps its record and key.
+    with {:ok, server} <- describe(opts.service, deps) |> pre_key(opts),
+         {:ok, handle} <- agent_handle(opts, server) |> pre_key(opts),
+         :ok <- handle_allowed(handle, server, opts, deps),
+         {:ok, principal} <- resolve(opts.principal, opts.service, deps) |> pre_key(opts),
+         {:ok, key} <- key(opts, deps) |> pre_key(opts) do
       proof = %{iss: principal, sub: handle, aud: server["did"], lxm: @create}
 
       link = fn proof_jwt ->
@@ -80,7 +86,9 @@ defmodule AtMcp.Pairing do
           )
       end
 
-      announce(opts, key, deps)
+      # Said just before the first link, so a resumed run that finds the
+      # agent at its first look asks for no code.
+      opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
       intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
 
       with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
@@ -110,9 +118,9 @@ defmodule AtMcp.Pairing do
   def repair(opts, deps) do
     deps = defaults(deps)
 
-    with {:ok, server} <- describe(opts.service, deps),
-         {:ok, principal} <- repair_principal(opts, deps),
-         {:ok, key} <- key(opts, deps) do
+    with {:ok, server} <- describe(opts.service, deps) |> pre_key(opts),
+         {:ok, principal} <- repair_principal(opts, deps) |> pre_key(opts),
+         {:ok, key} <- key(opts, deps) |> pre_key(opts) do
       proof = %{iss: principal, sub: opts.did, aud: server["did"], lxm: @enroll}
 
       link = fn proof_jwt ->
@@ -122,7 +130,9 @@ defmodule AtMcp.Pairing do
           "/start#" <> URI.encode_query(v: 1, key: key["didKey"], proof: proof_jwt)
       end
 
-      announce(opts, key, deps)
+      # Said just before the first link, so a resumed run that finds the
+      # agent at its first look asks for no code.
+      opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
 
       intro =
         "Open this link signed in as the agent's principal (#{given_or(opts, principal)}) to start it again:"
@@ -162,7 +172,7 @@ defmodule AtMcp.Pairing do
         if Map.get(opts, :resume), do: {:error, failure}, else: {:error, {:before_link, failure}}
 
       {:error, %Failure{detail: "rate_limited"}} ->
-        deps.sleep.(@limited_ms)
+        nap(@limited_ms, opts, deps)
         loop(opts, proof, link, account, deps, deadline, nil, @limited_ms)
 
       {:error, failure} ->
@@ -241,6 +251,20 @@ defmodule AtMcp.Pairing do
     a <> "-" <> b
   end
 
+  @doc "The handle an account's DID document names (its `at://` alias), or nil."
+  def handle_of(did, deps) do
+    case did_doc(did, defaults(deps)) do
+      {:ok, %{} = doc} ->
+        Enum.find_value(doc["alsoKnownAs"] || [], fn
+          "at://" <> h -> h
+          _ -> nil
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
   @doc "The PDS an account's DID document names, for `repair` on a machine that has only the DID."
   # A document that couldn't be read (the directory unreachable, or no such
   # DID there) is said as that, apart from one that names no PDS.
@@ -292,12 +316,44 @@ defmodule AtMcp.Pairing do
         {:error, :pairing_timeout}
 
       minted_at == nil or now - minted_at >= @link_ms ->
-        case deps.helper.("key.prove", Map.put(proof, :keyFile, opts.key_file)) do
-          {:ok, %{"proof" => jwt}} ->
-            if minted_at == nil, do: deps.say.(opts.intro)
-            deps.say.(link.(jwt))
-            if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
+        mint = fn ->
+          case deps.helper.("key.prove", Map.put(proof, :keyFile, opts.key_file)) do
+            {:ok, %{"proof" => jwt}} -> {:ok, jwt}
+            other -> other
+          end
+        end
+
+        # The caller's `linking` makes it under the pairing's lock and records
+        # it before it is shown, so a cancel keeps the key while it works;
+        # a pairing cancelled meanwhile gets no link.
+        show = fn jwt ->
+          if minted_at == nil do
+            Map.get(opts, :announce, fn -> :ok end).()
+            deps.say.(opts.intro)
+          end
+
+          deps.say.(link.(jwt))
+          if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
+        end
+
+        # Shown inside `linking` too, under the lock: no link appears after
+        # a cancel has answered.
+        linking =
+          Map.get(opts, :linking, fn mint, show ->
+            with {:ok, jwt} <- mint.(),
+                 do:
+                   (
+                     show.(jwt)
+                     {:ok, jwt}
+                   )
+          end)
+
+        case linking.(mint, show) do
+          {:ok, _jwt} ->
             loop(opts, proof, link, account, deps, deadline, now, wait)
+
+          {:error, :pairing_cancelled} ->
+            {:error, :pairing_cancelled}
 
           # The pending key is gone: the pairing was cancelled while this
           # waited (setup --cancel), from another terminal.
@@ -327,16 +383,187 @@ defmodule AtMcp.Pairing do
               "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
             )
 
-            deps.sleep.(backoff)
+            nap(backoff, opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, backoff)
 
           {:error, failure} ->
             tell_failure(failure, deps)
-            deps.sleep.(@poll_ms)
+            nap(@poll_ms, opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, @poll_ms)
         end
     end
   end
+
+  # A pause between looks. Given a way to see a cancel, it looks every
+  # 250 ms, so a cancel from another terminal stops the wait within a
+  # second rather than at the next sign-in; the loop then says so.
+  defp nap(ms, opts, deps) do
+    case Map.fetch(opts, :cancelled?) do
+      {:ok, cancelled?} -> nap_until(ms, cancelled?, deps)
+      :error -> deps.sleep.(ms)
+    end
+  end
+
+  defp nap_until(ms, cancelled?, deps) do
+    cond do
+      ms <= 0 or cancelled?.() ->
+        :ok
+
+      true ->
+        step = min(ms, @nap_ms)
+        deps.sleep.(step)
+        nap_until(ms - step, cancelled?, deps)
+    end
+  end
+
+  @doc """
+  Whether a pending pairing's key already signs in: `{:ok, did}` when the
+  account it was for exists (or its key is enrolled); `:refused` when the
+  PDS refuses the key, which it does alike for a key no agent has and for
+  an agent made with it and then stopped, so it doesn't show that none was
+  made; `{:error, failure}` when it couldn't be told.
+  `account` is the agent's DID for a repair, the PDS URL for a setup.
+  """
+  def signs_in(account, key_file, scope, deps) do
+    case try_login(%{key_file: key_file, scope: scope}, account, deps) do
+      {:ok, did} -> {:ok, did}
+      {:error, %Failure{detail: "key_refused"}} -> :refused
+      {:error, %Failure{detail: "file_missing"}} -> :refused
+      other -> {:error, other}
+    end
+  end
+
+  # The PDS's own rules for a handle it gives, checked before any key or
+  # link is made, so a principal never acts on a link the PDS would refuse:
+  # the handle's syntax, one of its handle domains, and, for the part before
+  # it, the reference PDS's limits (no dots, 3 to 18 characters). Then
+  # whether someone has it already, where the PDS can say. The PDS still has
+  # the last word when the account is created.
+  # Resuming, the handle was checked when the pairing started, and the
+  # agent made since may hold it: nothing about the handle is looked at, and
+  # the first look is a sign-in with the kept key (`await/5`), which finds
+  # that agent. A resumed run never answers `before_link`, and a discard
+  # needs the record to show no link was ever printed (`Pending.discard/2`).
+  defp handle_allowed(_handle, _server, %{resume: true}, _deps), do: :ok
+
+  defp handle_allowed(handle, server, opts, deps) do
+    domains =
+      for d <- server["availableUserDomains"] || [], is_binary(d), do: String.downcase(d)
+
+    with :ok <- handle_syntax(handle),
+         {:ok, domain, front} <- handle_domain(handle, domains),
+         :ok <- handle_front(front, domain) do
+      handle_free(handle, opts.service, deps)
+    else
+      {:error, reason} -> {:error, {:before_link, reason}}
+    end
+  end
+
+  # The reference PDS's reserved names (vendored; licenses/lexicons/NOTICE.md).
+  # Its length limits (3 to 18 before the domain) are in its code only:
+  # describeServer doesn't say them, so they are the reference PDS's here.
+  @external_resource Path.join(__DIR__, "pairing/reserved_handles.txt")
+  @reserved Path.join(__DIR__, "pairing/reserved_handles.txt")
+            |> File.read!()
+            |> String.split("\n", trim: true)
+            |> Enum.reject(&String.starts_with?(&1, "#"))
+            |> MapSet.new()
+
+  @handle ~r/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+  defp handle_syntax(handle) do
+    if byte_size(handle) <= 253 and Regex.match?(@handle, handle),
+      do: :ok,
+      else: {:error, {:handle_refused, "Invalid handle: #{handle} is not a valid handle"}}
+  end
+
+  # The longest domain the handle ends with, as the PDS would take it: of
+  # ".delve.town" and ".town", "a.delve.town" is under ".delve.town".
+  defp handle_domain(handle, domains) do
+    domains
+    |> Enum.filter(&String.ends_with?(handle, "." <> String.trim_leading(&1, ".")))
+    |> Enum.max_by(&byte_size(String.trim_leading(&1, ".")), fn -> nil end)
+    |> case do
+      # A PDS that lists no handle domain: a full --handle is its to judge.
+      nil when domains == [] ->
+        {:ok, nil, nil}
+
+      nil ->
+        {:error,
+         {:handle_refused,
+          "Unsupported handle domain: this server gives handles under #{Enum.map_join(domains, " or ", &dotted/1)}"}}
+
+      domain ->
+        domain = dotted(domain)
+        {:ok, domain, binary_part(handle, 0, byte_size(handle) - byte_size(domain))}
+    end
+  end
+
+  defp dotted(domain), do: "." <> String.trim_leading(domain, ".")
+
+  defp handle_front(nil, _domain), do: :ok
+
+  defp handle_front(front, domain) do
+    cond do
+      String.contains?(front, ".") ->
+        {:error,
+         {:handle_refused,
+          "Invalid characters in handle: only letters, digits and hyphens before #{domain}"}}
+
+      String.length(front) < 3 ->
+        {:error, {:handle_refused, "Handle too short: at least 3 characters before #{domain}"}}
+
+      String.length(front) > 18 ->
+        {:error, {:handle_refused, "Handle too long: at most 18 characters before #{domain}"}}
+
+      MapSet.member?(@reserved, front) ->
+        {:error,
+         {:handle_refused, "Reserved handle: #{front}#{domain} is a name the PDS keeps back"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # resolveHandle at the PDS finds an account that already has the handle;
+  # a 400 (the reference PDS's "Unable to resolve handle") is one nobody
+  # has. Anything else can't tell: said, and left to the PDS when the
+  # account is created, so it reads neither as taken nor silently as free.
+  defp handle_free(handle, service, deps) do
+    url =
+      String.trim_trailing(service, "/") <>
+        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+
+    case deps.get_json.(url) do
+      {:ok, %{"did" => "did:" <> _}} ->
+        {:error,
+         {:before_link,
+          {:handle_refused, "Handle already taken: @#{handle} belongs to another account"}}}
+
+      {:error, {:http, 400}} ->
+        :ok
+
+      other ->
+        deps.say.(
+          "Couldn't check whether @#{handle} is free (#{unchecked(other)}); the PDS checks when the agent is created, and says so then if it's taken."
+        )
+
+        :ok
+    end
+  end
+
+  defp unchecked({:error, {:http, status}}), do: "the PDS answered #{status}"
+  defp unchecked({:error, reason}) when is_atom(reason), do: to_string(reason)
+  defp unchecked({:ok, _}), do: "its answer named no account"
+  defp unchecked(_), do: "no answer"
+
+  defp pre_key({:error, {:before_link, _}} = refused, _opts), do: refused
+
+  defp pre_key({:error, reason}, opts) do
+    if Map.get(opts, :resume), do: {:error, reason}, else: {:error, {:before_link, reason}}
+  end
+
+  defp pre_key(result, _opts), do: result
 
   defp describe(service, deps) do
     base = service |> String.trim_trailing("/")
