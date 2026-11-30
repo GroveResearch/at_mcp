@@ -36,7 +36,9 @@ defmodule AtMcp.Stream.Jetstream.HTTP1 do
         do: Map.merge(gun_opts, %{transport: :tls, tls_opts: Keyword.get(opts, :tls_opts, [])}),
         else: gun_opts
 
-    with {:ok, pid} <- :gun.open(String.to_charlist(uri.host), port, gun_opts) do
+    # AT_MCP_ALLOWED_HOSTS, checked before gun looks the host up.
+    with :ok <- AtMcp.Outbound.check(uri),
+         {:ok, pid} <- :gun.open(String.to_charlist(uri.host), port, gun_opts) do
       case upgrade(pid, path, timeout) do
         {:ok, conn} ->
           {:ok, conn}

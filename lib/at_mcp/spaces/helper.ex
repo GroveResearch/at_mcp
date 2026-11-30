@@ -384,6 +384,8 @@ defmodule AtMcp.Spaces.Helper do
     }
     |> put_present(:plcDirectoryUrl, plc)
     |> put_present(:handleResolver, handle_resolver)
+    # AT_MCP_ALLOWED_HOSTS: the helper checks every request against it too.
+    |> put_present(:allowedHosts, Keyword.get(opts, :allowed_hosts, AtMcp.Outbound.patterns()))
   end
 
   defp put_present(map, _key, nil), do: map

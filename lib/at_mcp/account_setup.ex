@@ -42,6 +42,10 @@ defmodule AtMcp.AccountSetup do
     # command reports bounded errors and never starts AtMcp's service tree.
     Logger.configure(level: :none)
     {:ok, _} = Application.ensure_all_started(:proto_rune)
+    # This command doesn't start AtMcp's application, where the service
+    # installs AT_MCP_ALLOWED_HOSTS, so it installs it itself before any
+    # request: its logins and DID reads keep to the same list.
+    :ok = AtMcp.Outbound.install()
 
     case execute(args) do
       {:ok, result} ->
@@ -743,8 +747,16 @@ defmodule AtMcp.AccountSetup do
       end)
 
     case login.(handle, password, service: service) do
-      {:ok, session} when is_map(session) -> {:ok, session}
-      _ -> {:error, :authentication_failed}
+      {:ok, session} when is_map(session) ->
+        {:ok, session}
+
+      # AT_MCP_ALLOWED_HOSTS refused the PDS before any connection: said as
+      # that, not as a failed login.
+      {:error, %{detail: %AtMcp.Outbound.Refused{} = refused}} ->
+        {:error, {:host_not_allowed, refused}}
+
+      _ ->
+        {:error, :authentication_failed}
     end
   end
 
@@ -1566,6 +1578,9 @@ defmodule AtMcp.AccountSetup do
   # What main/1 prints for a refusal, for tests.
   @doc false
   def said(reason), do: message(reason)
+
+  defp message({:host_not_allowed, refused}),
+    do: Exception.message(refused) <> ". No account was saved."
 
   defp message(:usage),
     do: """

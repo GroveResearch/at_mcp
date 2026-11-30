@@ -9,7 +9,18 @@ defmodule AtMcp.SharedConnection do
         case {opts[:url], opts[:did], Application.get_env(:at_mcp, :connect_grant)} do
           {url, did, grant}
           when is_binary(url) and is_binary(did) and is_binary(grant) ->
-            AtMcp.MCP.SharedStdio.run(url, did, grant)
+            # ex_mcp makes its own HTTP requests, outside Req, so the
+            # service's address is checked against AT_MCP_ALLOWED_HOSTS here.
+            :ok = AtMcp.Outbound.install()
+
+            case AtMcp.Outbound.check(url) do
+              :ok ->
+                AtMcp.MCP.SharedStdio.run(url, did, grant)
+
+              {:error, refused} ->
+                IO.puts(:stderr, Exception.message(refused))
+                System.halt(1)
+            end
 
           _ ->
             usage()

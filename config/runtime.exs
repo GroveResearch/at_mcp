@@ -83,6 +83,22 @@ if config_env() != :test do
 
   text = fn _name, value -> value end
 
+  # Host patterns, separated by commas: every outbound connection is refused
+  # unless its host matches one (AtMcp.Outbound).
+  hosts = fn name, value ->
+    case AtMcp.Outbound.parse(value) do
+      {:ok, patterns} ->
+        patterns
+
+      {:error, entry} ->
+        invalid.(
+          name,
+          entry,
+          "host names, IP addresses or *.domain patterns, separated by commas"
+        )
+    end
+  end
+
   # {variable, check, default}. A nil default means unset, which the module
   # that uses the setting explains (a per-user path, no listener, no delivery).
   # Secrets are printed only as set or unset.
@@ -140,6 +156,7 @@ if config_env() != :test do
     # A PEM bundle of certificate authorities to trust in place of the
     # system's, for a test network's own TLS (AtMcp.UserAgent.ca_options/0).
     {"AT_MCP_CA_FILE", text, nil},
+    {"AT_MCP_ALLOWED_HOSTS", hosts, nil},
     # How many days a newly issued grant lasts (AtMcp.Grants); unset, grants
     # last until revoked, as on one person's machine.
     {"AT_MCP_GRANT_LIFETIME_DAYS", positive, nil},
@@ -283,6 +300,7 @@ if config_env() != :test do
     agent_scope: value["AT_MCP_AGENT_SCOPE"],
     appview_client_id: value["AT_MCP_APPVIEW_CLIENT_ID"],
     ca_file: value["AT_MCP_CA_FILE"],
+    allowed_hosts: value["AT_MCP_ALLOWED_HOSTS"],
     grant_lifetime_days: value["AT_MCP_GRANT_LIFETIME_DAYS"],
     grant_failures_per_minute: value["AT_MCP_GRANT_FAILURES_PER_MINUTE"],
     wake: [
