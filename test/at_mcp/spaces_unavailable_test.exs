@@ -16,7 +16,15 @@ defmodule AtMcp.SpacesUnavailableTest do
 
   defp start(opts) do
     {:ok, pid} = Helper.start_link(opts)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    # The helper may exit between the check and the stop: that's stopped too.
+    on_exit(fn ->
+      try do
+        if Process.alive?(pid), do: GenServer.stop(pid)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
     pid
   end
 

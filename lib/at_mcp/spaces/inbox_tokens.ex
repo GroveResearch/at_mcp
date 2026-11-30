@@ -153,7 +153,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   # what each account did, and the state after.
   def vouch_all(state, accounts \\ nil) do
     if on?() do
-      now = if state[:clock], do: state.clock.(), else: System.monotonic_time(:millisecond)
+      now = now_ms(state)
       state = tell_sign_ins(state, now)
 
       Enum.reduce(accounts || running(), {%{}, state}, fn {id, effects}, {last, state} ->
@@ -434,6 +434,10 @@ defmodule AtMcp.Spaces.InboxTokens do
 
   defp pending_retry?(state, id), do: match?(%{timer: t} when t != nil, state.retries[id])
 
+  # The time, in milliseconds: the clock a test gives, else the monotonic one.
+  defp now_ms(%{clock: clock}) when is_function(clock, 0), do: clock.()
+  defp now_ms(_state), do: System.monotonic_time(:millisecond)
+
   defp prepare_or_retry(state, id, effects) do
     case prepared(id, effects) do
       {:ok, notifications} ->
@@ -446,7 +450,7 @@ defmodule AtMcp.Spaces.InboxTokens do
         mode = if notifications == "registered", do: :reader, else: :tokens
         # "off": the inbox doesn't list the AppView.
         listed = notifications != "off"
-        now = System.monotonic_time(:millisecond)
+        now = now_ms(state)
 
         state = %{
           put_mode(state, id, mode, now, nil, listed)
