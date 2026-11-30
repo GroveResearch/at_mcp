@@ -1494,7 +1494,17 @@ defmodule AtMcp.SpacesSessionTest do
         case conn.query_params["q"] do
           # The whole list: the members a test gives, as {did, roles}.
           nil ->
-            for {did, rs} <- Application.get_env(:at_mcp, :spaces_session_test_members, []),
+            # Per group where a test gives them so, else the same for every group.
+            by_group = Application.get_env(:at_mcp, :spaces_session_test_members_by_group, %{})
+
+            members =
+              Map.get(
+                by_group,
+                conn.query_params["group"],
+                Application.get_env(:at_mcp, :spaces_session_test_members, [])
+              )
+
+            for {did, rs} <- members,
                 do: %{actor: %{did: did}, roles: Enum.map(rs, &%{role: &1})}
 
           q ->
@@ -1507,8 +1517,21 @@ defmodule AtMcp.SpacesSessionTest do
     # The account is in the group unless a test says it isn't yet; joining
     # makes it one.
     get "/xrpc/org.atgrp.internal.getActorGroups" do
+      conn = Plug.Conn.fetch_query_params(conn)
       status = Application.get_env(:at_mcp, :spaces_session_test_actor_groups_status, 200)
 
+      # Pages, where a test gives them: by cursor, each %{groups, cursor}, or
+      # a raw answer.
+      case Application.get_env(:at_mcp, :spaces_session_test_actor_group_pages) do
+        %{} = pages ->
+          json(conn, Map.fetch!(pages, conn.query_params["cursor"]))
+
+        nil ->
+          actor_groups_answer(conn, status)
+      end
+    end
+
+    defp actor_groups_answer(conn, status) do
       groups =
         if Application.get_env(:at_mcp, :spaces_session_test_member, true),
           do: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}],
@@ -1519,8 +1542,43 @@ defmodule AtMcp.SpacesSessionTest do
         else: send_resp(conn, status, ~s({"error":"Unavailable"}))
     end
 
+    # The bindings a test gives, or, where it gives a sequence, the next of
+    # them each read (the last one staying): roles that change between reads.
+    defp next_bindings do
+      case Application.get_env(:at_mcp, :spaces_session_test_bindings_seq) do
+        [one] ->
+          one
+
+        [one | rest] ->
+          Application.put_env(:at_mcp, :spaces_session_test_bindings_seq, rest)
+          one
+
+        _ ->
+          Application.get_env(:at_mcp, :spaces_session_test_bindings)
+      end
+    end
+
     get "/xrpc/org.atgrp.internal.getGroup" do
       json(conn, %{
+        # The group's role bindings, as group-host 0.6.1 answers a member;
+        # a test gives others, or :missing for none.
+        bindings:
+          case next_bindings() do
+            :missing ->
+              nil
+
+            nil ->
+              [
+                %{
+                  role: "admin",
+                  actions: ["group.configure", "invite", "admit", "eject", "role.assign"]
+                },
+                %{role: "member", actions: []}
+              ]
+
+            given ->
+              given
+          end,
         group: %{
           did: "did:plc:group",
           handle: "g.groups.test",
@@ -1531,13 +1589,25 @@ defmodule AtMcp.SpacesSessionTest do
           joinPolicy:
             Application.get_env(:at_mcp, :spaces_session_test_policy) ||
               Application.get_env(:at_mcp, :spaces_session_test_founded_policy),
-          # This account's place, as the host sees it; a test says when it
-          # isn't a member.
+          # This account's place, as the host sees it (a test says when it
+          # isn't a member), and its own actions there, as group-host 0.6.1
+          # says them (viewer.actions; a test gives others).
           viewer:
-            Application.get_env(:at_mcp, :spaces_session_test_viewer, %{
-              member: true,
-              accepted: true
-            })
+            Map.merge(
+              %{
+                member: true,
+                accepted: true,
+                actions:
+                  Application.get_env(:at_mcp, :spaces_session_test_viewer_actions, [
+                    "group.configure",
+                    "invite",
+                    "admit",
+                    "eject",
+                    "role.assign"
+                  ])
+              },
+              Application.get_env(:at_mcp, :spaces_session_test_viewer, %{})
+            )
         },
         # The group's spaces, or what a test says the host lists.
         spaces:
@@ -7132,17 +7202,30 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute_received {:agent_route, :delete, _}
 
-      # Not a direct agent, its groups can't be read as it: deleted only
-      # once the principal says so knowingly.
-      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
-               AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:someagent", true])
+      # Not among this account's agents, its groups can't be read as it:
+      # not deleted, whatever make_principal_admin says.
+      for make <- [nil, false] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :not_own_agent}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [
+                   "did:plc:someagent",
+                   true,
+                   make
+                 ])
+      end
 
       refute_received {:agent_route, :delete, _}
+      assert File.exists?(key)
 
-      assert {:ok, %{deleted: true}} =
-               AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:someagent", true, false])
+      # A direct agent whose groups are read, and that is no group's only
+      # admin: deleted, and its key retired.
+      start_group_host(:delete_agent_host)
+      key = AtMcp.Spaces.key_path("did:plc:newagent")
+      File.write!(key, "{}")
 
-      assert_received {:agent_route, :delete, %{"did" => "did:plc:someagent"}}
+      assert {:ok, %{deleted: true, last_admin: %{checked: true, groups: []}}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:newagent", true])
+
+      assert_received {:agent_route, :delete, %{"did" => "did:plc:newagent"}}
       refute File.exists?(key)
 
       # The PDS's deleteAgent leaves this account's endorsement: deleted in
@@ -7344,7 +7427,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert_received {:agent_route, :delete, %{"did" => ^agent}}
     end
 
-    test "a deletion with make_principal_admin false goes ahead, and one that can't read the groups says so",
+    test "a deletion that would leave a group with no admin is refused whatever make_principal_admin says, and one that can't read the groups says so",
          ctx do
       start_group_host(:last_admin_false_host)
       ctx.write_accounts.(@rotation)
@@ -7354,10 +7437,22 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["admin"]}])
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
 
-      assert {:ok, %{deleted: true, last_admin: %{groups: [_], made_admin: false}}} =
-               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, false])
+      # The agent is the group's only admin: no override deletes it.
+      for make <- [nil, false] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, make])
+
+        assert message =~ "Nothing was deleted"
+        assert message =~ "Another admin has to exist first"
+        refute message =~ "make_principal_admin false"
+        refute message =~ "anyway"
+      end
+
+      refute_received {:agent_route, :delete, _}
 
       # Its key gone, its groups can't be read as it: not a none.
+      File.rm!(AtMcp.Spaces.key_path(agent))
+
       assert {:ok, %{state: "stopped", last_admin: %{checked: false, why: why}}} =
                AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent, nil])
 
@@ -7371,11 +7466,397 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:sub", nil])
 
       assert why =~ "direct agents"
+
+      # Deleting it waits for its direct principal, and says so.
+      for make <- [nil, true, false] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:sub", true, make])
+
+        assert message =~
+                 "only its direct principal can check its groups; ask them, or give the group another admin first."
+      end
+    end
+
+    # A DID that is no agent of this account's: refused, and said without
+    # claiming it is one.
+    test "delete_agent of a DID that isn't this account's agent says so, claiming nothing", ctx do
+      start_group_host(:not_own_agent_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_own_agent, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:stranger", true, nil])
+
+      assert message =~ "isn't one of this account's agents"
+      refute message =~ "this is an agent of one of this account's agents"
+      refute_received {:agent_route, :delete, _}
+    end
+
+    test "every page of the agent's groups is read: a sole-admin group on page 2 refuses the deletion, and a bad page fails closed",
+         ctx do
+      start_group_host(:paged_groups_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagent"
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+
+      on_exit(fn ->
+        for k <- [:spaces_session_test_actor_group_pages, :spaces_session_test_members_by_group],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_members_by_group, %{
+        "did:plc:one" => [{agent, ["admin"]}, {"did:plc:other", ["admin"]}],
+        "did:plc:two" => [{agent, ["admin"]}]
+      })
+
+      pages = fn second ->
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{groups: [%{did: "did:plc:one", handle: "one.groups.test"}], cursor: "p2"},
+          "p2" => second
+        })
+      end
+
+      # Page 2 holds a group the agent is the only admin of.
+      pages.(%{groups: [%{did: "did:plc:two", handle: "two.groups.test"}]})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+
+      assert message =~ "two.groups.test"
+      refute message =~ "one.groups.test"
+      refute_received {:agent_route, :delete, _}
+
+      # A page without its groups, or a cursor that comes again: couldn't tell.
+      # An empty cursor too: group-host never sends one while more remain.
+      for bad <- [
+            %{cursor: "p3"},
+            %{groups: [%{did: "did:plc:three"}], cursor: "p2"},
+            %{groups: [%{did: "did:plc:three"}], cursor: ""}
+          ] do
+        pages.(bad)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+      end
+
+      refute_received {:agent_route, :delete, _}
+    end
+
+    test "an admin is a member whose role's binding carries group.configure; anything unsure refuses the deletion",
+         ctx do
+      start_group_host(:bindings_host)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagent"
+      File.write!(AtMcp.Spaces.key_path(agent), "{}")
+
+      on_exit(fn ->
+        for k <- [:spaces_session_test_bindings, :spaces_session_test_members],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      # A deletion removes the agent's key here: each try starts with it, so
+      # each refusal below is the check's, not a missing key's.
+      delete = fn ->
+        File.write!(AtMcp.Spaces.key_path(agent), "{}")
+        AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
+      end
+
+      # A role by any name with group.configure counts; "admin" without it
+      # doesn't. The agent holds the only configuring role: refused.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "admin", actions: ["invite"]},
+        %{role: "member", actions: []}
+      ])
+
+      Application.put_env(:at_mcp, :spaces_session_test_members, [
+        {agent, ["steward"]},
+        {"did:plc:other", ["admin", "member"]}
+      ])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin}} = delete.()
+
+      # Someone else configures it too: deleted.
+      Application.put_env(:at_mcp, :spaces_session_test_members, [
+        {agent, ["steward"]},
+        {"did:plc:other", ["steward"]}
+      ])
+
+      assert {:ok, %{deleted: true}} = delete.()
+
+      # Unsure, each way: couldn't tell, so refused.
+      unsure = [
+        {[%{role: "steward", actions: ["group.configure", "group.own"]}], [{agent, ["steward"]}]},
+        {:missing, [{agent, ["steward"]}]},
+        {[%{role: "steward", actions: ["group.configure"]}], [{agent, []}]},
+        {[%{role: "steward", actions: ["group.configure"]}], [{agent, ["steward", "ghost"]}]}
+      ]
+
+      # A co-admin row whose DID isn't one doesn't count as another admin.
+      steward = [%{role: "steward", actions: ["group.configure"]}]
+
+      unsure =
+        unsure ++
+          for bad <- ["", "not-a-did", "did:", "did:plc:"],
+              do: {steward, [{agent, ["steward"]}, {bad, ["steward"]}]}
+
+      for {bindings, members} <- unsure do
+        Application.put_env(:at_mcp, :spaces_session_test_bindings, bindings)
+        Application.put_env(:at_mcp, :spaces_session_test_members, members)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} = delete.(),
+               inspect({bindings, members})
+      end
+    end
+
+    # A principal (this account) being made an admin of the group its agent
+    # is the only admin of, by make_principal_admin true: its membership
+    # set and read back, and the deletion tried with the agent's key here.
+    defp promotion(ctx, name) do
+      start_group_host(name)
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagent"
+      me = "did:plc:oauthagent"
+      members_space = "at:space/did:plc:group/org.atgrp.members/self"
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_bindings,
+              :spaces_session_test_bindings_seq,
+              :spaces_session_test_members,
+              :spaces_session_test_viewer_actions
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["steward"]}])
+
+      %{
+        me: me,
+        members_space: members_space,
+        member!: fn roles ->
+          {:ok, _} =
+            AtMcp.Spaces.Helper.call("space.records.put", %{
+              did: "did:plc:group",
+              space: members_space,
+              collection: "org.atgrp.membership",
+              rkey: me,
+              record: %{"$type" => "org.atgrp.membership", "roles" => roles}
+            })
+        end,
+        roles_now: fn ->
+          {:ok, %{"value" => v}} =
+            AtMcp.Spaces.Helper.call("space.records.get", %{
+              space: members_space,
+              collection: "org.atgrp.membership",
+              rkey: me,
+              repo: "did:plc:group"
+            })
+
+          v["roles"]
+        end,
+        # A deletion removes the agent's key here: each try starts with it.
+        delete: fn ->
+          File.write!(AtMcp.Spaces.key_path(agent), "{}")
+          AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, true])
+        end
+      }
+    end
+
+    # make_principal_admin true gives the principal the role whose binding
+    # carries group.configure, not the literal "admin", reads it back, and
+    # only then deletes; no safe role, or one not confirmed, refuses it.
+    test "make_principal_admin gives the configuring role, not admin by name, or refuses when none is safe",
+         ctx do
+      %{me: me, member!: member!, roles_now: roles_now, delete: delete} =
+        promotion(ctx, :promote_steward_host)
+
+      # No role can configure the group but one the agent holds, and
+      # "admin" can only invite: the principal is given steward.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "admin", actions: ["invite"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member"])
+      assert {:ok, %{deleted: true}} = delete.()
+      assert "steward" in roles_now.()
+      refute "admin" in roles_now.()
+
+      # Several roles can configure it and none is named admin: no safe
+      # choice, nothing written, nothing deleted.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "warden", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member"])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "don't let at_mcp pick one that makes an admin"
+      assert roles_now.() == ["member"]
+
+      # No role can configure it at all: add_group_admin refuses, writing
+      # nothing (and "admin" by name is no stand-in).
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "admin", actions: ["invite"]},
+        %{role: "member", actions: []}
+      ])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_admin_role}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, ["did:plc:group", me, nil])
+
+      assert roles_now.() == ["member"]
+    end
+
+    test "a promotion is confirmed against the bindings read after the write", ctx do
+      %{member!: member!, delete: delete} = promotion(ctx, :promote_reread_host)
+
+      # The configuring role loses group.configure between the read before
+      # the write and the one after: not confirmed, not deleted.
+      member!.(["member"])
+
+      Application.put_env(:at_mcp, :spaces_session_test_bindings_seq, [
+        # The agent's own check of its groups, then the promotion's read.
+        [%{role: "steward", actions: ["group.configure"]}, %{role: "member", actions: []}],
+        [%{role: "steward", actions: ["group.configure"]}, %{role: "member", actions: []}],
+        # Read again after the write: steward no longer configures it.
+        [%{role: "steward", actions: ["invite"]}, %{role: "member", actions: []}]
+      ])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "couldn't be confirmed"
+      Application.delete_env(:at_mcp, :spaces_session_test_bindings_seq)
+    end
+
+    test "a promotion is confirmed by the principal's own actions in the group", ctx do
+      %{member!: member!, delete: delete} = promotion(ctx, :promote_viewer_host)
+
+      # The bindings say so, but the principal's own actions there don't
+      # include group.configure: not confirmed, not deleted.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member"])
+      Application.put_env(:at_mcp, :spaces_session_test_viewer_actions, ["invite"])
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_viewer_actions) end)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "don't include group.configure"
+      Application.delete_env(:at_mcp, :spaces_session_test_viewer_actions)
+    end
+
+    test "a principal not yet a member, where no role can configure the group, gets no invite",
+         ctx do
+      %{me: me, members_space: members_space} = promotion(ctx, :promote_invite_host)
+
+      # A principal who isn't a member yet, where no role can configure the
+      # group: refused before any invite is sent.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "admin", actions: ["invite"]},
+        %{role: "member", actions: []}
+      ])
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.delete", %{
+          space: members_space,
+          collection: "org.atgrp.membership",
+          rkey: me
+        })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_admin_role}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, ["did:plc:group", me, nil])
+    end
+
+    test "a role named admin that can't configure the group is no admin", ctx do
+      %{me: me, member!: member!, roles_now: roles_now, delete: delete} =
+        promotion(ctx, :promote_named_admin_host)
+
+      # Already holding a role named admin that can't configure the group:
+      # that is no admin. With steward there to give, steward is given and
+      # confirmed; with only that admin, no_admin_role; never a deletion on
+      # the strength of "admin" alone.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "admin", actions: ["invite"]},
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member", "admin"])
+      assert {:ok, %{deleted: true}} = delete.()
+      assert "steward" in roles_now.()
+
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "admin", actions: ["invite"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member", "admin"])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_admin_role}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, ["did:plc:group", me, nil])
+
+      assert roles_now.() == ["member", "admin"]
+    end
+
+    # Holding a configuring role already (gained after the agent's scan) is
+    # confirmed as a new promotion is, not taken on its say.
+    test "a principal who already holds a configuring role is confirmed too", ctx do
+      %{member!: member!, delete: delete} = promotion(ctx, :promote_already_host)
+
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member", "steward"])
+      Application.put_env(:at_mcp, :spaces_session_test_viewer_actions, ["invite"])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "don't include group.configure"
+
+      # Confirmed by its own actions: the deletion goes ahead.
+      Application.delete_env(:at_mcp, :spaces_session_test_viewer_actions)
+      assert {:ok, %{deleted: true}} = delete.()
+    end
+
+    test "a promotion not there on reading back is not confirmed", ctx do
+      %{member!: member!, delete: delete} = promotion(ctx, :promote_dropped_host)
+
+      # Written, but not there on reading back: not confirmed, not deleted.
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member"])
+      File.write!(ctx.fixture, Jason.encode!(%{group_drop_writes: true}))
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "couldn't be confirmed"
+      File.write!(ctx.fixture, "{}")
     end
 
     # Not read, or not made an admin, is not a no: a deletion can't be
-    # undone, so it waits unless the principal says false.
-    test "a deletion the last-admin check couldn't run for, or whose admin step failed, waits unless make_principal_admin is false",
+    # undone, so it waits, whatever make_principal_admin says.
+    test "a deletion the last-admin check couldn't run for, or whose admin step failed, is refused whatever make_principal_admin says",
          ctx do
       start_group_host(:last_admin_unchecked_host)
       ctx.write_accounts.(@rotation)
@@ -7386,7 +7867,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Its key isn't here (as for an agent whose key no longer signs in):
       # the check can't run, and the refusal says how to go on.
-      for make <- [nil, true] do
+      for make <- [nil, true, false] do
         assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked, message: message}} =
                  AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, make])
 
@@ -7394,7 +7875,8 @@ defmodule AtMcp.SpacesSessionTest do
         assert message =~ "couldn't run"
         assert message =~ "login key isn't on this installation"
         assert message =~ "start_agent"
-        assert message =~ "make_principal_admin false"
+        refute message =~ "make_principal_admin false"
+        refute message =~ "anyway"
       end
 
       refute_received {:agent_route, :delete, _}
@@ -7419,16 +7901,18 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message =~ "Nothing was deleted"
       assert message =~ "add_group_admin"
-      assert message =~ "make_principal_admin false"
+      refute message =~ "make_principal_admin false"
+      refute message =~ "anyway"
       refute_received {:agent_route, :delete, _}
 
-      # Said knowingly, false deletes it without the check.
+      # false is no way around the check either: without the key, still
+      # nothing is deleted.
       File.rm!(AtMcp.Spaces.key_path(agent))
 
-      assert {:ok, %{deleted: true, last_admin: %{checked: false}}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, false])
 
-      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+      refute_received {:agent_route, :delete, _}
     end
 
     test "add_group_admin makes a member an admin, and as_agent must be one of this account's agents",
@@ -7464,6 +7948,15 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert message =~ "as_agent must be one of this account's direct agents"
+
+      # Not this account's agent at all: its own detail, which
+      # delete_agent's check matches on, not its words.
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_own_agent}} =
+               AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 "did:plc:stranger"
+               ])
 
       # Nor as an agent's agent, whose own principal signs in as it.
       File.write!(AtMcp.Spaces.key_path("did:plc:sub"), "{}")

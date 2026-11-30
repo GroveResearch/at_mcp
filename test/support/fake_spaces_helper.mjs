@@ -222,6 +222,13 @@ const methods = {
       const status = 'group_refuse_status' in f ? (f.group_refuse_status ?? undefined) : 400
       throw { class: 'refused', code: refuse, status, message: f.group_refuse_message ?? 'refused' }
     }
+    // A record the group writes is there to read back, as on the host,
+    // unless the fixture says the host answers without applying it.
+    if (!fixture().group_drop_writes) {
+      for (const c of p.calls) {
+        if (c.method === 'com.atproto.space.putRecord') keyed.set(`${c.body.space} ${c.body.collection} ${c.body.rkey}`, c.body.record)
+      }
+    }
     return {
       results: p.calls.map((c) => ({
         uri: `${c.body.space ?? 'at:space/x'}/${c.body.repo ?? 'x'}/${c.body.collection ?? 'x'}/${c.body.rkey ?? '3kgroupfake'}`,
