@@ -1175,11 +1175,13 @@ defmodule AtMcp.Spaces do
              do: :ok,
              else: invalid("level", "must be one of #{Enum.join(@group_levels, ", ")}")
            ),
-         :ok <- in_group(session, group, given) do
-      # Named as it was given, beside its DID.
+         {:ok, row} <- in_group(session, group, given) do
+      # Named by its handle beside its DID: as it was given, else as the
+      # group host lists it.
       handle =
         if is_binary(given) and not String.starts_with?(given, "did:"),
-          do: String.trim_leading(given, "@")
+          do: String.trim_leading(given, "@"),
+          else: if(is_binary(row["handle"]) and row["handle"] != "", do: row["handle"])
 
       {:ok, %{group: group, handle: handle, level: level}}
     end
@@ -1209,14 +1211,17 @@ defmodule AtMcp.Spaces do
   defp in_group(session, group, given) do
     case member_groups(session, Session.did(session)) do
       {:ok, groups} ->
-        if Enum.any?(groups, &(&1["did"] == group)),
-          do: :ok,
-          else:
+        case Enum.find(groups, &(&1["did"] == group)) do
+          %{} = row ->
+            {:ok, row}
+
+          nil ->
             {:error,
              Failure.new(:refused,
                detail: :not_a_member,
                message: "This account isn't in #{given}; nothing was changed."
              )}
+        end
 
       _ ->
         {:error,

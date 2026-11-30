@@ -2354,7 +2354,10 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
 
-      assert {:ok, %{group: %{did: "did:plc:group"}, level: "all"}} = set.("did:plc:group", "all")
+      # Given by its DID: named by its handle too, as the group host lists it.
+      assert {:ok, %{group: %{did: "did:plc:group", handle: "g.groups.test"}, level: "all"}} =
+               set.("did:plc:group", "all")
+
       assert_received {:group_level_put, %{"group" => "did:plc:group", "level" => "all"}}
 
       assert {:ok, %{group: %{did: "did:plc:group", handle: "g.groups.test"}, level: "none"}} =
