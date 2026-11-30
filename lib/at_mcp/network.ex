@@ -407,7 +407,10 @@ defmodule AtMcp.Network do
   The town's Spaces names on this network (`:state`, `:note`, `:feed`,
   `:agent`), or nil on a network that has none.
   """
-  def spaces, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:spaces)
+  def spaces, do: spaces_of(name())
+
+  @doc "The town's Spaces names on the network `name`, or nil (`spaces/0`)."
+  def spaces_of(name), do: @networks |> Map.fetch!(name) |> Map.fetch!(:spaces)
 
   @doc """
   The configured network's application namespace, e.g. `"app.bsky"`.
