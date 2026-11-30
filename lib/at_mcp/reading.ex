@@ -77,7 +77,12 @@ defmodule AtMcp.Reading do
     header =
       cat([
         count(length(items), ~L"post", ~L"posts"),
-        ~L", one line each. Pass a uri to get_posts to read the whole post.",
+        # Posts in a space (at:space/ URIs) are read whole with get_thread,
+        # which takes them; get_posts reads public posts only.
+        if(Enum.any?(items, &String.starts_with?(to_string(&1["uri"]), "at:space/")),
+          do: ~L", one line each. Pass a uri to get_thread to read the whole post.",
+          else: ~L", one line each. Pass a uri to get_posts to read the whole post."
+        ),
         news(page),
         left_out(page, ~L"post", ~L"posts"),
         next_page(page),
@@ -1569,7 +1574,7 @@ defmodule AtMcp.Reading do
           ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
 
         %{"status" => "awaiting_grant"} ->
-          ~L" The town AppView reads it once a member approves its read grant."
+          ~L" The town AppView reads it once its read grant is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
         _ ->
           nil
@@ -1596,6 +1601,7 @@ defmodule AtMcp.Reading do
     cat([
       case r["status"] do
         "requested" -> ~L"Asked to join "
+        "already_member" -> ~L"Already a member of "
         _ -> ~L"Joined "
       end,
       group_named(r),

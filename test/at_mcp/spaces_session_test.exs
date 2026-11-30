@@ -482,6 +482,55 @@ defmodule AtMcp.SpacesSessionTest do
       assert write["params"]["record"]["text"] == "hello group"
       assert AtMcp.Effects.quota_status(ctx.effects).used == 1
     end
+
+    # Not a member, no post: refused before a slot, with nothing sent and
+    # nothing counted. A group it is in still takes the post.
+    test "post with a space refuses a group this account isn't in, before writing or counting",
+         ctx do
+      start_group_host(:post_member_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      elsewhere = "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/town.delve.space.feed/general"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member, message: message}} =
+               AtMcp.Effects.post(ctx.effects, "hello", space: elsewhere)
+
+      assert message =~ "isn't a member"
+      assert message =~ "nothing counted"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+
+      # The group host down, or failing: neither a no nor a yes. Nothing is
+      # sent or counted, and trying again is safe.
+      group = "at:space/did:plc:group/town.delve.space.feed/general"
+      host = Application.get_env(:at_mcp, :group_host)
+
+      for down <- ["http://127.0.0.1:1"] do
+        Application.put_env(:at_mcp, :group_host, down)
+
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  kind: :indeterminate,
+                  detail: :membership_unknown,
+                  message: m
+                }} =
+                 AtMcp.Effects.post(ctx.effects, "hello group", space: group)
+
+        assert m =~ "nothing was sent" and m =~ "Trying again is safe"
+      end
+
+      Application.put_env(:at_mcp, :group_host, host)
+      Application.put_env(:at_mcp, :spaces_session_test_actor_groups_status, 503)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :membership_unknown}} =
+               AtMcp.Effects.post(ctx.effects, "hello group", space: group)
+
+      Application.delete_env(:at_mcp, :spaces_session_test_actor_groups_status)
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+
+      assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "hello group", space: group)
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 1
+    end
   end
 
   describe "an inbox without a standing reader" do
@@ -1022,10 +1071,20 @@ defmodule AtMcp.SpacesSessionTest do
       json(conn, %{members: found})
     end
 
-    get("/xrpc/org.atgrp.internal.getActorGroups",
-      do:
-        json(conn, %{groups: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}]})
-    )
+    # The account is in the group unless a test says it isn't yet; joining
+    # makes it one.
+    get "/xrpc/org.atgrp.internal.getActorGroups" do
+      status = Application.get_env(:at_mcp, :spaces_session_test_actor_groups_status, 200)
+
+      groups =
+        if Application.get_env(:at_mcp, :spaces_session_test_member, true),
+          do: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}],
+          else: []
+
+      if status == 200,
+        do: json(conn, %{groups: groups}),
+        else: send_resp(conn, status, ~s({"error":"Unavailable"}))
+    end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
       json(conn, %{
@@ -1175,6 +1234,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       case Application.get_env(:at_mcp, :spaces_session_test_join, "admitted") do
         "admitted" ->
+          Application.put_env(:at_mcp, :spaces_session_test_member, true)
           json(conn, %{status: "admitted", membership: %{uri: "at:space/x", cid: "c"}})
 
         status ->
@@ -2181,6 +2241,9 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",
          ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2288,6 +2351,9 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     test "a group's handle that does not resolve is found among the account's invites", ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2334,6 +2400,9 @@ defmodule AtMcp.SpacesSessionTest do
     # group's members space, which the roster counts.
     test "joining writes this account's confirmation in the group's members space; leaving removes it first",
          ctx do
+      # Not in the group yet: joining is what makes it a member.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
 
@@ -2376,6 +2445,7 @@ defmodule AtMcp.SpacesSessionTest do
     # group can make someone a member who never asked.
     test "a membership this account never asked for gets no confirmation; one it asked for, admitted later, does",
          ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_member) end)
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
       File.rm(AtMcp.Spaces.asked_path())
@@ -2401,11 +2471,14 @@ defmodule AtMcp.SpacesSessionTest do
       # It asks; the group decides later. Admitted, the next first sight of
       # the group confirms it, once.
       Application.put_env(:at_mcp, :spaces_session_test_join, "pending")
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
 
       assert {:ok, %{"status" => "pending"}} =
                AtMcp.Effects.spaces(ctx.effects, :join_group, ["did:plc:group"])
 
       assert puts.() == 0
+      # Admitted later.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
       {_, state} = InboxTokens.vouch_all(InboxTokens.initial(), [{:agent, ctx.effects}])
       assert puts.() == 1
       {_, _} = InboxTokens.vouch_all(InboxTokens.initial(), [{:agent, ctx.effects}])
@@ -2629,7 +2702,8 @@ defmodule AtMcp.SpacesSessionTest do
       refute made.notifications_member =~ "bot member"
 
       text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
-      assert text =~ "once a member approves its read grant"
+      assert text =~ "once its read grant is approved"
+      assert text =~ "approve_group_app"
       refute text =~ "bot member"
 
       # The AppView's request to join is there (the stand-in lists one), and
@@ -2693,6 +2767,35 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:error, %AtMcp.Effects.Failure{message: message}} = create.("garden")
         assert message =~ says
       end
+    end
+
+    # A member already gets no invite, and the group host's raw refusal of
+    # one isn't what's said.
+    test "invite_to_group to someone already a member sends nothing and says so", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:group",
+          space: "at:space/did:plc:group/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: "did:plc:friend",
+          record: %{"$type" => "org.atgrp.membership", "roles" => ["member"]}
+        })
+
+      acts = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "group.act")) end
+      before = acts.()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :already_member, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :invite_to_group, [
+                 "did:plc:group",
+                 "did:plc:friend",
+                 nil
+               ])
+
+      assert message =~ "already a member" and message =~ "no invite was sent"
+      assert acts.() == before
     end
 
     test "invite_to_group writes the invite as the group into their inbox; join requests are listed, admitted and denied",

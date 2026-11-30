@@ -884,7 +884,8 @@ defmodule AtMcp.Spaces do
   """
   def join_group(session, group, invite \\ nil, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         :ok <- can_confirm(session) do
+         :ok <- can_confirm(session),
+         :not_member <- already_member(session, group) do
       body =
         %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
@@ -907,6 +908,30 @@ defmodule AtMcp.Spaces do
             {:ok, joined}
         end
       end
+    else
+      {:member, group} ->
+        {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
+
+      other ->
+        other
+    end
+  end
+
+  # A member already, as the group host lists the account's groups: nothing
+  # to join, and not said as joining again. A host that can't be read now
+  # isn't taken for a yes.
+  defp already_member(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+           "actor" => Session.did(session),
+           "limit" => 100
+         }) do
+      {:ok, body} ->
+        if Enum.any?(body["groups"] || [], &(&1["did"] == group)),
+          do: {:member, group},
+          else: :not_member
+
+      _ ->
+        :not_member
     end
   end
 
@@ -2150,7 +2175,7 @@ defmodule AtMcp.Spaces do
                nil
 
              not member_path?() ->
-               "The town AppView sends the group's members their notifications once a member approves its read grant, which gives it read-only access."
+               "The town AppView sends the group's members their notifications once its read grant, which gives it read-only access, is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
              policy == "invite" ->
                "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
@@ -2331,7 +2356,8 @@ defmodule AtMcp.Spaces do
   """
   def invite_to_group(session, group, who, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         {:ok, person} <- account_arg(session, who) do
+         {:ok, person} <- account_arg(session, who),
+         :ok <- not_a_member_yet(session, group, person, who) do
       inbox = "at:space/#{person}/org.atgrp.inbox/self"
       now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
@@ -2365,6 +2391,28 @@ defmodule AtMcp.Spaces do
         error ->
           error
       end
+    end
+  end
+
+  # A member already, by its membership in the group's members space: no
+  # invite is sent, and the group host's raw refusal isn't what's said. One
+  # that can't be read now isn't taken for a yes.
+  defp not_a_member_yet(session, group, person, who) do
+    case helper(session, "space.records.get", %{
+           space: members_space(group),
+           collection: "org.atgrp.membership",
+           rkey: person,
+           repo: group
+         }) do
+      {:ok, %{"value" => %{}}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :already_member,
+           message: "#{who} is already a member of #{group}: no invite was sent."
+         )}
+
+      _ ->
+        :ok
     end
   end
 
@@ -2779,7 +2827,8 @@ defmodule AtMcp.Spaces do
         do: {%{text: text, facets: []}, []},
         else: AtMcp.RichText.build(text, session)
 
-    with {:ok, reply, parent_langs} <- space_reply_ref(session, Keyword.get(opts, :reply_to)) do
+    with :ok <- may_post_in(session, space),
+         {:ok, reply, parent_langs} <- space_reply_ref(session, Keyword.get(opts, :reply_to)) do
       record =
         AtMcp.ATProto.post_record(
           text: rich.text,
@@ -2796,6 +2845,53 @@ defmodule AtMcp.Spaces do
          unresolved: unresolved,
          reply: Keyword.get(opts, :reply_to)
        }}
+    end
+  end
+
+  # A post in another account's space goes only where this account is a
+  # member: asked before a write slot is taken, so a post to a group it
+  # isn't in is refused with nothing sent and nothing counted. Its own
+  # spaces need no asking, nor does an installation with no group host. A
+  # group host that can't be read now is neither a no nor a yes: nothing is
+  # sent, and trying again is safe.
+  defp may_post_in(session, space) do
+    me = Session.did(session)
+
+    case String.split(String.replace_prefix(space, "at:space/", ""), "/") do
+      [^me | _] ->
+        :ok
+
+      [authority | _] ->
+        case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+               "actor" => me,
+               "limit" => 100
+             }) do
+          {:ok, body} ->
+            if Enum.any?(body["groups"] || [], &(&1["did"] == authority)),
+              do: :ok,
+              else:
+                {:error,
+                 Failure.new(:refused,
+                   detail: :not_a_member,
+                   message:
+                     "This account isn't a member of #{authority}, so it can't post in its space: nothing was sent, and nothing counted against the write quota. Join it first (join_group, or accept_group_invite for an invite)."
+                 )}
+
+          # No group host configured here: nothing to ask, so as before.
+          {:error, %Failure{detail: :no_group_host}} ->
+            :ok
+
+          {:error, reason} ->
+            {:error,
+             Failure.new(:indeterminate,
+               detail: :membership_unknown,
+               message:
+                 "Whether this account is a member of #{authority} couldn't be read from the group host now (#{failure_text(to_failure(reason))}), so nothing was sent, and nothing counted against the write quota. Trying again is safe."
+             )}
+        end
+
+      _ ->
+        :ok
     end
   end
 
