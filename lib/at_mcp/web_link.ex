@@ -105,9 +105,11 @@ defmodule AtMcp.WebLink do
           handle
         )
 
-  @doc "Whether `did` has the DID syntax of the AT Protocol specification."
+  @doc "Whether `did` has the DID syntax of the AT Protocol specification, at most 2048 characters."
   def did?(did),
-    do: is_binary(did) and Regex.match?(~r/\Adid:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]\z/, did)
+    do:
+      is_binary(did) and byte_size(did) <= 2048 and
+        Regex.match?(~r/\Adid:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]\z/, did)
 
   # A segment as the app writes it: the app joins the handle or DID and the
   # rkey into the path as they are (`makeProfileLink`), and `toShareUrl`'s

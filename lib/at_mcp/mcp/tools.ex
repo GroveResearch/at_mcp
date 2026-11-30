@@ -1280,21 +1280,25 @@ defmodule AtMcp.MCP.Tools do
   defp positioned(result, _args, _state, _feed, _fetch, _started), do: result
 
   @doc """
-  A notifications page without the posts made in the account's groups
-  (`space-post`), unless the read asks for them (`include_group_posts`, or
-  `reasons` naming them): a busy group would fill the list. Says how many
-  it left out (`group_posts_hidden`); `get_my_groups` counts them by group.
+  A notifications page as the AppView answers it. The AppView applies each
+  group's level (L40) to the list and its count, so a group's posts are in
+  it where the account set that group to all, and nothing is filtered here
+  a second time. Only where the AppView lacks the levels' methods are the
+  posts in the account's groups (`space-post`) left out, as a busy group
+  would fill the list, unless the read asks for them (`include_group_posts`,
+  or `reasons` naming them); `group_posts_hidden` says how many.
   """
   def without_group_posts({:ok, %{items: items} = page}, args) when is_list(items) do
+    {missing?, page} = Map.pop(page, :levels_missing, false)
+    page = Map.delete(page, :levels_unknown)
+
     asked? =
       Map.get(args, :uris) not in [nil, []] or
         Map.get(args, :include_group_posts) == true or
         "space-post" in (Map.get(args, :reasons) || [])
 
-    if asked? do
-      {:ok, page}
-    else
-      {posts, rest} = Enum.split_with(items, &group_post?(&1))
+    if missing? and not asked? do
+      {posts, rest} = Enum.split_with(items, &((&1[:reason] || &1["reason"]) == "space-post"))
 
       # The AppView's stand-in marker sits at the newest notification, which
       # may be a group post: told apart here, before that post leaves the
@@ -1306,12 +1310,12 @@ defmodule AtMcp.MCP.Tools do
          group_posts_hidden: length(posts),
          seen_stand_in: stand_in?(page)
        })}
+    else
+      {:ok, page}
     end
   end
 
   def without_group_posts(result, _args), do: result
-
-  defp group_post?(item), do: (item[:reason] || item["reason"]) == "space-post"
 
   @uris_conflicts %{
     reasons: "can't be given with reasons: uris names the notifications to read",

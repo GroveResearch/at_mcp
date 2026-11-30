@@ -1679,16 +1679,16 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
           ),
+        "group_posts_hidden" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
+        },
         "uris_missing" => %{
           "type" => ["array", "null"],
           "items" => %{"type" => "string"},
           "description" =>
             "With uris: those not found among the account's newest notifications (older, or gone)"
-        },
-        "group_posts_hidden" => %{
-          "type" => ["integer", "null"],
-          "description" =>
-            "How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
         },
         "read_position_unsaved" =>
           nullable_string("The error that stopped at_mcp from saving the read position."),
@@ -1777,6 +1777,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
         "new_posts_since" =>
           nullable_string("last read here, or never read here (every post counts as new)"),
+        "notifications" =>
+          nullable_string(
+            "What this account hears from the group: all (every post), mentionsAndReplies (the default: invites, mentions and replies), none (only an invite), or unavailable where Delvetown's notification service doesn't say; set_group_notifications sets it"
+          ),
         "town_declined" =>
           nullable_boolean(
             "True when the founder chose no town AppView grant (town_notifications false): members get no Delvetown notifications from it"
@@ -1787,23 +1791,31 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "appview_request" =>
           nullable_string(
-            "The AppView's request_uri to approve, with preview_group_app first; given only while the group host still takes it"
+            "Deprecated: always null. The AppView's request is no longer offered, as it may have lapsed; appview_checked_at says when at_mcp last found it not reading the group"
+          ),
+        "appview_check_stale" =>
+          nullable_boolean(
+            "True when that check is more than an hour old: not checked since appview_checked_at"
+          ),
+        "appview_checked_at" =>
+          nullable_string(
+            "When at_mcp last found the town AppView not reading the group, at its sync"
           ),
         "appview_request_used" =>
           nullable_boolean(
-            "True when the AppView still asks with a request approved here, so it doesn't read the group yet: nothing to approve on it"
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
           ),
         "appview_delivery" =>
           nullable_string(
-            "For a request used here: yes, its approval reached the AppView (a request is recorded as used only then)"
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
           ),
         "appview_request_expired" =>
           nullable_boolean(
-            "True when the group host says the AppView's last request is gone (expired, or used): nothing to approve until it asks again"
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
           ),
         "appview_request_unavailable" =>
           nullable_boolean(
-            "True when the group host turned down a check of the AppView's request, so it isn't offered: nothing to approve until it asks again"
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
           ),
         "added_by_group" =>
           nullable_boolean(
@@ -1852,7 +1864,26 @@ defmodule AtMcp.MCP.Schemas do
     }
 
   defp spaces_schema(:groups),
-    do: object(%{"groups" => %{"type" => ["array", "null"], "items" => group_schema()}})
+    do:
+      object(%{
+        "groups" => %{"type" => ["array", "null"], "items" => group_schema()},
+        "cursor" => nullable_string(),
+        "total" => %{"type" => ["integer", "null"]}
+      })
+
+  defp spaces_schema(:group_level),
+    do:
+      object(%{
+        "group" => %{
+          "type" => ["object", "null"],
+          "description" => "The group: its DID, and its handle where it was given by one",
+          "properties" => %{
+            "did" => %{"type" => "string"},
+            "handle" => %{"type" => ["string", "null"]}
+          }
+        },
+        "level" => nullable_string("all, mentionsAndReplies or none, as set")
+      })
 
   defp spaces_schema(:note), do: object(note_properties())
 

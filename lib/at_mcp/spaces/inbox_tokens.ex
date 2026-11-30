@@ -97,6 +97,10 @@ defmodule AtMcp.Spaces.InboxTokens do
        every: every,
        keepalive: Keyword.get(opts, :keepalive_ms, @keepalive_ms),
        token_every: Keyword.get(opts, :token_ms, @token_ms),
+       # How a group's AppView registration is checked again, and the time
+       # in milliseconds: tests give their own.
+       recheck: Keyword.get(opts, :recheck),
+       clock: Keyword.get(opts, :clock),
        last: %{},
        # account id => %{mode: :reader | :tokens, at: when last registered}
        modes: %{},
@@ -149,7 +153,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   # what each account did, and the state after.
   def vouch_all(state, accounts \\ nil) do
     if on?() do
-      now = System.monotonic_time(:millisecond)
+      now = if state[:clock], do: state.clock.(), else: System.monotonic_time(:millisecond)
       state = tell_sign_ins(state, now)
 
       Enum.reduce(accounts || running(), {%{}, state}, fn {id, effects}, {last, state} ->
@@ -197,10 +201,17 @@ defmodule AtMcp.Spaces.InboxTokens do
 
     entry =
       cond do
-        is_nil(entry) or renewed? -> check_groups(id, effects, true, entry, now)
-        now - entry.checked_at >= state.keepalive -> check_groups(id, effects, :new, entry, now)
-        true -> entry
+        is_nil(entry) or renewed? ->
+          check_groups(id, effects, true, entry, now, state.keepalive)
+
+        now - entry.checked_at >= state.keepalive ->
+          check_groups(id, effects, :new, entry, now, state.keepalive)
+
+        true ->
+          entry
       end
+
+    entry = entry && recheck_appview(effects, entry, now, state)
 
     case entry do
       nil ->
@@ -225,7 +236,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  defp check_groups(id, effects, register, previous, now) do
+  defp check_groups(id, effects, register, previous, now, keepalive) do
     known = if previous, do: previous.groups, else: %{}
 
     register =
@@ -240,13 +251,27 @@ defmodule AtMcp.Spaces.InboxTokens do
             not Map.has_key?(known, g),
             do: AtMcp.Effects.spaces(effects, :ensure_confirmed, [g])
 
+        registered =
+          for %{group: g} <- found, registers?(register, g), do: g
+
+        # The groups registered together now are next checked spread across
+        # the keepalive, the last at its end, so none waits longer than the
+        # keepalive plus one pass, and they never all come due at once.
+        spread =
+          registered
+          |> Enum.sort()
+          |> Enum.with_index(1)
+          |> Map.new(fn {g, i} -> {g, now + div(keepalive * i, max(length(registered), 1))} end)
+
         groups =
           Map.new(found, fn %{group: g} = info ->
             {g,
              %{
                member?: info.member?,
                spaces: info.spaces,
-               token_at: get_in(known, [g, :token_at])
+               token_at: get_in(known, [g, :token_at]),
+               # When the town AppView's reading of it is next checked.
+               hearing_due: spread[g] || get_in(known, [g, :hearing_due]) || now + keepalive
              }}
           end)
 
@@ -260,6 +285,70 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   catch
     :exit, _ -> previous
+  end
+
+  defp registers?({:except, skip}, g), do: g not in skip
+  defp registers?(register, _g), do: register == true
+
+  # Every known group's registration is checked again at the first pass
+  # after it comes due: within the keepalive plus one pass of its last check,
+  # as their first checks are spread across the keepalive. A check that fails,
+  # or whose call exits, is tried again sooner, leaves the last check's
+  # record (AtMcp.Spaces.Hearing) as it was, and never stops the others.
+  @recheck_retry_ms 5 * 60_000
+
+  defp recheck_appview(effects, entry, now, state) do
+    due = for {g, info} <- entry.groups, now >= (info[:hearing_due] || now), do: {g, info}
+
+    results =
+      for {g, info} <- due do
+        ok? =
+          case info.spaces do
+            [members | _] when is_binary(members) ->
+              case recheck_one(state, effects, g, members) do
+                {:ok, _} ->
+                  true
+
+                {:error, reason} ->
+                  Logger.info(
+                    "checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}"
+                  )
+
+                  false
+              end
+
+            _ ->
+              false
+          end
+
+        {g, ok?}
+      end
+
+    # Failures are tried again spread over one more retry interval, so after
+    # an outage they don't all come due at once and stay bunched.
+    failed = for {g, false} <- results, do: g
+    n = max(length(failed), 1)
+    retry = min(@recheck_retry_ms, state.keepalive)
+
+    retries =
+      failed
+      |> Enum.sort()
+      |> Enum.with_index()
+      |> Map.new(fn {g, i} -> {g, now + retry + div(retry * i, n)} end)
+
+    Enum.reduce(results, entry, fn {g, ok?}, entry ->
+      due_at = if ok?, do: now + state.keepalive, else: retries[g]
+      put_in(entry, [:groups, g, :hearing_due], due_at)
+    end)
+  end
+
+  defp recheck_one(state, effects, group, members) do
+    case state[:recheck] do
+      fun when is_function(fun, 3) -> fun.(effects, group, members)
+      _ -> AtMcp.Effects.spaces(effects, :recheck_appview, [group, members])
+    end
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   defp vouch_space(effects, space) do

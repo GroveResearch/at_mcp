@@ -93,6 +93,7 @@ defmodule AtMcp.PublishingQuotaTest do
     "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
     "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},
     "endorse_agent" => %{"agent" => "did:plc:agent"},
+    "set_group_notifications" => %{"group" => "did:plc:group", "level" => "all"},
     "stop_agent" => %{"agent" => "did:plc:agent"},
     "start_agent" => %{"agent" => "did:plc:agent"},
     "offer_agent_handoff" => %{"agent" => "did:plc:agent", "to" => "did:plc:next"},

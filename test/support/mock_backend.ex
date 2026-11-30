@@ -556,6 +556,30 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:endorse_check, [agent]), do: agent
   defp spaces_summary(:write_endorsement, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
 
+  defp spaces_summary(:levels_not_served?, []),
+    do: Application.get_env(:at_mcp, :mock_levels_missing, false)
+
+  defp spaces_summary(:levels_state, []),
+    do:
+      if(Application.get_env(:at_mcp, :mock_levels_missing, false),
+        do: :not_served,
+        else: :served
+      )
+
+  defp spaces_summary(:join_check, [group | _]), do: %{group: group, invite: nil, message: nil}
+
+  defp spaces_summary(:write_join, [%{group: group}]),
+    do: %{"status" => "admitted", "group" => %{did: group}}
+
+  defp spaces_summary(:group_level_check, [group, level]),
+    do: %{group: group, handle: nil, level: level}
+
+  defp spaces_summary(:write_group_level, [%{group: group, level: level}]),
+    do: %{group: %{did: group}, level: level}
+
+  defp spaces_summary(:set_group_notifications, [group, level]),
+    do: %{group: %{did: group}, level: level}
+
   defp spaces_summary(:get_principals, [account]),
     do: %{did: account, principals: [%{did: "did:plc:principal", confirmed: true}]}
 

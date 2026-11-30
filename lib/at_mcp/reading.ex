@@ -950,16 +950,40 @@ defmodule AtMcp.Reading do
   defp readable(_text), do: nil
 
   @doc "The groups this account is in, with the feeds to post in and read."
-  def groups(%{"groups" => groups}) when is_list(groups) do
+  def groups(%{"groups" => groups} = page) when is_list(groups) do
+    total = if is_integer(page["total"]), do: page["total"], else: length(groups)
+
     header =
-      if groups == [],
-        do: ~L"This account is in no groups. get_group_invites lists the invites waiting for it.",
-        else: cat([~L"This account is in ", count(length(groups), ~L"group", ~L"groups"), ~L"."])
+      cond do
+        total == 0 ->
+          ~L"This account is in no groups. get_group_invites lists the invites waiting for it."
+
+        total > length(groups) ->
+          cat([
+            ~L"This account is in ",
+            count(total, ~L"group", ~L"groups"),
+            ~L"; this page lists ",
+            count(length(groups), ~L"of them", ~L"of them"),
+            ~L"."
+          ])
+
+        true ->
+          cat([~L"This account is in ", count(total, ~L"group", ~L"groups"), ~L"."])
+      end
 
     blocks =
       groups |> Enum.with_index(1) |> Enum.map(fn {g, n} -> group_block(g, numbered(n)) end)
 
-    to_text(join([header | blocks], :blank))
+    more =
+      if is_binary(page["cursor"]),
+        do:
+          cat([
+            ~L"More groups: get_my_groups with cursor ",
+            ident(page["cursor"]),
+            ~L" lists the next page."
+          ])
+
+    to_text(join([header | blocks] ++ List.wrap(more), :blank))
   end
 
   def groups(_other), do: nil
@@ -998,36 +1022,26 @@ defmodule AtMcp.Reading do
           do:
             ~L"Delvetown notifications: off (declined at founding). approve_group_app for the town AppView, when it asks, turns them on."
         ),
-        cond do
-          g["appview_lost"] == true and g["appview_request_used"] == true ->
-            ~L"Delvetown isn't hearing from this group yet. Its request to reconnect was approved here and delivered to it, so that request is used and there is nothing to approve on it: at_mcp approves Delvetown's next request at its next sync, and get_my_groups shows it if it waits for a member."
-
-          g["appview_lost"] == true and g["appview_request_expired"] == true ->
-            ~L"Delvetown isn't hearing from this group, so its members get no notifications from it. The group host no longer has its last request to reconnect (it expired, or was used), so there is nothing to approve now: at_mcp approves its next request at its next sync, and get_my_groups shows it if it waits for a member."
-
-          g["appview_lost"] == true and g["appview_request_unavailable"] == true ->
-            ~L"Delvetown isn't hearing from this group, so its members get no notifications from it. The group host turned down a check of its last request to reconnect, so it isn't offered here: at_mcp approves its next request at its next sync, and get_my_groups shows it if it waits for a member."
-
-          true ->
-            nil
-        end,
-        if(
-          g["appview_lost"] == true and g["appview_request_used"] != true and
-            g["appview_request_expired"] != true and g["appview_request_unavailable"] != true,
+        if(g["appview_lost"] == true,
           do:
             cat([
-              ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
-              if(is_binary(g["appview_request"]),
+              if(is_binary(g["appview_checked_at"]),
                 do:
                   cat([
-                    ~L" (preview_group_app, then approve_group_app request_uri: ",
-                    ident(g["appview_request"]),
-                    ~L")"
-                  ])
+                    ~L"When at_mcp last checked (",
+                    ident(g["appview_checked_at"]),
+                    ~L"), Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then."
+                  ]),
+                else:
+                  ~L"When at_mcp last checked, Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then."
               ),
-              ~L"."
+              if(g["appview_check_stale"] == true,
+                do: ~L" It hasn't been checked since."
+              ),
+              ~L" at_mcp asks the town AppView again on a later sync and approves the request it makes then; an app's request to approve now goes through preview_group_app, then approve_group_app."
             ])
         ),
+        group_level(g["notifications"]),
         new_posts(g),
         if(feeds != [],
           do:
@@ -1040,6 +1054,20 @@ defmodule AtMcp.Reading do
       :line
     )
   end
+
+  # What the account hears from the group, as the web's bell says it.
+  defp group_level("all"), do: ~L"You hear about: every post (set_group_notifications)."
+
+  defp group_level("mentionsAndReplies"),
+    do: ~L"You hear about: invites, mentions and replies (set_group_notifications)."
+
+  defp group_level("none"),
+    do: ~L"You hear about: nothing but an invite (set_group_notifications)."
+
+  defp group_level("unavailable"),
+    do: ~L"What you hear about it can't be read from Delvetown's notification service now."
+
+  defp group_level(_), do: nil
 
   defp new_posts(%{"new_posts" => n} = g) when is_integer(n) do
     cat([
@@ -1684,6 +1712,17 @@ defmodule AtMcp.Reading do
           nil
       end,
       if(is_binary(r["name_note"]), do: cat([~L" ", literal(r["name_note"])]))
+    ])
+  end
+
+  defp written_line("set_group_notifications", r) do
+    cat([
+      group_named(r),
+      case r["level"] do
+        "all" -> ~L": you'll now hear about every post."
+        "none" -> ~L": you'll now hear only about an invite."
+        _ -> ~L": you'll now hear about invites, mentions and replies."
+      end
     ])
   end
 
@@ -4238,6 +4277,7 @@ defmodule AtMcp.Reading do
   defp still_unread(_page), do: nil
 
   # New posts in the account's groups aren't listed by default.
+
   defp group_posts_hidden(%{"group_posts_hidden" => n}) when is_integer(n) and n > 0,
     do:
       cat([

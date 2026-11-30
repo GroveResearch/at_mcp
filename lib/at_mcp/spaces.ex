@@ -40,6 +40,11 @@ defmodule AtMcp.Spaces do
   alias AtMcp.Spaces.Helper
   alias ProtoRune.Session
 
+  # What to hear from each group (`set_group_notifications/3`); a group with
+  # no stored choice is mentionsAndReplies, as the AppView and the web read it.
+  @group_levels ~w(all mentionsAndReplies none)
+  @default_group_level "mentionsAndReplies"
+
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
@@ -1182,7 +1187,11 @@ defmodule AtMcp.Spaces do
   def group_spaces(session, opts \\ []) do
     reader = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
-    with {:ok, %{groups: groups}} <- get_my_groups(session) do
+    # Each group's spaces as the host shows them; none of get_my_groups'
+    # counts or levels, which the sync doesn't use.
+    with {:ok, rows} <- my_group_rows(session) do
+      groups = for r <- rows, is_binary(r["did"]), do: group_view(session, r["did"], r)
+
       {:ok,
        for %{did: did} = g <- groups, is_binary(did) do
          members =
@@ -1197,7 +1206,7 @@ defmodule AtMcp.Spaces do
              register -> register == true
            end
 
-         if register?, do: register_space(session, %{space: members})
+         if register?, do: hearing(session, did, register_space(session, %{space: members}))
 
          member? =
            case group_host_get(session, "org.atgrp.internal.listMembers", %{
@@ -1302,56 +1311,80 @@ defmodule AtMcp.Spaces do
   as `get_my_groups` does: its spaces, and its feeds to post in.
   """
   def join_group(session, group, invite \\ nil, message \\ nil) do
+    with {:ok, checked} <- join_check(session, group, invite, message),
+         do: write_join(session, checked)
+  end
+
+  @doc """
+  What `join_group/4` checks before it sends anything: the group, that the
+  account can confirm a membership, and whether it is a member already. A
+  check that can't be read sends nothing, and says trying again is safe.
+  """
+  def join_check(session, group, invite \\ nil, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         :ok <- can_confirm(session),
-         :not_member <- already_member(session, group) do
-      body =
-        %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
-
-      with {:ok, joined} <- group_host_post(session, "org.atgrp.requestJoin", body) do
-        case joined["status"] do
-          "admitted" ->
-            # Confirmed first, so the group as answered counts it. If it
-            # can't be written now, this account's asking is kept, so it is
-            # confirmed later.
-            result = confirm_membership(session, group)
-            if match?({:error, _}, result), do: remember_asked(session, group)
-            confirmation = confirmed(result)
-
-            {:ok,
-             joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
-
-          _ ->
-            # Asked, and waiting: confirmed when the group lets it in. The
-            # answer names the group, as an admitted join's does.
-            remember_asked(session, group)
-            {:ok, Map.put_new(joined, "group", group_name_view(session, group))}
-        end
+         :ok <- can_confirm(session) do
+      case already_member(session, group) do
+        :not_member -> {:ok, %{group: group, invite: invite, message: message}}
+        {:member, group} -> {:ok, %{already: group}}
+        other -> other
       end
-    else
-      {:member, group} ->
-        {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
+    end
+  end
 
-      other ->
-        other
+  @doc "The join `join_group/4` sends, once checked."
+  def write_join(session, %{already: group}),
+    do: {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
+
+  def write_join(session, %{group: group, invite: invite, message: message}) do
+    begin_join(session, group, invite, message)
+  end
+
+  defp begin_join(session, group, invite, message) do
+    body =
+      %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
+
+    with {:ok, joined} <- group_host_post(session, "org.atgrp.requestJoin", body) do
+      case joined["status"] do
+        "admitted" ->
+          # Confirmed first, so the group as answered counts it. If it
+          # can't be written now, this account's asking is kept, so it is
+          # confirmed later.
+          result = confirm_membership(session, group)
+          if match?({:error, _}, result), do: remember_asked(session, group)
+          confirmation = confirmed(result)
+
+          {:ok, joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
+
+        _ ->
+          # Asked, and waiting: confirmed when the group lets it in. The
+          # answer names the group, as an admitted join's does.
+          remember_asked(session, group)
+          {:ok, Map.put_new(joined, "group", group_name_view(session, group))}
+      end
     end
   end
 
   # A member already, as the group host lists the account's groups: nothing
   # to join, and not said as joining again. A host that can't be read now
   # isn't taken for a yes.
+  # Unknown isn't taken for "not a member": the join waits, nothing sent.
   defp already_member(session, group) do
-    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-           "actor" => Session.did(session),
-           "limit" => 100
-         }) do
-      {:ok, body} ->
-        if Enum.any?(body["groups"] || [], &(&1["did"] == group)),
+    case member_groups(session, Session.did(session)) do
+      {:ok, groups} ->
+        if Enum.any?(groups, &(&1["did"] == group)),
           do: {:member, group},
           else: :not_member
 
+      {:error, %Failure{detail: :no_group_host}} = error ->
+        error
+
       _ ->
-        :not_member
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :membership_unknown,
+           message:
+             "Whether this account is already in #{group} couldn't be read from the group host now, so nothing was sent. Trying again is safe."
+         )}
     end
   end
 
@@ -1359,15 +1392,15 @@ defmodule AtMcp.Spaces do
   The groups this account is in on the group host, each with its DID,
   handle, name, description, its spaces and the feeds among them.
   """
-  def get_my_groups(session, check_appview \\ false) do
-    with {:ok, body} <-
-           group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-             "actor" => Session.did(session),
-             "limit" => 50
-           }) do
+  def get_my_groups(session, check_appview \\ false, page \\ nil) do
+    with {:ok, all} <- my_group_rows(session),
+         {:ok, shown, next} <- groups_page(all, page) do
+      body = %{"groups" => shown}
+
       # The app's own count of unopened group posts, where the AppView has
       # it, so every count agrees with the app; else at_mcp's own.
       unread = group_unread(session)
+      levels = group_level_map(session)
 
       groups =
         for g <- body["groups"] || [] do
@@ -1377,6 +1410,9 @@ defmodule AtMcp.Spaces do
           |> Map.merge(
             if(unread, do: app_unread(unread, view.did), else: new_posts(session, view.feeds))
           )
+          # What this account hears from it; not available is said as that,
+          # never as the default.
+          |> Map.put(:notifications, level_of(session, levels, view.did))
           # Asked only for the tool's reading: it registers each group again.
           |> Map.merge(
             cond do
@@ -1387,9 +1423,369 @@ defmodule AtMcp.Spaces do
           )
         end
 
-      {:ok, %{groups: groups}}
+      if page,
+        do: {:ok, %{groups: groups, cursor: next, total: length(all)}},
+        else: {:ok, %{groups: groups}}
     end
   end
+
+  # The tool's page of the account's groups: the whole list is read, for it
+  # to be whole, but each group's own reads (its spaces, counts and level)
+  # are made only for the page shown. Ordered by DID; the cursor is the last
+  # DID shown, so a group joined or left meanwhile moves nothing else.
+  @groups_page_max AtMcp.Effects.page_limits().max
+
+  defp groups_page(all, nil), do: {:ok, all, nil}
+
+  defp groups_page(all, page) do
+    limit = page[:limit] || AtMcp.Effects.page_limits().default
+    cursor = page[:cursor]
+
+    cond do
+      not is_integer(limit) or limit < 1 or limit > @groups_page_max ->
+        invalid("limit", "must be an integer between 1 and #{@groups_page_max}")
+
+      not is_nil(cursor) and not AtMcp.WebLink.did?(cursor) ->
+        invalid("cursor", "must be the cursor the previous page returned")
+
+      true ->
+        rest =
+          all
+          |> Enum.sort_by(& &1["did"])
+          |> Enum.drop_while(&(is_binary(cursor) and &1["did"] <= cursor))
+
+        {shown, more} = Enum.split(rest, limit)
+        {:ok, shown, if(more != [] and shown != [], do: List.last(shown)["did"])}
+    end
+  end
+
+  # --- what to hear from each group (L40) ---
+
+  # The AppView lists at most this many choices in one answer; a group not
+  # in a full list is asked for by itself.
+  @levels_page 200
+
+  defp level_of(_session, :unavailable, _group), do: "unavailable"
+
+  defp level_of(session, {:ok, map}, group) do
+    case Map.fetch(map, group) do
+      {:ok, level} ->
+        level
+
+      :error when map_size(map) >= @levels_page ->
+        # Never the default as if set: the group's own answer, or unavailable.
+        case AtMcp.ATProto.get_group_notification_prefs(session, %{group: group}) do
+          {:ok, %{} = body} ->
+            case level_settings(Map.get(body, "settings", Map.get(body, :settings))) do
+              {:ok, %{^group => level}} -> level
+              {:ok, _} -> "unavailable"
+              :unavailable -> "unavailable"
+            end
+
+          _ ->
+            "unavailable"
+        end
+
+      :error ->
+        @default_group_level
+    end
+  rescue
+    _ -> "unavailable"
+  end
+
+  @doc false
+  # Whether the AppView lacks the levels' methods (not served): only then
+  # does at_mcp leave a busy group's posts out itself.
+  # Whether the AppView that answers this account's levels serves them:
+  # learned from a levels read only, per the service that answered, kept for
+  # an hour. On the notifications path it is read once per service (its
+  # first page with a group post) and then only remembered.
+  @levels_cache_ms 3_600_000
+  # A levels read that failed some other way (refused, timed out) teaches
+  # nothing: nothing is left out, and the service isn't asked again for
+  # five minutes, so a failing read costs one request per service a window.
+  @levels_unknown_ms 300_000
+
+  def levels_not_served?(session), do: levels_state(session) == :not_served
+
+  @doc """
+  Whether the AppView that answers this account's levels serves them:
+  `:served`, `:not_served` (it answered 501), or `:unknown` (its read failed
+  some other way, or couldn't be made). Unknown leaves nothing out of a
+  page, and wakes no one for a group post, as not served doesn't.
+  """
+  def levels_state(session) do
+    key = levels_route(session)
+
+    case :persistent_term.get({__MODULE__, :levels, key}, nil) do
+      {served?, at} when is_boolean(served?) ->
+        if System.monotonic_time(:millisecond) - at < @levels_cache_ms,
+          do: if(served?, do: :served, else: :not_served),
+          else: probe_levels(session, key)
+
+      {:unknown, at} ->
+        if System.monotonic_time(:millisecond) - at < @levels_unknown_ms,
+          do: :unknown,
+          else: probe_levels(session, key)
+
+      _ ->
+        probe_levels(session, key)
+    end
+  rescue
+    _ -> :unknown
+  end
+
+  defp probe_levels(session, key) do
+    case AtMcp.ATProto.get_group_notification_prefs(session) do
+      {:ok, %{}} ->
+        remember_levels(key, true)
+        :served
+
+      {:error, reason} ->
+        if levels_missing?(to_failure(reason)) do
+          remember_levels(key, false)
+          :not_served
+        else
+          # Neither: nothing learned, and nothing left out.
+          remember_levels(key, :unknown)
+          :unknown
+        end
+
+      _ ->
+        remember_levels(key, :unknown)
+        :unknown
+    end
+  end
+
+  defp remember_levels(key, served?),
+    do:
+      :persistent_term.put(
+        {__MODULE__, :levels, key},
+        {served?, System.monotonic_time(:millisecond)}
+      )
+
+  # The service a levels read goes to: the AppView itself on direct reads,
+  # else the account's own PDS, which forwards it.
+  defp levels_route(session) do
+    method = AtMcp.Network.nsid("notification.getGroupNotificationPrefs")
+
+    if AtMcp.Network.direct_read?(method, session),
+      do: :appview,
+      else: Session.service_url(session) || :default
+  end
+
+  defp learn_levels(session, {:error, reason}) do
+    if levels_missing?(to_failure(reason)), do: remember_levels(levels_route(session), false)
+  end
+
+  defp learn_levels(session, {:ok, %{}}), do: remember_levels(levels_route(session), true)
+  defp learn_levels(_session, _answer), do: :ok
+
+  @doc "The levels a group can be set to, and the one a group without a choice has."
+  def group_levels, do: {@group_levels, @default_group_level}
+
+  @doc """
+  Sets what this account hears from `group` (by DID or handle), as the
+  web's bell does: `all` (every post), `mentionsAndReplies` (the default:
+  invites, mentions and replies) or `none` (only an invite). Where the
+  AppView doesn't serve the levels yet, nothing is changed, and it says so.
+  """
+  def set_group_notifications(session, given, level) do
+    with {:ok, checked} <- group_level_check(session, given, level),
+         do: write_group_level(session, checked)
+  end
+
+  @doc """
+  What `set_group_notifications/3` checks before it writes anything: the
+  group, the level, and that this account is in the group. A check that
+  can't be read here sends nothing, and says trying again is safe.
+  """
+  def group_level_check(session, given, level) do
+    with {:ok, group} <- group_arg(session, given),
+         :ok <-
+           if(level in @group_levels,
+             do: :ok,
+             else: invalid("level", "must be one of #{Enum.join(@group_levels, ", ")}")
+           ),
+         {:ok, row} <- in_group(session, group, given) do
+      # Named by its handle beside its DID: as it was given, else as the
+      # group host lists it.
+      handle =
+        if is_binary(given) and not String.starts_with?(given, "did:"),
+          do: String.trim_leading(given, "@"),
+          else: if(is_binary(row["handle"]) and row["handle"] != "", do: row["handle"])
+
+      {:ok, %{group: group, handle: handle, level: level}}
+    end
+  end
+
+  @doc "The write `set_group_notifications/3` makes, once checked."
+  def write_group_level(session, %{group: group, handle: handle, level: level}) do
+    case AtMcp.ATProto.put_group_notification_pref(session, %{group: group, level: level}) do
+      {:ok, _} ->
+        {:ok,
+         %{
+           group: Map.reject(%{did: group, handle: handle}, fn {_, v} -> is_nil(v) end),
+           level: level
+         }}
+
+      {:error, reason} ->
+        failure = to_failure(reason)
+
+        if levels_missing?(failure),
+          do: {:error, levels_unavailable()},
+          else: {:error, failure}
+    end
+  end
+
+  # Only a group this account is in has a level to set; a host that can't
+  # be read isn't taken for a no.
+  defp in_group(session, group, given) do
+    case member_groups(session, Session.did(session)) do
+      {:ok, groups} ->
+        case Enum.find(groups, &(&1["did"] == group)) do
+          %{} = row ->
+            {:ok, row}
+
+          nil ->
+            {:error,
+             Failure.new(:refused,
+               detail: :not_a_member,
+               message: "This account isn't in #{given}; nothing was changed."
+             )}
+        end
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :membership_unknown,
+           message:
+             "Couldn't check whether this account is in #{given}; nothing was changed. Trying again is safe."
+         )}
+    end
+  end
+
+  # Every group the account is in, page by page to the end. An answer
+  # without its groups, a cursor that isn't one or comes again, or more
+  # pages than at_mcp reads, is "couldn't tell", never fewer groups.
+  @member_group_pages 50
+
+  defp my_group_rows(session) do
+    case member_groups(session, Session.did(session)) do
+      {:ok, groups} ->
+        {:ok, groups}
+
+      {:error, _} = error ->
+        error
+
+      :unknown ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :groups_unknown,
+           message:
+             "The group host's list of this account's groups couldn't be read whole; nothing was changed. Trying again is safe."
+         )}
+    end
+  end
+
+  defp member_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
+
+  defp member_groups(_session, _me, _cursor, _acc, _seen, @member_group_pages), do: :unknown
+
+  defp member_groups(session, me, cursor, acc, seen, page) do
+    params = %{"actor" => me, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
+      {:ok, %{"groups" => groups} = body} when is_list(groups) ->
+        rows_ok? =
+          Enum.all?(
+            groups,
+            &(is_map(&1) and AtMcp.WebLink.did?(&1["did"]))
+          )
+
+        case Map.get(body, "cursor") do
+          _ when not rows_ok? ->
+            :unknown
+
+          nil ->
+            {:ok, acc ++ groups}
+
+          next when is_binary(next) and next != "" ->
+            if MapSet.member?(seen, next) or groups == [],
+              do: :unknown,
+              else:
+                member_groups(session, me, next, acc ++ groups, MapSet.put(seen, next), page + 1)
+
+          _ ->
+            :unknown
+        end
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        :unknown
+    end
+  end
+
+  @doc """
+  The account's level for each group it chose one for, as
+  `{:ok, %{group => level}}` (a group not in it has the default), or
+  `:unavailable` where the AppView doesn't serve the levels or couldn't be
+  read now.
+  """
+  def group_level_map(session) do
+    answer = AtMcp.ATProto.get_group_notification_prefs(session)
+    learn_levels(session, answer)
+
+    case answer do
+      {:ok, %{} = body} ->
+        level_settings(Map.get(body, "settings", Map.get(body, :settings)))
+
+      {:error, _reason} ->
+        :unavailable
+
+      _ ->
+        :unavailable
+    end
+  rescue
+    _ -> :unavailable
+  end
+
+  # The AppView's answer, as its lexicon gives it: a list of settings, each
+  # a group DID and a level. Anything else isn't read as the default; it is
+  # unavailable.
+  defp level_settings(settings) when is_list(settings) do
+    Enum.reduce_while(settings, {:ok, %{}}, fn
+      %{} = s, {:ok, acc} ->
+        group = s["group"] || s[:group]
+        level = s["level"] || s[:level]
+
+        if AtMcp.WebLink.did?(group) and level in @group_levels,
+          do: {:cont, {:ok, Map.put(acc, group, level)}},
+          else: {:halt, :unavailable}
+
+      _, _ ->
+        {:halt, :unavailable}
+    end)
+  end
+
+  defp level_settings(_settings), do: :unavailable
+
+  # Not served means the service answered HTTP 501: the AppView doesn't have
+  # the methods yet. Any other status, whatever its error name, is something
+  # else, and nothing is left out for it.
+  defp levels_missing?(%Failure{status: 501}), do: true
+  defp levels_missing?(_failure), do: false
+
+  defp levels_unavailable,
+    do:
+      Failure.new(:refused,
+        detail: :group_levels_unavailable,
+        message:
+          "Delvetown's notification service doesn't offer a level per group here yet, so nothing was changed. Every group is at the default, mentions and replies."
+      )
 
   # The AppView's unopened group posts by group (`listGroupUnread`), or nil
   # where it doesn't serve them.
@@ -1415,54 +1811,66 @@ defmodule AtMcp.Spaces do
   # answers for the members space: `grantNeeded` means its session there is
   # gone (the approving member left, or the approval lapsed), so members
   # hear nothing until a member approves it again. Said only when it is so.
-  defp appview_hearing(session, %{did: did, spaces: spaces}) do
-    members =
-      Enum.find_value(spaces, "at:space/#{did}/org.atgrp.members/self", fn
-        %{type: "org.atgrp.members", uri: uri} -> uri
-        _ -> nil
-      end)
-
-    case AtMcp.ATProto.register_space(session, %{space: members}) do
-      {:ok, answer} ->
-        case grant_needed(answer) do
-          %{request_uri: uri} when is_binary(uri) -> appview_request(session, did, uri)
-          %{} -> %{appview_lost: true}
-          nil -> %{}
-        end
+  # Whether the town AppView reads a group, as the last registration of its
+  # members space found it: the background sync's (`group_spaces/2` with
+  # `register`), which approves a grant the AppView asks for. A read never
+  # registers or approves anything itself; a group the sync hasn't reached
+  # says nothing either way.
+  defp appview_hearing(session, %{did: did}) do
+    # Only what was found and when: never the AppView's request then, which
+    # may be stale by now.
+    case AtMcp.Spaces.Hearing.get(Session.did(session), did) do
+      %{lost: true, at: at} ->
+        %{appview_lost: true, appview_checked_at: at, appview_check_stale: stale_check?(at)}
 
       _ ->
         %{}
     end
   end
 
-  # The AppView's request to reconnect, offered only while it can still be
-  # approved. One used here (approved and delivered) is said as used: the
-  # AppView still asking means it doesn't read the group, so it is never
-  # said as done. One the group host says expired (`ExpiredRequest`) is
-  # said as expired; one it turns down otherwise isn't offered, and isn't
-  # called expired. One that couldn't be checked isn't offered either.
-  defp appview_request(session, group, uri) do
-    case AtMcp.Spaces.Previews.peek(used_request(session, uri)) do
-      {:ok, %{delivery: delivery}} ->
-        %{appview_lost: true, appview_request_used: true, appview_delivery: delivery}
+  defp now_iso, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
-      _ ->
-        case authorization(session, uri) do
-          {:ok, preview} ->
-            case offered_group(preview, group) do
-              {:ok, _} -> %{appview_lost: true, appview_request: uri}
-              _ -> %{appview_lost: true}
-            end
+  # What a registration of a group's members space found: the AppView holds
+  # its grant (or needs none), or it still asks for one. An answer that
+  # failed keeps what was known.
+  defp hearing(session, group, result) do
+    found =
+      case result do
+        {:ok, %{grant: %{approved: false}}} ->
+          %{lost: true, at: now_iso()}
 
-          {:error, %Failure{detail: :request_expired}} ->
-            %{appview_lost: true, appview_request_expired: true}
+        {:ok, %{} = answer} ->
+          if grant_needed(answer),
+            do: %{lost: true, at: now_iso()},
+            else: %{lost: false, at: now_iso()}
 
-          {:error, %Failure{kind: :refused}} ->
-            %{appview_lost: true, appview_request_unavailable: true}
+        _ ->
+          nil
+      end
 
-          _ ->
-            %{appview_lost: true}
-        end
+    if found, do: AtMcp.Spaces.Hearing.put(Session.did(session), group, found)
+    result
+  end
+
+  # A check older than this is said as that: not checked since then.
+  @hearing_stale_s 3600
+
+  defp stale_check?(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, t, _} -> DateTime.diff(DateTime.utc_now(), t) > @hearing_stale_s
+      _ -> true
+    end
+  end
+
+  @doc """
+  Registers `group`'s members space with the town AppView again, approving
+  a grant it asks for, as the sync's keepalive does a few groups a pass;
+  what it finds is recorded for `get_my_groups`.
+  """
+  def recheck_appview(session, group, members) when is_binary(group) and is_binary(members) do
+    case hearing(session, group, register_space(session, %{space: members})) do
+      {:ok, _} -> {:ok, AtMcp.Spaces.Hearing.get(Session.did(session), group)}
+      error -> error
     end
   end
 
@@ -1643,7 +2051,11 @@ defmodule AtMcp.Spaces do
   end
 
   # A group by DID, or by its handle on the group host.
-  defp group_arg(_session, "did:" <> _ = did), do: {:ok, did}
+  defp group_arg(_session, "did:" <> _ = did) do
+    if AtMcp.WebLink.did?(did),
+      do: {:ok, did},
+      else: invalid("group", "must be a group's DID or handle; #{did} isn't a DID")
+  end
 
   defp group_arg(session, handle) when is_binary(handle) and handle != "" do
     handle = String.trim_leading(handle, "@")
@@ -4013,12 +4425,9 @@ defmodule AtMcp.Spaces do
         :ok
 
       [authority | _] ->
-        case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-               "actor" => me,
-               "limit" => 100
-             }) do
-          {:ok, body} ->
-            if Enum.any?(body["groups"] || [], &(&1["did"] == authority)),
+        case member_groups(session, me) do
+          {:ok, groups} ->
+            if Enum.any?(groups, &(&1["did"] == authority)),
               do: :ok,
               else:
                 {:error,
@@ -4032,12 +4441,18 @@ defmodule AtMcp.Spaces do
           {:error, %Failure{detail: :no_group_host}} ->
             :ok
 
-          {:error, reason} ->
+          other ->
+            why =
+              case other do
+                {:error, reason} -> failure_text(to_failure(reason))
+                :unknown -> "its list of this account's groups couldn't be read whole"
+              end
+
             {:error,
              Failure.new(:indeterminate,
                detail: :membership_unknown,
                message:
-                 "Whether this account is a member of #{authority} couldn't be read from the group host now (#{failure_text(to_failure(reason))}), so nothing was sent, and nothing counted against the write quota. Trying again is safe."
+                 "Whether this account is a member of #{authority} couldn't be read from the group host now (#{why}), so nothing was sent, and nothing counted against the write quota. Trying again is safe."
              )}
         end
 
@@ -5870,13 +6285,15 @@ defmodule AtMcp.Spaces do
           %{status: "unavailable", why: to_failure(f).message}
       end
 
+    # One page of ten: each group's own reads only for those it shows, and
+    # the count from the whole list.
     groups =
-      case get_my_groups(session) do
-        {:ok, %{groups: list}} ->
+      case get_my_groups(session, false, %{limit: 10, cursor: nil}) do
+        {:ok, %{groups: list, total: total}} ->
           %{
-            count: length(list),
+            count: total,
             items:
-              for g <- Enum.take(list, 10) do
+              for g <- list do
                 Map.take(g, [:did, :handle, :display_name, :new_posts, :feeds])
               end
           }

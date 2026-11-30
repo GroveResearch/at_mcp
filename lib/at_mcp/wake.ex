@@ -64,9 +64,14 @@ defmodule AtMcp.Wake do
   require Logger
 
   # What asks something of the agent: the default `get_notifications`
-  # keeps these, and so does a wake. Likes, reposts and every new post in
-  # its groups (`space-post`) don't wake anyone.
+  # keeps these, and so does a wake. Likes and reposts don't wake anyone.
+  # A post in a group (`space-post`) wakes too when the AppView answers it,
+  # which it does only for a group the account set to all (L40). An AppView
+  # without the levels answers every group's posts: those (marked
+  # `levels_missing`) wake no one, nor do those where whether it serves
+  # them is unknown (`levels_unknown`).
   @reasons ~w(mention reply quote space-mention space-reply space-invite)
+  @notification_reasons @reasons ++ ~w(space-post)
 
   @interval_ms 60_000
   # At most this many notifications in one batch; the rest stay for the next.
@@ -121,7 +126,18 @@ defmodule AtMcp.Wake do
   # (`reasons`), and the account's own posts (`inbound?: false`) wake no one.
   defp reason_of(%{source: :notifications, matched_did: did} = event) when is_binary(did) do
     reason = to_string(event[:reason])
-    if reason in @reasons, do: reason
+
+    cond do
+      reason == "space-post" and
+          (event[:levels_missing] == true or event[:levels_unknown] == true) ->
+        nil
+
+      reason in @notification_reasons ->
+        reason
+
+      true ->
+        nil
+    end
   end
 
   defp reason_of(%{source: :inbound, matched_did: did} = event) when is_binary(did) do

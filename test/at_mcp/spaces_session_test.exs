@@ -34,6 +34,38 @@ defmodule AtMcp.SpacesSessionTest do
           String.contains?(url, "actor.profile") and
           is_nil(Application.get_env(:at_mcp, :spaces_session_test_profile))
 
+      # An AppView without the per-group levels, where a test says so (L40).
+      levels_missing? =
+        (String.contains?(url, ".notification.getGroupNotificationPrefs") or
+           String.ends_with?(url, ".notification.putGroupNotificationPref")) and
+          Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :missing
+
+      # An AppView answering the levels' read with an InvalidRequest that
+      # merely says "not found", where a test says so.
+      levels_invalid? =
+        String.contains?(url, ".notification.getGroupNotificationPrefs") and
+          Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :invalid_request
+
+      # The levels' read answered with another status: MethodNotImplemented
+      # by name at 400, or a plain 403, where a test says so.
+      levels_other =
+        String.contains?(url, ".notification.getGroupNotificationPrefs") &&
+          case Application.get_env(:at_mcp, :spaces_session_test_group_levels) do
+            :named_not_implemented ->
+              {400, %{error: "MethodNotImplemented", message: "Method Not Implemented"}}
+
+            :forbidden ->
+              {403, %{error: "Forbidden", message: "Forbidden"}}
+
+            _ ->
+              nil
+          end
+
+      # The AppView failing a registration, where a test says so.
+      register_fails? =
+        String.ends_with?(url, ".notification.registerSpace") and
+          Application.get_env(:at_mcp, :spaces_session_test_register_status) == :fail
+
       # As a PDS answers resolveHandle: 400 for a handle no account has, and
       # a resolver that fails where a test asks for it (broken.test).
       resolve_refusal =
@@ -69,6 +101,35 @@ defmodule AtMcp.SpacesSessionTest do
         _ when is_tuple(resolve_refusal) or is_tuple(profile_refusal) ->
           {status, body} = resolve_refusal || profile_refusal
           {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
+        _ when register_fails? ->
+          {:ok,
+           %{
+             status: 503,
+             headers: [],
+             body: Jason.encode!(%{error: "Unavailable", message: "down"})
+           }}
+
+        _ when is_tuple(levels_other) ->
+          {status, body} = levels_other
+          {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
+        _ when levels_invalid? ->
+          {:ok,
+           %{
+             status: 400,
+             headers: [],
+             body: Jason.encode!(%{error: "InvalidRequest", message: "Group not found"})
+           }}
+
+        _ when levels_missing? ->
+          {:ok,
+           %{
+             status: 501,
+             headers: [],
+             body:
+               Jason.encode!(%{error: "MethodNotImplemented", message: "Method Not Implemented"})
+           }}
 
         _ when missing_profile? ->
           {:ok,
@@ -113,6 +174,43 @@ defmodule AtMcp.SpacesSessionTest do
 
               String.contains?(url, "com.atproto.server.getServiceAuth") ->
                 %{token: "aaa.bbb.ccc"}
+
+              # The account's stored level per group (L40), as a test gives them.
+              String.contains?(url, ".notification.getGroupNotificationPrefs") and
+                  Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :empty_object ->
+                %{}
+
+              String.contains?(url, ".notification.getGroupNotificationPrefs") ->
+                query = URI.decode_query(URI.parse(url).query || "")
+                params = Map.merge(Map.new(opts[:params] || []), query)
+
+                case params[:group] || params["group"] do
+                  # One group asked for by itself: its own choice, as a test gives it.
+                  group when is_binary(group) ->
+                    send(owner, {:group_level_asked, group})
+
+                    %{
+                      settings:
+                        Application.get_env(:at_mcp, :spaces_session_test_group_level_one, [])
+                    }
+
+                  _ ->
+                    %{
+                      settings:
+                        Application.get_env(:at_mcp, :spaces_session_test_group_levels, [])
+                    }
+                end
+
+              String.ends_with?(url, ".notification.putGroupNotificationPref") ->
+                raw = opts[:body] || opts[:json]
+
+                body =
+                  if is_binary(raw) or is_list(raw),
+                    do: Jason.decode!(IO.iodata_to_binary(raw)),
+                    else: raw
+
+                send(owner, {:group_level_put, Map.new(body, fn {k, v} -> {to_string(k), v} end)})
+                %{}
 
               # The AppView's unopened group posts, where a test serves them.
               String.ends_with?(url, ".notification.listGroupUnread") ->
@@ -1272,6 +1370,15 @@ defmodule AtMcp.SpacesSessionTest do
     end)
   end
 
+  # The URLs requested since the last look.
+  defp receive_urls(acc \\ []) do
+    receive do
+      {:request, _method, url, _, _} -> receive_urls([url | acc])
+    after
+      100 -> Enum.reverse(acc)
+    end
+  end
+
   defp session_of do
     AtMcp.Spaces.Login.session(
       elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagentxxxxxxxxxxxxxx"), 1),
@@ -1807,6 +1914,10 @@ defmodule AtMcp.SpacesSessionTest do
     )
 
     get "/xrpc/org.atgrp.internal.getAuthorization" do
+      # Each check of a request, told to a test that counts them.
+      with pid when is_pid(pid) <- Application.get_env(:at_mcp, :spaces_session_test_group_reads),
+           do: send(pid, :authorization_read)
+
       case Application.get_env(:at_mcp, :spaces_session_test_authorization) do
         %{} = asked ->
           json(conn, asked)
@@ -1976,6 +2087,12 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
+      # Each group's own read, told to a test that counts them.
+      with pid when is_pid(pid) <- Application.get_env(:at_mcp, :spaces_session_test_group_reads) do
+        conn = Plug.Conn.fetch_query_params(conn)
+        send(pid, {:group_read, conn.query_params["group"]})
+      end
+
       json(conn, %{
         # The group's role bindings, as group-host 0.6.1 answers a member;
         # a test gives others, or :missing for none.
@@ -4202,8 +4319,260 @@ defmodule AtMcp.SpacesSessionTest do
 
     # The AppView's session in a group can lapse (its approving member left,
     # say): members then hear nothing, so get_my_groups says so.
+    test "a grant that lapses after start is found by the next keepalive, and an old check is said as old",
+         ctx do
+      delve(ctx)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+
+      lost? = fn ->
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+        g[:appview_lost] == true
+      end
+
+      # At start the grant is held.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      state = InboxTokens.initial(keepalive_ms: 1)
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+      refute lost?.()
+
+      # It lapses later: the next keepalive checks the known group again.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:later"}
+      ])
+
+      Process.sleep(5)
+      _ = receive_all_registers(0)
+      {_, _state} = InboxTokens.vouch_all(state, accounts)
+      assert receive_all_registers(0) >= 1
+      assert lost?.()
+
+      # A check over an hour old is said as not checked since then.
+      old = DateTime.utc_now() |> DateTime.add(-7200) |> DateTime.truncate(:second)
+
+      AtMcp.Spaces.Hearing.put(
+        "did:plc:oauthagentxxxxxxxxxxxxxx",
+        "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+        %{
+          lost: true,
+          at: DateTime.to_iso8601(old)
+        }
+      )
+
+      {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      assert g.appview_check_stale == true
+      text = AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))
+      assert text =~ "When at_mcp last checked (#{DateTime.to_iso8601(old)})"
+      assert text =~ "weren't getting notifications from it then. It hasn't been checked since."
+      refute text =~ "get no notifications"
+
+      # A check that fails leaves the last check as it was, and is tried
+      # again sooner than the keepalive.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, :fail)
+
+      state =
+        InboxTokens.initial(keepalive_ms: 3_600_000)
+        |> Map.put(:groups, %{
+          agent: %{
+            checked_at: System.monotonic_time(:millisecond),
+            keepalive: 3_600_000,
+            groups: %{
+              "did:plc:groupxxxxxxxxxxxxxxxxxxx" => %{
+                member?: true,
+                spaces: ["at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/org.atgrp.members/self"],
+                token_at: nil,
+                hearing_due: System.monotonic_time(:millisecond) - 1
+              }
+            }
+          }
+        })
+
+      before =
+        AtMcp.Spaces.Hearing.get(
+          "did:plc:oauthagentxxxxxxxxxxxxxx",
+          "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+        )
+
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+
+      assert AtMcp.Spaces.Hearing.get(
+               "did:plc:oauthagentxxxxxxxxxxxxxx",
+               "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+             ) == before
+
+      due = state.groups.agent.groups["did:plc:groupxxxxxxxxxxxxxxxxxxx"].hearing_due
+      assert due - System.monotonic_time(:millisecond) <= 5 * 60_000
+    end
+
+    test "one group's check that exits is tried again sooner, and the others still go", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      test = self()
+      now = System.monotonic_time(:millisecond)
+
+      recheck = fn _effects, group, _members ->
+        send(test, {:rechecked, group})
+
+        if group == "did:plc:axxxxxxxxxxxxxxxxxxxxxxx-exits",
+          do: exit(:timeout),
+          else: {:ok, %{lost: false}}
+      end
+
+      groups =
+        Map.new(
+          [
+            "did:plc:axxxxxxxxxxxxxxxxxxxxxxx-exits",
+            "did:plc:bxxxxxxxxxxxxxxxxxxxxxxx-fine",
+            "did:plc:cxxxxxxxxxxxxxxxxxxxxxxx-fine"
+          ],
+          fn g ->
+            {g,
+             %{
+               member?: true,
+               spaces: ["at:space/#{g}/org.atgrp.members/self"],
+               token_at: nil,
+               hearing_due: now - 1
+             }}
+          end
+        )
+
+      state =
+        InboxTokens.initial(keepalive_ms: 3_600_000, recheck: recheck)
+        |> Map.put(:groups, %{agent: %{checked_at: now, keepalive: 3_600_000, groups: groups}})
+
+      {_, state} = InboxTokens.vouch_all(state, [{:agent, ctx.effects}])
+
+      for g <- [
+            "did:plc:axxxxxxxxxxxxxxxxxxxxxxx-exits",
+            "did:plc:bxxxxxxxxxxxxxxxxxxxxxxx-fine",
+            "did:plc:cxxxxxxxxxxxxxxxxxxxxxxx-fine"
+          ],
+          do: assert_received({:rechecked, ^g})
+
+      dues = Map.new(state.groups.agent.groups, fn {g, i} -> {g, i.hearing_due - now} end)
+      assert dues["did:plc:axxxxxxxxxxxxxxxxxxxxxxx-exits"] <= 5 * 60_000 + 1_000
+
+      assert dues["did:plc:bxxxxxxxxxxxxxxxxxxxxxxx-fine"] >= 3_600_000 and
+               dues["did:plc:cxxxxxxxxxxxxxxxxxxxxxxx-fine"] >= 3_600_000
+    end
+
+    test "after an outage, the groups whose checks failed are tried again spread out, not all at once",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      now = System.monotonic_time(:millisecond)
+
+      groups =
+        Map.new(1..18, fn n ->
+          g = "did:plc:outxxxxxxxxxxxxxxxxxxxxx#{String.pad_leading("#{n}", 2, "0")}"
+
+          {g,
+           %{
+             member?: true,
+             spaces: ["at:space/#{g}/org.atgrp.members/self"],
+             token_at: nil,
+             hearing_due: now - 1
+           }}
+        end)
+
+      state =
+        InboxTokens.initial(
+          keepalive_ms: 30 * 60_000,
+          recheck: fn _, _, _ -> {:error, :appview_down} end
+        )
+        |> Map.put(:groups, %{agent: %{checked_at: now, keepalive: 30 * 60_000, groups: groups}})
+
+      {_, state} = InboxTokens.vouch_all(state, [{:agent, ctx.effects}])
+      dues = for {_, i} <- state.groups.agent.groups, do: i.hearing_due - now
+
+      # Each within one more retry interval, and at most a third of them in
+      # any one 100-second pass.
+      assert Enum.all?(dues, &(&1 >= 5 * 60_000 and &1 < 10 * 60_000 + 1_000))
+      passes = Enum.frequencies_by(dues, &div(&1, 100_000))
+      assert map_size(passes) > 1
+      assert Enum.max(Map.values(passes)) <= 6
+    end
+
+    test "the keepalive checks each of 18 groups again within its interval, spread out", ctx do
+      delve(ctx)
+      start_group_host(:recheck_host)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
+
+      on_exit(fn ->
+        for k <- [:spaces_session_test_actor_group_pages, :spaces_session_test_register_status],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      eighteen =
+        for n <- 1..18,
+            do: %{
+              did: "did:plc:kxxxxxxxxxxxxxxxxxxxxxxx#{String.pad_leading("#{n}", 2, "0")}",
+              handle: "k#{n}.test"
+            }
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: eighteen}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+
+      # Production's own pass and keepalive, on a clock the test moves.
+      every = InboxTokens.every_ms()
+      keepalive = InboxTokens.keepalive_ms()
+      t0 = 1_000_000_000
+      clock = :atomics.new(1, [])
+      :atomics.put(clock, 1, t0)
+
+      initial =
+        InboxTokens.initial(
+          keepalive_ms: keepalive,
+          every_ms: every,
+          clock: fn -> :atomics.get(clock, 1) end
+        )
+
+      {_, state} = InboxTokens.vouch_all(initial, accounts)
+      dues = state.groups.agent.groups |> Map.values() |> Enum.map(& &1.hearing_due)
+
+      # First deadlines spread across the keepalive, none past it.
+      assert length(Enum.uniq(dues)) == 18
+      assert Enum.all?(dues, &(&1 > t0 and &1 <= t0 + keepalive))
+
+      # A pass every 100 s: each group is checked again within the keepalive
+      # plus one pass, and they don't all come at one pass.
+      {_state, checked} =
+        Enum.reduce(1..(div(keepalive, every) + 1), {state, %{}}, fn n, {state, seen} ->
+          at = t0 + n * every
+          :atomics.put(clock, 1, at)
+          before = state.groups.agent.groups
+          {_, state} = InboxTokens.vouch_all(state, accounts)
+
+          seen =
+            Enum.reduce(state.groups.agent.groups, seen, fn {g, i}, seen ->
+              if i.hearing_due != before[g].hearing_due, do: Map.put_new(seen, g, at), else: seen
+            end)
+
+          {state, seen}
+        end)
+
+      assert map_size(checked) == 18
+      assert Enum.all?(Map.values(checked), &(&1 - t0 <= keepalive + every))
+      assert map_size(Enum.frequencies(Map.values(checked))) > 1
+    end
+
     test "get_my_groups flags a group the AppView no longer reads", ctx do
       delve(ctx)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       Application.put_env(:at_mcp, :spaces_session_test_register_status, [
@@ -4212,11 +4581,26 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
 
+      # The background sync registers the group and finds the grant lapsed;
+      # get_my_groups then says so from what it found, asking nothing.
+      assert {:ok, [_]} = AtMcp.Effects.spaces(ctx.effects, :group_spaces, [[register: true]])
+      _ = receive_all_registers(0)
+
       assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
-      assert g.appview_lost == true and g.appview_request == "urn:req:lost"
+      # What was found and when, never the request it made then.
+      assert g.appview_lost == true and is_binary(g.appview_checked_at)
+      assert Map.get(g, :appview_request) == nil
+      refute inspect(g) =~ "urn:req:lost"
+      assert receive_all_registers(0) == 0
 
       assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
-               "Delvetown isn't hearing from this group"
+               "Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then"
+
+      # Approved since (here, by the next sync): no longer said.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      assert {:ok, [_]} = AtMcp.Effects.spaces(ctx.effects, :group_spaces, [[register: true]])
+      assert {:ok, %{groups: [now]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      refute Map.has_key?(now, :appview_lost)
 
       # Inside at_mcp (sync, the first view), nothing is registered again.
       Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
@@ -5081,6 +5465,425 @@ defmodule AtMcp.SpacesSessionTest do
         Plug.Cowboy.shutdown(:spaces_group_host)
         Application.delete_env(:at_mcp, :group_host)
       end)
+    end
+
+    # What the account hears from each group (L40), as the web's bell sets
+    # it, against an AppView that has the levels and one that doesn't.
+    test "set_group_notifications sets a group's level; get_my_groups shows it, or that it can't be read",
+         ctx do
+      delve(ctx)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_group_levels) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
+
+      # Given by its DID: named by its handle too, as the group host lists it.
+      assert {:ok,
+              %{
+                group: %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx", handle: "g.groups.test"},
+                level: "all"
+              }} =
+               set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "all")
+
+      assert_received {:group_level_put,
+                       %{"group" => "did:plc:groupxxxxxxxxxxxxxxxxxxx", "level" => "all"}}
+
+      assert {:ok,
+              %{
+                group: %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx", handle: "g.groups.test"},
+                level: "none"
+              }} =
+               set.("g.groups.test", "none")
+
+      assert_received {:group_level_put,
+                       %{"group" => "did:plc:groupxxxxxxxxxxxxxxxxxxx", "level" => "none"}}
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+               set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "loud")
+
+      assert message =~ "all, mentionsAndReplies, none"
+      refute_received {:group_level_put, _}
+
+      # A group argument that only starts like a DID, or is longer than a DID
+      # may be, is refused here: nothing is asked of the host or written.
+      long = "did:plc:" <> String.duplicate("a", 2041)
+      assert byte_size(long) == 2049
+
+      for bad <- ["did:", "did:plc:", long] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 set.(bad, "all")
+
+        assert message =~ "isn't a DID"
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+                 AtMcp.Effects.spaces(ctx.effects, :join_group, [bad, nil, nil])
+      end
+
+      refute_received {:group_level_put, _}
+      refute_received {:joined, _}
+
+      groups = fn ->
+        {:ok, %{groups: [g]} = r} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+        {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(r)))}
+      end
+
+      # Nothing stored: the default.
+      assert {%{notifications: "mentionsAndReplies"}, text} = groups.()
+      assert text =~ "You hear about: invites, mentions and replies"
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [
+        %{group: "did:plc:groupxxxxxxxxxxxxxxxxxxx", level: "none"}
+      ])
+
+      assert {%{notifications: "none"}, text} = groups.()
+      assert text =~ "nothing but an invite"
+
+      # The AppView without the levels: said as that, never as the default,
+      # and nothing changed.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+      assert {%{notifications: "unavailable"}, text} = groups.()
+      assert text =~ "can't be read"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :group_levels_unavailable, message: message}} =
+               set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "all")
+
+      assert message =~ "nothing was changed"
+    end
+
+    test "a group's level: only for a group the account is in, a malformed answer is unavailable, and past 200 choices a group is asked for by itself",
+         ctx do
+      delve(ctx)
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_group_levels,
+              :spaces_session_test_group_level_one,
+              :spaces_session_test_member
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
+
+      groups = fn ->
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+        g.notifications
+      end
+
+      # Malformed, or no list at all: never the default, never a crash.
+      for bad <- [
+            %{"not" => "a list"},
+            ["did:plc:groupxxxxxxxxxxxxxxxxxxx"],
+            [%{group: 7, level: "all"}],
+            [%{group: "did:", level: "all"}],
+            [%{group: "did:plc:", level: "all"}],
+            :empty_object
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_group_levels, bad)
+        assert groups.() == "unavailable"
+      end
+
+      # A full page of choices without this group: asked for by itself.
+      others =
+        for n <- 1..200, do: %{group: "did:plc:otherxxxxxxxxxxxxxxxxxxx#{n}", level: "none"}
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, others)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_level_one, [
+        %{group: "did:plc:groupxxxxxxxxxxxxxxxxxxx", level: "all"}
+      ])
+
+      assert groups.() == "all"
+      assert_received {:group_level_asked, "did:plc:groupxxxxxxxxxxxxxxxxxxx"}
+
+      # Not in the group: refused, nothing changed.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member, message: message}} =
+               set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "all")
+
+      assert message ==
+               "This account isn't in did:plc:groupxxxxxxxxxxxxxxxxxxx; nothing was changed."
+
+      refute_received {:group_level_put, _}
+
+      # The account's groups read to the end: a group on page 2 is one it's in.
+      Application.delete_env(:at_mcp, :spaces_session_test_member)
+      Application.delete_env(:at_mcp, :spaces_session_test_group_levels)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: [%{did: "did:plc:firstxxxxxxxxxxxxxxxxxxx"}], cursor: "p2"},
+        "p2" => %{groups: [%{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx"}]}
+      })
+
+      assert {:ok, %{level: "all"}} = set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "all")
+
+      # A page without its groups, or a cursor that comes again: couldn't
+      # tell, never "not in it".
+      for second <- [%{cursor: "p3"}, %{groups: [], cursor: "p2"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{groups: [%{did: "did:plc:firstxxxxxxxxxxxxxxxxxxx"}], cursor: "p2"},
+          "p2" => second
+        })
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :membership_unknown}} =
+                 set.("did:plc:groupxxxxxxxxxxxxxxxxxxx", "all")
+      end
+
+      Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages)
+
+      # Whether the AppView serves the levels is learned from their own
+      # reads, never probed for on the notifications path. An InvalidRequest
+      # that only says "not found" isn't the levels being missing.
+      :persistent_term.erase({AtMcp.Spaces, :levels_not_served})
+      on_exit(fn -> :persistent_term.erase({AtMcp.Spaces, :levels_not_served}) end)
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :invalid_request)
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      refute AtMcp.Spaces.levels_not_served?(session_of())
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      _ = receive_urls()
+      assert AtMcp.Spaces.levels_not_served?(session_of())
+
+      # Asked, it reads only what was learned: no request goes out.
+      for _ <- 1..3, do: assert(AtMcp.Spaces.levels_not_served?(session_of()))
+      refute Enum.any?(receive_urls(), &(&1 =~ "getGroupNotificationPrefs"))
+
+      # Served again: learned at the next read that answers.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [])
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      refute AtMcp.Spaces.levels_not_served?(session_of())
+    end
+
+    test "joining waits when the account's groups can't be read whole, and get_my_groups reads every page",
+         ctx do
+      delve(ctx)
+      start_group_host(:paged_join_host)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      pages = fn second ->
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{
+            groups: [%{did: "did:plc:firstxxxxxxxxxxxxxxxxxxx", handle: "first.groups.test"}],
+            cursor: "p2"
+          },
+          "p2" => second
+        })
+      end
+
+      # A page that isn't one, or a row without a DID: couldn't tell, so
+      # nothing is sent.
+      for bad <- [
+            %{cursor: "p3"},
+            %{groups: [%{handle: "no-did.groups.test"}]},
+            %{groups: [%{did: "did:"}]},
+            %{groups: [%{did: "did:plc:"}]}
+          ] do
+        pages.(bad)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :membership_unknown}} =
+                 AtMcp.Effects.spaces(ctx.effects, :join_group, [
+                   "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+                   nil,
+                   nil
+                 ])
+
+        refute_received {:joined, _}
+      end
+
+      # Every page read: the group on page 2 is one this account is in.
+      pages.(%{
+        groups: [
+          %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx", handle: "g.groups.test", displayName: "G"}
+        ]
+      })
+
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert Enum.map(groups, & &1.did) == [
+               "did:plc:firstxxxxxxxxxxxxxxxxxxx",
+               "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+             ]
+
+      # The tool's own page: every group read, each page's groups shown, and
+      # the next page from where the last left off.
+      page = &AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [false, &1])
+
+      assert {:ok,
+              %{
+                groups: [%{did: "did:plc:firstxxxxxxxxxxxxxxxxxxx"}],
+                cursor: "did:plc:firstxxxxxxxxxxxxxxxxxxx",
+                total: 2
+              }} =
+               page.(%{limit: 1, cursor: nil})
+
+      assert {:ok, %{groups: [%{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx"}], cursor: nil, total: 2}} =
+               page.(%{limit: 1, cursor: "did:plc:firstxxxxxxxxxxxxxxxxxxx"})
+
+      assert {:ok, %{groups: [_, _], cursor: nil}} = page.(%{limit: 50, cursor: nil})
+
+      for bad <- [
+            %{limit: 0, cursor: nil},
+            %{limit: 51, cursor: nil},
+            %{limit: 1, cursor: "did:"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} = page.(bad)
+      end
+
+      # The account's context names ten of thirty groups, and reads only
+      # those ten's own details; the count is all thirty.
+      thirty =
+        for n <- 1..30,
+            do: %{
+              did: "did:plc:gxxxxxxxxxxxxxxxxxxxxxxx#{String.pad_leading("#{n}", 2, "0")}",
+              handle: "g#{n}.test"
+            }
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: thirty}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_reads, self())
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_group_reads) end)
+
+      assert {:ok, %{groups: %{count: 30, items: items}}} =
+               AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+
+      assert length(items) == 10
+      Application.delete_env(:at_mcp, :spaces_session_test_group_reads)
+
+      reads =
+        Stream.repeatedly(fn ->
+          receive do
+            {:group_read, g} -> g
+          after
+            100 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+
+      # Only the shown ten are read; the context's own read of the account's
+      # group isn't one of the thirty.
+      dids = MapSet.new(thirty, & &1.did)
+      assert reads |> Enum.filter(&(&1 in dids)) |> length() == 10
+
+      # A page of twenty groups whose grants lapsed: answered from what the
+      # sync found, with no registration and no approval on the way.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:lapsed"}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      _ = receive_all_registers(0)
+      approvals = fn -> Enum.count(calls(ctx.log), &(&1["method"] =~ "approve")) end
+      before = approvals.()
+
+      {micros, {:ok, %{groups: shown}}} =
+        :timer.tc(fn ->
+          AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true, %{limit: 20, cursor: nil}])
+        end)
+
+      assert length(shown) == 20
+      assert micros < 5_000_000
+      assert receive_all_registers(0) == 0
+      assert approvals.() == before
+    end
+
+    test "the notifications path asks whether the levels are served once per service, an hour, through the real read",
+         ctx do
+      delve(ctx)
+
+      for {k, _} <- :persistent_term.get(),
+          match?({AtMcp.Spaces, :levels, _}, k),
+          do: :persistent_term.erase(k)
+
+      on_exit(fn ->
+        for {k, _} <- :persistent_term.get(),
+            match?({AtMcp.Spaces, :levels, _}, k),
+            do: :persistent_term.erase(k)
+
+        for k <- [:spaces_session_test_notifications, :spaces_session_test_group_levels],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      post = %{
+        uri:
+          "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general/did:plc:axxxxxxxxxxxxxxxxxxxxxxx/town.delve.feed.post/3kpost",
+        cid: "bafypost",
+        author: %{did: "did:plc:axxxxxxxxxxxxxxxxxxxxxxx", handle: "a.test"},
+        reason: "space-post",
+        record: %{
+          "$type" => "town.delve.feed.post",
+          "text" => "hi",
+          "createdAt" => "2026-11-30T00:00:00.000Z"
+        },
+        isRead: false,
+        indexedAt: "2026-11-30T00:00:00.000Z"
+      }
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [post])
+      _ = receive_urls()
+
+      asked = fn ->
+        receive_urls() |> Enum.count(&(&1 =~ "getGroupNotificationPrefs"))
+      end
+
+      # Served: the post passes, and the first page asks once; the next don't.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [])
+
+      read = fn ->
+        {:ok, page} = AtMcp.Effects.list_notifications(ctx.effects, [])
+        AtMcp.MCP.Tools.without_group_posts({:ok, page}, %{})
+      end
+
+      for _ <- 1..3 do
+        assert {:ok, %{items: [%{reason: "space-post"}]}} = read.()
+      end
+
+      assert asked.() == 1
+
+      # Not served, learned once: a busy group's posts are left out here, and
+      # the next pages don't ask again.
+      for {k, _} <- :persistent_term.get(),
+          match?({AtMcp.Spaces, :levels, _}, k),
+          do: :persistent_term.erase(k)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+
+      for _ <- 1..3 do
+        assert {:ok, %{items: [], group_posts_hidden: 1}} = read.()
+      end
+
+      assert asked.() == 1
+
+      # MethodNotImplemented by name, but not at 501, isn't "not served"; a
+      # 403 isn't either. Neither leaves anything out, and each is asked
+      # once per service in five minutes, not on every page.
+      for answer <- [:named_not_implemented, :forbidden] do
+        for {k, _} <- :persistent_term.get(),
+            match?({AtMcp.Spaces, :levels, _}, k),
+            do: :persistent_term.erase(k)
+
+        Application.put_env(:at_mcp, :spaces_session_test_group_levels, answer)
+
+        for _ <- 1..3 do
+          assert {:ok, %{items: [%{reason: "space-post"}]}} = read.()
+        end
+
+        assert asked.() == 1
+
+        # Five minutes on, it is asked again, once.
+        for {{AtMcp.Spaces, :levels, _} = k, {:unknown, at}} <- :persistent_term.get(),
+            do: :persistent_term.put(k, {:unknown, at - 300_001})
+
+        for _ <- 1..2, do: read.()
+        assert asked.() == 1
+      end
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",
@@ -6118,7 +6921,7 @@ defmodule AtMcp.SpacesSessionTest do
       refute_received {:declined, _}
     end
 
-    test "get_my_groups offers the AppView's request only while it can be approved, and never says a used one is done",
+    test "get_my_groups never checks or offers the AppView's request itself, and an approval still says what it did",
          ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -6128,7 +6931,8 @@ defmodule AtMcp.SpacesSessionTest do
         for k <- [
               :spaces_session_test_register_status,
               :spaces_session_test_authorization,
-              :spaces_session_test_redirect
+              :spaces_session_test_redirect,
+              :spaces_session_test_group_reads
             ],
             do: Application.delete_env(:at_mcp, k)
       end)
@@ -6137,65 +6941,59 @@ defmodule AtMcp.SpacesSessionTest do
         %{status: "grantNeeded", requestUri: "urn:req:stale"}
       ])
 
-      groups = fn ->
-        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
-        {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))}
+      Application.put_env(:at_mcp, :spaces_session_test_group_reads, self())
+
+      # A read of the account's groups asks the AppView and the group host
+      # nothing about the AppView's request, whatever the host would say of
+      # it, and offers none: the background sync approves what it asks.
+      flush = fn flush ->
+        receive do
+          :authorization_read -> flush.(flush)
+        after
+          0 -> :ok
+        end
       end
 
-      # The group host turns down a check of it: not offered, and not
-      # called expired, since nothing says it is.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {400, "InvalidRequest", "This request has expired: go back to the app"}
-      )
+      groups = fn ->
+        _ = receive_all_registers(0)
+        flush.(flush)
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+        assert receive_all_registers(0) == 0
+        refute_received :authorization_read
 
-      {g, text} = groups.()
-      assert g.appview_lost and g.appview_request_unavailable
-      refute Map.has_key?(g, :appview_request)
-      refute Map.has_key?(g, :appview_request_expired)
-      refute text =~ "urn:req:stale"
-      refute text =~ "expired"
-      assert text =~ "turned down a check of its last request"
+        for k <- [
+              :appview_request,
+              :appview_request_used,
+              :appview_delivery,
+              :appview_request_expired,
+              :appview_request_unavailable
+            ],
+            do: assert(Map.get(g, k) == nil, "#{k} is #{inspect(Map.get(g, k))}")
 
-      # A 404 says nothing about expiry either: not offered, not expired.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {404, "NotFound", "no such request"}
-      )
+        text = AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))
+        refute text =~ "urn:req:stale"
+        {g, text}
+      end
 
-      {g, _text} = groups.()
-      assert g.appview_request_unavailable
-      refute Map.has_key?(g, :appview_request_expired)
+      for answer <- [
+            {400, "InvalidRequest", "This request has expired: go back to the app"},
+            {404, "NotFound", "no such request"},
+            {400, "ExpiredRequest",
+             "this sign-in request has expired; go back to the app and try again"},
+            town_read(:group)
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_authorization, answer)
+        groups.()
+      end
 
-      # The same error name with another status isn't group-host's answer
-      # for an expired request: not expired.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {404, "ExpiredRequest",
-         "this sign-in request has expired; go back to the app and try again"}
-      )
-
-      {g, _text} = groups.()
-      assert g.appview_request_unavailable
-      refute Map.has_key?(g, :appview_request_expired)
-
-      # group-host 0.6.1's answer for a request that expired or was used:
-      # 400 ExpiredRequest. Expired, and nothing to approve.
+      # group-host 0.6.1's answer for a request that expired or was used,
+      # as preview_group_app says it, in at_mcp's own words.
       Application.put_env(
         :at_mcp,
         :spaces_session_test_authorization,
         {400, "ExpiredRequest",
          "this sign-in request has expired; go back to the app and try again"}
       )
-
-      {g, text} = groups.()
-      assert g.appview_request_expired
-      refute Map.has_key?(g, :appview_request)
-      refute text =~ "urn:req:stale"
-      assert text =~ "no longer has its last request"
 
       {:ok, %{structuredContent: %{code: "request_expired"}, content: [%{text: said}]}, _} =
         AtMcp.MCP.Tools.respond(
@@ -6205,18 +7003,12 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute said =~ "The group host said"
       refute said =~ "go back to the app"
-      refute text =~ "go back to the app"
-
-      # The AppView's request, still open: offered.
-      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
-      Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
-
-      {g, text} = groups.()
-      assert g.appview_request == "urn:req:stale"
-      assert text =~ "approve_group_app request_uri: urn:req:stale"
 
       # Approved and delivered, but the AppView still asks: used, delivered,
       # not reading, so not approved and not done.
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
+
       assert {:ok, _} =
                AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:stale", nil])
 
@@ -6231,12 +7023,8 @@ defmodule AtMcp.SpacesSessionTest do
       refute Map.has_key?(used, :redirect_url)
       refute AtMcp.Reading.group_app(Jason.decode!(Jason.encode!(used))) =~ "Approved."
 
-      {g, text} = groups.()
-      assert g.appview_request_used and g.appview_delivery == "yes"
-      refute Map.has_key?(g, :appview_request)
-      refute text =~ "urn:req:stale"
-      assert text =~ "approved here and delivered to it"
-      assert text =~ "nothing to approve on it"
+      # And a read after it still asks nothing.
+      groups.()
 
       # Answers that don't say it reads the group aren't taken as reading:
       # an empty one, one with an unknown status, a grantNeeded with no
@@ -6442,10 +7230,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert r.note =~ "whether it reached the town AppView is unknown"
 
-      # Not known to be delivered, so not recorded as used: still offered.
+      # get_my_groups offers no request either way: the sync approves it.
       {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
-      assert g.appview_request == "urn:req:slow"
-      refute Map.has_key?(g, :appview_request_used)
+      assert Map.get(g, :appview_request) == nil
+      assert Map.get(g, :appview_request_used) == nil
 
       # The AppView then says it reads the group: done, and the copy keeps
       # that the delivery itself is unknown, never that it reached.

@@ -159,7 +159,8 @@ defmodule AtMcp.MCP.Server do
     param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read_notifications())
 
     param(:include_group_posts, :boolean,
-      description: "true also lists posts in this account's groups (space-post)"
+      description:
+        "true also lists posts in this account's groups (space-post) where the AppView lacks group levels"
     )
 
     param(:uris, {:array, :string}, AtMcp.MCP.Schemas.notification_uris())
@@ -4037,11 +4038,52 @@ defmodule AtMcp.MCP.Server do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:groups))
 
-    run(fn _a, state ->
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("groups"))
+
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :get_my_groups, [true]),
+        AtMcp.Effects.spaces(state.effects, :get_my_groups, [
+          true,
+          %{limit: a[:limit] || AtMcp.Effects.page_limits().default, cursor: a[:cursor]}
+        ]),
         state,
         :groups
+      )
+    end)
+  end
+
+  tool "set_group_notifications",
+       write_description(
+         :set_group_notifications,
+         "Choose what this account hears from a group it is in, as the bell on the group's page does: all (every post), mentionsAndReplies (the default: invites, mentions and replies) or none (only an invite). get_my_groups shows each group's level. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:set_group_notifications, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_level))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    param(:level, :string,
+      required: true,
+      description: "all, mentionsAndReplies or none",
+      schema: %{type: "string", enum: ["all", "mentionsAndReplies", "none"]}
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :set_group_notifications, [
+          Map.fetch!(a, :group),
+          Map.fetch!(a, :level)
+        ]),
+        state
       )
     end)
   end

@@ -15,6 +15,10 @@ defmodule AtMcp.NotificationsTest do
       end)
     end
 
+    # Whether the AppView serves the groups' levels (L40), as a test sets it.
+    def spaces(_, :levels_state, []),
+      do: Agent.get(__MODULE__, &Map.get(&1, :levels, :served))
+
     # How each group post's notification may show (`AtMcp.Spaces.taken_down/2`):
     # visible, unless a test says otherwise.
     def spaces(_, :taken_down, [asked]),
@@ -770,6 +774,89 @@ defmodule AtMcp.NotificationsTest do
 
     assert_receive {:page, nil}, 1_000
     assert_receive {:page, nil}, 1_000
+  end
+
+  test "a group post the AppView answers wakes the agent; where it doesn't serve levels, a group post wakes no one",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    test = self()
+
+    {:ok, wake} =
+      AtMcp.Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 50,
+        hook: fn did -> {:test, did} end,
+        run: fn {:test, _}, payload ->
+          send(test, {:woke, payload})
+          :ok
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(wake), do: GenServer.stop(wake) end)
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(test, {:delivered, event})
+      :ok
+    end)
+
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+
+    post = fn id, seconds ->
+      Map.merge(item(id, seconds), %{
+        reason: "space-post",
+        # The AppView's view of the author: no mute or block.
+        author_viewer: %{},
+        uri: "#{space}/did:plc:author/town.delve.feed.post/#{id}",
+        reply_parent_uri: nil,
+        subject_uri: nil
+      })
+    end
+
+    # A group at all: the AppView answers its post (it filters by each
+    # group's level), and the agent is woken for it.
+    pages(%{nil => page([post.("3kall", -20)])})
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:woke, %{notifications: [%{reason: "space-post"}]}}, 2_000
+
+    # A group at mentions and replies: the AppView doesn't answer its posts,
+    # so there is nothing to wake for.
+    pages(%{nil => page([])})
+    send(poller, :poll)
+    assert_receive {:page, nil}, 2_000
+    refute_receive {:woke, _}, 300
+
+    # An AppView without the levels answers every group's posts: delivered,
+    # and no wake.
+    Agent.update(Backend, &Map.put(&1, :levels, :not_served))
+    busy = post.("3kbusy", -10)
+    pages(%{nil => page([busy])})
+    send(poller, :poll)
+    busy_uri = busy.uri
+    assert_receive {:delivered, %{reason: "space-post", uri: ^busy_uri}}, 2_000
+    refute_receive {:woke, _}, 500
+
+    # Whether it serves them unknown (its read failed some other way): the
+    # same. The group post is delivered and wakes no one; a mention beside
+    # it still wakes.
+    Agent.update(Backend, &Map.put(&1, :levels, :unknown))
+    mention = Map.merge(item("3kmention", -4), %{reason: "mention"})
+    unknown = post.("3kunknown", -5)
+    pages(%{nil => page([mention, unknown])})
+    send(poller, :poll)
+    unknown_uri = unknown.uri
+    assert_receive {:delivered, %{reason: "space-post", uri: ^unknown_uri}}, 2_000
+    assert_receive {:woke, %{notifications: woke}}, 2_000
+    assert Enum.map(woke, & &1.reason) == ["mention"]
   end
 
   defp pages(pages), do: Agent.update(Backend, &%{&1 | pages: pages})

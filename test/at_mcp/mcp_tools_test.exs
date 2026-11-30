@@ -184,6 +184,46 @@ defmodule AtMcp.MCP.ToolsTest do
              )
   end
 
+  # The AppView applies each group's level (L40) to the list it answers
+  # and to the count: what it answers is passed on as it is, a group's posts
+  # included. Only an AppView without the levels' methods has a busy
+  # group's posts left out here.
+  test "notifications pass on the AppView's answer, filtering nothing twice" do
+    item = fn group, reason, rkey ->
+      %{
+        reason: reason,
+        uri:
+          "at:space/#{group}/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/#{rkey}"
+      }
+    end
+
+    answered = [
+      item.("did:plc:loud", "space-post", "1"),
+      item.("did:plc:loud", "space-reply", "2"),
+      item.("did:plc:plain", "space-mention", "6"),
+      %{
+        reason: "space-invite",
+        uri: "at:space/did:plc:me/org.atgrp.inbox/self/did:plc:quiet/org.atgrp.invite/7"
+      },
+      %{reason: "mention", uri: "at://did:plc:a/app.bsky.feed.post/8"}
+    ]
+
+    assert {:ok, %{items: ^answered} = out} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{items: answered}}, %{})
+
+    refute Map.has_key?(out, :group_posts_hidden)
+
+    # Without the levels' methods: the posts are left out, as before levels.
+    missing = %{items: answered, levels_missing: true}
+    assert {:ok, out} = AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{})
+    assert Enum.map(out.items, & &1.reason) == ~w(space-reply space-mention space-invite mention)
+    assert out.group_posts_hidden == 1
+    refute Map.has_key?(out, :levels_missing)
+
+    assert {:ok, %{items: ^answered}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{include_group_posts: true})
+  end
+
   test "at_mcp's own refusals keep their own code" do
     for {detail, code} <- [
           note_changed: "note_changed",
@@ -364,6 +404,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
     {"get_my_agents", %{}},
     {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},

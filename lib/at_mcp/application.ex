@@ -98,6 +98,7 @@ defmodule AtMcp.Application do
         AtMcp.RecentReplies,
         AtMcp.MCP.GrantAttempts,
         AtMcp.Spaces.Previews,
+        AtMcp.Spaces.Hearing,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
         {AtMcp.Inbound, name: AtMcp.Inbound, receivers: :deliver},
         # N identities (Effects + Listen + optional MCP) — never communal login.

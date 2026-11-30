@@ -58,6 +58,10 @@ defmodule AtMcp.ToolSetTest do
   # link another machine printed (story 1); full set only.
   # +300 for the hand-off tools' banner (hand-offs off on Delvetown at
   # launch).
+  # +700 for set_group_notifications, what an account hears from each group
+  # (L40), as the web's bell sets it; full set only.
+  # +200 for get_my_groups' limit and cursor, so a page of groups is at most
+  # 50 groups' own reads; full set only.
   # 2026-11-30: +200 for delete_agent saying it waits while the agent is a
   # group's only admin, checked just before; full set only.
   # 2026-11-30: +100 for appeal_group_moderation saying it sends no second
@@ -66,7 +70,7 @@ defmodule AtMcp.ToolSetTest do
   # the link, checked before anything is sent; full set only.
   # 2026-11-30: +300 for update_note's and delete_note's word that their
   # cid check doesn't cover two installations at once (L95); full set only.
-  @full_bound 135_700
+  @full_bound 136_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
