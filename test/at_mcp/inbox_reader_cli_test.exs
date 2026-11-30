@@ -109,6 +109,11 @@ defmodule AtMcp.InboxReaderCliTest do
     assert said =~ "Nothing was removed"
     assert said =~ marks
     assert said =~ "left it untouched"
+    # Never deleted: a missing record vetoes no one, so the reader would
+    # come back. A valid copy that keeps the removals, or one rebuilt so.
+    assert said =~ "Don't delete it"
+    assert said =~ "keeps the removals"
+    refute said =~ "remove that file"
     refute said =~ "login"
     assert File.read!(marks) == "{}"
 

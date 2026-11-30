@@ -1350,7 +1350,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:inbox_unreadable, :reader_record_invalid}),
     do:
-      "Nothing was removed: at_mcp's record of which accounts took the town AppView off their invite inbox (#{AtMcp.Spaces.reader_record_path()}) isn't valid, and at_mcp left it untouched. Restore or remove that file, then run the same command again."
+      "Nothing was removed: at_mcp's record of which accounts took the town AppView off their invite inbox (#{AtMcp.Spaces.reader_record_path()}) isn't valid, and at_mcp left it untouched. Don't delete it: without it, no account's removal holds, and the reader comes back on the next inbox. Restore a valid copy that keeps the removals, or rebuild it as {\"version\":1,\"accounts\":{},\"removed\":[...]} with the DID of every account that took the reader off, then run the same command again."
 
   defp message({:inbox_unreadable, :config_busy}),
     do:

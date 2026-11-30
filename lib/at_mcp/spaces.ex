@@ -690,7 +690,9 @@ defmodule AtMcp.Spaces do
     # The reader is added to an inbox that has one only where a sign-in was
     # refused it for its scope (the mark), once, when this session's scope
     # can, and never once the account took it off.
-    removed? = reader_removed?(did)
+    # Read once: the decision applied here is the one the notice names.
+    veto = reader_veto(did)
+    removed? = veto != :none
     marked? = not removed? and reader_pending?(did)
 
     # The scope that counts is the sign-in the helper holds for Spaces (a
@@ -739,7 +741,7 @@ defmodule AtMcp.Spaces do
 
           true ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: tokens_notice(session, reader_veto(did)))}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session, veto))}
         end
 
       {:ok, space, notifications, notice}
@@ -830,8 +832,6 @@ defmodule AtMcp.Spaces do
 
   # A record that can't be read says nothing either way, so the reader is
   # never added then (fail closed), and the log says why.
-  defp reader_removed?(did), do: reader_veto(did) != :none
-
   # Why the reader isn't listed for this account: it took it off
   # (`:removed`), the record of that can't be read or checked
   # (`:record_unreadable`, fail-closed), or neither (`:none`).
@@ -1014,7 +1014,7 @@ defmodule AtMcp.Spaces do
 
   defp tokens_notice(session, :record_unreadable),
     do:
-      "This account's invite inbox was made without the town's AppView as a reader, because at_mcp couldn't read its record of which accounts took the reader off (#{reader_pending_path()}); it left that file as it is and lists the reader for no account until the file can be read. Until then, " <>
+      "This account's invite inbox was made without the town's AppView as a reader, because at_mcp couldn't read its record of which accounts took the reader off (#{reader_pending_path()}); it left that file as it is and lists the reader for no account until the file can be read. Don't delete it, as the removals in it would no longer hold: restore a valid copy, or rebuild it keeping every account's removal. Until then, " <>
         tokens_notice_tail(session)
 
   @doc "Where at_mcp keeps which accounts took the town AppView off their inbox."

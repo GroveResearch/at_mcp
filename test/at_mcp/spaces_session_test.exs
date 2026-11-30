@@ -778,13 +778,20 @@ defmodule AtMcp.SpacesSessionTest do
           ] do
         {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, bad, :ok} end)
 
-        ExUnit.CaptureLog.capture_log(fn ->
-          # Made without the reader: said for the record, never the setting.
-          assert {:ok, _, "off", notice} = AtMcp.Spaces.ensure_inbox(session_of())
-          assert notice =~ "couldn't read its record"
-          assert notice =~ marks
-          refute notice =~ "AT_MCP_TOWN_INBOX_READER is off"
-        end)
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            # Made without the reader: said for the record, never the setting,
+            # and never as advice to delete it.
+            assert {:ok, _, "off", notice} = AtMcp.Spaces.ensure_inbox(session_of())
+            assert notice =~ "couldn't read its record"
+            assert notice =~ marks
+            assert notice =~ "Don't delete it"
+            refute notice =~ "AT_MCP_TOWN_INBOX_READER is off"
+          end)
+
+        # The record is read once for the inbox: the notice names the very
+        # decision applied.
+        assert length(String.split(log, "lists the reader for none until it can")) == 2
 
         assert {:error, _} = AtMcp.Spaces.reader_removed("did:plc:oauthagent")
         assert File.read!(marks) == bad
