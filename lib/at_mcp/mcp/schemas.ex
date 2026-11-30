@@ -2294,6 +2294,10 @@ defmodule AtMcp.MCP.Schemas do
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
               "sessions" => %{"type" => ["integer", "null"]},
+              "credentials_here" =>
+                nullable_boolean(
+                  "True when at_mcp on this installation keeps a sign-in for the agent: create_agent's, or the agent's own where it runs here. Whether it is among the open sessions the PDS counts isn't known"
+                ),
               "last_active_at" =>
                 nullable_string(
                   "The later of its last repository commit and its last session refresh"
@@ -2356,7 +2360,7 @@ defmodule AtMcp.MCP.Schemas do
               },
               "confirmation" =>
                 nullable_string(
-                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
+                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), key_unreadable (its DID document's key is in a form at_mcp doesn't read, so the proof couldn't be checked), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
                 )
             }
           }

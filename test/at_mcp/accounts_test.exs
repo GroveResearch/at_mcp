@@ -189,7 +189,14 @@ defmodule AtMcp.AccountsTest do
     id = unique()
     did = "did:plc:#{id}"
     start!(id, did)
-    on_exit(fn -> Application.delete_env(:at_mcp, :mock_unread_count) end)
+    # The server's answer for this account's Effects alone (the mock's
+    # `:unread_count`), so no other test sees it.
+    answer = start_supervised!({Agent, fn -> {:ok, %{count: 1}} end})
+
+    :sys.replace_state(AtMcp.Identity.effects_name(id), fn state ->
+      %{state | backend_state: Map.put(state.backend_state, :unread_count, answer)}
+    end)
+
     test = self()
 
     {:ok, wake} =
@@ -211,12 +218,10 @@ defmodule AtMcp.AccountsTest do
     refute Map.has_key?(row(id), :stopped)
     refute Map.has_key?(row(id), :wake)
 
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
+    Agent.update(answer, fn _ ->
       {:error,
        AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
-    )
+    end)
 
     effects = AtMcp.Identity.effects_name(id)
     assert {:error, _} = AtMcp.Effects.get_unread_count(effects)

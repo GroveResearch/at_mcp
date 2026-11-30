@@ -166,21 +166,33 @@ defmodule AtMcp.Identities do
   failure: discovery exists to be asked during setup, before anything is
   configured.
   """
-  def env_identity_specs do
+  def env_identity_specs, do: env_identity_snapshot() |> elem(0)
+
+  @doc false
+  # The configured identities and the accounts file's entries they come from,
+  # from one read of the file.
+  def env_identity_snapshot do
     if boot_from_env?() do
-      case named_identity_specs(AtMcp.AccountConfig.path()) do
-        {:ok, specs} -> specs
+      case named_identity_snapshot(AtMcp.AccountConfig.path()) do
+        {:ok, specs, accounts} -> {specs, accounts}
         # Nothing configured yet is an installation mid-setup, not a failure.
-        {:error, :config_missing} -> []
+        {:error, :config_missing} -> {[], []}
         {:error, reason} -> raise ArgumentError, "AtMcp account configuration: #{inspect(reason)}"
       end
     else
-      []
+      {[], []}
     end
   end
 
   @doc false
   def named_identity_specs(path) do
+    with {:ok, specs, _accounts} <- named_identity_snapshot(path), do: {:ok, specs}
+  end
+
+  @doc false
+  # As `named_identity_specs/1`, with the entries the specs come from, read
+  # once: what a reload compares and what it starts are the same file.
+  def named_identity_snapshot(path) do
     if File.lstat(path) == {:error, :enoent} do
       # A reload must not read a deleted file as "no accounts configured".
       {:error, :config_missing}
@@ -206,7 +218,7 @@ defmodule AtMcp.Identities do
             {:error, {:delivery_bridge_unready, [:no_inbound_collector]}}
 
           true ->
-            {:ok, Enum.map(accounts, &configured_identity/1)}
+            {:ok, Enum.map(accounts, &configured_identity/1), accounts}
         end
 
       error ->

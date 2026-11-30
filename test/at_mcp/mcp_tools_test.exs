@@ -257,16 +257,22 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   test "identity_status says when the server won't let the account act, and why" do
-    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
-    assert {:ok, _} = AtMcp.Effects.login(effects)
-    on_exit(fn -> Application.delete_env(:at_mcp, :mock_unread_count) end)
+    # The server's answer for this account alone, so no other test sees it.
+    answer = start_supervised!({Agent, fn -> {:ok, %{count: 1}} end})
+    session = %{mock: true, posts: [], did: "did:plc:mock", unread_count: answer}
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        backend_state: session
+      )
+
+    answers = fn value -> Agent.update(answer, fn _ -> value end) end
     status = fn -> elem(AtMcp.MCP.Tools.identity_status(effects), 1) end
 
     assert %{logged_in: true, can_act: true} = status.()
 
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
+    answers.(
       {:error,
        AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
     )
@@ -274,9 +280,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{logged_in: false, can_act: false, stopped: stopped} = status.()
     assert stopped =~ "principal stopped it"
 
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
+    answers.(
       {:error,
        AtMcp.Effects.Failure.new(:refused,
          status: 401,
@@ -289,11 +293,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert suspended =~ "suspended agents"
 
     # A service that is merely down says nothing new.
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
-      {:error, AtMcp.Effects.Failure.new(:indeterminate, status: 503, message: "down")}
-    )
+    answers.({:error, AtMcp.Effects.Failure.new(:indeterminate, status: 503, message: "down")})
 
     assert %{logged_in: true} = s = status.()
     refute Map.has_key?(s, :stopped)

@@ -29,6 +29,9 @@ async function repository() {
   return { key, car }
 }
 
+// A real key, for the checks that come before any proof is read.
+const VALID_KEY = 'did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j'
+
 const serving = (bytes: Uint8Array) =>
   (async () => new Response(bytes, { status: 200 })) as unknown as typeof fetch
 
@@ -63,7 +66,7 @@ test('a proof that the record is absent says so', async () => {
 })
 
 test('plain http is refused unless allowed', async () => {
-  await assert.rejects(verifiedRecord({ ...args('did:key:x'), pds: 'http://pds.example' }), (e: { code: string }) => e.code === 'InsecureService')
+  await assert.rejects(verifiedRecord({ ...args(VALID_KEY), pds: 'http://pds.example' }), (e: { code: string }) => e.code === 'InsecureService')
 })
 
 // A host that answers there is no repository (deleted, deactivated, taken
@@ -73,7 +76,51 @@ test('a principal with no repository is a no, not a failure to read', async () =
   const answering = (status: number, error: string) =>
     (async () => new Response(JSON.stringify({ error, message: error }), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
   for (const error of ['RecordNotFound', 'RepoNotFound', 'RepoDeactivated', 'RepoTakendown', 'RepoSuspended']) {
-    assert.deepEqual(await verifiedRecord(args('did:key:x'), false, answering(400, error)), { found: false }, error)
+    assert.deepEqual(await verifiedRecord(args(VALID_KEY), false, answering(400, error)), { found: false }, error)
   }
-  await assert.rejects(verifiedRecord(args('did:key:x'), false, answering(400, 'InvalidRequest')), (e: { code: string }) => e.code === 'InvalidRequest')
+  await assert.rejects(verifiedRecord(args(VALID_KEY), false, answering(400, 'InvalidRequest')), (e: { code: string }) => e.code === 'InvalidRequest')
+})
+
+// A principal whose DID document gives its key in the legacy form (the bare
+// point, uncompressed, under EcdsaSecp256k1VerificationKey2019): getRecord's
+// CAR for its endorsement, as its PDS served it, holds under the did:key
+// at_mcp reads that key as, and not under the key taken as a Multikey.
+test("an endorsement signed with a key its DID document gives in the legacy form holds under that key's did:key", async () => {
+  const { readFile } = await import('node:fs/promises')
+  const keys = JSON.parse(await readFile(new URL('../../test/fixtures/legacy_did_keys.json', import.meta.url), 'utf8'))
+  const car = await readFile(new URL('./fixtures/legacy-key-endorsement.car', import.meta.url))
+  const legacy = (signingKey: string) => ({
+    pds: 'https://pds.example',
+    did: keys.did,
+    collection,
+    rkey: keys.endorsement.agent,
+    signingKey,
+  })
+
+  const got = await verifiedRecord(legacy(keys.secp256k1.did_key), false, serving(car))
+  assert.equal(got.found, true)
+  assert.equal((got.record as { agent: string }).agent, keys.endorsement.agent)
+
+  // The bare point read as a Multikey: not a key the commit verifies under.
+  await assert.rejects(verifiedRecord(legacy('did:key:' + keys.secp256k1.method.publicKeyMultibase), false, serving(car)))
+})
+
+// A key that isn't a point on its curve, or isn't a key at_mcp reads, can't
+// check a proof: refused as unreadable before anything is sent, never as a
+// proof that doesn't hold.
+test("a signing key that isn't a point on its curve is unreadable, never a proof that doesn't hold", async () => {
+  let fetched = 0
+  const counting = (async () => {
+    fetched++
+    return new Response('', { status: 500 })
+  }) as unknown as typeof fetch
+  // VALID_KEY with its x moved off the curve, a key of another type, and none.
+  const offCurve = 'did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4k'
+  for (const key of [offCurve, 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK', 'did:key:x']) {
+    await assert.rejects(verifiedRecord(args(key), false, counting), (e: { code: string }) => {
+      assert.equal(e.code, 'KeyUnreadable', key)
+      return true
+    })
+  }
+  assert.equal(fetched, 0)
 })

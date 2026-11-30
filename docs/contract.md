@@ -1333,7 +1333,7 @@ Arguments:
 
 Structured content:
 
-- `agents` (array) Fields: `agents`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `principal`, `sessions`, `state`.
+- `agents` (array) Fields: `agents`, `credentials_here`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `principal`, `sessions`, `state`.
 - `count` (integer): Agents listed, at every depth
 
 ## `get_my_group_moderation`

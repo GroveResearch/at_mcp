@@ -13,7 +13,7 @@ const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
 const dpopJwk = privateKey.export({ format: 'jwk' })
 let n = 1
 let issuedTtl = Number(process.env.FAKE_FIRST_TTL ?? 10)
-const did = process.env.FAKE_DID ?? 'did:plc:oauthagent'
+const did = process.env.FAKE_DID ?? 'did:plc:oauthagentxxxxxxxxxxxxxx'
 const spaces = new Set()
 let inboxReaders = []
 // The inbox's members, as the helper would list them.
@@ -65,7 +65,12 @@ const methods = {
     if (fixture().withhold_agent_routes) currentScope = currentScope.split(' ').filter((t) => !t.includes('town.delve.agent')).join(' ')
     return { did, scope: currentScope, expiresAt: null }
   },
-  'oauth.status': () => ({ did, held: true }),
+  // This account's own session, and those of the DIDs a test says this
+  // installation holds one for.
+  'oauth.status': (p) => {
+    const asked = p?.did ?? did
+    return { did: asked, held: asked === did || (fixture().held ?? []).includes(asked) }
+  },
   'oauth.approveFor': (p) => ({ approved: true, delivered: true, status: 200 }),
   // An outside app's request, as the authorization server previews it; the
   // login hint from the URL's own hint= parameter, for tests.
@@ -81,6 +86,7 @@ const methods = {
   'record.verify': (p) => {
     const v = (fixture().verify ?? {})[p.did]
     if (v === 'ProofInvalid') throw { class: 'refused', code: 'ProofInvalid', message: 'proof does not hold' }
+    if (v === 'KeyUnreadable') throw { class: 'refused', code: 'KeyUnreadable', message: "the signing key isn't one whose proofs can be checked" }
     if (!v) throw { class: 'indeterminate', code: 'transport', message: 'no answer' }
     return v
   },

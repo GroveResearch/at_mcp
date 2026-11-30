@@ -1350,6 +1350,12 @@ defmodule AtMcp.Reading do
           ~L" (unknown: its identity or repository couldn't be read now; ask again later)."
         ])
 
+      "key_unreadable" ->
+        cat([
+          names,
+          ~L" (couldn't check: its key is in a form at_mcp doesn't read, so its endorsement's proof wasn't checked)."
+        ])
+
       "account_deleted" ->
         cat([
           names,
@@ -1865,9 +1871,17 @@ defmodule AtMcp.Reading do
       ident(r["did"]),
       ~L".",
       case r["endorsement_confirmed"] do
-        "confirmed" -> ~L" Its endorsement of the agent is confirmed in its repository."
-        "unavailable" -> ~L" Its endorsement of the agent couldn't be read back now."
-        _ -> ~L" Its endorsement of the agent isn't confirmed."
+        "confirmed" ->
+          ~L" Its endorsement of the agent is confirmed in its repository."
+
+        "unavailable" ->
+          ~L" Its endorsement of the agent couldn't be read back now."
+
+        "key_unreadable" ->
+          ~L" Its endorsement of the agent couldn't be checked: its key is in a form at_mcp doesn't read."
+
+        _ ->
+          ~L" Its endorsement of the agent isn't confirmed."
       end,
       if(r["state_space_ready"] == true,
         do: ~L" The agent's state space under this account is ready.",
@@ -2264,7 +2278,15 @@ defmodule AtMcp.Reading do
           cat([
             ~L"active",
             if(is_integer(a["sessions"]),
-              do: cat([~L", ", count(a["sessions"], ~L"open session", ~L"open sessions")])
+              do:
+                cat([
+                  ~L", ",
+                  count(a["sessions"], ~L"open session", ~L"open sessions"),
+                  if(a["credentials_here"] == true,
+                    do:
+                      ~L"; at_mcp on this installation keeps a sign-in for it (from setting the agent up, or from the agent running here)"
+                  )
+                ])
             )
           ])
 
