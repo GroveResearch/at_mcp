@@ -1071,6 +1071,15 @@ defmodule AtMcp.Spaces do
       {:error, %Failure{kind: :refused, status: 429} = f} ->
         {:error, %{f | message: nil}}
 
+      # A 5xx, 501 (not implemented) included, or a name that doesn't
+      # resolve: the host couldn't check it, not a request it doesn't offer.
+      {:error, %Failure{service: :group_host, status: status} = f}
+      when is_integer(status) and status >= 500 ->
+        {:error, unavailable(f)}
+
+      {:error, %Failure{service: :group_host, detail: :no_such_host} = f} ->
+        {:error, unavailable(f)}
+
       {:error, %Failure{kind: :refused, service: :group_host} = f} ->
         {:error,
          %{
@@ -1098,24 +1107,28 @@ defmodule AtMcp.Spaces do
       # before anything is approved, so a refusal to try again later, never
       # an unknown outcome.
       {:error, %Failure{service: :group_host} = f} ->
-        {:error,
-         %{
-           f
-           | kind: :refused,
-             detail: :group_host_unavailable,
-             service: nil,
-             message:
-               if(is_integer(f.status),
-                 do:
-                   "The group host couldn't check that request now (it answered #{f.status}). Nothing was approved.",
-                 else:
-                   "The group host couldn't check that request now (it didn't answer). Nothing was approved."
-               )
-         }}
+        {:error, unavailable(f)}
 
       other ->
         other
     end
+  end
+
+  defp unavailable(%Failure{} = f) do
+    why =
+      cond do
+        is_integer(f.status) -> "it answered #{f.status}"
+        f.detail == :no_such_host -> "its address doesn't resolve"
+        true -> "it didn't answer"
+      end
+
+    %{
+      f
+      | kind: :refused,
+        detail: :group_host_unavailable,
+        service: nil,
+        message: "The group host couldn't check that request now (#{why}). Nothing was approved."
+    }
   end
 
   # A group as the host shows it to this account (getGroup): who it is,
@@ -3924,8 +3937,9 @@ defmodule AtMcp.Spaces do
   defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
     do: {:error, %{f | service: :group_host}}
 
-  defp from_group_host({:error, %Failure{detail: :transport} = f}),
-    do: {:error, %{f | service: :group_host}}
+  defp from_group_host({:error, %Failure{detail: detail} = f})
+       when detail in [:transport, :no_such_host],
+       do: {:error, %{f | service: :group_host}}
 
   defp from_group_host(result), do: result
 

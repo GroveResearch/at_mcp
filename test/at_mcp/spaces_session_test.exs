@@ -3065,6 +3065,7 @@ defmodule AtMcp.SpacesSessionTest do
             {401, "AuthRequired", "group_host_credentials_refused",
              "tell the person who runs you"},
             {500, "InternalServerError", "group_host_unavailable", "it answered 500"},
+            {501, "MethodNotImplemented", "group_host_unavailable", "it answered 501"},
             {503, "Unavailable", "group_host_unavailable", "it answered 503"}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_authorization, {status, error, words})
@@ -3082,6 +3083,14 @@ defmodule AtMcp.SpacesSessionTest do
       for {structured, text} <- calls.() do
         assert structured.code == "group_host_unavailable", inspect(structured)
         assert text =~ "it didn't answer"
+      end
+
+      # A name DNS has no answer for (.invalid never resolves).
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+
+      for {structured, text} <- calls.() do
+        assert structured.code == "group_host_unavailable", inspect(structured)
+        assert text =~ "its address doesn't resolve"
       end
 
       refute_received {:approved, _}
