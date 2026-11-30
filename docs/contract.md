@@ -70,7 +70,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_approved`, `appview_lost`, `appview_request`, `appview_request_expired`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -171,8 +171,10 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `delivered` (boolean): For the town AppView: whether at_mcp delivered the approval to it (there is no redirect_url to hand on)
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What follows the approval, for the town AppView
 - `previewed` (boolean)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
@@ -372,11 +374,12 @@ Structured content:
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
 - `feeds` (array): The group's feed, an at:space/ URI: post there with post's space
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_approved`, `appview_lost`, `appview_request`, `appview_request_expired`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `join_policy` (string): The join policy the group host has for the group
 - `join_policy_confirmed` (boolean): Whether the group host's policy, read back, is the one asked for
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
 - `members_space` (string): The group's members space
+- `name_note` (string): When this account already runs a group with the same name: which one (the new group is made all the same)
 - `next` (string): What to do next: invite people
 - `notifications_member` (string): How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove
 - `role` (string): This account's role in the new group: admin
@@ -1359,7 +1362,7 @@ Arguments:
 
 Structured content:
 
-- `groups` (array) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `groups` (array) Fields: `added_by_group`, `appview_approved`, `appview_lost`, `appview_request`, `appview_request_expired`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 
 ## `get_note`
 
@@ -2079,7 +2082,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_approved`, `appview_lost`, `appview_request`, `appview_request_expired`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -2418,8 +2421,10 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `delivered` (boolean): For the town AppView: whether at_mcp delivered the approval to it (there is no redirect_url to hand on)
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What follows the approval, for the town AppView
 - `previewed` (boolean)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)

@@ -1761,7 +1761,17 @@ defmodule AtMcp.MCP.Schemas do
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
           ),
         "appview_request" =>
-          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
+          nullable_string(
+            "The AppView's request_uri to approve, with preview_group_app first; given only while the group host still takes it"
+          ),
+        "appview_approved" =>
+          nullable_boolean(
+            "True when the AppView's request was approved here and it hasn't picked the approval up yet: nothing to approve"
+          ),
+        "appview_request_expired" =>
+          nullable_boolean(
+            "True when the AppView's last request has expired or was used: nothing to approve until it asks again"
+          ),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"
@@ -1872,6 +1882,10 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "group" => group_schema(),
         "role" => nullable_string("This account's role in the new group: admin"),
+        "name_note" =>
+          nullable_string(
+            "When this account already runs a group with the same name: which one (the new group is made all the same)"
+          ),
         "members_space" => nullable_string("The group's members space"),
         "feeds" => %{
           "type" => ["array", "null"],
@@ -2067,6 +2081,11 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
           ),
+        "delivered" =>
+          nullable_boolean(
+            "For the town AppView: whether at_mcp delivered the approval to it (there is no redirect_url to hand on)"
+          ),
+        "note" => nullable_string("What follows the approval, for the town AppView"),
         "request" => any_object()
       })
 

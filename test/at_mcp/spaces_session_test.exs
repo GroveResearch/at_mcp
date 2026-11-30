@@ -987,8 +987,17 @@ defmodule AtMcp.SpacesSessionTest do
 
     get "/xrpc/org.atgrp.internal.getAuthorization" do
       case Application.get_env(:at_mcp, :spaces_session_test_authorization) do
-        %{} = asked -> json(conn, asked)
-        nil -> json(conn, default_authorization())
+        %{} = asked ->
+          json(conn, asked)
+
+        # A refusal a test gives, as {status, error, message}.
+        {status, error, message} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: message}))
+
+        nil ->
+          json(conn, default_authorization())
       end
     end
 
@@ -2766,6 +2775,320 @@ defmodule AtMcp.SpacesSessionTest do
         Application.put_env(:at_mcp, :spaces_session_test_create, answer)
         assert {:error, %AtMcp.Effects.Failure{message: message}} = create.("garden")
         assert message =~ says
+      end
+    end
+
+    test "create_group refuses a blank name before sending anything, and trims the name it founds with",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      for blank <- ["   ", ""] do
+        result =
+          AtMcp.Effects.spaces(ctx.effects, :create_group, [
+            %{name: "garden", display_name: blank}
+          ])
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 result
+
+        assert message =~ "display_name is blank"
+        refute_received {:created, _}
+
+        {:ok, %{structuredContent: %{code: "invalid_arguments"}}, _} =
+          AtMcp.MCP.Tools.respond(result, %{})
+      end
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "garden", display_name: "  Garden club  "}
+               ])
+
+      assert_received {:created, %{"displayName" => "Garden club"}}
+      assert made.group.display_name == "Garden club"
+    end
+
+    # The fake's getActorGroups lists "G", which this account is an admin of.
+    test "create_group founds a group with a name this account already runs, and says so", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, again} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "second", display_name: " g "}
+               ])
+
+      assert_received {:created, _}
+      assert again.name_note =~ "You already run a group called g (g.groups.test)"
+
+      assert AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(again))) =~
+               "You already run a group called g"
+
+      assert {:ok, fresh} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "other", display_name: "Other"}
+               ])
+
+      assert fresh.name_note == nil
+    end
+
+    test "the group host's refusals have at_mcp's own codes and a next step, and name none of its methods",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_create)
+        Application.delete_env(:at_mcp, :spaces_session_test_authorization)
+      end)
+
+      said = fn result ->
+        {:ok, %{structuredContent: structured, content: [%{text: text}]}, _} =
+          AtMcp.MCP.Tools.respond(result, %{})
+
+        refute text =~ "account's service"
+        refute text =~ "org.atgrp"
+        refute structured.message =~ "org.atgrp"
+        {structured, text}
+      end
+
+      # A founding refusal.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_create,
+        {403, "NotAllowed", "groups.test starts groups for its town's members"}
+      )
+
+      {founding, _} =
+        said.(
+          AtMcp.Effects.spaces(ctx.effects, :create_group, [%{name: "g2", display_name: "G2"}])
+        )
+
+      assert founding.code == "group_founding_not_allowed"
+      assert founding.retry == "no"
+      assert founding.http_status == 403
+
+      # A role that doesn't allow it, in words naming the method and scope.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {403, "Forbidden",
+         "org.atgrp.internal.getAuthorization needs rpc:org.atgrp.internal.getAuthorization"}
+      )
+
+      {forbidden, text} =
+        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
+
+      assert forbidden.code == "group_not_allowed"
+      assert forbidden.group_host_error == "Forbidden"
+      assert text =~ "ask one of the group's admins"
+      refute text =~ "rpc:"
+
+      # Words of its own that name nothing internal are quoted after at_mcp's.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {409, "Conflict", "someone else is approving it"}
+      )
+
+      {conflict, text} =
+        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
+
+      assert conflict.code == "group_host_refused"
+      assert text =~ ~s(The group host said: "someone else is approving it")
+
+      # A request the host no longer takes.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {400, "InvalidRequest", "This request has expired: go back to the app"}
+      )
+
+      {expired, text} =
+        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
+
+      assert expired.code == "request_expired"
+      refute text =~ "go back to the app"
+      assert text =~ "ask the app for a fresh one"
+    end
+
+    test "get_my_groups offers the AppView's request only while it can be approved, and not once approved here",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      host = Application.get_env(:at_mcp, :group_host)
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_register_status,
+              :spaces_session_test_authorization,
+              :spaces_session_test_redirect
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:stale"}
+      ])
+
+      groups = fn ->
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+        {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))}
+      end
+
+      # Expired at the group host: not offered, and nothing to approve.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {400, "InvalidRequest", "This request has expired: go back to the app"}
+      )
+
+      {g, text} = groups.()
+      assert g.appview_lost and g.appview_request_expired
+      refute Map.has_key?(g, :appview_request)
+      refute text =~ "urn:req:stale"
+      assert text =~ "nothing to approve now"
+
+      # The AppView's request, still open: offered, approved, and delivered.
+      read = [
+        %{scope: "atproto"},
+        %{scope: "space:org.atgrp.members?authority=self&action=read"}
+      ]
+
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, %{
+        client: %{clientId: AtMcp.Spaces.appview_client_id()},
+        requested: read,
+        groups: [%{did: "did:plc:group", handle: "g.groups.test", granted: read, withheld: []}]
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
+
+      {g, text} = groups.()
+      assert g.appview_request == "urn:req:stale"
+      assert text =~ "approve_group_app request_uri: urn:req:stale"
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:stale", nil])
+
+      assert {:ok, approved} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:stale", nil, true])
+
+      assert_received {:callback, "code=c"}
+      assert approved.delivered == true and approved.note =~ "Nothing else to do"
+      refute Map.has_key?(approved, :redirect_url)
+
+      # The AppView still answers with the request it was given: not offered
+      # again, and said as done.
+      {g, text} = groups.()
+      assert g.appview_approved
+      refute Map.has_key?(g, :appview_request)
+      refute text =~ "urn:req:stale"
+      refute text =~ "isn't hearing"
+      assert text =~ "approved here"
+    end
+
+    test "an approval whose app can't be reached securely says so in plain words, as text and result",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      {:ok, _} = Application.ensure_all_started(:ssl)
+      dir = Path.join(System.tmp_dir!(), "at_mcp-tls-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      key = Path.join(dir, "key.pem")
+      cert = Path.join(dir, "cert.pem")
+
+      {_, 0} =
+        System.cmd(
+          "openssl",
+          [
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1"
+          ],
+          stderr_to_stdout: true
+        )
+
+      {:ok, listen} = :ssl.listen(0, certfile: cert, keyfile: key, reuseaddr: true)
+      {:ok, {_, port}} = :ssl.sockname(listen)
+
+      acceptor =
+        spawn(fn ->
+          Stream.repeatedly(fn ->
+            with {:ok, socket} <- :ssl.transport_accept(listen), do: :ssl.handshake(socket, 5_000)
+          end)
+          |> Enum.take(2)
+        end)
+
+      on_exit(fn ->
+        Process.exit(acceptor, :kill)
+        :ssl.close(listen)
+      end)
+
+      redirect = "https://127.0.0.1:#{port}/callback?code=c"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :callback_failed, message: message}} =
+               AtMcp.Spaces.deliver_redirect(redirect)
+
+      assert message ==
+               "Couldn't reach 127.0.0.1:#{port} securely (its certificate isn't trusted here). The app's sign-in wasn't delivered, so nothing was sent to it."
+               |> String.replace("127.0.0.1:#{port}", "127.0.0.1")
+
+      # Through founding, where the AppView's grant is delivered: the reason
+      # in the result and its text is the same plain sentence.
+      read = [
+        %{scope: "atproto"},
+        %{scope: "space:org.atgrp.members?authority=self&action=read"},
+        %{scope: "space:town.delve.space.feed?authority=self&action=read"}
+      ]
+
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, %{
+        client: %{clientId: AtMcp.Spaces.appview_client_id()},
+        requested: read,
+        groups: [%{did: "did:plc:newgroup", granted: read}]
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, redirect)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:tls"},
+        %{status: "registered"}
+      ])
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_authorization,
+              :spaces_session_test_redirect,
+              :spaces_session_test_register_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, made} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "tls", display_name: "TLS"}
+               ])
+
+      assert %{status: "not_yet", why: why} = made.appview
+      assert why =~ "securely (its certificate isn't trusted here)"
+      text = AtMcp.Reading.written("create_group", Jason.decode!(Jason.encode!(made)))
+
+      for shown <- [why, text, Jason.encode!(made)] do
+        refute shown =~ "%"
+        refute shown =~ "TransportError"
+        refute shown =~ "tls_alert"
       end
     end
 

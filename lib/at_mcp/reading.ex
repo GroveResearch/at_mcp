@@ -940,7 +940,19 @@ defmodule AtMcp.Reading do
           do:
             ~L"Delvetown notifications: off (declined at founding). approve_group_app for the town AppView, when it asks, turns them on."
         ),
-        if(g["appview_lost"] == true,
+        cond do
+          g["appview_lost"] == true and g["appview_approved"] == true ->
+            ~L"Delvetown's request to reconnect this group was approved here; it hears from the group again once it has taken the approval. Nothing to approve."
+
+          g["appview_lost"] == true and g["appview_request_expired"] == true ->
+            ~L"Delvetown isn't hearing from this group, so its members get no notifications from it. Its last request to reconnect has expired or was used, so there is nothing to approve now: at_mcp approves its next request at its next sync, and get_my_groups shows it if it waits for a member."
+
+          true ->
+            nil
+        end,
+        if(
+          g["appview_lost"] == true and g["appview_approved"] != true and
+            g["appview_request_expired"] != true,
           do:
             cat([
               ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
@@ -1233,7 +1245,8 @@ defmodule AtMcp.Reading do
           ),
           if(is_binary(r["redirect_url"]),
             do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-          )
+          ),
+          if(is_binary(r["note"]), do: literal(r["note"]))
         ],
         :line
       )
@@ -1578,7 +1591,8 @@ defmodule AtMcp.Reading do
 
         _ ->
           nil
-      end
+      end,
+      if(is_binary(r["name_note"]), do: cat([~L" ", literal(r["name_note"])]))
     ])
   end
 
