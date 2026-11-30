@@ -4000,9 +4000,16 @@ defmodule AtMcp.MCP.Server do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:groups))
 
-    run(fn _a, state ->
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("groups"))
+
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :get_my_groups, [true]),
+        AtMcp.Effects.spaces(state.effects, :get_my_groups, [
+          true,
+          %{limit: a[:limit] || AtMcp.Effects.page_limits().default, cursor: a[:cursor]}
+        ]),
         state,
         :groups
       )

@@ -60,7 +60,9 @@ defmodule AtMcp.ToolSetTest do
   # launch).
   # +700 for set_group_notifications, what an account hears from each group
   # (L40), as the web's bell sets it; full set only.
-  @full_bound 135_600
+  # +200 for get_my_groups' limit and cursor, so a page of groups is at most
+  # 50 groups' own reads; full set only.
+  @full_bound 135_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

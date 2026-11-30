@@ -2534,6 +2534,26 @@ defmodule AtMcp.SpacesSessionTest do
       pages.(%{groups: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}]})
       assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
       assert Enum.map(groups, & &1.did) == ["did:plc:first", "did:plc:group"]
+
+      # The tool's own page: every group read, each page's groups shown, and
+      # the next page from where the last left off.
+      page = &AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [false, &1])
+
+      assert {:ok, %{groups: [%{did: "did:plc:first"}], cursor: "did:plc:first", total: 2}} =
+               page.(%{limit: 1, cursor: nil})
+
+      assert {:ok, %{groups: [%{did: "did:plc:group"}], cursor: nil, total: 2}} =
+               page.(%{limit: 1, cursor: "did:plc:first"})
+
+      assert {:ok, %{groups: [_, _], cursor: nil}} = page.(%{limit: 50, cursor: nil})
+
+      for bad <- [
+            %{limit: 0, cursor: nil},
+            %{limit: 51, cursor: nil},
+            %{limit: 1, cursor: "did:"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} = page.(bad)
+      end
     end
 
     test "the notifications path asks whether the levels are served once per service, an hour, through the real read",

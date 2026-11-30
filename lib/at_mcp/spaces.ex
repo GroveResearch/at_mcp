@@ -917,28 +917,25 @@ defmodule AtMcp.Spaces do
   end
 
   defp begin_join(session, group, invite, message) do
-    with true <- true do
-      body =
-        %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
+    body =
+      %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
-      with {:ok, joined} <- group_host_post(session, "org.atgrp.requestJoin", body) do
-        case joined["status"] do
-          "admitted" ->
-            # Confirmed first, so the group as answered counts it. If it
-            # can't be written now, this account's asking is kept, so it is
-            # confirmed later.
-            result = confirm_membership(session, group)
-            if match?({:error, _}, result), do: remember_asked(session, group)
-            confirmation = confirmed(result)
+    with {:ok, joined} <- group_host_post(session, "org.atgrp.requestJoin", body) do
+      case joined["status"] do
+        "admitted" ->
+          # Confirmed first, so the group as answered counts it. If it
+          # can't be written now, this account's asking is kept, so it is
+          # confirmed later.
+          result = confirm_membership(session, group)
+          if match?({:error, _}, result), do: remember_asked(session, group)
+          confirmation = confirmed(result)
 
-            {:ok,
-             joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
+          {:ok, joined |> Map.put("group", group_view(session, group)) |> Map.merge(confirmation)}
 
-          _ ->
-            # Asked, and waiting: confirmed when the group lets it in.
-            remember_asked(session, group)
-            {:ok, joined}
-        end
+        _ ->
+          # Asked, and waiting: confirmed when the group lets it in.
+          remember_asked(session, group)
+          {:ok, joined}
       end
     end
   end
@@ -971,9 +968,10 @@ defmodule AtMcp.Spaces do
   The groups this account is in on the group host, each with its DID,
   handle, name, description, its spaces and the feeds among them.
   """
-  def get_my_groups(session, check_appview \\ false) do
-    with {:ok, all} <- my_group_rows(session) do
-      body = %{"groups" => all}
+  def get_my_groups(session, check_appview \\ false, page \\ nil) do
+    with {:ok, all} <- my_group_rows(session),
+         {:ok, shown, next} <- groups_page(all, page) do
+      body = %{"groups" => shown}
 
       # The app's own count of unopened group posts, where the AppView has
       # it, so every count agrees with the app; else at_mcp's own.
@@ -1001,7 +999,39 @@ defmodule AtMcp.Spaces do
           )
         end
 
-      {:ok, %{groups: groups}}
+      if page,
+        do: {:ok, %{groups: groups, cursor: next, total: length(all)}},
+        else: {:ok, %{groups: groups}}
+    end
+  end
+
+  # The tool's page of the account's groups: the whole list is read, for it
+  # to be whole, but each group's own reads (its spaces, counts and level)
+  # are made only for the page shown. Ordered by DID; the cursor is the last
+  # DID shown, so a group joined or left meanwhile moves nothing else.
+  @groups_page_max AtMcp.Effects.page_limits().max
+
+  defp groups_page(all, nil), do: {:ok, all, nil}
+
+  defp groups_page(all, page) do
+    limit = page[:limit] || AtMcp.Effects.page_limits().default
+    cursor = page[:cursor]
+
+    cond do
+      not is_integer(limit) or limit < 1 or limit > @groups_page_max ->
+        invalid("limit", "must be an integer between 1 and #{@groups_page_max}")
+
+      not is_nil(cursor) and not AtMcp.WebLink.did?(cursor) ->
+        invalid("cursor", "must be the cursor the previous page returned")
+
+      true ->
+        rest =
+          all
+          |> Enum.sort_by(& &1["did"])
+          |> Enum.drop_while(&(is_binary(cursor) and &1["did"] <= cursor))
+
+        {shown, more} = Enum.split(rest, limit)
+        {:ok, shown, if(more != [] and shown != [], do: List.last(shown)["did"])}
     end
   end
 

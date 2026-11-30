@@ -126,7 +126,7 @@ defmodule AtMcp.Notifications do
       sweep = %{
         sweep
         | watermark: min(newest, sweep.started_at),
-          collected: [events(dated, sweep) | sweep.collected]
+          collected: [events(dated, sweep, page[:levels_missing] == true) | sweep.collected]
       }
 
       if is_nil(page[:cursor]) or
@@ -246,13 +246,22 @@ defmodule AtMcp.Notifications do
 
   defp valid_cursor(_cursor, _sweep), do: {:error, :invalid_notification_cursor}
 
-  defp events(dated, sweep) do
+  # Where the AppView doesn't serve the groups' levels (L40), its group posts
+  # are every post in every group, not the ones a group set to all asked
+  # for: they are delivered, marked so, and wake no one.
+  defp events(dated, sweep, levels_missing?) do
     for {item, at} <- dated,
         at >= sweep.since,
         item[:reason] in @reasons do
       event =
         item
         |> Map.delete(:is_read)
+        |> then(
+          &if(levels_missing? and &1[:reason] == "space-post",
+            do: Map.put(&1, :levels_missing, true),
+            else: &1
+          )
+        )
         |> Map.merge(%{
           source: :notifications,
           matched_did: sweep.did,

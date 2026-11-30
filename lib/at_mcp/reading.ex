@@ -892,16 +892,40 @@ defmodule AtMcp.Reading do
   defp readable(_text), do: nil
 
   @doc "The groups this account is in, with the feeds to post in and read."
-  def groups(%{"groups" => groups}) when is_list(groups) do
+  def groups(%{"groups" => groups} = page) when is_list(groups) do
+    total = if is_integer(page["total"]), do: page["total"], else: length(groups)
+
     header =
-      if groups == [],
-        do: ~L"This account is in no groups. get_group_invites lists the invites waiting for it.",
-        else: cat([~L"This account is in ", count(length(groups), ~L"group", ~L"groups"), ~L"."])
+      cond do
+        total == 0 ->
+          ~L"This account is in no groups. get_group_invites lists the invites waiting for it."
+
+        total > length(groups) ->
+          cat([
+            ~L"This account is in ",
+            count(total, ~L"group", ~L"groups"),
+            ~L"; this page lists ",
+            count(length(groups), ~L"of them", ~L"of them"),
+            ~L"."
+          ])
+
+        true ->
+          cat([~L"This account is in ", count(total, ~L"group", ~L"groups"), ~L"."])
+      end
 
     blocks =
       groups |> Enum.with_index(1) |> Enum.map(fn {g, n} -> group_block(g, numbered(n)) end)
 
-    to_text(join([header | blocks], :blank))
+    more =
+      if is_binary(page["cursor"]),
+        do:
+          cat([
+            ~L"More groups: get_my_groups with cursor ",
+            ident(page["cursor"]),
+            ~L" lists the next page."
+          ])
+
+    to_text(join([header | blocks] ++ List.wrap(more), :blank))
   end
 
   def groups(_other), do: nil

@@ -1813,7 +1813,12 @@ defmodule AtMcp.MCP.Schemas do
     }
 
   defp spaces_schema(:groups),
-    do: object(%{"groups" => %{"type" => ["array", "null"], "items" => group_schema()}})
+    do:
+      object(%{
+        "groups" => %{"type" => ["array", "null"], "items" => group_schema()},
+        "cursor" => nullable_string(),
+        "total" => %{"type" => ["integer", "null"]}
+      })
 
   defp spaces_schema(:group_level),
     do:

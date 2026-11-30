@@ -1355,11 +1355,15 @@ A read. Its text is a reading in words, unless `format: "json"` makes it the JSO
 
 Arguments:
 
+- `cursor` (string): Continuation cursor returned by the previous page
 - `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max groups (1-50)
 
 Structured content:
 
+- `cursor` (string)
 - `groups` (array) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `total` (integer)
 
 ## `get_note`
 

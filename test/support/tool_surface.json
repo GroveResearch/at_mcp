@@ -540,7 +540,9 @@
     },
     "get_my_groups": {
       "arguments": {
-        "format": "string"
+        "cursor": "string",
+        "format": "string",
+        "limit": "integer"
       },
       "required": []
     },
