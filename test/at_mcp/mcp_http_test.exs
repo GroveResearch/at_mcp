@@ -187,14 +187,32 @@ defmodule AtMcp.MCP.HTTPTest do
     assert post(write, "identity_status").status == 200
 
     refused = post(read, "post", %{"text" => "not in scope"})
-    assert refused.status == 403
-    assert refused.body == %{"error" => "out_of_scope", "tool" => "post"}
+    # A tool result with isError, as any refusal is, so the host shows it.
+    assert refused.status == 200
+    assert %{"result" => %{"isError" => true, "structuredContent" => structured}} = refused.body
+
+    assert %{"code" => "out_of_scope", "tool" => "post", "needs" => "write", "grant" => "read"} =
+             structured
+
+    assert structured["message"] =~ "post needs a write grant"
+    assert structured["message"] =~ "nothing was done"
+
+    # No tool by that name at all: its own code, not a grant too small.
+    unknown = post(read, "no_such_tool", %{})
+    assert unknown.status == 200
+
+    assert %{"result" => %{"isError" => true, "structuredContent" => missing}} = unknown.body
+    assert %{"code" => "unknown_tool", "tool" => "no_such_tool", "retry" => "no"} = missing
+    refute Map.has_key?(missing, "needs")
 
     assert post(write, "post", %{"text" => "mock only"}).status == 200
 
     # delete_post declares destructiveHint, so :write does not reach it and the
     # classification comes from the tool rather than from a list of verbs.
-    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).status == 403
+    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).body["result"][
+             "isError"
+           ] == true
+
     assert AtMcp.Grants.permits_scope?(:manage, "delete_post")
 
     # A tool nobody declares is reached by no scope, so a rename fails closed.

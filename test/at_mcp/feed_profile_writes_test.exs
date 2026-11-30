@@ -699,6 +699,28 @@ defmodule AtMcp.FeedProfileWritesTest do
       assert seen_at =~ ~r/\.\d{3}Z$/
     end
 
+    test "update_seen older than the app's marker says nothing changed, and where the marker is" do
+      now = DateTime.utc_now() |> DateTime.truncate(:millisecond)
+      marker = now |> DateTime.add(-3600, :second) |> DateTime.to_iso8601()
+
+      %{effects: effects} =
+        pds(
+          answers: %{
+            "app.bsky.notification.listNotifications" =>
+              {200, %{notifications: [], seenAt: marker}}
+          }
+        )
+
+      older = DateTime.add(now, -7200, :second)
+
+      assert {:ok, %{action: :update_seen, unchanged: true, marker_at: ^marker}} =
+               AtMcp.Effects.update_seen(effects, older)
+
+      # A mark past it moves it: nothing unchanged said.
+      assert {:ok, result} = AtMcp.Effects.update_seen(effects, now)
+      refute Map.has_key?(result, :unchanged)
+    end
+
     test "update_profile replaces the profile's self-labels, and [] removes them" do
       profile = "at://did:plc:self/app.bsky.actor.profile/self"
 

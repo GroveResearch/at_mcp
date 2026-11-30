@@ -177,14 +177,19 @@ defmodule AtMcp.Inbound.StoreTest do
   } do
     pid = store(dir, max_pending: 1, max_receipts: 2)
     assert {:ok, [_]} = Store.accept(pid, [event(1)], 10)
-    assert {:error, :full} = Store.accept(pid, [event(2)], 20)
+    assert {:error, :full, _} = Store.accept(pid, [event(2)], 20)
     assert Store.status(pid).cursor == 10
     assert Store.status(pid).pending == 1
     AtMcp.Deliver.set_callback(fn _ -> :ok end)
     assert eventually(fn -> Store.status(pid).pending == 0 end)
     assert {:ok, []} = Store.accept(pid, [%{event(1) | source: :notifications}], 11)
 
-    for n <- 2..4 do
+    # Event 2 is queued now, but the wake heard of it when the outbox was
+    # full, so it isn't returned for the wake again.
+    assert {:ok, []} = Store.accept(pid, [event(2)], 12)
+    assert eventually(fn -> Store.status(pid).pending == 0 end)
+
+    for n <- 3..4 do
       assert {:ok, [_]} = Store.accept(pid, [event(n)], n + 10)
       assert eventually(fn -> Store.status(pid).pending == 0 end)
     end
@@ -193,10 +198,249 @@ defmodule AtMcp.Inbound.StoreTest do
     assert File.stat!(Path.join(dir, "inbound.term")).size < 1_000
   end
 
+  # With a wake but no delivery receiver, the
+  # outbox filled with notifications nobody would take, and then nothing new
+  # was accepted, so the agent was never woken again.
+  test "events with no receiver are recorded as seen, never queued, and still reach the wake", %{
+    dir: dir
+  } do
+    pid = store(dir, max_pending: 5)
+    nobody = %{"did:plc:alice" => false}
+
+    for n <- 1..7 do
+      assert {:ok, [_]} = Store.accept_routed(pid, [event(n)], n, nobody)
+    end
+
+    assert %{pending: 0, receipts: 0, unreceived: 7} = Store.status(pid)
+    # Seen once: the next sweep's overlap doesn't wake the agent again.
+    assert {:ok, []} = Store.accept_routed(pid, [event(7)], 8, nobody)
+  end
+
+  test "what has no receiver is remembered apart, bounded per account, and never pushes delivered receipts out",
+       %{dir: dir} do
+    pid = store(dir, max_receipts: 2, max_unreceived: 3)
+    AtMcp.Deliver.set_callback(fn _ -> :ok end)
+    assert {:ok, [_]} = Store.accept_routed(pid, [event(1)], 1, %{})
+    assert eventually(fn -> Store.status(pid).receipts == 1 end)
+
+    nobody = %{"did:plc:alice" => false}
+    for n <- 2..12, do: assert({:ok, [_]} = Store.accept_routed(pid, [event(n)], n, nobody))
+
+    assert %{receipts: 1, unreceived: 3} = Store.status(pid)
+    # The delivered one is still known: its overlap wakes no one again.
+    assert {:ok, []} = Store.accept_routed(pid, [event(1)], 13, %{})
+    # And the newest seen ones too.
+    assert {:ok, []} = Store.accept_routed(pid, [event(12)], 14, nobody)
+  end
+
+  test "a delivery that keeps failing is said once, naming its account, not at every try", %{
+    dir: dir
+  } do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid = store(dir)
+        # No callback registered: every try fails, retried every 20-40 ms.
+        assert {:ok, [_]} = Store.accept_routed(pid, [event(1)], 1, %{})
+        assert eventually(fn -> Store.status(pid).pending == 1 end)
+        Process.sleep(300)
+      end)
+
+    said = Regex.scan(~r/retained for retry/, log)
+    assert length(said) == 1
+    assert log =~ "did:plc:alice"
+  end
+
+  describe "the hand-off to the wake" do
+    test "while the wake can't keep anything, three sweeps go on being accepted and delivered; the wakes go out once it can",
+         %{dir: dir} do
+      test = self()
+      fail = :atomics.new(1, [])
+      :atomics.put(fail, 1, 1)
+
+      hand_off = fn events ->
+        send(test, {:handed, Enum.map(events, & &1.uri)})
+        if :atomics.get(fail, 1) == 1, do: {:error, :disk_full}, else: :ok
+      end
+
+      AtMcp.Deliver.set_callback(fn e -> send(test, {:delivered, e.uri}) end)
+      bind = fn did -> %{wake_hook: "hook-of-" <> did, wake_queued_at: 1_800_000_000} end
+      pid = store(dir, hand_off: hand_off, rewake_ms: 50, bind: bind)
+
+      # Three sweeps: each accepted, the cursor moving, each delivered.
+      for n <- 1..3 do
+        assert {:ok, [_]} = Store.accept_routed(pid, [event(n)], n, %{})
+        assert Store.status(pid).cursor == n
+        uri = event(n).uri
+        assert_receive {:delivered, ^uri}, 1_000
+      end
+
+      # Kept bound to the hook, and the time, it was collected for.
+      assert [%{wake_hook: "hook-of-did:plc:alice", wake_queued_at: 1_800_000_000} | _] =
+               :sys.get_state(pid).data.unwoken
+
+      # The wake recovers: what it couldn't keep is handed over, all of it,
+      # and kept no longer.
+      :atomics.put(fail, 1, 0)
+      uris = for n <- 1..3, do: event(n).uri
+
+      assert eventually(fn ->
+               receive do
+                 {:handed, handed} -> Enum.all?(uris, &(&1 in handed))
+               after
+                 100 -> false
+               end
+             end)
+
+      assert Store.status(pid).pending == 0
+      # Kept no longer: nothing is handed again.
+      assert eventually(fn -> :sys.get_state(pid).data.unwoken == [] end)
+    end
+
+    test "a hook that changes while the wake is down never gets what was collected for the old one",
+         %{dir: dir} do
+      test = self()
+      which = :atomics.new(1, [])
+      down = :atomics.new(1, [])
+      :atomics.put(down, 1, 1)
+      hook = fn did -> {:test, did, :atomics.get(which, 1)} end
+
+      wake =
+        start_supervised!(
+          {AtMcp.Wake,
+           [
+             name: :"wake_#{System.unique_integer([:positive])}",
+             interval_ms: 50,
+             hook: hook,
+             run: fn _hook, payload ->
+               send(test, {:woke, payload})
+               :ok
+             end,
+             notify: fn _ -> :ok end,
+             ready: fn _ -> true end,
+             pending_path: Path.join([dir, "wake", "wake-pending.json"]),
+             hand_off: true
+           ]}
+        )
+
+      # The store's hand-off, through the real wake, fails while it is down.
+      hand_off = fn events ->
+        if :atomics.get(down, 1) == 1,
+          do: {:error, :down},
+          else: AtMcp.Wake.hand_off(events, wake)
+      end
+
+      bind = fn did ->
+        %{
+          wake_hook: AtMcp.Wake.fingerprint(hook.(did)),
+          wake_queued_at: System.system_time(:second)
+        }
+      end
+
+      mention = fn n -> Map.merge(event(n), %{inbound?: true, reasons: ["mention"]}) end
+      pid = store(dir, hand_off: hand_off, bind: bind, rewake_ms: 50)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = Store.accept_routed(pid, [mention.(1)], 1, %{"did:plc:alice" => false})
+        # The hook changes during the outage; then the wake is back.
+        :atomics.put(which, 1, 1)
+        :atomics.put(down, 1, 0)
+        assert eventually(fn -> :sys.get_state(pid).data.unwoken == [] end)
+        refute_receive {:woke, _}, 300
+
+        # The next, collected for the new hook, wakes, saying what was let go.
+        assert {:ok, _} = Store.accept_routed(pid, [mention.(2)], 2, %{"did:plc:alice" => false})
+        assert_receive {:woke, %{dropped: 1, notifications: [%{uri: uri}]}}, 1_000
+        assert uri == mention.(2).uri
+      end)
+    end
+
+    test "an outbox that stays full across three sweeps wakes the agent once", %{dir: dir} do
+      test = self()
+      wake_dir = Path.join(dir, "wake")
+
+      wake =
+        start_supervised!(
+          {AtMcp.Wake,
+           [
+             name: :"wake_#{System.unique_integer([:positive])}",
+             interval_ms: 50,
+             hook: fn did -> {:test, did} end,
+             run: fn _hook, payload ->
+               send(test, {:woke, Enum.map(payload.notifications, & &1.uri)})
+               :ok
+             end,
+             notify: fn _ -> :ok end,
+             ready: fn _ -> true end,
+             pending_path: Path.join(wake_dir, "wake-pending.json"),
+             hand_off: true
+           ]}
+        )
+
+      pid = store(dir, max_pending: 1, hand_off: &AtMcp.Wake.hand_off(&1, wake))
+      mention = fn n -> Map.merge(event(n), %{inbound?: true, reasons: ["mention"]}) end
+
+      # Nobody takes delivery: the first stays in the outbox, which is full.
+      assert {:ok, [_]} = Store.accept_routed(pid, [mention.(1)], 1, %{})
+      assert_receive {:woke, [_]}, 1_000
+
+      for sweep <- 1..3 do
+        assert {:error, :full, _} = Store.accept_routed(pid, [mention.(2)], 1 + sweep, %{})
+      end
+
+      uri = mention.(2).uri
+      assert_receive {:woke, [^uri]}, 1_000
+      refute_receive {:woke, _}, 500
+    end
+
+    test "a crash after the wake kept them and before the store committed brings them again",
+         %{dir: dir} do
+      test = self()
+      # The wake kept them, then the store went down before its commit.
+      start = fn id, hand_off ->
+        start_supervised!(
+          Supervisor.child_spec(
+            {Store, [name: nil, state_dir: dir, retry_ms: 20, hand_off: hand_off]},
+            id: id,
+            restart: :temporary
+          )
+        )
+      end
+
+      pid =
+        start.(:first, fn events ->
+          send(test, {:handed, Enum.map(events, & &1.uri)})
+          Process.exit(self(), :kill)
+        end)
+
+      catch_exit(Store.accept_routed(pid, [event(1)], 1, %{}))
+      assert_received {:handed, [uri]}
+
+      # After the restart nothing was recorded: the next sweep hands it again
+      # (the wake queues it once).
+      again =
+        start.(:again, fn events ->
+          send(test, {:handed, Enum.map(events, & &1.uri)})
+          :ok
+        end)
+
+      assert {:ok, [_]} = Store.accept_routed(again, [event(1)], 1, %{})
+      assert_received {:handed, [^uri]}
+    end
+  end
+
+  test "a full outbox for a receiver still tells the wake, once", %{dir: dir} do
+    pid = store(dir, max_pending: 1)
+    assert {:ok, [_]} = Store.accept_routed(pid, [event(1)], 1, %{})
+    assert {:error, :full, [%{uri: uri}]} = Store.accept_routed(pid, [event(2)], 2, %{})
+    assert uri == event(2).uri
+    assert {:error, :full, []} = Store.accept_routed(pid, [event(2)], 2, %{})
+    assert Store.status(pid).pending == 1
+  end
+
   test "byte capacity rejects an oversized event without advancing cursor", %{dir: dir} do
     pid = store(dir, max_bytes: 1_000)
 
-    assert {:error, :full} =
+    assert {:error, :full, _} =
              Store.accept(pid, [Map.put(event(1), :text, String.duplicate("x", 2_000))], 100)
 
     assert %{cursor: nil, pending: 0} = Store.status(pid)
@@ -496,11 +740,11 @@ defmodule AtMcp.Inbound.StoreTest do
     AtMcp.Deliver.set_callback("did:plc:bob", fn e -> send(owner, {:bob, e.uri}) end)
     pid = store(dir, max_pending: 3)
     assert {:ok, [_, _, _]} = Store.accept(pid, [event(1), event(2), event(3)], 1)
-    assert {:error, :full} = Store.accept(pid, [event(4)], 2)
+    assert {:error, :full, _} = Store.accept(pid, [event(4)], 2)
     assert {:ok, [_]} = Store.accept(pid, [event(9, "did:plc:bob")], 2)
     assert_receive {:bob, _}, 1_000
     # A batch that adds to the full lane is refused whole, cursor included.
-    assert {:error, :full} = Store.accept(pid, [event(10, "did:plc:bob"), event(5)], 3)
+    assert {:error, :full, _} = Store.accept(pid, [event(10, "did:plc:bob"), event(5)], 3)
     assert Store.status(pid).cursor == 2
   end
 
@@ -511,7 +755,7 @@ defmodule AtMcp.Inbound.StoreTest do
     pid = store(dir, max_lane_bytes: 2_000)
     large = fn n, did -> Map.put(event(n, did), :text, String.duplicate("x", 1_500)) end
     assert {:ok, [_]} = Store.accept(pid, [large.(1, "did:plc:alice")], 1)
-    assert {:error, :full} = Store.accept(pid, [large.(2, "did:plc:alice")], 2)
+    assert {:error, :full, _} = Store.accept(pid, [large.(2, "did:plc:alice")], 2)
     assert {:ok, [_]} = Store.accept(pid, [large.(3, "did:plc:bob")], 2)
     assert_receive {:bob, _}, 1_000
   end

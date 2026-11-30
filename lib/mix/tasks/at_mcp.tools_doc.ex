@@ -57,11 +57,15 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     tool's description. The agent's MCP client shows it the full description \
     and the arguments.
 
-    A client gets the default set, the #{length(AtMcp.MCP.ToolSet.default())} \
-    tools marked "default" below, unless its grant was issued with \
-    `--tools full` or the service sets `AT_MCP_TOOLS=full` \
-    ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets \
-    every tool its scope allows and its network serves. #{counts_said()}
+    The tool set shapes what a client is offered: `tools/list` shows the \
+    default set, the #{length(AtMcp.MCP.ToolSet.default())} tools marked \
+    "default" below, unless its grant was issued with `--tools full` or the \
+    service sets `AT_MCP_TOOLS=full` \
+    ([operations.md](operations.md#offer-a-client-every-tool)), when it shows \
+    every tool its scope allows and its network serves. The grant's scope, not \
+    the set, decides what a client may call: a tool its scope allows can be \
+    called by name even when it isn't listed. A name that isn't a tool answers \
+    `unknown_tool`. #{counts_said()}
 
     A client running `at_mcp-stdio` can call every tool. A client of a \
     long-running service holds a grant, and the grant's scope limits its \

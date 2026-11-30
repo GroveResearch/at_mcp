@@ -263,10 +263,10 @@ defmodule AtMcp.MCP.HTTP do
     case read_body(conn, length: opts.body_limit, read_length: opts.body_limit) do
       {:ok, body, conn} ->
         case requested_tool(body) do
-          {:ok, tool} ->
+          {:ok, tool, id} ->
             if AtMcp.Grants.permits_scope?(scope, tool),
               do: dispatch(assign(conn, :raw_body, body), opts),
-              else: json(conn, 403, %{error: "out_of_scope", tool: tool})
+              else: json(conn, 200, out_of_scope(scope, tool, id))
 
           :none ->
             dispatch(assign(conn, :raw_body, body), opts)
@@ -285,12 +285,63 @@ defmodule AtMcp.MCP.HTTP do
   # is answered by the handler from the scope passed in `handler_opts`.
   defp requested_tool(body) do
     case Jason.decode(body) do
-      {:ok, %{"method" => "tools/call", "params" => %{"name" => name}}} when is_binary(name) ->
-        {:ok, name}
+      {:ok, %{"method" => "tools/call", "params" => %{"name" => name}} = call}
+      when is_binary(name) ->
+        {:ok, name, Map.get(call, "id")}
 
       _ ->
         :none
     end
+  end
+
+  # A refusal a person can read: which tool, the grant it needs and the one
+  # this connection has, and that nothing was done. It names no command that
+  # widens the grant: that's the operator's choice, not the agent's.
+  defp out_of_scope(scope, tool, id) do
+    case Map.get(AtMcp.Grants.tool_scopes(), tool) do
+      # No tool by that name at all: said as that, not as a grant too small.
+      nil -> unknown_tool(tool, id)
+      needs -> out_of_scope(scope, tool, needs, id)
+    end
+  end
+
+  defp unknown_tool(tool, id) do
+    message =
+      "There's no tool called #{inspect(tool)}; nothing was done. tools/list shows the tools this connection has."
+
+    %{
+      jsonrpc: "2.0",
+      id: id,
+      result: %{
+        content: [%{type: "text", text: "error: " <> message}],
+        isError: true,
+        structuredContent: %{code: "unknown_tool", tool: tool, message: message, retry: "no"}
+      }
+    }
+  end
+
+  defp out_of_scope(scope, tool, needs, id) do
+    message =
+      "#{tool} needs a #{needs} grant, and this connection's grant is #{scope}; nothing was done. Its tools/list shows what this grant can call."
+
+    # An MCP tool result, as any other refusal is, so the host shows the
+    # model the sentence: a bare HTTP 403 body may never reach it.
+    %{
+      jsonrpc: "2.0",
+      id: id,
+      result: %{
+        content: [%{type: "text", text: "error: " <> message}],
+        isError: true,
+        structuredContent: %{
+          code: "out_of_scope",
+          tool: tool,
+          needs: needs,
+          grant: scope,
+          message: message,
+          retry: "no"
+        }
+      }
+    }
   end
 
   defp dispatch(conn, opts), do: ExMCP.HttpPlug.call(conn, opts.mcp)

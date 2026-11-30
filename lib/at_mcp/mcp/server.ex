@@ -155,8 +155,8 @@ defmodule AtMcp.MCP.Server do
     )
 
     param(:feed, :string, AtMcp.MCP.Schemas.notification_feed())
-    param(:since, :string, AtMcp.MCP.Schemas.since())
-    param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
+    param(:since, :string, AtMcp.MCP.Schemas.since_notifications())
+    param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read_notifications())
 
     param(:include_group_posts, :boolean,
       description: "true also lists posts in this account's groups (space-post)"
@@ -2096,22 +2096,57 @@ defmodule AtMcp.MCP.Server do
 
     param(:seen_at, :string,
       description:
-        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one after now is sent as given, and the result's note says so"
+        "ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one up to 5 minutes after now is sent as given, with a note saying so, and one later is refused, since the marker never moves back"
     )
 
     run(fn a, state ->
       e = state.effects
 
       # With no time: up to what this connection read, never past it.
+      given = AtMcp.MCP.Tools.optional(Map.get(a, :seen_at))
+
       seen_at =
-        case AtMcp.MCP.Tools.optional(Map.get(a, :seen_at)) do
-          nil -> AtMcp.MCP.Tools.read_up_to(state)
-          given -> {:ok, given}
+        case given do
+          nil ->
+            AtMcp.MCP.Tools.read_up_to(state)
+
+          given ->
+            # A given time is kept before what is still being delivered too.
+            case DateTime.from_iso8601(given) do
+              {:ok, _, _} -> AtMcp.MCP.Tools.seen_before_undelivered(state, given)
+              _ -> {:ok, given}
+            end
         end
 
       case seen_at do
         {:ok, at} ->
-          AtMcp.MCP.Tools.respond(AtMcp.Effects.update_seen(e, at), state)
+          result = AtMcp.Effects.update_seen(e, at)
+
+          # Said when the time used isn't the one given.
+          result =
+            case result do
+              {:ok, %{} = r} when is_binary(given) and at != given ->
+                note =
+                  "Marked seen up to #{at}, not #{given}: a notification from then is still being delivered to this account's agent."
+
+                {:ok, Map.update(r, :note, note, &(&1 <> " " <> note))}
+
+              other ->
+                other
+            end
+
+          AtMcp.MCP.Tools.respond(result, state)
+
+        {:error, :delivery_unknown} ->
+          AtMcp.MCP.Tools.respond(
+            {:error,
+             AtMcp.Effects.Failure.new(:refused,
+               detail: :delivery_unknown,
+               message:
+                 "Couldn't check what is still being delivered to this account's agent, so nothing was marked seen. Try again."
+             )},
+            state
+          )
 
         :none ->
           AtMcp.MCP.Tools.respond(
@@ -3350,7 +3385,7 @@ defmodule AtMcp.MCP.Server do
   tool "update_note",
        write_description(
          :update_note,
-         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. The agent state space controls who can read them, but it isn't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
+         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. The cid is checked against the note as read just before the write: two writes at the same moment, from two installations, can still both land, the last one kept. The agent state space controls who can read them, but it isn't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
        ) do
     annotations(
       write_annotations(:update_note, %{
@@ -3367,7 +3402,11 @@ defmodule AtMcp.MCP.Server do
     param(:title, :string, description: "The new title; empty to remove it")
     param(:tags, {:array, :string}, description: "The new tags; empty to remove them")
 
-    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+    param(:cid, :string,
+      required: true,
+      description:
+        "The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept"
+    )
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
@@ -3383,7 +3422,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_note",
        write_description(
          :delete_note,
-         "Delete a note from this agent's state space. Only on delve.town."
+         "Delete a note from this agent's state space. The cid is checked against the note as read just before the delete, which doesn't close a change made at the same moment from another installation. Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_note, %{
@@ -3397,7 +3436,11 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:deleted))
     param(:rkey, :string, required: true, description: "The note's key")
 
-    param(:cid, :string, description: "The cid get_note gave; refused if the note changed since")
+    param(:cid, :string,
+      required: true,
+      description:
+        "The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept"
+    )
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(

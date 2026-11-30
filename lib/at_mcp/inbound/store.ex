@@ -52,6 +52,15 @@ defmodule AtMcp.Inbound.Store do
   keeps collecting for the others meanwhile.
   """
   use GenServer
+
+  # The seen sets (what had no receiver, what the wake heard of while the
+  # outbox was full, what it couldn't keep) have their own budget, apart
+  # from max_bytes, which bounds the outbox: each is cut to @max_seen.
+  @max_seen 50_000
+  @seen_keys [:unreceived, :woken, :unwoken]
+  # At most this many of the wake's copies are kept while it can't keep them.
+  @max_unwoken 1_000
+  @rewake_ms 30_000
   require Logger
 
   def start_link(opts \\ []) do
@@ -60,6 +69,23 @@ defmodule AtMcp.Inbound.Store do
 
   def accept(server \\ __MODULE__, events, cursor \\ nil),
     do: GenServer.call(server, {:accept, events, cursor}, :infinity)
+
+  @doc """
+  Accept `events`, keeping for delivery only those `receivers` says have a
+  receiver (a map of matched DID to boolean, worked out by the collector,
+  so this process never waits on AtMcp.Accounts). The rest are recorded as
+  seen, for the wake, and never fill the outbox.
+  """
+  def accept_routed(server \\ __MODULE__, events, cursor, receivers) when is_map(receivers),
+    do: GenServer.call(server, {:accept, events, cursor, receivers}, :infinity)
+
+  @doc "Whether each matched DID among `events` has a receiver (AtMcp.Deliver.receiver?/1)."
+  def receivers(events) do
+    events
+    |> Enum.map(&(&1[:matched_did] || &1["matched_did"]))
+    |> Enum.uniq()
+    |> Map.new(&{&1, AtMcp.Deliver.receiver?(%{matched_did: &1})})
+  end
 
   def checkpoint(server \\ __MODULE__, cursor),
     do: GenServer.call(server, {:checkpoint, cursor}, :infinity)
@@ -85,6 +111,23 @@ defmodule AtMcp.Inbound.Store do
 
   # Account policy shares the outbox commit boundary; credentials never enter it.
   def accounts, do: GenServer.call(__MODULE__, :accounts)
+
+  @doc """
+  The time of the oldest event kept here for `did`'s wake because the wake
+  couldn't take it yet (handed to it again on `:rewake`): `{:ok, iso}`,
+  `{:ok, nil}`, or `:unknown` when the store couldn't answer.
+  """
+  def oldest_unwoken(did, server \\ __MODULE__) when is_binary(did) do
+    # The store always runs with the service: one not there now can't say
+    # what it keeps, which is never taken for nothing.
+    case GenServer.call(server, {:oldest_unwoken, did}, 1_000) do
+      {:ok, at} when is_binary(at) or is_nil(at) -> {:ok, at}
+      _ -> :unknown
+    end
+  catch
+    :exit, _ -> :unknown
+  end
+
   def account(action), do: GenServer.call(__MODULE__, {:account, action}, :infinity)
 
   def ready(id) do
@@ -140,19 +183,50 @@ defmodule AtMcp.Inbound.Store do
       max_lane_bytes: Keyword.get(opts, :max_lane_bytes, div(max_bytes, 4)),
       max_bytes: max_bytes,
       max_receipts: Keyword.get(opts, :max_receipts, 10_000),
+      # What has no receiver is remembered as seen apart, per account and
+      # bounded for each, so it never pushes delivered events' receipts out.
+      max_unreceived: Keyword.get(opts, :max_unreceived, 10_000),
       retry_ms: Keyword.get(opts, :retry_ms, 1_000),
       max_retry_ms: Keyword.get(opts, :max_retry_ms, 60_000),
       timeout_ms: Keyword.get(opts, :timeout_ms, AtMcp.Deliver.timeout_ms()),
-      clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end)
+      clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
+      # The service's: what the wake must hear of is handed to it, and kept
+      # there, before any of it is recorded here as accepted (AtMcp.Wake.hand_off/1).
+      hand_off: Keyword.get(opts, :hand_off),
+      rewake_ms: Keyword.get(opts, :rewake_ms, @rewake_ms),
+      bind: Keyword.get(opts, :bind),
+      rewake_timer: nil
     }
 
     send(self(), :announce_runtime)
     send(self(), :drain)
+    # Copies the wake couldn't keep before a restart: handed over again.
+    state = if Map.get(data, :unwoken, []) != [], do: schedule_rewake(state), else: state
     {:ok, state}
   end
 
   @impl true
   def handle_call(:accounts, _from, state), do: {:reply, state.data.accounts, state}
+
+  def handle_call({:oldest_unwoken, did}, _from, state) do
+    held =
+      for event <- Map.get(state.data, :unwoken, []),
+          event[:matched_did] == did,
+          AtMcp.Wake.wakes?(event),
+          do: %{
+            indexed_at:
+              event[:indexed_at] ||
+                (is_integer(event[:time_us]) &&
+                   event.time_us |> DateTime.from_unix!(:microsecond) |> DateTime.to_iso8601()),
+            clock:
+              if(event[:source] == :notifications and is_binary(event[:indexed_at]),
+                do: :appview,
+                else: :other
+              )
+          }
+
+    {:reply, AtMcp.Wake.Held.oldest(held), state}
+  end
 
   def handle_call({:account, action}, _from, state) do
     {reply, state} = account_action(action, state)
@@ -164,7 +238,12 @@ defmodule AtMcp.Inbound.Store do
      %{
        cursor: state.data.cursor,
        pending: map_size(state.data.pending),
-       receipts: length(state.data.receipts)
+       receipts: length(state.data.receipts),
+       unreceived:
+         Map.get(state.data, :unreceived, %{})
+         |> Map.values()
+         |> Enum.map(&length/1)
+         |> Enum.sum()
      }, state}
   end
 
@@ -238,26 +317,189 @@ defmodule AtMcp.Inbound.Store do
     end
   end
 
-  def handle_call({:accept, events, cursor}, _from, state) do
-    receipts = MapSet.new(state.data.receipts)
+  def handle_call({:accept, events, cursor}, from, state),
+    do: handle_call({:accept, events, cursor, %{}}, from, state)
 
-    {pending, added, next_seq} =
-      Enum.reduce(events, {state.data.pending, [], state.data.next_seq}, &stage(&1, &2, receipts))
+  def handle_call({:accept, events, cursor, receivers}, _from, state) do
+    # What the collector found has no receiver; anything else is kept.
+    receiver = fn event -> Map.get(receivers, lane(event), true) end
+    unreceived_seen = Map.get(state.data, :unreceived, %{})
 
+    receipts =
+      MapSet.new(state.data.receipts ++ Enum.flat_map(Map.values(unreceived_seen), & &1))
+
+    woken = MapSet.new(Map.get(state.data, :woken, []))
+
+    {pending, added, unreceived, next_seq} =
+      Enum.reduce(
+        events,
+        {state.data.pending, [], [], state.data.next_seq},
+        &stage(&1, &2, receipts, receiver)
+      )
+
+    added = Enum.reverse(added)
+    unreceived = Enum.reverse(unreceived)
+    # What the wake hears of: every event new here, queued or not, except
+    # one it already heard of while the outbox was full.
+    listen = Enum.reject(added ++ unreceived, &MapSet.member?(woken, event_key(&1)))
+    # Seen, with no receiver: kept apart from the delivered receipts, the
+    # newest max_unreceived of each account.
+    unreceived_after =
+      unreceived
+      |> Enum.group_by(&lane/1, &event_key/1)
+      |> Enum.reduce(unreceived_seen, fn {lane, keys}, seen ->
+        Map.put(seen, lane, Enum.take(keys ++ Map.get(seen, lane, []), state.max_unreceived))
+      end)
+
+    receipts_after = state.data.receipts
+
+    # What the wake couldn't keep before (kept here, whole) goes with what is
+    # new, so it is handed over as soon as the wake can keep it.
+    # Bound to the hook and time it is collected for before it is handed
+    # over, so a hook that changes meanwhile never gets it; a copy kept
+    # earlier, already bound, comes before a new one of the same event.
+    stored = Map.get(state.data, :unwoken, [])
+    kept = MapSet.new(stored, &event_key/1)
+
+    to_wake =
+      stored ++
+        Enum.map(Enum.reject(listen, &MapSet.member?(kept, event_key(&1))), &bound_now(state, &1))
+
+    state =
+      case hand_off(state, to_wake) do
+        :ok ->
+          %{state | data: Map.put(state.data, :unwoken, [])}
+
+        # The wake couldn't keep them. Nothing stalls for it: what a receiver
+        # waits for is queued, the cursor moves on, and the wake's copies are
+        # kept here, whole, and handed over again (:rewake) until it can.
+        {:error, reason} ->
+          Logger.warning(
+            "AtMcp inbound store: the wake couldn't keep #{length(to_wake)} events (#{inspect(reason, limit: 3) |> String.slice(0, 120)}); they're kept here and handed to it again"
+          )
+
+          unwoken =
+            to_wake
+            |> Enum.uniq_by(&event_key/1)
+            |> Enum.take(@max_unwoken)
+
+          schedule_rewake(%{state | data: Map.put(state.data, :unwoken, unwoken)})
+      end
+
+    accept_handed_off(
+      state,
+      pending,
+      added,
+      listen,
+      cursor,
+      next_seq,
+      receipts_after,
+      configured(state, unreceived_after)
+    )
+  end
+
+  # Kept for the wake, bound to the hook and the time it was collected for
+  # (AtMcp.Wake.binding/1): a hook that changes meanwhile doesn't get it.
+  # A binding that can't be read is kept as none (wake_hook nil): the wake
+  # never sends such an event on its own.
+  defp bound_now(%{bind: bind}, event) when is_function(bind, 1) do
+    if Map.has_key?(event, :wake_hook),
+      do: event,
+      else: Map.merge(%{wake_hook: nil}, Map.merge(event, bind.(lane(event))))
+  rescue
+    _ -> Map.put(event, :wake_hook, nil)
+  end
+
+  defp bound_now(_state, event), do: event
+
+  defp schedule_rewake(%{rewake_timer: nil} = state),
+    do: %{state | rewake_timer: Process.send_after(self(), :rewake, state.rewake_ms)}
+
+  defp schedule_rewake(state), do: state
+
+  defp budget_size(data), do: byte_size(:erlang.term_to_binary(Map.drop(data, @seen_keys)))
+
+  # An account no longer configured keeps no seen set: with the accounts
+  # known (account control), only theirs, and events naming no account.
+  defp configured(%{account_control: true, data: %{accounts: accounts}}, seen)
+       when map_size(accounts) > 0 do
+    dids =
+      for {_id, %{did: did, disabled: false}} <- accounts,
+          is_binary(did),
+          into: MapSet.new(),
+          do: did
+
+    Map.filter(seen, fn {lane, _} -> lane == :no_account or MapSet.member?(dids, lane) end)
+  end
+
+  defp configured(_state, seen), do: seen
+
+  defp hand_off(%{hand_off: nil}, _events), do: :ok
+  defp hand_off(_state, []), do: :ok
+
+  defp hand_off(%{hand_off: fun}, events) do
+    case fun.(events) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
+    end
+  end
+
+  defp accept_handed_off(
+         state,
+         pending,
+         added,
+         listen,
+         cursor,
+         next_seq,
+         receipts_after,
+         unreceived_after
+       ) do
     data = %{
       state.data
       | pending: pending,
         cursor: latest(state.data.cursor, cursor),
-        next_seq: next_seq
+        next_seq: next_seq,
+        receipts: receipts_after
     }
 
-    if lane_full?(state, pending, added) or
-         byte_size(:erlang.term_to_binary(data)) > state.max_bytes do
-      {:reply, {:error, :full}, state}
+    data = Map.put(data, :unreceived, unreceived_after)
+
+    data =
+      Map.put(
+        data,
+        :woken,
+        Enum.reject(Map.get(state.data, :woken, []), &Map.has_key?(pending, &1))
+      )
+
+    if lane_full?(state, pending, added) or budget_size(data) > state.max_bytes do
+      # The outbox has no room for what a receiver waits for: those stay
+      # out, to come again on the next sweep. The wake hears of them now,
+      # once (woken), and of what has no receiver, which is recorded as seen.
+      woken_keys = Enum.map(added, &event_key/1)
+
+      full =
+        state.data
+        |> Map.put(:receipts, receipts_after)
+        |> Map.put(:unreceived, unreceived_after)
+        |> Map.put(
+          :woken,
+          # Each comes again with every sweep while the outbox is full, so it
+          # stays until it is queued, within the seen sets' own budget; the
+          # wake also remembers what it delivered.
+          Enum.take(Enum.uniq(woken_keys ++ Map.get(state.data, :woken, [])), @max_seen)
+        )
+
+      state =
+        if budget_size(full) > state.max_bytes,
+          do: state,
+          else: commit(state, full)
+
+      {:reply, {:error, :full, listen}, state}
     else
       state = commit(state, data)
       send(self(), :drain)
-      {:reply, {:ok, Enum.reverse(added)}, state}
+      {:reply, {:ok, listen}, state}
     end
   end
 
@@ -267,6 +509,22 @@ defmodule AtMcp.Inbound.Store do
       do: send(AtMcp.Accounts, :store_ready)
 
     {:noreply, state}
+  end
+
+  # The wake's copies it couldn't keep, handed over again.
+  def handle_info(:rewake, state) do
+    state = %{state | rewake_timer: nil}
+
+    case Map.get(state.data, :unwoken, []) do
+      [] ->
+        {:noreply, state}
+
+      events ->
+        case hand_off(state, events) do
+          :ok -> {:noreply, commit(state, Map.put(state.data, :unwoken, []))}
+          {:error, _} -> {:noreply, schedule_rewake(state)}
+        end
+    end
   end
 
   def handle_info(:drain, state) do
@@ -363,12 +621,25 @@ defmodule AtMcp.Inbound.Store do
     {allowed, state}
   end
 
+  # Ready, disconnected (its operator stopped it), or still starting: an
+  # account the operator didn't stop is never said to be disconnected.
   defp account_action({:ready, id}, state) do
     result =
-      if ready_runtime?(state, id) and
-           not disabled?(state.data, id),
-         do: :ok,
-         else: {:error, :account_disconnected}
+      cond do
+        disabled?(state.data, id) or alias_disabled?(state.data, id) ->
+          {:error, :account_disconnected}
+
+        ready_runtime?(state, id) ->
+          :ok
+
+        # Its runtime is on its way (being started, up and not yet ready, or
+        # its start to be tried again): starting.
+        MapSet.member?(state.starting, id) or AtMcp.Identity.whereis(id) != nil ->
+          {:error, :account_starting}
+
+        true ->
+          {:error, :account_disconnected}
+      end
 
     {result, state}
   end
@@ -458,6 +729,17 @@ defmodule AtMcp.Inbound.Store do
     is_pid(pid) and Process.alive?(pid) and AtMcp.Identity.whereis(id) == pid
   end
 
+  # Another name for the same account (its DID) that its operator stopped.
+  defp alias_disabled?(data, id) do
+    case data.accounts[id] do
+      %{did: did} when is_binary(did) ->
+        Enum.any?(data.accounts, fn {other, r} -> other != id and r.did == did and r.disabled end)
+
+      _ ->
+        false
+    end
+  end
+
   defp disabled?(data, id) do
     case data.accounts[id] do
       nil ->
@@ -514,15 +796,21 @@ defmodule AtMcp.Inbound.Store do
     end)
   end
 
-  # Numbers each new event in the order this call received it.
-  defp stage(event, {pending, added, seq}, receipts) do
+  # Numbers each new event in the order this call received it. One with no
+  # receiver isn't queued: it's recorded as seen, for the wake.
+  defp stage(event, {pending, added, unreceived, seq}, receipts, receiver) do
     key = event_key(event)
 
-    if Map.has_key?(pending, key) or MapSet.member?(receipts, key) do
-      {pending, added, seq}
-    else
-      entry = %{event: event, attempts: 0, due: 0, seq: seq}
-      {Map.put(pending, key, entry), [event | added], seq + 1}
+    cond do
+      Map.has_key?(pending, key) or MapSet.member?(receipts, key) ->
+        {pending, added, unreceived, seq}
+
+      not receiver.(event) ->
+        {pending, added, [event | unreceived], seq}
+
+      true ->
+        entry = %{event: event, attempts: 0, due: 0, seq: seq}
+        {Map.put(pending, key, entry), [event | added], unreceived, seq + 1}
     end
   end
 
@@ -597,7 +885,12 @@ defmodule AtMcp.Inbound.Store do
       |> Map.merge(%{attempts: attempts, due: now + delay, last_error: describe(reason)})
       |> Map.put_new(:failing_since, now)
 
-    Logger.warning("AtMcp inbound delivery retained for retry: #{inspect(reason)}")
+    # Said once per run of failures, naming the account, not at every try.
+    if attempts == 1,
+      do:
+        Logger.warning(
+          "AtMcp inbound delivery for #{inspect(lane)} retained for retry (#{describe(reason)}); said once until it is delivered"
+        )
 
     state =
       commit(%{state | workers: workers}, %{

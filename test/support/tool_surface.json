@@ -199,6 +199,7 @@
         "rkey": "string"
       },
       "required": [
+        "cid",
         "rkey"
       ]
     },
@@ -1359,6 +1360,7 @@
         "title": "string"
       },
       "required": [
+        "cid",
         "rkey"
       ]
     },

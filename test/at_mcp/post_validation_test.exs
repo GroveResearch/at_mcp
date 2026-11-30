@@ -17,6 +17,8 @@ defmodule AtMcp.PostValidationTest do
   end
 
   setup do
+    # Replies sent here are remembered by account and parent, across tests.
+    AtMcp.RecentReplies.clear()
     dir = Path.join(System.tmp_dir!(), "at_mcp-text-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf!(dir) end)
     quota = start_supervised!({AtMcp.WriteQuota, name: nil, state_dir: dir, limit: 20})
@@ -54,6 +56,8 @@ defmodule AtMcp.PostValidationTest do
     for text <- texts do
       assert {:ok, %{text: ^text}} = AtMcp.Effects.post(ctx.effects, text)
       assert_received {:backend, :post, ^text, nil}
+      # Each a deliberate reply to the same post: not the duplicate refused.
+      AtMcp.RecentReplies.clear()
       assert {:ok, %{text: ^text}} = AtMcp.Effects.reply(ctx.effects, @parent, text)
       assert_received {:backend, :post, ^text, @parent}
     end

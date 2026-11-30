@@ -95,6 +95,8 @@ defmodule AtMcp.ReplyReferenceTest do
   end
 
   setup do
+    # Replies sent here are remembered by account and parent, across tests.
+    AtMcp.RecentReplies.clear()
     calls = start_supervised!({Agent, fn -> [] end})
     ref = :"reply_reference_#{System.unique_integer([:positive])}"
 
@@ -172,7 +174,10 @@ defmodule AtMcp.ReplyReferenceTest do
     end
 
     assert written.(%{"uri" => @japanese, "text" => "はい"})["langs"] == ["ja"]
-    assert written.(%{"uri" => @japanese, "text" => "yes", "langs" => ["en"]})["langs"] == ["en"]
+    # A second reply to the same post is a deliberate one here (again).
+    assert written.(%{"uri" => @japanese, "text" => "yes", "langs" => ["en"], "again" => true})[
+             "langs"
+           ] == ["en"]
 
     # The parent has no language tags, so the reply is written without a langs field.
     refute Map.has_key?(written.(%{"uri" => @readable, "text" => "hello"}), "langs")

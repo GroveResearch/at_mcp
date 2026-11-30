@@ -1297,6 +1297,14 @@ defmodule AtMcp.Effects do
   defp not_replied(backend, session, uri, _again) do
     me = did_of(session)
 
+    # A reply this installation sent lately comes first: the thread may not
+    # show it yet (see AtMcp.RecentReplies).
+    case AtMcp.RecentReplies.get(me, uri) do
+      {:maybe, at} -> throw({:maybe_replied, at})
+      {mine, at} -> throw({:replied_here, mine, at})
+      nil -> :ok
+    end
+
     # Its own short budget, on its own process, so a stuck read elsewhere
     # can't make the reply miss its deadline: a thread that doesn't answer
     # in time is a check not made, and the reply goes ahead, saying so.
@@ -1346,8 +1354,54 @@ defmodule AtMcp.Effects do
   rescue
     _ -> {:ok, :unchecked}
   catch
-    :unchecked -> {:ok, :unchecked}
+    :unchecked ->
+      {:ok, :unchecked}
+
+    {:replied_here, mine, at} ->
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to this post (#{if is_binary(mine), do: mine <> ", "}at #{at}); nothing was sent."
+       )}
+
+    {:maybe_replied, _at} ->
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :maybe_replied,
+         message:
+           "A reply to this may already have gone out; nothing was sent now. Check the thread: if it shows no reply from this account, you may send it with again: true."
+       )}
   end
+
+  # A reply on its way may have gone out until its answer says otherwise:
+  # remembered as maybe before it is sent, so a deadline that kills the call
+  # or a crash mid-call still counts it.
+  # Answers what was remembered before, for a refusal to put back.
+  defp sending_reply(session, parent) when is_binary(parent) do
+    before = AtMcp.RecentReplies.entry(did_of(session), parent)
+    AtMcp.RecentReplies.put(did_of(session), parent, :maybe)
+    before
+  end
+
+  defp sending_reply(_session, _parent), do: nil
+
+  # Then its answer: sent, with its URI; refused for sure, what was there
+  # before (a reply again: true sent on top of one, say); any other failure
+  # leaves it a maybe.
+  defp remember_reply({:ok, result} = sent, session, parent, _before) when is_binary(parent) do
+    uri = if is_map(result), do: Map.get(result, :uri) || Map.get(result, "uri")
+    AtMcp.RecentReplies.put(did_of(session), parent, uri)
+    sent
+  end
+
+  defp remember_reply({:error, reason} = failed, session, parent, before)
+       when is_binary(parent) do
+    if write_refused?(reason), do: AtMcp.RecentReplies.restore(did_of(session), parent, before)
+    failed
+  end
+
+  defp remember_reply(result, _session, _parent, _before), do: result
 
   # A reply sent without the duplicate check (its thread didn't answer in
   # time) says so.
@@ -1390,7 +1444,11 @@ defmodule AtMcp.Effects do
         end,
         fn {prepared, checked} ->
           fn backend, session ->
-            backend.spaces(session, :write_space_post, [prepared]) |> unchecked_note(checked)
+            before = sending_reply(session, opts[:reply_to])
+
+            backend.spaces(session, :write_space_post, [prepared])
+            |> remember_reply(session, opts[:reply_to], before)
+            |> unchecked_note(checked)
           end
         end
       )
@@ -1404,6 +1462,7 @@ defmodule AtMcp.Effects do
          :ok <- reference(opts[:reply], &post_uri(&1, "uri")),
          :ok <- reference(opts[:quote], &quotable(&1)),
          {:ok, opts} <- AtMcp.Interactions.post_options(verb, opts) do
+      parent = opts[:reply]
       # Resolve references and build the complete record before taking a slot
       # or marking dispatch. A deleted parent or a local rich-text/record
       # error must not claim a post may have landed or consume publishing
@@ -1419,7 +1478,13 @@ defmodule AtMcp.Effects do
                do: {:ok, {prepared, checked}}
         end,
         fn {opts, checked} ->
-          fn backend, session -> backend.post(session, text, opts) |> unchecked_note(checked) end
+          fn backend, session ->
+            before = sending_reply(session, parent)
+
+            backend.post(session, text, opts)
+            |> remember_reply(session, parent, before)
+            |> unchecked_note(checked)
+          end
         end
       )
     end
@@ -2057,12 +2122,30 @@ defmodule AtMcp.Effects do
       end
 
     with {:ok, seen} <- seen,
+         :ok <- not_far_ahead(seen, DateTime.utc_now()),
          {:ok, result} <-
            take_and_write(effects, :update_seen, fn backend, session ->
              backend.update_seen(session, seen)
            end) do
       {:ok, seen_ahead(result, seen, DateTime.utc_now())}
     end
+  end
+
+  # The app's marker never moves back, so a time far ahead can't be undone:
+  # every notification until then would read as seen, for the app and for
+  # since: last_read, with no way to undo it. A few minutes of clock
+  # difference are allowed.
+  @seen_ahead_max_s 300
+  defp not_far_ahead(seen, now) do
+    ahead = DateTime.diff(seen, now, :second)
+
+    if ahead > @seen_ahead_max_s,
+      do:
+        invalid(
+          "seen_at",
+          "is #{span(ahead)} after now (#{DateTime.to_iso8601(DateTime.truncate(now, :second))}); the seen marker never moves back, so every notification until then would read as seen for good. Give a time no later than now"
+        ),
+      else: :ok
   end
 
   defp seen_ahead(result, seen, now) do

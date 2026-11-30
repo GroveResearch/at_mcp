@@ -324,6 +324,19 @@ defmodule AtMcp.Test.MockBackend do
   @impl true
   # `AtMcp.Spaces`' operations: each answers a summary of the shape its tool
   # declares, from what it was given.
+  def spaces(_state, :space_thread, [uri]) do
+    {:ok, %{uri: uri, replies: Application.get_env(:at_mcp, :mock_thread_replies, [])}}
+  end
+
+  def spaces(_state, :prepare_space_post, [space, text, opts]),
+    do: {:ok, %{space: space, text: text, reply_to: opts[:reply_to]}}
+
+  def spaces(_state, :write_space_post, [prepared]) do
+    if Application.get_env(:at_mcp, :mock_write_outcome_unknown),
+      do: {:error, :timeout},
+      else: {:ok, %{uri: prepared.space <> "/did:plc:test/town.delve.feed.post/new", cid: "c"}}
+  end
+
   def spaces(_state, op, args) do
     {:ok, spaces_summary(op, args)}
   end
@@ -801,7 +814,28 @@ defmodule AtMcp.Test.MockBackend do
 
   @impl true
   def post(state, text, opts \\ []) do
-    with {:ok, result} <- written_post(state, text, opts) do
+    # A test's write whose answer was lost (its outcome unknown), refused
+    # for sure, or whose call raised.
+    with :ok <-
+           (case Application.get_env(:at_mcp, :mock_write_outcome_unknown) do
+              :refused ->
+                {:error,
+                 AtMcp.Effects.Failure.new(:refused,
+                   detail: "InvalidRequest",
+                   status: 400,
+                   message: "refused"
+                 )}
+
+              :raise ->
+                raise "the call broke"
+
+              nil ->
+                :ok
+
+              _ ->
+                {:error, :timeout}
+            end),
+         {:ok, result} <- written_post(state, text, opts) do
       gates =
         [
           if(Keyword.has_key?(opts, :reply_rule),

@@ -438,10 +438,15 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   JSON, on its standard input, and the account's DID in
   `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
   `PATH`, `HOME` and `LANG` from the service's environment, and the variables
-  `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
+  `AT_MCP_WAKE_ENV` names, so none of the service's credentials. A name
+  there that looks like a credential's (one with PASS, SECRET, TOKEN, KEY,
+  COOKIE, CREDENTIAL, AUTH, SESSION or PRIVATE in it) or at_mcp's own
+  (`AT_MCP_`, `BLUESKY_`, `BSKY_`, `RELEASE_`) is never passed on, and the
+  log says so at start. The batch is in a file in the state folder that
+  only the service's user reads, gone once the command ends.
   The command must answer within 30 seconds. One still running then is
   stopped, along with every process it started that didn't detach, and its
-  batch goes in the next wake. So a handler with longer work, such as a model
+  batch is tried again. So a handler with longer work, such as a model
   session, reads the batch, starts the work detached, and exits 0 at once:
 
   ```sh
@@ -451,8 +456,8 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   ```
 
   Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
-  the same. A command that times out 3 times in a row is still woken each
-  minute, but at_mcp logs it once, and the account's `identity_status` and
+  the same. A command that times out 3 times in a row is still tried, with
+  the longer waits below, and at_mcp logs it once, and the account's `identity_status` and
   `get_account_context` say so (`wake`) until a wake is delivered again.
   It does run as the service's own user, though, so it can read whatever
   at_mcp can: the accounts file, the grants and the key folder. The
@@ -482,13 +487,36 @@ The first notification wakes it at once. What arrives in the next minute goes
 in the next wake, in one batch. A wake is delivered when the command exits 0, or the address answers 2xx,
 within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
-within 30 seconds) is logged, and its notifications go in the next wake, a
-minute later. Each wake that fails in a row after that waits twice as long
-as the one before, counted from when the failed one ended (so a command
-stopped at 30 seconds isn't started again at once), up to 16 minutes, and the account's `identity_status`
+within 30 seconds) is logged, and the same batch is tried again, as it was
+(the same notifications, the same `delivery_id`), two minutes after the
+failed one ended; what arrived meanwhile goes in the batch after it, with a
+new `delivery_id` (so a command stopped at 30 seconds
+isn't started again at once). Each wake that fails in a row after that
+waits twice as long as the one before, up to 16 minutes, and the account's `identity_status`
 and `get_account_context` say when the next try is (`wake`). A delivered
 wake goes back to once a minute. Delivery and the outbox never wait for a
-wake. While wakes keep failing,
+wake, and a wake never waits for them: an account with no delivery receiver
+keeps no notifications for delivery, and a full delivery queue holds back
+delivery, not the wake.
+
+**Delivery is at least once.** One wake at a time runs for an account. What
+the notification poller and the stream collect is kept in the state folder
+(`wake-pending.json`) before the outbox records it as accepted, so a crash
+in between brings it again with the next sweep rather than losing it. What
+hasn't been delivered (the batch of a wake still running, and what waits for
+the next) stays kept until a wake carrying it is delivered. When the service
+stops, a command still running is stopped with every process it started that
+didn't detach, as at 30 seconds, and its exit 0 never comes. After a restart,
+a crash included, that batch is sent again at once, as a retry (`attempt`,
+`retry_of`), with the same notification URIs and the same `delivery_id`. So a
+handler can see a batch it already acted on (a wake that ran but whose answer
+was lost, a crash mid-wake): it answers each URI once, and can skip a
+`delivery_id` it has delivered. Kept work belongs to its account and its
+hook: after a restart, what was kept for a hook since changed or removed is
+let go, and so is anything kept for more than a day (counted in `dropped`). A handler with
+longer work (a 90-second model session, say) is still stopped at 30 seconds
+and retried: it starts that work detached and exits 0, which delivers the
+batch, and the detached work is its own: a stop leaves it running. While wakes keep failing,
 at_mcp keeps the newest 100 notifications for the account, and the next batch
 counts the rest in `dropped`; the agent finds them with `get_notifications`.
 
@@ -499,6 +527,7 @@ say: the agent reads those with its tools.
 ```json
 {
   "id": "q4Zb3xV0mN8sKd2pL7tRwA",
+  "delivery_id": "Hn2cW8eYt5Lr0Qa9Vb3kZg",
   "attempt": 1,
   "retry_of": null,
   "account": "did:plc:alice",
@@ -555,8 +584,8 @@ a timestamp more than 300 seconds old, so a recorded wake can't be replayed
 later.
 
 **Answer each notification once, by its `uri`.** A notification can come in
-more than one wake: one whose wake failed comes again in the next, with any
-that arrived since. Each notification's `uri` is the same in every wake that
+more than one wake: a batch whose wake failed, or whose answer was lost, is
+tried again as it was, with the same `delivery_id`. Each notification's `uri` is the same in every wake that
 carries it, so a handler (a command or an address) that remembers the URIs it
 has acted on, and skips them, answers each notification once. This is the
 dedupe that matters.
@@ -565,6 +594,11 @@ dedupe that matters.
 copy could be sent again. The receiver remembers the `id` of each wake it
 accepts for 300 seconds and refuses one whose `id` it has seen. Every wake
 has a new `id`, a retry included, and the signature covers it.
+
+**A batch keeps its `delivery_id` across its retries,** until a wake
+carrying it is delivered; the next batch has a new one. Since delivery is at
+least once, a receiver that has delivered a `delivery_id` can skip a copy of
+it, beside skipping the URIs it has answered.
 
 **A retry says so.** A wake after ones that failed carries `attempt` (2 for
 the first retry, then 3, …) and `retry_of`, the `id` of the wake it follows,
@@ -773,6 +807,16 @@ interactive one, a sub-agent's. They share what the account has, so:
   `update_seen` does, and with no time it marks only up to what that
   connection read. Let one session mark: the woken one, or the one you name.
   The others read with an explicit `since` and don't call `update_seen`.
+- **Never past what a wake still holds.** `update_seen`, with a time or
+  without, marks only up to just before the oldest notification the account's
+  wake hasn't delivered yet (waiting, on its way, to be tried again, or kept
+  by the store for it), and says so when that isn't the time given. A time
+  from the stream rather than the AppView is taken a minute earlier, as the
+  clocks differ. When that can't be checked, nothing is marked: try again. A
+  notification the wake dropped (`dropped`) or gave up on doesn't hold the
+  marker back: the agent finds it with `get_notifications`. Notifications
+  still on their way from the stream aren't held; a wake still brings them,
+  but `since: last_read` won't list them.
 - **One reply per post.** A second reply by the account to the same post is
   refused, naming the first, unless the call says `again: true`, so two
   sessions don't both answer one mention.
@@ -857,7 +901,9 @@ another process is using the state folder.
   address.
 - **A notification is late.** Check that the account is connected, collection
   is on, and the receiving program is up. [delivery.md](delivery.md#stalled-delivery)
-  covers stalled delivery.
+  covers stalled delivery. Events kept for an account from before it had no
+  receiver show as `"queued"` beside `"state": "off"` in `at_mcp-accounts
+  status`; they stay, and go out once a receiver is set again.
 
 ### Failed tool calls
 
