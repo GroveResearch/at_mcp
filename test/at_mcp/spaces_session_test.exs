@@ -1939,6 +1939,28 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "The town AppView holds its read grant for this group's members and feed"
       refute text =~ "bot member"
 
+      # Delivered, but the AppView's answer after it doesn't say it reads
+      # the group (empty, or grantNeeded with no request): not reading.
+      for after_approval <- [%{}, %{status: "grantNeeded"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+          need,
+          after_approval
+        ])
+
+        assert {:ok, unsure} =
+                 AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                   %{
+                     name: "unsure#{System.unique_integer([:positive])}",
+                     display_name: "Unsure",
+                     join_policy: "approval"
+                   }
+                 ])
+
+        assert_received {:callback, "code=c"}
+        assert %{status: "not_yet", why: why} = unsure.appview, inspect(after_approval)
+        assert why =~ "doesn't say it reads"
+      end
+
       # A callback that fails: said, and asked again at the next sync.
       Application.put_env(:at_mcp, :spaces_session_test_callback_status, 500)
 
@@ -2993,11 +3015,23 @@ defmodule AtMcp.SpacesSessionTest do
       refute text =~ "expired"
       assert text =~ "turned down a check of its last request"
 
-      # It says the request is gone: expired, and nothing to approve.
+      # A 404 says nothing about expiry either: not offered, not expired.
       Application.put_env(
         :at_mcp,
         :spaces_session_test_authorization,
         {404, "NotFound", "no such request"}
+      )
+
+      {g, _text} = groups.()
+      assert g.appview_request_unavailable
+      refute Map.has_key?(g, :appview_request_expired)
+
+      # group-host 0.6.1's answer for a request that expired or was used:
+      # 400 ExpiredRequest. Expired, and nothing to approve.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {400, "ExpiredRequest", "authorization request expired"}
       )
 
       {g, text} = groups.()
@@ -3044,6 +3078,21 @@ defmodule AtMcp.SpacesSessionTest do
       refute text =~ "urn:req:stale"
       assert text =~ "approved here and delivered to it"
       assert text =~ "nothing to approve on it"
+
+      # Answers that don't say it reads the group aren't taken as reading:
+      # an empty one, one with an unknown status, a grantNeeded with no
+      # request in it.
+      for answer <- [%{}, %{status: "pending"}, %{status: "grantNeeded"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_register_status, [answer])
+        uri = "urn:req:#{System.unique_integer([:positive])}"
+        assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :preview_group_app, [uri, nil])
+
+        assert {:ok, %{delivered: "yes", reading: false, approved: false} = r} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_group_app, [uri, nil, true]),
+               inspect(answer)
+
+        refute r.note =~ "Done", inspect(answer)
+      end
 
       # Once the AppView says it reads the group, the approval is done.
       Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
@@ -3227,6 +3276,20 @@ defmodule AtMcp.SpacesSessionTest do
       {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
       assert g.appview_request == "urn:req:slow"
       refute Map.has_key?(g, :appview_request_used)
+
+      # The AppView then says it reads the group: done, and the copy keeps
+      # that the delivery itself is unknown, never that it reached.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:slow2", nil])
+
+      assert {:ok, %{delivered: "unknown", reading: true, approved: true} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:slow2", nil, true])
+
+      assert r.note =~ "delivery of the approval arrived is unknown"
+      refute r.note =~ "it was delivered"
+      refute r.note =~ "reached the town AppView"
     end
 
     test "an approval whose app can't be reached securely says so in plain words, as text and result",
@@ -3366,6 +3429,32 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message =~ "already a member" and message =~ "no invite was sent"
       assert acts.() == before
+    end
+
+    # The group host's refusal, put in at_mcp's own words: said as at_mcp's,
+    # never as the group host's.
+    test "invite_to_group to someone with no invite inbox says so as at_mcp's", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{group_refuse: "InboxNotFound"}))
+      on_exit(fn -> File.write!(ctx.fixture, Jason.encode!(%{})) end)
+
+      result =
+        AtMcp.Effects.spaces(ctx.effects, :invite_to_group, [
+          "did:plc:group",
+          "did:plc:newcomer",
+          nil
+        ])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_invite_inbox, service: nil}} = result
+
+      {:ok, %{structuredContent: structured, content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond(result, %{})
+
+      assert structured.code == "no_invite_inbox"
+      assert text =~ "has no invite inbox yet"
+      refute text =~ "The group host said"
+      refute text =~ "account's service"
     end
 
     test "invite_to_group writes the invite as the group into their inbox; join requests are listed, admitted and denied",

@@ -1018,9 +1018,9 @@ defmodule AtMcp.Spaces do
   # The AppView's request to reconnect, offered only while it can still be
   # approved. One used here (approved and delivered) is said as used: the
   # AppView still asking means it doesn't read the group, so it is never
-  # said as done. One the group host says is gone (404, 410) is said as
-  # expired; one it turns down otherwise isn't offered, and isn't called
-  # expired. One that couldn't be checked isn't offered either.
+  # said as done. One the group host says expired (`ExpiredRequest`) is
+  # said as expired; one it turns down otherwise isn't offered, and isn't
+  # called expired. One that couldn't be checked isn't offered either.
   defp appview_request(session, group, uri) do
     case AtMcp.Spaces.Previews.peek(used_request(session, uri)) do
       {:ok, %{delivery: delivery}} ->
@@ -1050,13 +1050,13 @@ defmodule AtMcp.Spaces do
   # whose AppView hasn't picked it up yet isn't offered it again.
   defp used_request(session, uri), do: {:group_app_used, Session.did(session), uri}
 
-  # getAuthorization for an app's request. The group host publishes no
-  # error name for an expired request; a 404 or 410 says the request is
-  # gone, so that alone is said as expired (at_mcp's words, so no longer
-  # marked as the host's). Any other refusal is passed on as the host's.
+  # getAuthorization for an app's request. group-host (0.6.1) answers 400
+  # `ExpiredRequest` for a request that expired or was used: that error
+  # alone is said as expired (at_mcp's words, so no longer marked as the
+  # host's). Any other refusal is passed on as the host's.
   defp authorization(session, uri) do
     case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
-      {:error, %Failure{kind: :refused, status: status} = f} when status in [404, 410] ->
+      {:error, %Failure{kind: :refused, detail: "ExpiredRequest"} = f} ->
         {:error,
          %{
            f
@@ -1555,22 +1555,27 @@ defmodule AtMcp.Spaces do
             # grant is pending. So an approval that fails leaves the
             # registration as it was, and the next one asks again.
             case approve_grant(session, space, request) do
-              {:ok, _} ->
-                # Registered again, now that the grant is held.
-                # Connected means the AppView says it holds the grant
-                # (registered, asking for nothing), not that the callback
-                # answered.
+              {:ok, approval} ->
+                # Registered again, now that the grant is held. Approved
+                # means the AppView says it reads the space (`reading?/1`),
+                # not that the group host took the approval or that the
+                # callback answered: each is said apart.
+                delivered = approval[:delivered] || approval["delivered"]
+
                 case AtMcp.ATProto.register_space(
                        session,
                        Map.delete(params, :delegationToken)
                      ) do
                   {:ok, again} ->
                     grant =
-                      if is_nil(grant_needed(again)),
-                        do: %{approved: true},
+                      if reading?(again),
+                        do: %{approved: true, delivered: delivered, reading: true},
                         else: %{
                           approved: false,
-                          why: "the town AppView doesn't hold the grant yet after its approval"
+                          delivered: delivered,
+                          reading: false,
+                          why:
+                            "the approval was delivered, but the town AppView doesn't say it reads the space yet"
                         }
 
                     {:ok, Map.put(again, :grant, grant)}
@@ -1606,6 +1611,23 @@ defmodule AtMcp.Spaces do
   """
   def registration(session, space) when is_binary(space),
     do: AtMcp.ATProto.register_space(session, %{space: space})
+
+  # Positive evidence that the AppView reads a space: registerSpace answers
+  # `registered` and asks for nothing. Anything else (an empty or unknown
+  # answer, or `grantNeeded` with or without its request) isn't.
+  defp reading?(answer) when is_map(answer) do
+    status = answer[:status] || answer["status"]
+
+    asks? =
+      Enum.any?(
+        [:requestUri, "requestUri", :request_uri, :authorizationUrl, "authorizationUrl"],
+        &(not is_nil(answer[&1]))
+      )
+
+    status == "registered" and not asks?
+  end
+
+  defp reading?(_answer), do: false
 
   defp grant_needed(answer) do
     status = answer[:status] || answer["status"]
@@ -1708,8 +1730,10 @@ defmodule AtMcp.Spaces do
            }) do
       # The code in it lives 60 seconds: delivered at once, and only to
       # the town AppView's own callback.
+      # Taken by the group host and delivered: whether the AppView then
+      # reads the group is registerSpace's to say (`register_space/2`).
       with {:ok, status} <- deliver_to_appview(redirect),
-           do: {:ok, %{approved: true, group: group, delivered: true, callback_status: status}}
+           do: {:ok, %{consumed: true, group: group, delivered: true, callback_status: status}}
     end
   end
 
@@ -2658,10 +2682,13 @@ defmodule AtMcp.Spaces do
 
         {:error, %Failure{detail: detail} = f}
         when detail in ["SpaceNotFound", "InboxNotFound"] ->
+          # at_mcp's words, so no longer marked as the group host's.
           {:error,
            %{
              f
-             | message:
+             | detail: :no_invite_inbox,
+               service: nil,
+               message:
                  "#{who} has no invite inbox yet, so no group can invite them: it's made when they first open groups in their app, or when at_mcp runs for them. Nothing was sent."
            }}
 
@@ -3692,7 +3719,7 @@ defmodule AtMcp.Spaces do
     reading =
       if delivered != "no" do
         case AtMcp.ATProto.register_space(session, %{space: members_space(group)}) do
-          {:ok, answer} -> is_nil(grant_needed(answer))
+          {:ok, answer} -> reading?(answer)
           _ -> nil
         end
       end
@@ -3701,8 +3728,11 @@ defmodule AtMcp.Spaces do
 
     note =
       cond do
+        reading == true and delivered == "yes" ->
+          "Done: the group host took the approval, it was delivered to the town AppView, and the AppView says it reads the group again."
+
         reading == true ->
-          "Done: the group host took the approval, it reached the town AppView, and the AppView says it reads the group again."
+          "Done: the group host took the approval, and the town AppView says it reads the group again. Whether at_mcp's delivery of the approval arrived is unknown (#{why}), but the AppView reading the group is what counts."
 
         delivered == "yes" ->
           "The group host took the approval and it was delivered to the town AppView, but the AppView doesn't say it reads the group yet. get_my_groups shows whether it does; this request is used, so there is nothing more to approve on it."

@@ -698,7 +698,8 @@ defmodule AtMcp.MCP.Tools do
   # only where they name none of its methods or scopes. Never said as the
   # account's service's answer.
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused} = refusal}, state)
-      when refusal.service == :group_host or refusal.detail == :request_expired or
+      when refusal.service == :group_host or
+             refusal.detail in [:request_expired, :no_invite_inbox] or
              (is_tuple(refusal.detail) and elem(refusal.detail, 0) == :founding) do
     {code, plain, advice} = group_host_refusal(refusal)
 
@@ -1689,6 +1690,13 @@ defmodule AtMcp.MCP.Tools do
          ~L"Ask the app for a fresh request. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting for a member."
        )}
 
+  defp group_host_refusal(%{detail: :no_invite_inbox} = f),
+    do:
+      {"no_invite_inbox", composed_words(f),
+       stop(
+         ~L"Trying again will be refused the same way until they have an invite inbox: ask them to open groups in their app first."
+       )}
+
   defp group_host_refusal(%{detail: detail, status: status}) do
     cond do
       status == 429 or detail == "RateLimitExceeded" ->
@@ -1738,6 +1746,7 @@ defmodule AtMcp.MCP.Tools do
 
   defp group_host_said(%{detail: {:founding, _}}), do: ~L""
   defp group_host_said(%{detail: :request_expired}), do: ~L""
+  defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
 
   defp group_host_said(%{message: m, detail: detail}) when is_binary(m) do
     said =
