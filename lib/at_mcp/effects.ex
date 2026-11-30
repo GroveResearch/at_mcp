@@ -1036,7 +1036,10 @@ defmodule AtMcp.Effects do
   # A write whose checks read something first runs them before it is
   # dispatched (`take_and_write/4`'s prepare): what they can't read now is
   # said as retryable with nothing sent, never as an unknown outcome.
-  @spaces_checked %{endorse_agent: {:endorse_check, :write_endorsement}}
+  @spaces_checked %{
+    endorse_agent: {:endorse_check, :write_endorsement},
+    set_group_notifications: {:group_level_check, :write_group_level}
+  }
 
   defp spaces_call(effects, op, args, verb) do
     cond do

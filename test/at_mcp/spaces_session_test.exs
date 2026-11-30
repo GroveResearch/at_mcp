@@ -40,7 +40,21 @@ defmodule AtMcp.SpacesSessionTest do
            String.ends_with?(url, ".notification.putGroupNotificationPref")) and
           Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :missing
 
+      # An AppView answering the levels' read with an InvalidRequest that
+      # merely says "not found", where a test says so.
+      levels_invalid? =
+        String.contains?(url, ".notification.getGroupNotificationPrefs") and
+          Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :invalid_request
+
       case headers["authorization"] do
+        _ when levels_invalid? ->
+          {:ok,
+           %{
+             status: 400,
+             headers: [],
+             body: Jason.encode!(%{error: "InvalidRequest", message: "Group not found"})
+           }}
+
         _ when levels_missing? ->
           {:ok,
            %{
@@ -94,6 +108,10 @@ defmodule AtMcp.SpacesSessionTest do
                 %{token: "aaa.bbb.ccc"}
 
               # The account's stored level per group (L40), as a test gives them.
+              String.contains?(url, ".notification.getGroupNotificationPrefs") and
+                  Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :empty_object ->
+                %{}
+
               String.contains?(url, ".notification.getGroupNotificationPrefs") ->
                 query = URI.decode_query(URI.parse(url).query || "")
                 params = Map.merge(Map.new(opts[:params] || []), query)
@@ -734,6 +752,15 @@ defmodule AtMcp.SpacesSessionTest do
     end)
   end
 
+  # The URLs requested since the last look.
+  defp receive_urls(acc \\ []) do
+    receive do
+      {:request, _method, url, _, _} -> receive_urls([url | acc])
+    after
+      100 -> Enum.reverse(acc)
+    end
+  end
+
   defp session_of do
     AtMcp.Spaces.Login.session(
       elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagent"), 1),
@@ -1122,6 +1149,15 @@ defmodule AtMcp.SpacesSessionTest do
     # The account is in the group unless a test says it isn't yet; joining
     # makes it one.
     get "/xrpc/org.atgrp.internal.getActorGroups" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      case Application.get_env(:at_mcp, :spaces_session_test_actor_group_pages) do
+        %{} = pages -> json(conn, Map.fetch!(pages, conn.query_params["cursor"]))
+        nil -> actor_groups_answer(conn)
+      end
+    end
+
+    defp actor_groups_answer(conn) do
       status = Application.get_env(:at_mcp, :spaces_session_test_actor_groups_status, 200)
 
       groups =
@@ -2359,8 +2395,13 @@ defmodule AtMcp.SpacesSessionTest do
         g.notifications
       end
 
-      # Malformed: never the default, never a crash.
-      for bad <- [%{"not" => "a list"}, ["did:plc:group"], [%{group: 7, level: "all"}]] do
+      # Malformed, or no list at all: never the default, never a crash.
+      for bad <- [
+            %{"not" => "a list"},
+            ["did:plc:group"],
+            [%{group: 7, level: "all"}],
+            :empty_object
+          ] do
         Application.put_env(:at_mcp, :spaces_session_test_group_levels, bad)
         assert groups.() == "unavailable"
       end
@@ -2384,6 +2425,53 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message == "This account isn't in did:plc:group; nothing was changed."
       refute_received {:group_level_put, _}
+
+      # The account's groups read to the end: a group on page 2 is one it's in.
+      Application.delete_env(:at_mcp, :spaces_session_test_member)
+      Application.delete_env(:at_mcp, :spaces_session_test_group_levels)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+        nil => %{groups: [%{did: "did:plc:first"}], cursor: "p2"},
+        "p2" => %{groups: [%{did: "did:plc:group"}]}
+      })
+
+      assert {:ok, %{level: "all"}} = set.("did:plc:group", "all")
+
+      # A page without its groups, or a cursor that comes again: couldn't
+      # tell, never "not in it".
+      for second <- [%{cursor: "p3"}, %{groups: [], cursor: "p2"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{groups: [%{did: "did:plc:first"}], cursor: "p2"},
+          "p2" => second
+        })
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :membership_unknown}} =
+                 set.("did:plc:group", "all")
+      end
+
+      # Whether the AppView serves the levels is learned from their own
+      # reads, never probed for on the notifications path. An InvalidRequest
+      # that only says "not found" isn't the levels being missing.
+      :persistent_term.erase({AtMcp.Spaces, :levels_not_served})
+      on_exit(fn -> :persistent_term.erase({AtMcp.Spaces, :levels_not_served}) end)
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :invalid_request)
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      refute AtMcp.Spaces.levels_not_served?(session_of())
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      _ = receive_urls()
+      assert AtMcp.Spaces.levels_not_served?(session_of())
+
+      # Asked, it reads only what was learned: no request goes out.
+      for _ <- 1..3, do: assert(AtMcp.Spaces.levels_not_served?(session_of()))
+      refute Enum.any?(receive_urls(), &(&1 =~ "getGroupNotificationPrefs"))
+
+      # Served again: learned at the next read that answers.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [])
+      {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      refute AtMcp.Spaces.levels_not_served?(session_of())
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",
