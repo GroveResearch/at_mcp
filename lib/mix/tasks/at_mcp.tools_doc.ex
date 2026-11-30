@@ -30,6 +30,16 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     Mix.shell().info("wrote #{@path}")
   end
 
+  # How many each set lists on each network, from `AtMcp.MCP.ToolSet.counts/0`.
+  defp counts_said do
+    %{networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
+
+    "A session lists #{d.default} tools by default on Delvetown, #{d.with_spaces} " <>
+      "with its Spaces helper running (adding the notes, group invites and " <>
+      "groups), and #{b.default} on Bluesky; the full set lists the tools its " <>
+      "network serves, #{d.full} on Delvetown and #{b.full} on Bluesky."
+  end
+
   @doc "The file's contents, from the tools the server declares."
   def render do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
@@ -51,7 +61,7 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     tools marked "default" below, unless its grant was issued with \
     `--tools full` or the service sets `AT_MCP_TOOLS=full` \
     ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets \
-    every tool its scope allows and its network serves.
+    every tool its scope allows and its network serves. #{counts_said()}
 
     A client running `at_mcp-stdio` can call every tool. A client of a \
     long-running service holds a grant, and the grant's scope limits its \

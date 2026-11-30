@@ -60,7 +60,9 @@ defmodule AtMcp.ToolSetTest do
   # launch).
   # 2026-11-30: +100 for appeal_group_moderation saying it sends no second
   # appeal while one waits, and that two sessions at once could each send one.
-  @full_bound 135_000
+  # 2026-11-30: +200 for create_agent's code, the code setup printed beside
+  # the link, checked before anything is sent; full set only.
+  @full_bound 135_200
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

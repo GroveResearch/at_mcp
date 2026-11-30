@@ -1524,6 +1524,10 @@ defmodule AtMcp.MCP.Schemas do
 
   defp identity_status_schema do
     object(%{
+      "state" =>
+        nullable_string(
+          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after"
+        ),
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
         nullable_string("When the account is logged out: that it is, and what happens next"),

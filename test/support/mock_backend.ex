@@ -4,6 +4,8 @@ defmodule AtMcp.Test.MockBackend do
 
   @impl true
   def login(_opts) do
+    # A test may make the sign-in slow (:mock_login_delay_ms).
+    Process.sleep(Application.get_env(:at_mcp, :mock_login_delay_ms, 0))
     {:ok, %{mock: true, posts: [], did: "did:plc:mock"}}
   end
 

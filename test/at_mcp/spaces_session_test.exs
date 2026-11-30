@@ -4819,6 +4819,33 @@ defmodule AtMcp.SpacesSessionTest do
         {:agent_route, :create, conn.body_params}
       )
 
+      # A link's proof, spent or expired, as the PDS refuses it.
+      case conn.body_params["loginKeyProof"] do
+        "proof-replayed" ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(
+            400,
+            Jason.encode!(%{error: "InvalidRequest", message: "loginKeyProof was replayed"})
+          )
+
+        "proof-expired" ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(
+            400,
+            Jason.encode!(%{
+              error: "InvalidRequest",
+              message: ~s(Invalid loginKeyProof: "iat" claim timestamp check failed)
+            })
+          )
+
+        _ ->
+          create_agent_answer(conn)
+      end
+    end
+
+    defp create_agent_answer(conn) do
       # As the PDS answers now: the agent's password, once, and whether it
       # wrote the principal's endorsement (only for a principal it hosts).
       json(conn, %{
@@ -5522,6 +5549,8 @@ defmodule AtMcp.SpacesSessionTest do
           )
       end
 
+      code = AtMcp.Pairing.fingerprint("did:key:zDnaeFromSetup")
+
       for {bad, field} <- [
             {link.(%{"principal" => "did:plc:someoneelse"}), "link"},
             {link.(%{"proof" => nil}) |> String.replace("&proof=", "&x="), "link"},
@@ -5529,19 +5558,46 @@ defmodule AtMcp.SpacesSessionTest do
             {"https://delve.town/agents/new", "link"}
           ] do
         assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", bad])
+                 AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", bad, code])
 
         assert message =~ field
       end
 
       assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["other.test", "code", link.(%{})])
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, [
+                 "other.test",
+                 "code",
+                 link.(%{}),
+                 code
+               ])
 
       assert message =~ "helper.test"
+
+      # The code setup printed beside the link is required, and must be the
+      # link's key's: refused before anything is sent.
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{})])
+
+      assert message =~ "code is required with link"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :link_code_mismatch, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, [
+                 nil,
+                 "code",
+                 link.(%{}),
+                 AtMcp.Pairing.fingerprint("did:key:zDnaeSomeOtherKey")
+               ])
+
+      assert message ==
+               "That isn't the code for this link. Check it with whoever ran at_mcp setup, and use the newest link it printed."
+
       refute_received {:agent_route, :create, _}
 
+      # Typed as a person might: lower case, without the hyphen.
+      typed = code |> String.downcase() |> String.replace("-", "")
+
       assert {:ok, made} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{})])
+               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{}), typed])
 
       assert_received {:agent_route, :create, body}
 
@@ -5557,6 +5613,44 @@ defmodule AtMcp.SpacesSessionTest do
       assert made.automation_label =~ "agent's own at_mcp"
       refute Enum.any?(calls(ctx.log), &(&1["method"] in ["key.generate", "key.prove"]))
       refute File.exists?(AtMcp.Spaces.key_path("did:plc:newagent"))
+    end
+
+    # A link's proof is good once and for 5 minutes, and a createAgent the
+    # PDS refuses (a wrong invite, say) spends it too: both said in at_mcp's
+    # words, pointing at the newest link, never "change the request".
+    test "create_agent with a spent or expired setup link says to open the newest one", ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      code = AtMcp.Pairing.fingerprint("did:key:zDnaeFromSetup")
+
+      for proof <- ["proof-replayed", "proof-expired"] do
+        link =
+          "https://delve.town/agents/new#" <>
+            URI.encode_query(%{
+              "v" => "1",
+              "key" => "did:key:zDnaeFromSetup",
+              "proof" => proof,
+              "handle" => "helper.test",
+              "principal" => "did:plc:oauthagent"
+            })
+
+        result = AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link, code])
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :setup_link_spent, message: message}} =
+                 result
+
+        assert message ==
+                 "This link has expired or was already used. Open the newest link setup printed."
+
+        assert {:ok, %{isError: true, content: [%{text: text}]}, :state} =
+                 AtMcp.MCP.Tools.respond(result, :state)
+
+        assert text =~
+                 "This link has expired or was already used. Open the newest link setup printed."
+
+        refute text =~ "Change the request"
+        refute text =~ "loginKeyProof"
+      end
     end
 
     # An endorsement completes a pair the agent's identity starts: written
@@ -5591,12 +5685,21 @@ defmodule AtMcp.SpacesSessionTest do
             do: url
       end
 
-      assert {:error, %AtMcp.Effects.Failure{kind: :refused}} = endorse.("did:plc:oauthagent")
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: itself}} =
+               endorse.("did:plc:oauthagent")
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: own}} =
+      # endorse_agent's own words, not enroll_agent_key's.
+      assert itself =~ "An account can't endorse itself as its own agent"
+      refute itself =~ "enroll"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :own_principal, message: own} = refused} =
                endorse.("did:plc:boss")
 
       assert own =~ "own principal"
+
+      # Said as at_mcp's own check before sending, as the other refusals are.
+      assert {:ok, %{structuredContent: %{code: "refused_before_sending"}}, :state} =
+               AtMcp.MCP.Tools.respond({:error, refused}, :state)
 
       assert {:error, %AtMcp.Effects.Failure{detail: :not_agent_of, message: other}} =
                endorse.("did:plc:wren")
@@ -5641,8 +5744,12 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error, %AtMcp.Effects.Failure{kind: :refused}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:someagent", false])
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent, message: message}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:oauthagent", true])
+
+      # Its own refusal, not enroll_agent_key's.
+      assert message =~ "delete_agent acts on one of this account's agents"
+      refute message =~ "enroll"
 
       refute_received {:agent_route, :delete, _}
 
@@ -5997,8 +6104,10 @@ defmodule AtMcp.SpacesSessionTest do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent, message: message}} =
                AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, ["did:plc:oauthagent"])
+
+      assert message =~ "it can't enroll a key for this account itself"
 
       refute_received {:agent_route, _, _}
 

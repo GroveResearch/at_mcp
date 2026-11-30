@@ -4063,7 +4063,12 @@ defmodule AtMcp.MCP.Server do
 
     param(:link, :string,
       description:
-        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's"
+        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code"
+    )
+
+    param(:code, :string,
+      description:
+        "With link, required: the code (XXXX-XXXX) at_mcp-accounts setup printed beside the link, from whoever ran it. A code that isn't the link's is refused before anything is sent"
     )
 
     run(fn a, state ->
@@ -4071,7 +4076,8 @@ defmodule AtMcp.MCP.Server do
         AtMcp.Effects.spaces(state.effects, :create_agent, [
           a[:handle],
           Map.fetch!(a, :invite_code),
-          a[:link]
+          a[:link],
+          a[:code]
         ]),
         state
       )
