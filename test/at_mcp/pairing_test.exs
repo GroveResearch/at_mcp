@@ -523,9 +523,10 @@ defmodule AtMcp.PairingTest do
   end
 
   # A late refusal from the stopped pairing A (the PDS saying, before any
-  # link, it can't host an agent signing in by key) discards A's own key
-  # only, never the record or key of B, which took the name meanwhile.
-  test "a late refusal of a stopped pairing discards only its own key", %{path: path} do
+  # link, it can't host an agent signing in by key) discards nothing that
+  # isn't affirmatively A's and unpublished: B's record and key stay, and
+  # A's key, whose record is gone, stays where --force said it would.
+  test "a late refusal of a stopped pairing discards nothing of another's", %{path: path} do
     base = fakes(login_error: "signed_authorize_unsupported")
     record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
     test = self()
@@ -571,7 +572,68 @@ defmodule AtMcp.PairingTest do
     assert_received {:b, b, a_key}
     assert File.read!(record) |> Jason.decode!() == b
     assert File.read!(b["key_file"]) == ~s({"kty":"EC","d":"b"})
-    refute File.exists?(a_key)
+    assert File.exists?(a_key)
+  end
+
+  # Resumed after the principal created the agent: its handle now resolves
+  # to the agent, which must read as found, never as "taken" and a reason to
+  # discard the live key.
+  test "a pairing resumed after the agent was created finds it, and keeps its key", %{
+    path: path
+  } do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    [pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    key = File.read!(pending_key)
+    base = fakes(known_after: 0)
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        {:ok, %{"did" => @agent}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, %{account: %{"did" => @agent}, key_file: key_file}} =
+             AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
+
+    assert File.read!(key_file) == key
+  end
+
+  # Discarded only when the record says, under the lock, that it is this
+  # pairing's and never printed a link.
+  test "discard keeps a pairing that printed a link, or isn't its own" do
+    {:ok, pending} =
+      AtMcp.Pairing.Pending.start("scout", %{"kind" => "setup", "service" => @service})
+
+    File.write!(pending["key_file"], ~s({"kty":"EC"}))
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    # Another pairing's key: nothing goes.
+    assert :kept = AtMcp.Pairing.Pending.discard("scout", "/elsewhere/key.json")
+    assert File.exists?(record)
+
+    # A link printed: nothing goes.
+    assert {:ok, "proof"} =
+             AtMcp.Pairing.Pending.link("scout", pending["key_file"], fn -> {:ok, "proof"} end)
+
+    assert :kept = AtMcp.Pairing.Pending.discard("scout", pending["key_file"])
+    assert File.exists?(record) and File.exists?(pending["key_file"])
+
+    # Never published: record and key go.
+    File.write!(
+      record,
+      File.read!(record) |> Jason.decode!() |> Map.put("link_at", nil) |> Jason.encode!()
+    )
+
+    assert :none = AtMcp.Pairing.Pending.discard("scout", pending["key_file"])
+    refute File.exists?(record) or File.exists?(pending["key_file"])
   end
 
   # The same key already at the target was placed by an earlier run, not

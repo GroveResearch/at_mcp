@@ -302,17 +302,22 @@ defmodule AtMcp.Pairing.Pending do
 
   @doc """
   The pairing whose key is `key_file` goes, refused before any link was
-  shown: its own key, and its record only if the name still holds it, so a
-  late refusal never touches another pairing under the name.
+  shown: its record and key, only when the record is still this pairing's
+  and shows it never printed a link (`link_at` there, and nil). Anything
+  else (another pairing under the name, a record gone, a link printed, a
+  record from before links were recorded) keeps everything: a key that
+  may have been published may be an agent's only key.
   """
   def discard(name, key_file) do
     locked(name, fn ->
       with {:ok, body} <- File.read(path(name)),
-           {:ok, %{"key_file" => ^key_file}} <- Jason.decode(body),
-           do: File.rm(path(name))
-
-      _ = File.rm(key_file)
-      :none
+           {:ok, %{"key_file" => ^key_file, "link_at" => nil}} <- Jason.decode(body) do
+        _ = File.rm(path(name))
+        _ = File.rm(key_file)
+        :none
+      else
+        _ -> :kept
+      end
     end)
   end
 

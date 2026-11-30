@@ -415,7 +415,10 @@ defmodule AtMcp.Pairing do
   # whether someone has it already, where the PDS can say. The PDS still has
   # the last word when the account is created.
   # Resuming, the handle was checked when the pairing started, and the
-  # agent made since may hold it.
+  # agent made since may hold it: nothing about the handle is looked at, and
+  # the first look is a sign-in with the kept key (`await/5`), which finds
+  # that agent. A resumed run never answers `before_link`, and a discard
+  # needs the record to show no link was ever printed (`Pending.discard/2`).
   defp handle_allowed(_handle, _server, %{resume: true}, _deps), do: :ok
 
   defp handle_allowed(handle, server, opts, deps) do
