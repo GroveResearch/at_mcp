@@ -2484,7 +2484,7 @@ defmodule AtMcp.Spaces do
   def remove_group_member(session, group, member) do
     with {:ok, group} <- group_arg(session, group),
          {:ok, member} <- account_arg(session, member),
-         :ok <- not_self(session, member) do
+         :ok <- not_self(session, member, :remove_group_member) do
       members = members_space(group)
 
       with {:ok, _} <-
@@ -3520,6 +3520,11 @@ defmodule AtMcp.Spaces do
 
   # --- principal ---
 
+  @link_next "Its login key stays on the machine that printed the link, and the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it."
+
+  @doc "What create_agent with a setup link says comes next (`next`)."
+  def create_agent_link_next, do: @link_next
+
   @doc """
   Creates an agent account with one of this account's invites: a new login
   key for it (kept in the installation's key folder, under the agent's DID,
@@ -3535,15 +3540,16 @@ defmodule AtMcp.Spaces do
   it, they can take the agent's identity back from anywhere. AtMcp never
   makes or holds it.
   """
-  def create_agent(session, handle, invite_code, link \\ nil)
+  def create_agent(session, handle, invite_code, link \\ nil, code \\ nil)
 
   # A setup link another machine printed (`at_mcp-accounts setup`), for this
   # account as principal: its login key and proof go into createAgent, so
   # the agent signs in there, where its key is.
-  def create_agent(session, handle, invite_code, link) when is_binary(link) do
+  def create_agent(session, handle, invite_code, link, code) when is_binary(link) do
     with {:ok, names} <- names(),
          :ok <- text_arg(invite_code, "invite_code"),
          {:ok, given} <- setup_link(session, link, handle),
+         :ok <- link_code(given, code),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
          {:ok, %{"did" => did} = created} <-
            agent_call(session, names, "createAgent", %{
@@ -3553,7 +3559,8 @@ defmodule AtMcp.Spaces do
              "loginKeyProof" => given.proof,
              "recoveryKey" => rotation_key,
              "rotationKey" => rotation_key
-           }) do
+           })
+           |> link_spent() do
       endorsement = endorse_created(session, did, created)
       state = make_agent_space(session, did)
 
@@ -3570,13 +3577,15 @@ defmodule AtMcp.Spaces do
          # at_mcp's, when the agent first signs in there.
          automation_label:
            "not set here: the agent's own at_mcp sets it when the agent first signs in, on the machine that ran setup, where its key is.",
-         next:
-           "Its login key stays on the machine that printed the link, and the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it."
+         next: @link_next
        }}
     end
   end
 
-  def create_agent(session, handle, invite_code, nil) do
+  def create_agent(_session, _handle, _invite_code, nil, code) when not is_nil(code),
+    do: invalid("code", "goes with link: it is the code at_mcp-accounts setup printed for it")
+
+  def create_agent(session, handle, invite_code, nil, nil) do
     with {:ok, names} <- names(),
          :ok <- if(is_nil(handle), do: :ok, else: handle_arg(handle)),
          :ok <- text_arg(invite_code, "invite_code"),
@@ -3672,6 +3681,43 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # The code setup printed beside the link (`AtMcp.Pairing.fingerprint/1` of
+  # its key), as the principal's page asks for it: a link that isn't the
+  # one setup printed is refused before anything is sent.
+  defp link_code(_given, code) when not is_binary(code) or code == "",
+    do:
+      invalid(
+        "code",
+        "is required with link: the code (XXXX-XXXX) at_mcp-accounts setup printed beside it"
+      )
+
+  defp link_code(given, code) do
+    typed = code |> String.trim() |> String.upcase() |> String.replace(~r/[\s-]/, "")
+
+    if typed == String.replace(AtMcp.Pairing.fingerprint(given.key), "-", ""),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :link_code_mismatch,
+           message:
+             "That isn't the code for this link. Check it with whoever ran at_mcp setup, and use the newest link it printed."
+         )}
+  end
+
+  # A link's proof works once and for 5 minutes: the PDS refuses one spent
+  # (by any earlier createAgent with it, even a refused one) or expired.
+  @link_spent "This link has expired or was already used. Open the newest link setup printed."
+
+  defp link_spent({:error, %Failure{message: m}} = error) when is_binary(m) do
+    if m =~ "loginKeyProof was replayed" or
+         (m =~ "Invalid loginKeyProof" and m =~ ~r/"(iat|exp)" claim/),
+       do: {:error, Failure.new(:refused, detail: :setup_link_spent, message: @link_spent)},
+       else: error
+  end
+
+  defp link_spent(result), do: result
 
   # A setup link (`<web origin>/agents/new#v=1&key=…&proof=…&handle=…&
   # principal=…`, as `AtMcp.Pairing.setup/2` prints it), for this account as
@@ -3939,7 +3985,7 @@ defmodule AtMcp.Spaces do
   def enroll_agent_key(session, agent) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :enroll_agent_key),
          {:ok, pds_did} <- pds_did(session) do
       next = key_path(agent) <> ".next"
       File.rm(next)
@@ -3988,17 +4034,32 @@ defmodule AtMcp.Spaces do
 
   defp handle_arg(_), do: invalid("handle", "is required")
 
-  defp not_self(session, agent) do
+  # The DID is this account's own: each tool says why it can't act on it.
+  defp not_self(session, agent, tool) do
     if agent == Session.did(session),
-      do:
-        {:error,
-         Failure.new(:refused,
-           detail: :not_an_agent,
-           message:
-             "enroll_agent_key gives one of this account's agents a new key; it can't enroll a key for this account itself, which takes the account's full password session (at_mcp-accounts key, after enrolling it at the PDS)."
-         )},
+      do: {:error, Failure.new(:refused, detail: :not_an_agent, message: self_refusal(tool))},
       else: :ok
   end
+
+  defp self_refusal(:enroll_agent_key),
+    do:
+      "enroll_agent_key gives one of this account's agents a new key; it can't enroll a key for this account itself, which takes the account's full password session (at_mcp-accounts key, after enrolling it at the PDS)."
+
+  defp self_refusal(:endorse_agent),
+    do:
+      "An account can't endorse itself as its own agent: endorse_agent writes this account's half of the ident.link pair for one of its agents, and that DID is this account."
+
+  defp self_refusal(:remove_group_member),
+    do:
+      "remove_group_member puts another member out of the group; that DID is this account. To leave the group, use leave_group."
+
+  defp self_refusal(:as_agent),
+    do:
+      "That DID is this account, not one of its agents: name the agent to act as, or leave as_agent out to act as this account."
+
+  defp self_refusal(tool),
+    do:
+      "#{tool} acts on one of this account's agents; that DID is this account itself, which it can't act on."
 
   @doc """
   The public rotation key (a `did:key`) the accounts file gives for the
@@ -4041,7 +4102,7 @@ defmodule AtMcp.Spaces do
   def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :delete_agent),
          :ok <-
            if(confirm? == true,
              do: :ok,
@@ -4183,7 +4244,7 @@ defmodule AtMcp.Spaces do
   # login key on this installation.
   defp agent_login(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :as_agent) do
       key = key_path(agent)
 
       if File.exists?(key),
@@ -4425,7 +4486,7 @@ defmodule AtMcp.Spaces do
   def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :offer_agent_handoff) do
       if cancel? == true do
         with {:ok, _} <-
                transfer_call(session, names, "offerTransfer", %{
@@ -4480,7 +4541,7 @@ defmodule AtMcp.Spaces do
   def accept_agent_handoff(session, agent) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :accept_agent_handoff),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
          {:ok, accepted} <-
            transfer_call(session, names, "acceptTransfer", %{
@@ -4770,7 +4831,7 @@ defmodule AtMcp.Spaces do
     # it leaves without an admin is read first, while the agent's key still
     # signs in, and said in the result.
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent) do
+         :ok <- not_self(session, agent, :stop_agent) do
       last = last_admin(session, agent, make_principal_admin == true)
 
       with {:ok, revoked} <- revoke_agent_sessions(session, agent) do
@@ -4789,7 +4850,7 @@ defmodule AtMcp.Spaces do
   def start_agent(session, agent) do
     with {:ok, _names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :start_agent),
          {:ok, enrolled} <- enroll_agent_key(session, agent) do
       # Each step as it happened, never assumed: the account's activation
       # (only a deactivated account needs it), and whether the new key signs
@@ -4849,7 +4910,7 @@ defmodule AtMcp.Spaces do
   """
   def set_agent_status(session, agent, status) when status in ["active", "deactivated"] do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :set_agent_status),
          revoked_before? = AtMcp.Spaces.AgentRevocations.revoked?(Session.did(session), agent),
          {:ok, token} <- signed_in_as_agent(session, agent),
          {:ok, _} <-
@@ -5283,7 +5344,7 @@ defmodule AtMcp.Spaces do
   """
   def endorse_check(session, agent) do
     with {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent),
+         :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
          :ok <- claims_agent_of(session, agent),
          do: {:ok, agent}

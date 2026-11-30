@@ -573,6 +573,20 @@ defmodule AtMcp.MCP.ToolsTest do
 
     assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
 
+    # With a setup link, the key is on the machine that ran setup, and
+    # nothing is kept here: the text says so, as next does.
+    linked =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "handle" => "b.test",
+        "next" => AtMcp.Spaces.create_agent_link_next()
+      })
+
+    assert linked =~ "Its login key stays on the machine that printed the link"
+    assert linked =~ "nothing is kept here"
+    refute linked =~ "keeps on this installation"
+    refute linked =~ "Ask the person who runs you to start it there"
+
     labelled =
       AtMcp.Reading.written("create_agent", %{
         "did" => "did:plc:b",

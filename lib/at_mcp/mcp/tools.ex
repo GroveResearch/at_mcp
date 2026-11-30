@@ -693,6 +693,20 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # A setup link the PDS took as spent or expired (`AtMcp.Spaces`): at_mcp's
+  # words for it, since the same link is refused again however the request
+  # changes; only a newer link helps.
+  def respond({:error, %AtMcp.Effects.Failure{detail: :setup_link_spent} = refusal}, state) do
+    error(
+      state,
+      "setup_link_spent",
+      cat([~L"error: ", own_words(refusal)]),
+      stop(
+        ~L"This link will be refused again: ask whoever ran at_mcp setup for the newest link it printed, with its code."
+      )
+    )
+  end
+
   # at_mcp's own refusal, made before it sent what was asked: an argument it
   # checks itself, an account not set up for the call, a check that didn't
   # pass, a host that doesn't exist. It names no status, and its detail is
