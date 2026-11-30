@@ -97,8 +97,10 @@ defmodule AtMcp.Spaces.InboxTokens do
        every: every,
        keepalive: Keyword.get(opts, :keepalive_ms, @keepalive_ms),
        token_every: Keyword.get(opts, :token_ms, @token_ms),
-       # How a group's AppView registration is checked again: tests give one.
+       # How a group's AppView registration is checked again, and the time
+       # in milliseconds: tests give their own.
        recheck: Keyword.get(opts, :recheck),
+       clock: Keyword.get(opts, :clock),
        last: %{},
        # account id => %{mode: :reader | :tokens, at: when last registered}
        modes: %{},
@@ -147,7 +149,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   # what each account did, and the state after.
   def vouch_all(state, accounts \\ nil) do
     if on?() do
-      now = System.monotonic_time(:millisecond)
+      now = if state[:clock], do: state.clock.(), else: System.monotonic_time(:millisecond)
       state = tell_sign_ins(state, now)
 
       Enum.reduce(accounts || running(), {%{}, state}, fn {id, effects}, {last, state} ->
@@ -291,28 +293,45 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp recheck_appview(effects, entry, now, state) do
     due = for {g, info} <- entry.groups, now >= (info[:hearing_due] || now), do: {g, info}
 
-    Enum.reduce(due, entry, fn {g, info}, entry ->
-      ok? =
-        case info.spaces do
-          [members | _] when is_binary(members) ->
-            case recheck_one(state, effects, g, members) do
-              {:ok, _} ->
-                true
+    results =
+      for {g, info} <- due do
+        ok? =
+          case info.spaces do
+            [members | _] when is_binary(members) ->
+              case recheck_one(state, effects, g, members) do
+                {:ok, _} ->
+                  true
 
-              {:error, reason} ->
-                Logger.info(
-                  "checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}"
-                )
+                {:error, reason} ->
+                  Logger.info(
+                    "checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}"
+                  )
 
-                false
-            end
+                  false
+              end
 
-          _ ->
-            false
-        end
+            _ ->
+              false
+          end
 
-      next = if ok?, do: state.keepalive, else: min(@recheck_retry_ms, state.keepalive)
-      put_in(entry, [:groups, g, :hearing_due], now + next)
+        {g, ok?}
+      end
+
+    # Failures are tried again spread over one more retry interval, so after
+    # an outage they don't all come due at once and stay bunched.
+    failed = for {g, false} <- results, do: g
+    n = max(length(failed), 1)
+    retry = min(@recheck_retry_ms, state.keepalive)
+
+    retries =
+      failed
+      |> Enum.sort()
+      |> Enum.with_index()
+      |> Map.new(fn {g, i} -> {g, now + retry + div(retry * i, n)} end)
+
+    Enum.reduce(results, entry, fn {g, ok?}, entry ->
+      due_at = if ok?, do: now + state.keepalive, else: retries[g]
+      put_in(entry, [:groups, g, :hearing_due], due_at)
     end)
   end
 

@@ -2034,6 +2034,44 @@ defmodule AtMcp.SpacesSessionTest do
       assert dues["did:plc:b-fine"] >= 3_600_000 and dues["did:plc:c-fine"] >= 3_600_000
     end
 
+    test "after an outage, the groups whose checks failed are tried again spread out, not all at once",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      now = System.monotonic_time(:millisecond)
+
+      groups =
+        Map.new(1..18, fn n ->
+          g = "did:plc:out#{String.pad_leading("#{n}", 2, "0")}"
+
+          {g,
+           %{
+             member?: true,
+             spaces: ["at:space/#{g}/org.atgrp.members/self"],
+             token_at: nil,
+             hearing_due: now - 1
+           }}
+        end)
+
+      state =
+        InboxTokens.initial(
+          keepalive_ms: 30 * 60_000,
+          recheck: fn _, _, _ -> {:error, :appview_down} end
+        )
+        |> Map.put(:groups, %{agent: %{checked_at: now, keepalive: 30 * 60_000, groups: groups}})
+
+      {_, state} = InboxTokens.vouch_all(state, [{:agent, ctx.effects}])
+      dues = for {_, i} <- state.groups.agent.groups, do: i.hearing_due - now
+
+      # Each within one more retry interval, and at most a third of them in
+      # any one 100-second pass.
+      assert Enum.all?(dues, &(&1 >= 5 * 60_000 and &1 < 10 * 60_000 + 1_000))
+      passes = Enum.frequencies_by(dues, &div(&1, 100_000))
+      assert map_size(passes) > 1
+      assert Enum.max(Map.values(passes)) <= 6
+    end
+
     test "the keepalive checks each of 18 groups again within its interval, spread out", ctx do
       delve(ctx)
       start_group_host(:recheck_host)
@@ -2057,51 +2095,48 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
       accounts = [{:agent, ctx.effects}]
-      # The production ratio: a pass every 100 s, a keepalive of 30 minutes.
-      every = 50
-      keepalive = 18 * every
 
-      t0 = System.monotonic_time(:millisecond)
+      # Production's own pass and keepalive, on a clock the test moves.
+      every = InboxTokens.every_ms()
+      keepalive = InboxTokens.keepalive_ms()
+      t0 = 1_000_000_000
+      clock = :atomics.new(1, [])
+      :atomics.put(clock, 1, t0)
 
-      {_, state} =
-        InboxTokens.vouch_all(
-          InboxTokens.initial(keepalive_ms: keepalive, every_ms: every),
-          accounts
+      initial =
+        InboxTokens.initial(
+          keepalive_ms: keepalive,
+          every_ms: every,
+          clock: fn -> :atomics.get(clock, 1) end
         )
 
+      {_, state} = InboxTokens.vouch_all(initial, accounts)
       dues = state.groups.agent.groups |> Map.values() |> Enum.map(& &1.hearing_due)
 
-      # First deadlines spread across the interval, none past it.
+      # First deadlines spread across the keepalive, none past it.
       assert length(Enum.uniq(dues)) == 18
-      assert Enum.all?(dues, &(&1 > t0 and &1 <= System.monotonic_time(:millisecond) + keepalive))
+      assert Enum.all?(dues, &(&1 > t0 and &1 <= t0 + keepalive))
 
-      # Passes a pass apart: each group is checked again within the keepalive
-      # plus one pass of the start (with a little slack for the test's own
-      # timing).
-      {state, checked} =
-        Enum.reduce_while(Stream.repeatedly(fn -> :pass end), {state, %{}}, fn _, {state, seen} ->
-          if System.monotonic_time(:millisecond) > t0 + keepalive + every + 20 do
-            {:halt, {state, seen}}
-          else
-            Process.sleep(every)
-            before = state.groups.agent.groups
-            {_, state} = InboxTokens.vouch_all(state, accounts)
-            at = System.monotonic_time(:millisecond)
+      # A pass every 100 s: each group is checked again within the keepalive
+      # plus one pass, and they don't all come at one pass.
+      {_state, checked} =
+        Enum.reduce(1..(div(keepalive, every) + 1), {state, %{}}, fn n, {state, seen} ->
+          at = t0 + n * every
+          :atomics.put(clock, 1, at)
+          before = state.groups.agent.groups
+          {_, state} = InboxTokens.vouch_all(state, accounts)
 
-            seen =
-              Enum.reduce(state.groups.agent.groups, seen, fn {g, i}, seen ->
-                if i.hearing_due != before[g].hearing_due,
-                  do: Map.put_new(seen, g, at),
-                  else: seen
-              end)
+          seen =
+            Enum.reduce(state.groups.agent.groups, seen, fn {g, i}, seen ->
+              if i.hearing_due != before[g].hearing_due, do: Map.put_new(seen, g, at), else: seen
+            end)
 
-            {:cont, {state, seen}}
-          end
+          {state, seen}
         end)
 
       assert map_size(checked) == 18
-      assert Enum.all?(Map.values(checked), &(&1 - t0 <= keepalive + every + 20))
-      assert Enum.all?(Map.values(state.groups.agent.groups), &(&1.hearing_due > t0 + keepalive))
+      assert Enum.all?(Map.values(checked), &(&1 - t0 <= keepalive + every))
+      assert map_size(Enum.frequencies(Map.values(checked))) > 1
     end
 
     test "get_my_groups flags a group the AppView no longer reads", ctx do
