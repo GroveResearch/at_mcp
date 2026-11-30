@@ -4048,8 +4048,9 @@ defmodule AtMcp.Spaces do
              else: invalid("confirm", "must be true: deleting an agent can't be undone")
            ),
          # A deletion can't be undone, so a group it would leave without an
-         # admin is named before anything is deleted, and the principal says
-         # which: make_principal_admin true, or false to delete anyway.
+         # admin is named before anything is deleted, and nothing is deleted
+         # until another admin exists (make_principal_admin true makes this
+         # account one).
          {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
          {:ok, _} <- deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent})) do
       key = key_path(agent)
@@ -4085,14 +4086,19 @@ defmodule AtMcp.Spaces do
 
   defp deleted_agent(other), do: other
 
+  # A deletion can't be undone, so it never leaves a group without an
+  # admin: whatever make_principal_admin says, it waits until the check has
+  # run and shows another admin in each group the agent is the only admin
+  # of. There is no way to delete without that.
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
-      %{groups: [_ | _] = groups, made_admin: false} when is_nil(make?) ->
+      # Not read is not a no.
+      %{checked: false, why: why} ->
         {:error,
          Failure.new(:refused,
-           detail: :last_admin,
+           detail: :last_admin_unchecked,
            message:
-             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it leaves #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Give make_principal_admin true to make this account an admin there first, or false to delete it anyway."
+             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). A deletion can't be undone, so it waits for that check. If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). If its login key is on another installation, delete it there."
          )}
 
       # Only invited, the principal can't configure the group yet: deleted
@@ -4107,22 +4113,20 @@ defmodule AtMcp.Spaces do
 
       # Asked to make the principal an admin, and that failed: deleted now,
       # the agent could leave a group with nobody who can configure it.
-      %{made_admin_failed: why} when make? != false ->
+      %{made_admin_failed: why} ->
         {:error,
          Failure.new(:refused,
            detail: :made_admin_failed,
            message:
-             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it an admin with add_group_admin (as_agent the agent), then delete_agent again; or give make_principal_admin false to delete it anyway, knowing those groups may be left with no admin."
+             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it, or someone else, an admin there (add_group_admin, as_agent the agent), then delete_agent again."
          )}
 
-      # Not read is not a no: a deletion can't be undone, so it waits until
-      # the check runs, or the principal says to go ahead without it.
-      %{checked: false, why: why} when make? != false ->
+      %{groups: [_ | _] = groups, made_admin: false} ->
         {:error,
          Failure.new(:refused,
-           detail: :last_admin_unchecked,
+           detail: :last_admin,
            message:
-             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). Where the check can't run, give make_principal_admin false to delete it anyway, knowing a group may be left with no admin."
+             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it would leave #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Another admin has to exist first: give make_principal_admin true to make this account one, or make someone else an admin (add_group_admin, as_agent the agent), then delete_agent again."
          )}
 
       last ->

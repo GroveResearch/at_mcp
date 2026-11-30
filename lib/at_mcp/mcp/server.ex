@@ -4263,7 +4263,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:make_principal_admin, :boolean,
       description:
-        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused."
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway."
     )
 
     run(fn a, state ->
