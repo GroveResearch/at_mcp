@@ -45,7 +45,7 @@ defmodule AtMcp.Spaces do
   @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
   @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView has read-only access to it through the read grant this account approves when the AppView asks; until then it reads it with the short-lived tokens at_mcp hands it while it runs, and group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @tokens_notice_no_key "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView reads it, read-only, with the short-lived tokens at_mcp hands it while it runs. Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
-  @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can tell this account about group invites in get_notifications, also while at_mcp isn't running. It reads only the invites; nothing else in the account becomes readable. To remove it, take the AppView off the inbox's members; the installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
+  @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can read the invites there and tell this account about them in get_notifications. It reads only the invites; nothing else in the account becomes readable. To remove it, the account's operator runs at_mcp-accounts inbox NAME --remove-reader, and at_mcp doesn't add it back; a read grant the account approved and the tokens at_mcp hands the AppView while it runs stay as they are. The installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
 
   # How many records a group space's read takes before it counts as cut off
   # (`more`): the helper reads a space's records whole, up to this many, and
@@ -186,28 +186,26 @@ defmodule AtMcp.Spaces do
 
   @doc """
   The accounts added to every new inbox as read-only members: with
-  `AT_MCP_TOWN_INBOX_READER` set (off unless set, as the web app's
-  spacesInboxReader), the town AppView's own DID, on the network that has
-  town spaces, listed among the inbox's members, where it can be seen and
-  removed. Off, the default, an inbox has no members: the AppView reads it
-  through the read grant the account approves with its login key, and
-  otherwise only with the tokens AtMcp hands it while it runs
-  (`AtMcp.Spaces.InboxTokens`), which it does either way.
+  `AT_MCP_TOWN_INBOX_READER` on (the default), the town AppView's own DID,
+  on the network that has town spaces, listed among the inbox's members,
+  where it can be seen and removed. Off, an inbox has no members: the
+  AppView reads it through the read grant the account approves with its
+  login key, and otherwise only with the tokens AtMcp hands it while it
+  runs (`AtMcp.Spaces.InboxTokens`), which it does either way.
   """
   def inbox_readers do
-    if AtMcp.Network.spaces() && inbox_reader?() do
-      [AtMcp.Network.appview_service() |> String.split("#") |> hd()]
-    else
-      []
-    end
+    if AtMcp.Network.spaces() && inbox_reader?(), do: [town_reader()], else: []
   end
+
+  @doc "The town AppView's DID, as an inbox lists it."
+  def town_reader, do: AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
   @doc """
   Whether new inboxes list the town AppView as a reader
-  (`AT_MCP_TOWN_INBOX_READER`): off unless set, apart from the member path
-  for groups (`member_path?/0`).
+  (`AT_MCP_TOWN_INBOX_READER`): on unless set to false. Apart from the member
+  path for groups (`member_path?/0`), which stays off.
   """
-  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, false) == true
+  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, true) != false
 
   # --- an agent's notes, in its state space ---
 
@@ -704,30 +702,343 @@ defmodule AtMcp.Spaces do
   then). A refused registration leaves the inbox as it is, and says so.
   """
   def ensure_inbox(session) do
-    with {:ok, %{"space" => space} = inbox} <- helper(session, "inbox.ensure", %{}) do
+    with_reader_lock(Session.did(session), fn -> ensure_inbox_locked(session) end)
+  end
+
+  defp ensure_inbox_locked(session) do
+    did = Session.did(session)
+    # The reader is added to an inbox that has one only where a sign-in was
+    # refused it for its scope (the mark), once, when this session's scope
+    # can, and never once the account took it off.
+    # Read once: the decision applied here is the one the notice names.
+    veto = reader_veto(did)
+    removed? = veto != :none
+    marked? = not removed? and reader_pending?(did)
+
+    # The scope that counts is the sign-in the helper holds for Spaces (a
+    # browser sign-in, or a key's), not this session's, which may be the
+    # account's app password one. Unknown is unknown: never this session's.
+    granted = granted_session(did)
+
+    # A key account with a mark signs in anew when its sign-in can't update
+    # the inbox (its stored one may be an older one's).
+    granted =
+      if marked? and not inbox_update_scope?(granted) and AtMcp.Spaces.Login.key?(did),
+        do: fresh_session(did, session),
+        else: granted
+
+    add? = marked? and inbox_update_scope?(granted)
+
+    # A reader the account took off is never listed again, a new inbox's
+    # included (vetoed).
+    with {:ok, %{"space" => space} = inbox} <-
+           helper(session, "inbox.ensure", %{addReaders: add?, vetoed: removed?}) do
+      # The mark goes once the reader is listed, or can't be any more.
+      if removed? or inbox["readers"] in [nil, []] or inbox["listed"] not in [nil, []],
+        do: reader_pending(did, false)
+
+      inbox =
+        if is_binary(inbox["readersRefused"]) and AtMcp.Spaces.Login.key?(did),
+          do: with_fresh_sign_in(did, session, inbox),
+          else: inbox
+
       {notifications, notice} =
-        case inbox["listed"] || inbox["readers"] do
-          [_ | _] ->
+        cond do
+          # Refused for its scope when the inbox was made: the inbox stands
+          # without the reader, and a later sign-in that can adds it.
+          is_binary(inbox["readersRefused"]) and inbox["created"] == true ->
+            reader_pending(did, true)
+            {"off", reader_refused_notice(session)}
+
+          is_binary(inbox["readersRefused"]) ->
+            {"off", nil}
+
+          inbox["listed"] not in [nil, []] ->
             # Said once, when the inbox is made with the reader, or when the
             # reader is first added to an inbox that had none.
             {register_inbox(session, space),
              if(inbox["added"] not in [nil, []], do: @reader_notice)}
 
-          _ ->
+          true ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: tokens_notice(session))}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session, veto))}
         end
 
       {:ok, space, notifications, notice}
     end
   end
 
-  # Only an account with a login key approves the AppView's read grant.
-  defp tokens_notice(session) do
+  # An account with a login key signs in anew with the scope it needs now
+  # (its stored session may be an older one's), and the reader is tried
+  # once more with it, as at the inbox's making.
+  defp with_fresh_sign_in(did, session, inbox) do
+    with {:ok, creds} <- AtMcp.Spaces.Login.fresh(did),
+         fresh = AtMcp.Spaces.Login.session(creds, session.handle),
+         true <- inbox_update_scope?(fresh),
+         {:ok, again} <- helper(fresh, "inbox.ensure", %{addReaders: true}) do
+      Map.put(again, "created", inbox["created"])
+    else
+      _ -> inbox
+    end
+  end
+
+  @doc """
+  Records that the account's operator took the town AppView off this
+  account's invite inbox (`at_mcp-accounts inbox NAME --remove-reader`), so
+  at_mcp never lists it again, on this inbox or a new one. Recorded before
+  the removal is sent: `:ok`, or `{:error, reason}` when it couldn't be.
+  """
+  def reader_removed(did) when is_binary(did) do
+    reader_pending(did, false)
+
+    case AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+           with {:ok, data} <- marks_to_change(current) do
+             removed = Enum.uniq([did | data["removed"]])
+             {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
+           end
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  @doc """
+  Runs `fun` holding this account's lock for its inbox's readers, shared by
+  the running service and at_mcp-accounts, so a removal and a renewal never
+  cross. Waits up to 10 seconds.
+  """
+  def with_reader_lock(did, fun) when is_binary(did) do
+    dir = AtMcp.Inbound.Store.default_dir()
+    File.mkdir_p!(dir)
+    lock = Path.join(dir, "inbox-reader-" <> String.replace(did, ":", "_") <> ".lock")
+    unless File.exists?(lock), do: File.write!(lock, "")
+    File.chmod(lock, 0o600)
+
+    case acquire(lock, 100) do
+      {:ok, held} ->
+        try do
+          fun.()
+        after
+          AtMcp.NativeLock.unflock(held)
+        end
+
+      :busy ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :inbox_busy,
+           message:
+             "Another at_mcp command is changing this account's invite inbox; nothing was done. Try again."
+         )}
+    end
+  end
+
+  def with_reader_lock(_did, fun), do: fun.()
+
+  defp acquire(lock, tries) do
+    case AtMcp.NativeLock.flock(lock, wait: false) do
+      {:ok, held} ->
+        {:ok, held}
+
+      _ when tries > 0 ->
+        Process.sleep(100)
+        acquire(lock, tries - 1)
+
+      _ ->
+        :busy
+    end
+  end
+
+  # A record that can't be read says nothing either way, so the reader is
+  # never added then (fail closed), and the log says why.
+  # Why the reader isn't listed for this account: it took it off
+  # (`:removed`), the record of that can't be read or checked
+  # (`:record_unreadable`, fail-closed), or neither (`:none`).
+  defp reader_veto(did) do
+    case read_marks() do
+      :missing ->
+        :none
+
+      {:ok, body} ->
+        case checked_marks(body) do
+          {:ok, data} ->
+            if did in data["removed"], do: :removed, else: :none
+
+          :invalid ->
+            Logger.warning(
+              "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{reader_pending_path()} isn't valid); it lists the reader for none until it can"
+            )
+
+            :record_unreadable
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{inspect(reason)}); it lists the reader for none until it can"
+        )
+
+        :record_unreadable
+    end
+  end
+
+  @doc false
+  def inbox_updatable?(session), do: inbox_update_scope?(session)
+
+  # Whether the session's granted scope lets it update the inbox: a
+  # space:org.atgrp.inbox entry whose manage values include update, in any
+  # order.
+  defp inbox_update_scope?(%{scope: scope}) when is_binary(scope) do
+    scope
+    |> String.split(" ", trim: true)
+    |> Enum.any?(fn token ->
+      case String.split(token, "?", parts: 2) do
+        ["space:org.atgrp.inbox", query] ->
+          query
+          |> String.split("&")
+          |> Enum.any?(&(&1 == "manage=update"))
+
+        _ ->
+          false
+      end
+    end)
+  end
+
+  defp inbox_update_scope?(_session), do: false
+
+  defp granted_session(did) do
+    case AtMcp.Spaces.Login.credentials(did) do
+      {:ok, %{"scope" => scope}} when is_binary(scope) -> %{scope: scope}
+      _ -> :unknown
+    end
+  catch
+    _, _ -> :unknown
+  end
+
+  defp fresh_session(did, session) do
+    case AtMcp.Spaces.Login.fresh(did) do
+      {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
+      _ -> :unknown
+    end
+  end
+
+  defp reader_refused_notice(session),
+    do:
+      "This account's invite inbox was made, but the town's AppView couldn't be listed as its reader: the account's sign-in was made before at_mcp asked to update the inbox. To add it, sign the account in again (at_mcp-accounts login NAME); at_mcp lists the reader then, once. Until then, " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice_tail(session) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)),
+      do:
+        "the AppView reads the inbox through the read grant this account approves when it asks, and the short-lived tokens at_mcp hands it while it runs. Group invites are always listed in get_group_invites at once.",
+      else:
+        "the AppView reads it with the short-lived tokens at_mcp hands it while it runs, so invites reach get_notifications while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  end
+
+  # The accounts whose inbox was made without the reader, refused for the
+  # sign-in's scope, and when: in the state folder. A mark acts once.
+  @reader_mark_days 14
+
+  defp reader_pending_path,
+    do: Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+
+  defp read_marks do
+    case AtMcp.PrivateFile.read(reader_pending_path()) do
+      {:ok, body} -> {:ok, body}
+      {:error, :config_missing} -> :missing
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A record as at_mcp writes it, every entry checked: its version, each
+  # mark a DID with a time, each removal a DID. Anything else is invalid.
+  defp checked_marks(body) do
+    with {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+         when is_map(accounts) and is_list(removed) <- Jason.decode(body),
+         true <- Enum.all?(accounts, fn {did, at} -> did?(did) and is_integer(at) end),
+         true <- Enum.all?(removed, &did?/1) do
+      {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+    else
+      _ -> :invalid
+    end
+  end
+
+  # A DID by atproto's syntax (did:<method>:<identifier>), never a bare
+  # prefix.
+  @did_syntax ~r/\Adid:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]\z/
+  defp did?(did), do: is_binary(did) and byte_size(did) <= 2048 and Regex.match?(@did_syntax, did)
+
+  # A mark waits for a person to sign the account in again, for as long as
+  # that takes; only a key account's, which signs in anew itself, is let go
+  # after 14 days.
+  defp reader_pending?(did) do
+    # A record that can't be read or checked marks no one.
+    marks =
+      with {:ok, body} <- read_marks(),
+           {:ok, data} <- checked_marks(body),
+           do: data["accounts"],
+           else: (_ -> %{})
+
+    case marks[did] do
+      at when is_integer(at) ->
+        if not AtMcp.Spaces.Login.key?(did) or
+             System.system_time(:second) - at <= @reader_mark_days * 86_400,
+           do: true,
+           else: reader_pending(did, false) && false
+
+      _ ->
+        false
+    end
+  end
+
+  defp reader_pending(did, pending?) do
+    AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+      with {:ok, data} <- marks_to_change(current) do
+        accounts =
+          if pending?,
+            do: Map.put(data["accounts"], did, System.system_time(:second)),
+            else: Map.delete(data["accounts"], did)
+
+        {:ok, Jason.encode!(%{data | "accounts" => accounts}), :ok}
+      end
+    end)
+  catch
+    _, _ -> :error
+  end
+
+  # A record that isn't valid is never written over: the vetoes in it would
+  # be lost.
+  defp marks_to_change(:missing), do: {:ok, %{"version" => 1, "accounts" => %{}, "removed" => []}}
+
+  defp marks_to_change(body) when is_binary(body) do
+    case checked_marks(body) do
+      {:ok, data} -> {:ok, data}
+      :invalid -> {:error, :reader_record_invalid}
+    end
+  end
+
+  # Only an account with a login key approves the AppView's read grant. The
+  # notice names why the inbox was made without the reader: this
+  # installation's setting, the account's own removal, or a removal record
+  # at_mcp couldn't read.
+  defp tokens_notice(session, :none) do
     if AtMcp.Spaces.Login.key?(Session.did(session)),
       do: @tokens_notice,
       else: @tokens_notice_no_key
   end
+
+  defp tokens_notice(session, :removed),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because the account took it off (at_mcp-accounts inbox NAME --remove-reader), and at_mcp doesn't add it back. So " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice(session, :record_unreadable),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because at_mcp couldn't read its record of which accounts took the reader off (#{reader_pending_path()}); it left that file as it is and lists the reader for no account until the file can be read. Don't delete it, as the removals in it would no longer hold: restore a valid copy, or rebuild it keeping every account's removal. Until then, " <>
+        tokens_notice_tail(session)
+
+  @doc "Where at_mcp keeps which accounts took the town AppView off their inbox."
+  def reader_record_path, do: reader_pending_path()
 
   @doc """
   Hands the town AppView a fresh delegation token for this account's inbox

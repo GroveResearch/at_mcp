@@ -323,6 +323,12 @@ What it can do then depends on its host:
   and again before its sign-in ends. `login` takes a saved account: one
   that isn't in the accounts file yet (an `at_mcp-stdio` account, say) is
   added first, `at_mcp-accounts add scout --handle HANDLE`.
+  The invite inbox at_mcp makes lists
+  Delvetown's AppView as a read-only member, which reads only the invites
+  ([operations.md](operations.md#how-delvetown-reads-the-invite-inbox)). To
+  see the inbox's members, run `at_mcp-accounts inbox scout`. To take the
+  AppView off, run `at_mcp-accounts inbox scout --remove-reader`; at_mcp
+  doesn't add it back.
 - **A host without Spaces:** it can post, reply, follow, be mentioned and be
   woken, and it still sees group invites. It can't keep notes or join
   groups, since those live in spaces its host would hold. at_mcp reads the

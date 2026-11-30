@@ -13,16 +13,16 @@ defmodule AtMcp.Spaces.InboxTokens do
   Then, by how the AppView reads the inbox:
 
     * **The inbox lists the AppView as a reader** (`AT_MCP_TOWN_INBOX_READER`,
-      off unless set): the AppView reads it as a member, so it needs no client
-      tokens. AtMcp registers the inbox (`registerSpace` without a token)
-      when it makes or finds it, again when the account's session is
-      established anew (`renewed/1`), and otherwise every 30 minutes as a
-      keep-alive. If the AppView answers anything but `registered`, the
-      account falls back to client tokens, and the keep-alive tries the
-      reader again later.
-    * **The reader is off (the default), or the account removed it:** AtMcp hands the
-      AppView a delegation token for the inbox at most every 8 minutes, as
-      the web app does. The AppView holds a space credential for 600 seconds
+      on unless set to false): AtMcp registers the inbox (`registerSpace`
+      without a token) when it makes or finds it, again when the account's
+      session is established anew (`renewed/1`), and otherwise every 30
+      minutes as a keep-alive. That the AppView recorded the inbox doesn't
+      show it reads it, so AtMcp hands it tokens too, as below. A session
+      established anew for an inbox a sign-in couldn't list the reader on
+      makes another try at listing it.
+    * **Either way, and where the reader is off or the account removed it:**
+      AtMcp hands the AppView a delegation token for the inbox at most every
+      8 minutes, as the web app does. The AppView holds a space credential for 600 seconds
       and takes a client's token only while it is under 50 seconds old, so
       invites read this way can reach the notifications up to about 8
       minutes late: the cost of opting out of the reader.
@@ -107,7 +107,11 @@ defmodule AtMcp.Spaces.InboxTokens do
        retries: %{},
        # DID => when the operator was last told its browser sign-in ends soon
        # or ended, or that it has none
-       told: %{}
+       told: %{},
+       # DID => when its browser sign-in was last recorded (at_mcp-accounts
+       # login, in another process): a newer one is a session established
+       # anew.
+       signed_in: %{}
      }}
   end
 
@@ -158,8 +162,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   end
 
   defp pass(state, id, effects, now) do
-    renewed? = MapSet.member?(state.renewed, did_of(effects))
-    state = %{state | renewed: MapSet.delete(state.renewed, did_of(effects))}
+    did = did_of(effects)
+    {signed_anew?, state} = signed_in_anew(state, did)
+    renewed? = signed_anew? or MapSet.member?(state.renewed, did)
+    state = %{state | renewed: MapSet.delete(state.renewed, did)}
     {status, state} = inbox_pass(state, id, effects, now, renewed?)
     state = groups_pass(state, id, effects, now, renewed?)
     carry(id, effects)
@@ -272,11 +278,21 @@ defmodule AtMcp.Spaces.InboxTokens do
           {if(state.modes[id], do: state.modes[id].mode, else: :no_inbox), state}
         end
 
+      # Registered as a listed reader, and handed tokens too: that the
+      # AppView recorded the inbox doesn't yet show it reads it.
       %{mode: :reader, at: at} when not renewed? and now - at < state.keepalive ->
+        {_status, state} = token(state, id, effects, now, false)
         {:reader, state}
 
       %{mode: :reader} ->
         keep_alive(state, id, effects, now, renewed?)
+
+      %{mode: :tokens, listed: false} when renewed? ->
+        # Signed in anew: an inbox a sign-in couldn't list the reader on
+        # gets it now, if this one can; then tokens as before.
+        # (prepare_or_retry hands its token.)
+        state = prepare_or_retry(state, id, effects)
+        {if(state.modes[id], do: state.modes[id].mode, else: :no_inbox), state}
 
       %{mode: :tokens, listed: false} ->
         # The inbox doesn't list the AppView: tokens are the only way.
@@ -298,7 +314,9 @@ defmodule AtMcp.Spaces.InboxTokens do
 
     case register(effects) do
       "registered" ->
-        {"registered", put_mode(state, id, :reader, now, token_at, true)}
+        state = put_mode(state, id, :reader, now, token_at, true)
+        {_status, state} = token(state, id, effects, now, renewed?)
+        {"registered", state}
 
       _other ->
         state |> put_mode(id, :tokens, now, token_at, true) |> token(id, effects, now, renewed?)
@@ -334,8 +352,8 @@ defmodule AtMcp.Spaces.InboxTokens do
         # principal carries the Automation label (`automation_label_if_agent/1`).
         label(id, effects)
 
-        # Registered as a listed reader when the inbox was made or found:
-        # no tokens. Otherwise tokens, from this pass on.
+        # Registered as a listed reader when the inbox was made or found, or
+        # not: tokens from this pass on, either way.
         mode = if notifications == "registered", do: :reader, else: :tokens
         # "off": the inbox doesn't list the AppView.
         listed = notifications != "off"
@@ -346,9 +364,9 @@ defmodule AtMcp.Spaces.InboxTokens do
           | retries: Map.delete(state.retries, id)
         }
 
-        if mode == :tokens,
-          do: state |> token(id, effects, now, false) |> elem(1),
-          else: state
+        # Tokens either way: that the AppView recorded the inbox doesn't yet
+        # show it reads it.
+        state |> token(id, effects, now, false) |> elem(1)
 
       :failed ->
         delay = next_delay(state.retries[id], state.retry_first, state.every)
@@ -392,6 +410,25 @@ defmodule AtMcp.Spaces.InboxTokens do
   # end, and once it has ended, the operator's log says so once a day; an
   # account with no login key and no sign-in is told once that groups and
   # notes need one, instead of failing in each pass.
+  # A browser sign-in saved by at_mcp-accounts login (its own process) since
+  # the last pass: the running service treats it as a session established
+  # anew. The first look only notes it.
+  defp signed_in_anew(state, did) when is_binary(did) do
+    at =
+      case AtMcp.Spaces.SignIns.get(did) do
+        %{signed_in_at: at} -> DateTime.to_unix(at)
+        _ -> nil
+      end
+
+    seen = Map.get(state.signed_in, did, :unseen)
+    anew? = seen != :unseen and is_integer(at) and at != seen
+    {anew?, %{state | signed_in: Map.put(state.signed_in, did, at)}}
+  rescue
+    _ -> {false, state}
+  end
+
+  defp signed_in_anew(state, _did), do: {false, state}
+
   defp tell_sign_ins(state, now) do
     for id <- AtMcp.Identities.list_ids(),
         effects = AtMcp.Identity.effects_name(id),

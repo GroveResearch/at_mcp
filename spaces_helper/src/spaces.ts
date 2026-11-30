@@ -131,7 +131,7 @@ export class Spaces {
    * of the configured readers the inbox lists now (`listed`), so AtMcp knows
    * whether the AppView reads it as a member or needs client tokens.
    */
-  async ensureInbox(did: string) {
+  async ensureInbox(did: string, addReaders = false, vetoed = false) {
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const client = await this.client(did)
     let created = false
@@ -147,15 +147,8 @@ export class Spaces {
       )
       created = true
     }
-    const readers = this.config.inboxReaders
     const manager = await SpaceManager.open(client.agent, uri as never, { policies: [MemberspacePolicyManager] })
-    if (created && readers.length) {
-      await manager.putMembers(readers.map((d) => ({ did: d, read: true, write: false })) as never)
-      return { space: uri, created, readers, added: readers, listed: readers }
-    }
-    const have = new Set<string>()
-    for await (const m of manager.members()) have.add((m as { did: string }).did)
-    return { space: uri, created, readers, added: [], listed: readers.filter((d) => have.has(d)) }
+    return { space: uri, created, ...(await listReaders(manager as never, this.config.inboxReaders, created, addReaders, vetoed)) }
   }
 
   /**
@@ -329,4 +322,45 @@ export class Spaces {
   forget(did: string) {
     for (const k of [...this.#open.keys()]) if (k.startsWith(`${did} `)) this.#open.delete(k)
   }
+}
+
+/** What listReaders needs of a space's manager. */
+export interface MembersManager {
+  members(): AsyncIterable<{ did: string }>
+  putMembers(members: { did: string; read: boolean; write: boolean }[]): Promise<unknown>
+}
+
+/**
+ * The inbox's readers: added when the inbox is made, or when AtMcp asks
+ * again after a sign-in was refused them for its scope (`addReaders`); never
+ * to an inbox the account took them off otherwise. Only the missing reader
+ * is put, never the other members. A refusal for the session's scope says
+ * so (`readersRefused`); any other failure is thrown, for the call to be
+ * tried again.
+ */
+export async function listReaders(manager: MembersManager, readers: string[], created: boolean, addReaders: boolean, vetoed = false) {
+  const have = new Set<string>()
+  if (!created) for await (const m of manager.members()) have.add(m.did)
+  const missing = readers.filter((d) => !have.has(d))
+  const listed = readers.filter((d) => have.has(d))
+  // The account took the reader off: never listed again, a new inbox's too.
+  if (!vetoed && (created || addReaders) && missing.length) {
+    try {
+      await manager.putMembers(missing.map((d) => ({ did: d, read: true, write: false })))
+      return { readers, added: missing, listed: readers }
+    } catch (err) {
+      if (scopeRefused(err)) return { readers, added: [], listed, readersRefused: (err as { message?: string }).message ?? String(err) }
+      throw err
+    }
+  }
+  return { readers, added: [], listed }
+}
+
+/**
+ * Whether a refusal is for the session's scope, for sure: the PDS's
+ * ScopeMissing or InsufficientScope. Nothing else counts.
+ */
+export function scopeRefused(err: unknown): boolean {
+  const e = err as { error?: string }
+  return e?.error === 'ScopeMissing' || e?.error === 'InsufficientScope'
 }
