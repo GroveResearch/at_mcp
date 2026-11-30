@@ -5,15 +5,23 @@ import Config
 # or rewrite that file, so point the whole test environment — including the
 # boots tests start as child processes — at a path that does not exist.
 #
-# Both live under one folder named for this OS process, and that folder is
-# emptied here, before the application starts. A run leaves the files it wrote
-# behind (the grants file beside the accounts file, durable disconnects and
-# seen events in the state folder), and an OS reuses process ids, so without
-# this a later run whose test VM gets a reused id starts on an earlier run's
-# state. A child boot that loads this file gets its own process id, so it never
-# empties its parent's folder.
-test_root = Path.join(System.tmp_dir!(), "at_mcp-test-#{System.pid()}")
-File.rm_rf!(test_root)
+# Both live under one folder of this run's own, emptied here before the
+# application starts. A run leaves the files it wrote behind (the grants file
+# beside the accounts file, durable disconnects and seen events in the state
+# folder). The OS process id alone doesn't name a run: ids are reused, and
+# containers sharing one /tmp each count their own. So the name adds random
+# bytes, chosen once per VM (kept in a persistent term, so a second read of
+# this file in the same VM names the same folder). A child boot that loads
+# this file is another VM and gets a folder of its own, never its parent's;
+# a child that must share state is given its paths explicitly.
+test_root =
+  with nil <- :persistent_term.get({:at_mcp, :test_root}, nil) do
+    run = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+    root = Path.join(System.tmp_dir!(), "at_mcp-test-#{System.pid()}-#{run}")
+    File.rm_rf!(root)
+    :persistent_term.put({:at_mcp, :test_root}, root)
+    root
+  end
 
 config :at_mcp,
   accounts_file: Path.join(test_root, "accounts.json"),
