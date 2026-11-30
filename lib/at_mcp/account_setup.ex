@@ -942,9 +942,10 @@ defmodule AtMcp.AccountSetup do
   defp cancelled(id, {:key_gone, key_file}) do
     %{
       cancelled: id,
-      key_discarded: true,
+      # at_mcp discarded nothing: the key file was missing before.
+      key_file_missing: key_file,
       next:
-        "Cancelled. Its key file (#{key_file}) was already missing, so nothing is kept; an agent made from a link it printed has no key here and needs repair."
+        "Cancelled. Its key file (#{key_file}) was already missing before this cancel; at_mcp removed only the pairing's record. An agent made from a link it printed has no key here and needs repair."
     }
   end
 
@@ -1609,6 +1610,14 @@ defmodule AtMcp.AccountSetup do
   defp message({:pairing_key_missing, key_file}),
     do:
       "The earlier pairing for this name printed a link, but its key file (#{key_file}) is missing, so an agent made from that link couldn't sign in from here. Put the file back if you have it (from a backup of the key folder), then run the same command again; if no agent was created from the link, cancel it with --cancel, then run setup again."
+
+  defp message({:pairing_key_unusable, key_file, why}),
+    do:
+      "The pending pairing's key file #{key_file} can't be used (#{why}). Nothing was changed: the record and the key stay as they are. Fix or move what is at that path, then run the same command again."
+
+  defp message({:pairing_record_left, path, why}),
+    do:
+      "The pending pairing's record #{path} couldn't be removed (#{why}), so it is still in place and nothing was cancelled or started over. Remove it yourself once you've looked at it (it names the pairing's key file), then run the same command again."
 
   defp message({:pairing_state_denied, path}),
     do:

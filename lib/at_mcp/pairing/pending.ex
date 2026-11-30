@@ -58,20 +58,29 @@ defmodule AtMcp.Pairing.Pending do
           do_discard(name)
 
         true ->
-          case File.stat(key_file) do
+          case stat(key_file) do
             {:ok, %{type: :regular}} ->
               {:ok, pending}
+
+            # No key file, for certain. With link_at there and nil, no link
+            # was ever printed: a setup that never finished. Otherwise one
+            # was (or a record from before links were recorded): an agent may
+            # exist.
+            {:error, :enoent} ->
+              if Map.has_key?(pending, "link_at") and is_nil(pending["link_at"]),
+                do: {:unfinished, pending},
+                else: {:error, {:pairing_key_missing, key_file}}
 
             {:error, :eacces} ->
               {:error, {:pairing_state_denied, key_file}}
 
-            # No key file. With link_at there and nil, no link was ever
-            # printed: a setup that never finished. Otherwise one was (or a
-            # record from before links were recorded): an agent may exist.
-            _ ->
-              if Map.has_key?(pending, "link_at") and is_nil(pending["link_at"]),
-                do: {:unfinished, pending},
-                else: {:error, {:pairing_key_missing, key_file}}
+            # Anything else (an I/O error, something not a file there):
+            # nothing is decided on it, and record and key stay.
+            {:ok, %{type: type}} ->
+              {:error, {:pairing_key_unusable, key_file, "it is a #{type}, not a file"}}
+
+            {:error, reason} ->
+              {:error, {:pairing_key_unusable, key_file, posix(reason)}}
           end
       end
     else
@@ -90,8 +99,7 @@ defmodule AtMcp.Pairing.Pending do
     locked(name, fn ->
       case do_load(name) do
         {:unfinished, %{"key_file" => ^key_file}} ->
-          _ = File.rm(path(name))
-          :ok
+          remove(path(name))
 
         :none ->
           :ok
@@ -158,16 +166,15 @@ defmodule AtMcp.Pairing.Pending do
           do_discard(name)
           {:ok, {:discarded, nil}}
 
-        # Never finished: no key was made, no link shown.
+        # Never finished: no key was made, no link shown. Said cancelled
+        # only once its record is gone.
         {:unfinished, _} ->
-          _ = File.rm(path(name))
-          {:ok, {:discarded, nil}}
+          with :ok <- remove(path(name)), do: {:ok, {:discarded, nil}}
 
         # A link was shown, and its key file is already gone: nothing is
-        # left to keep; said so, with the path.
+        # left to keep; said so, with the path, once the record is gone.
         {:error, {:pairing_key_missing, key_file}} ->
-          _ = File.rm(path(name))
-          {:ok, {:key_gone, key_file}}
+          with :ok <- remove(path(name)), do: {:ok, {:key_gone, key_file}}
 
         # A link was shown. Its PDS refuses the key alike when no agent has
         # it and when one made with it was stopped, so nothing here can
@@ -185,9 +192,10 @@ defmodule AtMcp.Pairing.Pending do
         :none ->
           {:error, :no_pending_pairing}
 
-        {:error, _} ->
-          do_discard(name)
-          {:error, :no_pending_pairing}
+        # A record or key that can't be read or used: nothing is removed on
+        # it; the reason, with its path.
+        {:error, _} = error ->
+          error
       end
     end)
   end
@@ -386,6 +394,21 @@ defmodule AtMcp.Pairing.Pending do
     File.rm(path(name))
     :none
   end
+
+  # Removed, or said what is left in place: a record gone already is gone.
+  defp remove(file) do
+    case Application.get_env(:at_mcp, :pairing_file_rm, &File.rm/1).(file) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, {:pairing_record_left, file, posix(reason)}}
+    end
+  end
+
+  # File.stat/1, which a test can replace to give an error it can't make.
+  defp stat(file), do: Application.get_env(:at_mcp, :pairing_file_stat, &File.stat/1).(file)
+
+  defp posix(reason) when is_atom(reason), do: "#{reason}: #{:file.format_error(reason)}"
+  defp posix(reason), do: inspect(reason)
 
   # A temporary file of its own for each write, renamed into place.
   defp write(name, pending) do
