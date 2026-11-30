@@ -2989,6 +2989,21 @@ defmodule AtMcp.SpacesSessionTest do
       {conflict, text} = said.(invite.())
       assert conflict.code == "group_host_refused"
       assert text =~ ~s(The group host said: "someone else is inviting them")
+
+      # A group host whose name doesn't resolve couldn't be reached: not a
+      # request it turned down, and nothing to change but to wait.
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      host = Application.get_env(:at_mcp, :group_host)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, host) end)
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+
+      {unreachable, text} = said.(invite.())
+      assert unreachable.code == "group_host_unavailable"
+      assert unreachable.retry == "after"
+      assert text =~ "its address doesn't resolve"
+      refute text =~ "Change the request"
+      refute text =~ "turned this request down"
+      Application.put_env(:at_mcp, :group_host, host)
     end
 
     # A refusal of an app's request, of any kind but ExpiredRequest, is

@@ -1706,6 +1706,14 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_refusal(%{detail: :group_host_unavailable} = f),
     do: {"group_host_unavailable", composed_words(f), wait(30)}
 
+  # A group host whose name DNS has no answer for, on any group call: it
+  # couldn't be reached, not a request it turned down.
+  defp group_host_refusal(%{detail: :no_such_host}),
+    do:
+      {"group_host_unavailable",
+       ~L"The group host couldn't be reached (its address doesn't resolve). Nothing was changed.",
+       wait(30)}
+
   defp group_host_refusal(%{detail: :request_not_offered} = f),
     do:
       {"request_not_offered", composed_words(f),
@@ -1771,6 +1779,7 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_said(%{detail: :request_expired}), do: ~L""
   defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
   defp group_host_said(%{detail: :request_not_offered}), do: ~L""
+  defp group_host_said(%{detail: :no_such_host}), do: ~L""
   defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
   defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""
 
