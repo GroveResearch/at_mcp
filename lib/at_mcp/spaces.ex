@@ -4631,9 +4631,13 @@ defmodule AtMcp.Spaces do
     admin_roles = configure_roles(bindings)
 
     cond do
-      # Already holds a role whose binding carries group.configure.
+      # Already holds a role whose binding carries group.configure (it may
+      # have gained it since the scan): confirmed as a new one is, wherever
+      # the member's own session is at hand.
       Enum.any?(roles, &(&1 in admin_roles)) ->
-        {:ok, %{group: group, member: member, admin: true, already: true}}
+        with :ok <-
+               if(viewer, do: confirm_admin(actor, group, member, members, viewer), else: :ok),
+             do: {:ok, %{group: group, member: member, admin: true, already: true}}
 
       true ->
         # The role first, before an invite or a write: no safe role, no

@@ -4526,6 +4526,29 @@ defmodule AtMcp.SpacesSessionTest do
       assert roles_now.() == ["member", "admin"]
     end
 
+    # Holding a configuring role already (gained after the agent's scan) is
+    # confirmed as a new promotion is, not taken on its say.
+    test "a principal who already holds a configuring role is confirmed too", ctx do
+      %{member!: member!, delete: delete} = promotion(ctx, :promote_already_host)
+
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, [
+        %{role: "steward", actions: ["group.configure"]},
+        %{role: "member", actions: []}
+      ])
+
+      member!.(["member", "steward"])
+      Application.put_env(:at_mcp, :spaces_session_test_viewer_actions, ["invite"])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :made_admin_failed, message: message}} =
+               delete.()
+
+      assert message =~ "don't include group.configure"
+
+      # Confirmed by its own actions: the deletion goes ahead.
+      Application.delete_env(:at_mcp, :spaces_session_test_viewer_actions)
+      assert {:ok, %{deleted: true}} = delete.()
+    end
+
     test "a promotion not there on reading back is not confirmed", ctx do
       %{member!: member!, delete: delete} = promotion(ctx, :promote_dropped_host)
 
