@@ -68,10 +68,20 @@ defmodule AtMcp.Inbound.Store do
   def notification_checkpoint(server \\ __MODULE__, did),
     do: GenServer.call(server, {:notification_checkpoint, did})
 
-  @doc "Initialize the collection boundary, or advance it after accepting a complete sweep."
-  def checkpoint_notifications(server \\ __MODULE__, did, watermark)
-      when is_binary(did) and byte_size(did) > 0 and is_integer(watermark) and watermark > 0,
-      do: GenServer.call(server, {:checkpoint_notifications, did, watermark}, :infinity)
+  @doc """
+  Initialize the collection boundary, or advance it after accepting a
+  complete sweep; with `holds`, the notifications the sweep read that it
+  holds to read again (group posts not checked yet, by reference, with when
+  each was indexed), committed with the boundary so a restart keeps them.
+  """
+  def checkpoint_notifications(server \\ __MODULE__, did, watermark, holds \\ nil)
+      when is_binary(did) and byte_size(did) > 0 and is_integer(watermark) and watermark > 0 and
+             (is_nil(holds) or is_map(holds)),
+      do: GenServer.call(server, {:checkpoint_notifications, did, watermark, holds}, :infinity)
+
+  @doc "The notifications held to read again for `did`, as the last sweep committed them."
+  def notification_holds(server \\ __MODULE__, did),
+    do: GenServer.call(server, {:notification_holds, did})
 
   # Account policy shares the outbox commit boundary; credentials never enter it.
   def accounts, do: GenServer.call(__MODULE__, :accounts)
@@ -195,11 +205,31 @@ defmodule AtMcp.Inbound.Store do
     {:reply, Map.get(state.data.notifications, did), state}
   end
 
-  def handle_call({:checkpoint_notifications, did, watermark}, _from, state) do
+  def handle_call({:notification_holds, did}, _from, state) do
+    {:reply, Map.get(Map.get(state.data, :notification_holds, %{}), did, %{}), state}
+  end
+
+  def handle_call({:checkpoint_notifications, did, watermark, holds}, _from, state) do
     notifications =
       Map.update(state.data.notifications, did, watermark, &max(&1, watermark))
 
     data = %{state.data | notifications: notifications}
+
+    # Additive, as `next_seq`: a build that predates it ignores it.
+    data =
+      case holds do
+        nil ->
+          data
+
+        holds ->
+          all = Map.get(data, :notification_holds, %{})
+
+          Map.put(
+            data,
+            :notification_holds,
+            if(holds == %{}, do: Map.delete(all, did), else: Map.put(all, did, holds))
+          )
+      end
 
     if byte_size(:erlang.term_to_binary(data)) > state.max_bytes do
       {:reply, {:error, :full}, state}
@@ -650,6 +680,15 @@ defmodule AtMcp.Inbound.Store do
           is_map(notifications) and
             Enum.all?(notifications, fn {did, watermark} ->
               is_binary(did) and byte_size(did) > 0 and is_integer(watermark) and watermark > 0
+            end)
+
+        holds = Map.get(data, :notification_holds, %{})
+
+        true =
+          is_map(holds) and
+            Enum.all?(holds, fn {did, held} ->
+              is_binary(did) and is_map(held) and
+                Enum.all?(held, fn {ref, at} -> is_binary(ref) and is_integer(at) end)
             end)
 
         {pending, next_seq} = sequence!(pending, Map.get(data, :next_seq, 0))

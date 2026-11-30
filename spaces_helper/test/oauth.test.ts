@@ -121,6 +121,32 @@ test('a session that can no longer refresh logs in again with the key, quietly',
   assert.ok(logs.some((l) => l.startsWith('info oauth session could not be refreshed')))
 })
 
+test('a refresh that keeps failing is logged once, and again only after a refresh has worked', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const { result: key } = await call('key.public', { keyFile })
+  const said = () => logs.filter((l) => l.startsWith('info oauth session could not be refreshed')).length
+  const failOnce = async () => {
+    pds.revokeKey()
+    pds.enroll(key.jkt)
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.ifError(out.error)
+  }
+  // A refresh that works ends any earlier run of failures.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+  const before = said()
+  await failOnce()
+  await failOnce()
+  await failOnce()
+  assert.equal(said(), before + 1)
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+  await failOnce()
+  assert.equal(said(), before + 2)
+})
+
 test('a key the PDS refuses is auth_refused, and says a principal may have replaced it', async () => {
   const keyFile = join(dir, 'agent.json')
   pds.revokeKey()

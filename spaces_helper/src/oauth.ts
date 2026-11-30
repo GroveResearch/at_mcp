@@ -71,6 +71,8 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  // The DIDs whose session last failed to refresh, so that is logged once.
+  #refreshFailing = new Set<string>()
   // Sign-ins a person approves in a browser (`begin`), by their state, until
   // `finish` takes the address they ended on. In memory: a pending sign-in
   // lives only in the process that began it, for at most PENDING_MS.
@@ -490,15 +492,21 @@ export class OAuthSessions {
     try {
       const session = await this.#restore(did, refresh ? true : 'auto')
       await session.getTokenInfo(refresh ? true : 'auto')
+      this.#refreshFailing.delete(did)
     } catch (err) {
       if (err instanceof HelperError && err.code !== 'no_session') throw err
       if (!relogin) {
         throw authRefused('session_lost', `the OAuth session for ${did} can no longer be refreshed (${(err as Error).message}), and no login key was given to log in again`)
       }
-      this.config.log('info', 'oauth session could not be refreshed; logging in again with the account key', {
-        did,
-        cause: (err as Error).message,
-      })
+      // Said once per run of failures, not at every call: again only after
+      // a refresh has worked.
+      if (!this.#refreshFailing.has(did)) {
+        this.#refreshFailing.add(did)
+        this.config.log('info', 'oauth session could not be refreshed; logging in again with the account key (said once until a refresh works again)', {
+          did,
+          cause: (err as Error).message,
+        })
+      }
       const again = await this.login(relogin)
       if (again.did !== did) {
         throw refused('wrong_account', `the login key logged in as ${again.did}, not ${did}`)
