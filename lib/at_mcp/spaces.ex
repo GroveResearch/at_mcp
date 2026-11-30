@@ -1397,17 +1397,15 @@ defmodule AtMcp.Spaces do
   # registers or approves anything itself; a group the sync hasn't reached
   # says nothing either way.
   defp appview_hearing(session, %{did: did}) do
+    # Only what was found and when: never the AppView's request then, which
+    # may be stale by now.
     case :persistent_term.get({__MODULE__, :appview_hearing, Session.did(session)}, %{})[did] do
-      %{lost: true, request_uri: uri} when is_binary(uri) ->
-        %{appview_lost: true, appview_request: uri}
-
-      %{lost: true} ->
-        %{appview_lost: true}
-
-      _ ->
-        %{}
+      %{lost: true, at: at} -> %{appview_lost: true, appview_checked_at: at}
+      _ -> %{}
     end
   end
+
+  defp now_iso, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
   # What a registration of a group's members space found: the AppView holds
   # its grant (or needs none), or it still asks for one. An answer that
@@ -1415,14 +1413,11 @@ defmodule AtMcp.Spaces do
   defp hearing(session, group, result) do
     found =
       case result do
-        {:ok, %{grant: %{approved: false}} = answer} ->
-          %{lost: true, request_uri: (grant_needed(answer) || %{})[:request_uri]}
+        {:ok, %{grant: %{approved: false}}} ->
+          %{lost: true, at: now_iso()}
 
         {:ok, %{} = answer} ->
-          case grant_needed(answer) do
-            nil -> %{lost: false}
-            %{request_uri: uri} -> %{lost: true, request_uri: uri}
-          end
+          if grant_needed(answer), do: %{lost: true, at: now_iso()}, else: %{lost: false}
 
         _ ->
           nil

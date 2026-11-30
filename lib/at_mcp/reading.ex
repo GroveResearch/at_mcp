@@ -967,16 +967,11 @@ defmodule AtMcp.Reading do
         if(g["appview_lost"] == true,
           do:
             cat([
-              ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
-              if(is_binary(g["appview_request"]),
-                do:
-                  cat([
-                    ~L" (preview_group_app, then approve_group_app request_uri: ",
-                    ident(g["appview_request"]),
-                    ~L")"
-                  ])
+              ~L"Delvetown wasn't hearing from this group when at_mcp last checked",
+              if(is_binary(g["appview_checked_at"]),
+                do: cat([~L" (", ident(g["appview_checked_at"]), ~L")"])
               ),
-              ~L"."
+              ~L", so its members get no notifications from it. at_mcp asks the town AppView again at its next sync and approves the request it makes then; an app's request to approve now goes through preview_group_app, then approve_group_app."
             ])
         ),
         group_level(g["notifications"]),

@@ -1765,7 +1765,13 @@ defmodule AtMcp.MCP.Schemas do
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
           ),
         "appview_request" =>
-          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
+          nullable_string(
+            "Deprecated: always null. The AppView's request is no longer offered, as it may have lapsed; appview_checked_at says when at_mcp last found it not reading the group"
+          ),
+        "appview_checked_at" =>
+          nullable_string(
+            "When at_mcp last found the town AppView not reading the group, at its sync"
+          ),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"

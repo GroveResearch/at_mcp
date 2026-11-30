@@ -1925,11 +1925,20 @@ defmodule AtMcp.SpacesSessionTest do
       _ = receive_all_registers(0)
 
       assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
-      assert g.appview_lost == true and g.appview_request == "urn:req:lost"
+      # What was found and when, never the request it made then.
+      assert g.appview_lost == true and is_binary(g.appview_checked_at)
+      assert Map.get(g, :appview_request) == nil
+      refute inspect(g) =~ "urn:req:lost"
       assert receive_all_registers(0) == 0
 
       assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
-               "Delvetown isn't hearing from this group"
+               "Delvetown wasn't hearing from this group when at_mcp last checked"
+
+      # Approved since (here, by the next sync): no longer said.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      assert {:ok, [_]} = AtMcp.Effects.spaces(ctx.effects, :group_spaces, [[register: true]])
+      assert {:ok, %{groups: [now]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      refute Map.has_key?(now, :appview_lost)
 
       # Inside at_mcp (sync, the first view), nothing is registered again.
       Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
