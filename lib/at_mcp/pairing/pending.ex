@@ -165,9 +165,9 @@ defmodule AtMcp.Pairing.Pending do
   `{:error, :pairing_state_unwritable}` when the time couldn't be recorded:
   the link isn't shown then either.
   """
-  def link(name, mint, show \\ fn _ -> :ok end) do
+  def link(name, key_file, mint, show \\ fn _ -> :ok end) do
     locked(name, fn ->
-      with {:ok, pending} <- pending_now(name),
+      with {:ok, pending} <- pending_now(name, key_file),
            {:ok, proof} <- mint.(),
            :ok <- write(name, Map.put(pending, "link_at", System.os_time(:second))) do
         # Shown before the lock goes, so no link appears once a cancel
@@ -184,9 +184,9 @@ defmodule AtMcp.Pairing.Pending do
   when `save` succeeds: so a cancel lands wholly before a save, which then
   doesn't happen, or after it, when there is nothing left to cancel.
   """
-  def commit(name, save) do
+  def commit(name, key_file, save) do
     locked(name, fn ->
-      with {:ok, _pending} <- pending_now(name),
+      with {:ok, _pending} <- pending_now(name, key_file),
            {:ok, _} = saved <- save.() do
         _ = File.rm(path(name))
         saved
@@ -194,10 +194,13 @@ defmodule AtMcp.Pairing.Pending do
     end)
   end
 
-  defp pending_now(name) do
+  # The pairing that began this run, by its key: after --cancel --force the
+  # name can hold another pairing, which a late result of this one must
+  # never touch.
+  defp pending_now(name, key_file) do
     case do_load(name) do
-      {:ok, %{"cancelled_until" => _}} -> {:error, :pairing_cancelled}
-      {:ok, pending} -> {:ok, pending}
+      {:ok, %{"key_file" => ^key_file, "cancelled_until" => _}} -> {:error, :pairing_cancelled}
+      {:ok, %{"key_file" => ^key_file} = pending} -> {:ok, pending}
       _ -> {:error, :pairing_cancelled}
     end
   end
@@ -239,9 +242,39 @@ defmodule AtMcp.Pairing.Pending do
     end)
   end
 
-  @doc "Whether the pairing was cancelled: its record says so, or is gone with its key."
-  def cancelled?(name) do
-    not File.exists?(path(name)) or cancelled_until(name) != nil
+  @doc """
+  Whether the pairing whose key is `key_file` was cancelled: its record
+  says so, is gone, or now belongs to another pairing under the name.
+  """
+  def cancelled?(name, key_file) do
+    case File.read(path(name)) do
+      {:ok, body} ->
+        case Jason.decode(body) do
+          {:ok, %{"key_file" => ^key_file} = pending} -> is_integer(pending["cancelled_until"])
+          # Another pairing under the name, or a record that can't be read.
+          _ -> true
+        end
+
+      _ ->
+        true
+    end
+  end
+
+  @doc """
+  What became of the pairing whose key is `key_file`, once it is no longer
+  pending: `{:cancelled, until}` when its record says so (its key kept
+  until then), `{:stopped, key_file}` when its record is gone or the name
+  holds another pairing and its key file is still there (`--cancel
+  --force`), `:gone` otherwise.
+  """
+  def outcome(name, key_file) do
+    with {:ok, body} <- File.read(path(name)),
+         {:ok, %{"key_file" => ^key_file, "cancelled_until" => until}} when is_integer(until) <-
+           Jason.decode(body) do
+      {:cancelled, until}
+    else
+      _ -> if File.regular?(key_file), do: {:stopped, key_file}, else: :gone
+    end
   end
 
   @doc "When a cancelled pairing's last link stops working, or nil if it isn't cancelled."

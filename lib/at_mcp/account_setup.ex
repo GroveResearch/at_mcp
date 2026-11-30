@@ -340,10 +340,10 @@ defmodule AtMcp.AccountSetup do
                  web_origin: AtMcp.Network.web_origin(),
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
-                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id, pending["key_file"]) end,
                  # Each link made under the pairing's lock, and recorded
                  # before it is shown (`AtMcp.Pairing.Pending.link/2`).
-                 linking: &AtMcp.Pairing.Pending.link(id, &1, &2)
+                 linking: &AtMcp.Pairing.Pending.link(id, pending["key_file"], &1, &2)
                },
                deps
              )
@@ -363,12 +363,17 @@ defmodule AtMcp.AccountSetup do
          # resumes. Under the pairing's lock, and only if it wasn't
          # cancelled: nothing is saved after a cancel.
          {:ok, saved} <-
-           AtMcp.Pairing.Pending.commit(id, fn ->
-             install_key(pending["key_file"], key_file, paired.did, false, fn ->
-               save_paired(path(opts), account)
-             end)
+           AtMcp.Pairing.Pending.commit(id, pending["key_file"], fn ->
+             install_key(
+               pending["key_file"],
+               key_file,
+               paired.did,
+               false,
+               fn -> save_paired(path(opts), account) end,
+               fn -> saved_with(path(opts), paired.did, key_file) end
+             )
            end)
-           |> found_but_cancelled("setup", id, paired.handle, paired.did) do
+           |> found_but_cancelled("setup", id, paired.handle, paired.did, pending["key_file"]) do
       {:ok,
        %{
          account: public(saved),
@@ -421,10 +426,10 @@ defmodule AtMcp.AccountSetup do
                  web_origin: AtMcp.Network.web_origin(),
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
-                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id, pending["key_file"]) end,
                  # Each link made under the pairing's lock, and recorded
                  # before it is shown (`AtMcp.Pairing.Pending.link/2`).
-                 linking: &AtMcp.Pairing.Pending.link(id, &1, &2)
+                 linking: &AtMcp.Pairing.Pending.link(id, pending["key_file"], &1, &2)
                },
                deps
              )
@@ -435,12 +440,17 @@ defmodule AtMcp.AccountSetup do
          # cancel; the new key placed and the account saved before the
          # pairing is forgotten (`install_key/5`).
          {:ok, saved} <-
-           AtMcp.Pairing.Pending.commit(id, fn ->
-             install_key(pending["key_file"], key_file, current["did"], not new?, fn ->
-               save_repaired(path(opts), Map.put(current, "key_file", key_file), new?)
-             end)
+           AtMcp.Pairing.Pending.commit(id, pending["key_file"], fn ->
+             install_key(
+               pending["key_file"],
+               key_file,
+               current["did"],
+               not new?,
+               fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
+               fn -> saved_with(path(opts), current["did"], key_file) end
+             )
            end)
-           |> found_but_cancelled("repair", id, nil, paired.did) do
+           |> found_but_cancelled("repair", id, nil, paired.did, pending["key_file"]) do
       {:ok,
        %{
          account: public(saved),
@@ -824,12 +834,15 @@ defmodule AtMcp.AccountSetup do
   # The account was found, and the pairing cancelled before it was saved:
   # the key is kept for the pairing's 7 days (or its newest link's 5 minutes,
   # if later), so the same command saves it.
-  defp found_but_cancelled({:error, :pairing_cancelled}, kind, id, handle, did),
-    do:
-      {:error,
-       {:found_but_cancelled, kind, id, handle, did, AtMcp.Pairing.Pending.cancelled_until(id)}}
+  defp found_but_cancelled({:error, :pairing_cancelled}, kind, id, handle, did, key_file) do
+    case AtMcp.Pairing.Pending.outcome(id, key_file) do
+      {:cancelled, until} -> {:error, {:found_but_cancelled, kind, id, handle, did, until}}
+      {:stopped, key_file} -> {:error, {:found_but_stopped, kind, id, handle, did, key_file}}
+      :gone -> {:error, {:found_but_cancelled, kind, id, handle, did, nil}}
+    end
+  end
 
-  defp found_but_cancelled(result, _kind, _id, _handle, _did), do: result
+  defp found_but_cancelled(result, _kind, _id, _handle, _did, _key_file), do: result
 
   # Once it printed a link, a cancel keeps the key for the pairing's 7 days
   # (or its newest link's 5 minutes, if later), and the same command again
@@ -1047,6 +1060,17 @@ defmodule AtMcp.AccountSetup do
     :exit, _ -> false
   end
 
+  # The agent saved already with its key at `key_file`.
+  defp saved_with(file, did, key_file) do
+    with {:ok, accounts} <- AccountConfig.load(file),
+         %{} = account <-
+           Enum.find(accounts, &(&1["did"] == did and &1["key_file"] == key_file)) do
+      {:ok, account}
+    else
+      _ -> :none
+    end
+  end
+
   defp save_paired(file, account) do
     case AccountConfig.add(file, account) do
       {:ok, _} = saved -> saved
@@ -1084,20 +1108,27 @@ defmodule AtMcp.AccountSetup do
   # A save that fails takes back a key placed as new; if that fails too,
   # the answer says where the key is.
   @doc false
-  def install_key(pending_key, target, did, replace?, save) do
+  #
+  # `saved_already` answers `{:ok, account}` when the accounts file already
+  # holds this agent with its key at `target` (a run that saved it and then
+  # stopped): a save refused then is that run's success, reconciled as one.
+  def install_key(pending_key, target, did, replace?, save, saved_already \\ fn -> :none end) do
     AtMcp.Pairing.Pending.with_did(did, fn ->
       staged =
         target <> ".new-" <> Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
 
       result =
         with :ok <- copy_private(pending_key, staged),
-             {:ok, placed?} <- place(staged, target, pending_key, replace?) do
+             {:ok, placed} <- place(staged, target, pending_key, replace?) do
           case save.() do
             {:ok, _} = saved ->
               saved
 
             {:error, reason} ->
-              {:error, taken_back(reason, placed?, target, pending_key)}
+              case saved_already.() do
+                {:ok, _} = reconciled -> reconciled
+                _ -> {:error, taken_back(reason, placed, target, pending_key)}
+              end
           end
         end
 
@@ -1108,21 +1139,37 @@ defmodule AtMcp.AccountSetup do
     end)
   end
 
+  # Made 0600 before any of the key is written into it.
   defp copy_private(from, to) do
     with {:ok, body} <- File.read(from),
-         :ok <- File.write(to, body, [:exclusive]),
-         :ok <- File.chmod(to, 0o600) do
-      :ok
+         {:ok, file} <- :file.open(String.to_charlist(to), [:write, :binary, :exclusive, :raw]) do
+      result =
+        try do
+          with :ok <- File.chmod(to, 0o600),
+               :ok <- :file.write(file, body),
+               do: :file.sync(file)
+        after
+          :file.close(file)
+        end
+
+      case result do
+        :ok ->
+          :ok
+
+        _ ->
+          _ = File.rm(to)
+          {:error, {:key_not_placed, to, from}}
+      end
     else
-      _ ->
-        _ = File.rm(to)
-        {:error, {:key_not_placed, to, from}}
+      _ -> {:error, {:key_not_placed, to, from}}
     end
   end
 
+  # What it did: :replaced, :created (only a target this run made is taken
+  # back), or :existing (the same key already there, left alone).
   defp place(staged, target, _pending_key, true) do
     case File.rename(staged, target) do
-      :ok -> {:ok, false}
+      :ok -> {:ok, :replaced}
       _ -> {:error, {:key_not_placed, target, staged}}
     end
   end
@@ -1131,11 +1178,11 @@ defmodule AtMcp.AccountSetup do
   defp place(staged, target, pending_key, false) do
     case File.ln(staged, target) do
       :ok ->
-        {:ok, true}
+        {:ok, :created}
 
       {:error, :eexist} ->
         if File.read(target) == File.read(pending_key),
-          do: {:ok, true},
+          do: {:ok, :existing},
           else: {:error, {:key_target_exists, target, pending_key}}
 
       _ ->
@@ -1143,9 +1190,9 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp taken_back(reason, false, _target, _pending_key), do: reason
+  defp taken_back(reason, placed, _target, _pending_key) when placed != :created, do: reason
 
-  defp taken_back(reason, true, target, pending_key) do
+  defp taken_back(reason, :created, target, pending_key) do
     case File.rm(target) do
       :ok -> reason
       {:error, :enoent} -> reason
@@ -1443,6 +1490,14 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_busy),
     do: "Another at_mcp-accounts command is working on this pairing. Try again."
+
+  defp message({:found_but_stopped, "setup", id, handle, did, key_file}),
+    do:
+      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{key_file} (under another name if #{id} is taken now)."
+
+  defp message({:found_but_stopped, "repair", id, _handle, did, key_file}),
+    do:
+      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: give it to #{id} with at_mcp-accounts key #{id} --key-file #{key_file}, or remove it."
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:

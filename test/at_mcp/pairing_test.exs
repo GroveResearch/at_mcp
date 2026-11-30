@@ -444,6 +444,129 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(target <> ".new-*") == []
   end
 
+  # After --cancel --force the name can hold a new pairing B: pairing A's
+  # late result must touch nothing of B's, and says where A's key is.
+  test "a late result of a stopped pairing leaves the name's new pairing alone", %{path: path} do
+    base = fakes(known_after: 1)
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    tries = :counters.new(1, [])
+    test = self()
+
+    helper = fn
+      "oauth.login", params ->
+        :counters.add(tries, 1, 1)
+
+        if :counters.get(tries, 1) == 2 do
+          # A is stopped, and the name taken up by B, before A's next look.
+          {:ok, %{stopped: "scout"}} =
+            AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel", "--force"],
+              pairing: base
+            )
+
+          {:ok, b} =
+            AtMcp.Pairing.Pending.start("scout", %{
+              "kind" => "setup",
+              "principal" => "did:plc:other",
+              "handle" => nil,
+              "service" => @service
+            })
+
+          File.write!(b["key_file"], ~s({"kty":"EC","d":"b"}))
+          send(test, {:b, b})
+        end
+
+        base.helper.("oauth.login", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error,
+            {:found_but_stopped, "setup", "scout", "scout.example", @agent, a_key} = reason} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | helper: helper}
+             )
+
+    assert_received {:b, b}
+    # B's record and key, untouched; A's key still where it was; nothing saved.
+    assert File.read!(record) |> Jason.decode!() == b
+    assert File.read!(b["key_file"]) == ~s({"kty":"EC","d":"b"})
+    assert a_key != b["key_file"] and File.exists?(a_key)
+    refute File.exists?(AtMcp.Spaces.key_path(@agent))
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+    assert AtMcp.AccountSetup.said(reason) =~ "--key-file #{a_key}"
+
+    # Nor may A show a link or commit under the name now.
+    assert {:error, :pairing_cancelled} =
+             AtMcp.Pairing.Pending.link("scout", a_key, fn -> {:ok, "proof"} end)
+
+    assert {:error, :pairing_cancelled} =
+             AtMcp.Pairing.Pending.commit("scout", a_key, fn -> {:ok, :saved} end)
+
+    assert AtMcp.Pairing.Pending.cancelled?("scout", a_key)
+    refute AtMcp.Pairing.Pending.cancelled?("scout", b["key_file"])
+  end
+
+  # The same key already at the target was placed by an earlier run, not
+  # this one: a refused save never removes it, and when that run saved the
+  # account with it, the refusal is reconciled as success.
+  test "a target already holding this key is never taken back, and an account saved with it is success" do
+    dir = AtMcp.Spaces.keys_dir()
+    File.mkdir_p!(dir)
+    pending = Path.join(dir, "login-pending-y.json")
+    File.write!(pending, ~s({"kty":"EC","d":"same"}))
+    target = Path.join(dir, "saved-target.json")
+    File.write!(target, ~s({"kty":"EC","d":"same"}))
+    refused = fn -> {:error, {:not_saved, :duplicate_did}} end
+
+    assert {:error, {:not_saved, :duplicate_did}} =
+             AtMcp.AccountSetup.install_key(pending, target, @agent, false, refused)
+
+    assert File.read!(target) == ~s({"kty":"EC","d":"same"})
+    assert File.exists?(pending)
+
+    saved = %{"id" => "scout", "did" => @agent, "key_file" => target}
+
+    assert {:ok, ^saved} =
+             AtMcp.AccountSetup.install_key(pending, target, @agent, false, refused, fn ->
+               {:ok, saved}
+             end)
+
+    assert File.read!(target) == ~s({"kty":"EC","d":"same"})
+    refute File.exists?(pending)
+    assert Path.wildcard(target <> ".new-*") == []
+  end
+
+  # The staged copy is private from its first byte.
+  test "the staged key file is 0600 before any key is written to it" do
+    dir = AtMcp.Spaces.keys_dir()
+    File.mkdir_p!(dir)
+    pending = Path.join(dir, "login-pending-z.json")
+    File.write!(pending, ~s({"kty":"EC","d":"z"}))
+    target = Path.join(dir, "z-target.json")
+    test = self()
+
+    assert {:ok, :saved} =
+             AtMcp.AccountSetup.install_key(pending, target, "did:plc:z", false, fn ->
+               [staged] = Path.wildcard(target <> ".new-*")
+               send(test, {:mode, File.stat!(staged).mode |> Bitwise.band(0o777)})
+               {:ok, :saved}
+             end)
+
+    assert_received {:mode, 0o600}
+    assert File.stat!(target).mode |> Bitwise.band(0o777) == 0o600
+  end
+
   # A save that fails takes back the key it placed; when that fails too,
   # the answer says where the key is, and the pending copy is still there.
   test "a key that can't be taken back after a failed save is said where it is" do
@@ -1118,7 +1241,7 @@ defmodule AtMcp.PairingTest do
 
     assert File.exists?(key_file)
     refute File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json"))
-    assert AtMcp.Pairing.Pending.cancelled?("scout")
+    assert AtMcp.Pairing.Pending.cancelled?("scout", key_file)
     assert {:error, :no_pending_pairing} = cancel.(["--force"])
     # Nothing that looks later discards it either.
     assert AtMcp.Pairing.Pending.load("scout") == :none
@@ -1134,13 +1257,14 @@ defmodule AtMcp.PairingTest do
                pairing: fakes(known_after: 1_000)
              )
 
+    [key_file] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
     Application.put_env(:at_mcp, :pairing_lock_wait_ms, 100)
     on_exit(fn -> Application.delete_env(:at_mcp, :pairing_lock_wait_ms) end)
     test = self()
 
     holder =
       spawn(fn ->
-        AtMcp.Pairing.Pending.commit("scout", fn ->
+        AtMcp.Pairing.Pending.commit("scout", key_file, fn ->
           send(test, :holding)
 
           receive do
@@ -1218,7 +1342,7 @@ defmodule AtMcp.PairingTest do
     minted = :counters.new(1, [])
 
     assert {:error, :pairing_cancelled} =
-             AtMcp.Pairing.Pending.link("scout", fn ->
+             AtMcp.Pairing.Pending.link("scout", pending["key_file"], fn ->
                :counters.add(minted, 1, 1)
                {:ok, "proof"}
              end)
