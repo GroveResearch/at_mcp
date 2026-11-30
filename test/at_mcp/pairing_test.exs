@@ -375,7 +375,7 @@ defmodule AtMcp.PairingTest do
 
     assert next =~ "Done; this command exits now."
     # Worded as setup words the reload step, with no backticks.
-    assert next =~ "reload or restart it to apply this file"
+    assert next =~ "apply this file with at_mcp-accounts reload, or restart it"
     refute next =~ "`"
     assert File.exists?(key_file)
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []

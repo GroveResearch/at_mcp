@@ -207,13 +207,27 @@ defmodule AtMcp.MCP.HTTPTest do
 
     assert post(write, "post", %{"text" => "mock only"}).status == 200
 
-    # delete_post declares destructiveHint, so :write does not reach it and the
+    # block declares destructiveHint, so :write does not reach it and the
     # classification comes from the tool rather than from a list of verbs.
-    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).body["result"][
-             "isError"
-           ] == true
+    # block declares destructiveHint, so :write does not reach it and the
+    # classification comes from the tool rather than from a list of verbs.
+    blocked = post(write, "block", %{"actor" => "did:plc:someone"})
 
-    assert AtMcp.Grants.permits_scope?(:manage, "delete_post")
+    assert %{"result" => %{"isError" => true, "structuredContent" => %{"code" => "out_of_scope"}}} =
+             blocked.body
+
+    assert AtMcp.Grants.permits_scope?(:manage, "block")
+
+    # Taking back the account's own action is a write: delete_post,
+    # unfollow, unlike and unrepost declare at_mcp/undoesOwn, so :write reaches
+    # them, while :read doesn't.
+    for tool <- ~w(delete_post unfollow unlike unrepost) do
+      assert AtMcp.Grants.permits_scope?(:write, tool), tool
+      refute AtMcp.Grants.permits_scope?(:read, tool), tool
+    end
+
+    reached = post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"})
+    refute get_in(reached.body, ["result", "structuredContent", "code"]) == "out_of_scope"
 
     # A tool nobody declares is reached by no scope, so a rename fails closed.
     refute AtMcp.Grants.permits_scope?(:manage, "post_but_renamed")
@@ -253,7 +267,13 @@ defmodule AtMcp.MCP.HTTPTest do
 
     names = fn tools -> tools |> Enum.map(& &1["name"]) |> Enum.sort() end
     read_only = Enum.filter(everything, &hint.(&1, "readOnlyHint"))
-    not_destructive = Enum.reject(everything, &hint.(&1, "destructiveHint"))
+    # A destructive tool that only undoes the account's own action is a write
+    # (at_mcp/undoesOwn).
+    not_destructive =
+      Enum.reject(
+        everything,
+        &(hint.(&1, "destructiveHint") and not hint.(&1, "at_mcp/undoesOwn"))
+      )
 
     assert names.(listed.read) == names.(read_only)
     assert names.(listed.write) == names.(not_destructive)

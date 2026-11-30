@@ -64,8 +64,9 @@ the turn.
   leave account policy to it. Every tool has an output schema built from
   `AtMcp.Summary`, and `AtMcp.MCP.Output` checks its results against it.
   `tools/list` lists none of the schemas, and a read answers in text unless
-  asked for json. A tool's `readOnlyHint` and `destructiveHint` annotations
-  alone decide which grant scopes include it.
+  asked for json. A tool's `readOnlyHint` and `destructiveHint` annotations,
+  and `at_mcp/undoesOwn` on a destructive tool that only undoes the account's
+  own action, alone decide which grant scopes include it.
 - `AtMcp.Grants` is the credential boundary. It alone answers which identity a
   request acts as and which tools it may call. `AtMcp.MCP.HTTP` asks it, and
   nothing else reads the grants file. An account id from anywhere but a

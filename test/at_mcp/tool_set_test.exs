@@ -22,7 +22,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-29: +200 for get_notifications' uris, so a woken agent reads
   # exactly the notifications its wake names, and update_seen with no time
   # marks just those (L97).
-  @default_bound 52_000
+  # 2026-11-30: +100 for the at_mcp/undoesOwn annotation on unfollow, unlike,
+  # unrepost and delete_post, which puts them within a write grant.
+  @default_bound 52_100
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -70,7 +72,11 @@ defmodule AtMcp.ToolSetTest do
   # the link, checked before anything is sent; full set only.
   # 2026-11-30: +300 for update_note's and delete_note's word that their
   # cid check doesn't cover two installations at once (L95); full set only.
-  @full_bound 136_600
+  # 2026-11-30: +100 for the at_mcp/undoesOwn annotation, +100 for
+  # revoke_agent_sessions and stop_agent saying what ends at the PDS and when
+  # the rest does (revocation_complete_at), instead of "every app", and +100
+  # for update_note saying who can read notes in words, not "state space".
+  @full_bound 136_900
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

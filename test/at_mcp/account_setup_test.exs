@@ -23,7 +23,7 @@ defmodule AtMcp.AccountSetupTest do
       assert account["did"] == "did:plc:" <> name
       refute Map.has_key?(account, "password")
       # A service running on this file reloads it; one not yet running starts.
-      assert next =~ "reload or restart it to apply this file"
+      assert next =~ "apply this file with at_mcp-accounts reload, or restart it"
       refute next =~ "Start or restart the shared service"
     end
 
@@ -456,6 +456,9 @@ defmodule AtMcp.AccountSetupTest do
              ])
 
     assert next =~ "private half"
+    # The key is read when it's used, so nothing needs reloading.
+    assert next =~ "needs no reload"
+    refute next =~ "reload or restart"
     {:ok, [saved]} = AtMcp.AccountConfig.load(path)
     assert saved["rotation_key"] == key
 
