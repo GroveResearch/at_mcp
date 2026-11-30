@@ -140,7 +140,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `remove_group_member` | full |  | manage | Put a member out of a group you run: their membership is deleted, and they can no longer read or post there. |
 | `reply` | default | yes | write | Reply to a post by AT URI. |
 | `report` | full |  | write | Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. |
-| `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. |
+| `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |
