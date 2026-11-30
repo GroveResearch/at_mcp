@@ -928,9 +928,8 @@ defmodule AtMcp.Spaces do
   # A record as at_mcp writes it, every entry checked: its version, each
   # mark a DID with a time, each removal a DID. Anything else is invalid.
   defp checked_marks(body) do
-    with {:ok, %{"version" => 1, "accounts" => accounts} = data} when is_map(accounts) <-
-           Jason.decode(body),
-         removed when is_list(removed) <- Map.get(data, "removed", []),
+    with {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+         when is_map(accounts) and is_list(removed) <- Jason.decode(body),
          true <- Enum.all?(accounts, fn {did, at} -> did?(did) and is_integer(at) end),
          true <- Enum.all?(removed, &did?/1) do
       {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
@@ -939,7 +938,10 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp did?(did), do: is_binary(did) and String.starts_with?(did, "did:")
+  # A DID by atproto's syntax (did:<method>:<identifier>), never a bare
+  # prefix.
+  @did_syntax ~r/\Adid:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]\z/
+  defp did?(did), do: is_binary(did) and byte_size(did) <= 2048 and Regex.match?(@did_syntax, did)
 
   # A mark waits for a person to sign the account in again, for as long as
   # that takes; only a key account's, which signs in anew itself, is let go

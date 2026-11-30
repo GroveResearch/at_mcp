@@ -769,7 +769,12 @@ defmodule AtMcp.SpacesSessionTest do
       for bad <- [
             "{}",
             ~s({"version":1,"accounts":{},"removed":["not-a-did"]}),
-            ~s({"version":2,"accounts":{}})
+            ~s({"version":2,"accounts":{}}),
+            # The removals field lost: not "none removed".
+            ~s({"version":1,"accounts":{}}),
+            # Not DIDs, though they start like one.
+            ~s({"version":1,"accounts":{},"removed":["did:"]}),
+            ~s({"version":1,"accounts":{"did:plc:":1},"removed":[]})
           ] do
         {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, bad, :ok} end)
 
@@ -921,7 +926,12 @@ defmodule AtMcp.SpacesSessionTest do
       # Older than 14 days: a key account's is let go (it signs in anew
       # itself); one waiting for a person to sign in again isn't.
       old = System.system_time(:second) - 15 * 86_400
-      write_marks.(%{"version" => 1, "accounts" => %{"did:plc:oauthagent" => old}})
+
+      write_marks.(%{
+        "version" => 1,
+        "accounts" => %{"did:plc:oauthagent" => old},
+        "removed" => []
+      })
 
       if AtMcp.Spaces.Login.key?("did:plc:oauthagent") do
         assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
