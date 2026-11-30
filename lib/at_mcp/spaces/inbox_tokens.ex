@@ -97,6 +97,8 @@ defmodule AtMcp.Spaces.InboxTokens do
        every: every,
        keepalive: Keyword.get(opts, :keepalive_ms, @keepalive_ms),
        token_every: Keyword.get(opts, :token_ms, @token_ms),
+       # How a group's AppView registration is checked again: tests give one.
+       recheck: Keyword.get(opts, :recheck),
        last: %{},
        # account id => %{mode: :reader | :tokens, at: when last registered}
        modes: %{},
@@ -245,8 +247,8 @@ defmodule AtMcp.Spaces.InboxTokens do
           for %{group: g} <- found, registers?(register, g), do: g
 
         # The groups registered together now are next checked spread across
-        # the keepalive, the last at its end, so none waits longer than it and
-        # they never all come due at once.
+        # the keepalive, the last at its end, so none waits longer than the
+        # keepalive plus one pass, and they never all come due at once.
         spread =
           registered
           |> Enum.sort()
@@ -279,10 +281,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp registers?({:except, skip}, g), do: g not in skip
   defp registers?(register, _g), do: register == true
 
-  # Every known group's registration is checked again once it comes due:
-  # within the keepalive of its last check, as their first checks are spread
-  # across it. A check that fails is tried again sooner, and leaves the last
-  # check's record (AtMcp.Spaces.Hearing) as it was.
+  # Every known group's registration is checked again at the first pass
+  # after it comes due: within the keepalive plus one pass of its last check,
+  # as their first checks are spread across the keepalive. A check that fails,
+  # or whose call exits, is tried again sooner, leaves the last check's
+  # record (AtMcp.Spaces.Hearing) as it was, and never stops the others.
   @recheck_retry_ms 5 * 60_000
 
   defp recheck_appview(effects, entry, now, state) do
@@ -292,7 +295,7 @@ defmodule AtMcp.Spaces.InboxTokens do
       ok? =
         case info.spaces do
           [members | _] when is_binary(members) ->
-            case AtMcp.Effects.spaces(effects, :recheck_appview, [g, members]) do
+            case recheck_one(state, effects, g, members) do
               {:ok, _} ->
                 true
 
@@ -311,8 +314,15 @@ defmodule AtMcp.Spaces.InboxTokens do
       next = if ok?, do: state.keepalive, else: min(@recheck_retry_ms, state.keepalive)
       put_in(entry, [:groups, g, :hearing_due], now + next)
     end)
+  end
+
+  defp recheck_one(state, effects, group, members) do
+    case state[:recheck] do
+      fun when is_function(fun, 3) -> fun.(effects, group, members)
+      _ -> AtMcp.Effects.spaces(effects, :recheck_appview, [group, members])
+    end
   catch
-    :exit, _ -> entry
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   defp vouch_space(effects, space) do

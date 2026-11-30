@@ -980,7 +980,7 @@ defmodule AtMcp.Reading do
               if(g["appview_check_stale"] == true,
                 do: ~L" It hasn't been checked since."
               ),
-              ~L" at_mcp asks the town AppView again at its next sync and approves the request it makes then; an app's request to approve now goes through preview_group_app, then approve_group_app."
+              ~L" at_mcp asks the town AppView again on a later sync and approves the request it makes then; an app's request to approve now goes through preview_group_app, then approve_group_app."
             ])
         ),
         group_level(g["notifications"]),
