@@ -4025,19 +4025,33 @@ defmodule AtMcp.Spaces do
       cond do
         inner == :no_such_host -> "the group host's address stopped resolving"
         inner == :dns_unavailable -> "the group host's address couldn't be looked up just now"
+        f.kind == :auth_refused -> "the group host refused this account's credentials"
         f.kind == :refused and is_integer(f.status) -> "the group host refused it (#{f.status})"
         f.kind == :refused -> "the group host refused it"
         true -> "the group host didn't answer"
       end
 
+    # A refusal, the credentials' included, surely left the rest undone.
+    definite? = f.kind in [:refused, :auth_refused]
+
     message =
-      if f.kind == :refused,
+      if definite?,
         do:
           "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; #{step(failed)} wasn't, because #{why}. Nothing after it was sent.",
         else:
           "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; whether #{step(failed)} was is unknown, because #{why}. Nothing after it was sent."
 
-    {:error, %{f | detail: {:partially_done, n, inner}, message: message, service: :group_host}}
+    # A refusal of the credentials after a write is kept a refusal: nothing
+    # recovers the session and sends the batch again, which would write
+    # what was written twice.
+    {:error,
+     %{
+       f
+       | kind: if(definite?, do: :refused, else: f.kind),
+         detail: {:partially_done, n, inner},
+         message: message,
+         service: :group_host
+     }}
   end
 
   defp partly_done(result, _calls), do: result

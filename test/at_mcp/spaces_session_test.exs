@@ -3134,6 +3134,38 @@ defmodule AtMcp.SpacesSessionTest do
       refute text =~ "account's service"
       refute text =~ "Nothing was changed"
 
+      # The group host refusing this account's credentials after the first
+      # write: that write stands, the rest wasn't done, and nothing recovers
+      # the session to send it all again. Through the write path, as a tool
+      # call goes.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "invalid_token",
+          group_refuse_class: "auth_refused",
+          group_refuse_after: 1,
+          group_refuse_message: "com.atproto.space.putRecord answered 401 invalid_token"
+        })
+      )
+
+      acts = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "group.act")) end
+      before_acts = acts.()
+      result = AtMcp.Effects.spaces(ctx.effects, :add_notifications_member, ["did:plc:group"])
+      assert acts.() == before_acts + 1
+
+      {:ok, %{structuredContent: creds, content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond(result, %{})
+
+      assert creds.code == "group_partially_done"
+      assert creds.retry == "no"
+      assert text =~ "The group's role record was written; the group's membership record wasn't"
+      assert text =~ "the group host refused this account's credentials"
+      assert text =~ "Check the group before trying again"
+      refute text =~ "account's service"
+      refute text =~ "Nothing was applied"
+      refute text =~ "Nothing was changed"
+      refute text =~ "didn't answer"
+
       # A count of completed calls that isn't one of the batch's: unknown,
       # never a crash.
       File.write!(
