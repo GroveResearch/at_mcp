@@ -97,9 +97,9 @@ defmodule AtMcp.SpacesUnavailableTest do
     refute status[:isError]
   end
 
-  # As the web app's spacesInboxReader and spacesMemberPath: two switches,
-  # each off unless set, and neither turns the other on.
-  test "the town AppView is a listed reader of new inboxes only when the setting turns it on" do
+  # Two switches, apart: the inbox reader is on unless set to false, the
+  # member path off unless set, and neither turns the other on.
+  test "the town AppView is a listed reader of new inboxes by default; the member path stays off" do
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
 
@@ -112,11 +112,21 @@ defmodule AtMcp.SpacesUnavailableTest do
         else: Application.delete_env(:at_mcp, :network)
     end)
 
-    # Off by default: an inbox has no members, and its scope can't add any.
+    # On by default: listed, and the inbox's scope can add it; the member
+    # path stays off.
     Application.delete_env(:at_mcp, :town_inbox_reader)
     Application.delete_env(:at_mcp, :spaces_member_path)
-    refute AtMcp.Spaces.inbox_reader?()
+    assert AtMcp.Spaces.inbox_reader?()
     refute AtMcp.Spaces.member_path?()
+    assert [reader] = AtMcp.Spaces.inbox_readers()
+    assert reader =~ "did:"
+
+    assert AtMcp.Spaces.scope_for("did:plc:x") =~
+             "org.atgrp.inbox?action=read&manage=create&manage=update"
+
+    # Set to false: an inbox has no members, and its scope can't add any.
+    Application.put_env(:at_mcp, :town_inbox_reader, false)
+    refute AtMcp.Spaces.inbox_reader?()
     assert AtMcp.Spaces.inbox_readers() == []
     assert AtMcp.Spaces.scope_for("did:plc:x") =~ "org.atgrp.inbox?action=read&manage=create"
 
@@ -127,21 +137,9 @@ defmodule AtMcp.SpacesUnavailableTest do
     Application.put_env(:at_mcp, :spaces_member_path, true)
     assert AtMcp.Spaces.inbox_readers() == []
 
-    refute AtMcp.Spaces.scope_for("did:plc:x") =~
-             "org.atgrp.inbox?action=read&manage=create&manage=update"
-
-    # The reader on, alone: listed, and the scope adds it; the member path
-    # stays off.
+    # Off the town's network, nothing is listed.
     Application.delete_env(:at_mcp, :spaces_member_path)
-    Application.put_env(:at_mcp, :town_inbox_reader, true)
-    assert [reader] = AtMcp.Spaces.inbox_readers()
-    assert reader =~ "did:"
-
-    assert AtMcp.Spaces.scope_for("did:plc:x") =~
-             "org.atgrp.inbox?action=read&manage=create&manage=update"
-
-    refute AtMcp.Spaces.member_path?()
-
+    Application.delete_env(:at_mcp, :town_inbox_reader)
     Application.put_env(:at_mcp, :network, :bluesky)
     assert AtMcp.Spaces.inbox_readers() == []
   end

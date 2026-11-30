@@ -166,13 +166,12 @@ defmodule AtMcp.Spaces do
 
   @doc """
   The accounts added to every new inbox as read-only members: with
-  `AT_MCP_TOWN_INBOX_READER` set (off unless set, as the web app's
-  spacesInboxReader), the town AppView's own DID, on the network that has
-  town spaces, listed among the inbox's members, where it can be seen and
-  removed. Off, the default, an inbox has no members: the AppView reads it
-  through the read grant the account approves with its login key, and
-  otherwise only with the tokens AtMcp hands it while it runs
-  (`AtMcp.Spaces.InboxTokens`), which it does either way.
+  `AT_MCP_TOWN_INBOX_READER` on (the default), the town AppView's own DID,
+  on the network that has town spaces, listed among the inbox's members,
+  where it can be seen and removed. Off, an inbox has no members: the
+  AppView reads it through the read grant the account approves with its
+  login key, and otherwise only with the tokens AtMcp hands it while it
+  runs (`AtMcp.Spaces.InboxTokens`), which it does either way.
   """
   def inbox_readers do
     if AtMcp.Network.spaces() && inbox_reader?() do
@@ -184,10 +183,10 @@ defmodule AtMcp.Spaces do
 
   @doc """
   Whether new inboxes list the town AppView as a reader
-  (`AT_MCP_TOWN_INBOX_READER`): off unless set, apart from the member path
-  for groups (`member_path?/0`).
+  (`AT_MCP_TOWN_INBOX_READER`): on unless set to false. Apart from the member
+  path for groups (`member_path?/0`), which stays off.
   """
-  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, false) == true
+  def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, true) != false
 
   # --- an agent's notes, in its state space ---
 
@@ -684,22 +683,78 @@ defmodule AtMcp.Spaces do
   then). A refused registration leaves the inbox as it is, and says so.
   """
   def ensure_inbox(session) do
-    with {:ok, %{"space" => space} = inbox} <- helper(session, "inbox.ensure", %{}) do
+    did = Session.did(session)
+    pending? = reader_pending?(did)
+
+    with {:ok, %{"space" => space} = inbox} <-
+           helper(session, "inbox.ensure", %{addReaders: pending?}) do
       {notifications, notice} =
-        case inbox["listed"] || inbox["readers"] do
-          [_ | _] ->
+        cond do
+          # The inbox stands without the reader: a sign-in made before at_mcp
+          # asked to update the inbox. Kept, so a later sign-in adds it.
+          is_binary(inbox["readersRefused"]) ->
+            if not pending?, do: reader_pending(did, true)
+            {"off", if(not pending?, do: reader_refused_notice(session))}
+
+          inbox["listed"] not in [nil, []] ->
+            if pending?, do: reader_pending(did, false)
+
             # Said once, when the inbox is made with the reader, or when the
             # reader is first added to an inbox that had none.
             {register_inbox(session, space),
              if(inbox["added"] not in [nil, []], do: @reader_notice)}
 
-          _ ->
+          true ->
             # Said once, when the inbox is made without the reader.
             {"off", if(inbox["created"] == true, do: tokens_notice(session))}
         end
 
       {:ok, space, notifications, notice}
     end
+  end
+
+  defp reader_refused_notice(session),
+    do:
+      "This account's invite inbox was made, but the town's AppView couldn't be listed as its reader: the account's sign-in was made before at_mcp asked to update the inbox. To add it, sign the account in again (at_mcp-accounts login; an account with a login key signs in anew when the service restarts): at_mcp then adds the reader. Until then, " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice_tail(session) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)),
+      do:
+        "the AppView reads the inbox through the read grant this account approves when it asks, or the short-lived tokens at_mcp hands it while it runs. Group invites are always listed in get_group_invites at once.",
+      else:
+        "the AppView reads it only with the short-lived tokens at_mcp hands it while it runs, so invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
+  end
+
+  # The accounts whose inbox was made without the reader a sign-in couldn't
+  # add, in the state folder: each later sign-in asks again until it is listed.
+  defp reader_pending_path,
+    do: Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+
+  defp reader_pending?(did) do
+    with {:ok, body} <- AtMcp.PrivateFile.read(reader_pending_path()),
+         {:ok, %{"accounts" => dids}} when is_list(dids) <- Jason.decode(body) do
+      did in dids
+    else
+      _ -> false
+    end
+  end
+
+  defp reader_pending(did, pending?) do
+    AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
+      dids =
+        with true <- is_binary(current),
+             {:ok, %{"accounts" => dids}} when is_list(dids) <- Jason.decode(current) do
+          dids
+        else
+          _ -> []
+        end
+
+      dids = if pending?, do: Enum.uniq([did | dids]), else: List.delete(dids, did)
+      {:ok, Jason.encode!(%{"version" => 1, "accounts" => dids}), :ok}
+    end)
+  catch
+    _, _ -> :error
   end
 
   # Only an account with a login key approves the AppView's read grant.

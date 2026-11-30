@@ -673,6 +673,42 @@ defmodule AtMcp.SpacesSessionTest do
       assert notice =~ "To remove it, take the AppView off the inbox's members"
       assert notice =~ "AT_MCP_TOWN_INBOX_READER=false"
     end
+
+    # A sign-in made before at_mcp asked to update the inbox can make it, but
+    # not list the reader: the inbox stands, the account is told how to add
+    # it, and a later sign-in that can adds it.
+    test "made by a sign-in that can't list the reader, the inbox stands, says so, and a later sign-in adds it",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+
+      session =
+        AtMcp.Spaces.Login.session(
+          elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagent"), 1),
+          "agent.test"
+        )
+
+      assert {:ok, space, "off", notice} = AtMcp.Spaces.ensure_inbox(session)
+      assert space =~ "org.atgrp.inbox/self"
+
+      assert notice =~
+               "invite inbox was made, but the town's AppView couldn't be listed as its reader"
+
+      assert notice =~ "sign the account in again (at_mcp-accounts login"
+      assert notice =~ "get_group_invites"
+
+      # Asked again, it says nothing new until a sign-in can add it.
+      assert {:ok, ^space, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      assert {:ok, ^space, "registered", added} = AtMcp.Spaces.ensure_inbox(session)
+      assert added =~ "town's AppView is now a listed reader"
+
+      # Listed now: nothing is pending, and nothing is said again.
+      assert {:ok, ^space, "registered", nil} = AtMcp.Spaces.ensure_inbox(session)
+    end
   end
 
   defp delve(_ctx) do

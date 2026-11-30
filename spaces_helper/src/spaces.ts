@@ -131,7 +131,7 @@ export class Spaces {
    * of the configured readers the inbox lists now (`listed`), so AtMcp knows
    * whether the AppView reads it as a member or needs client tokens.
    */
-  async ensureInbox(did: string) {
+  async ensureInbox(did: string, addReaders = false) {
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const client = await this.client(did)
     let created = false
@@ -149,12 +149,24 @@ export class Spaces {
     }
     const readers = this.config.inboxReaders
     const manager = await SpaceManager.open(client.agent, uri as never, { policies: [MemberspacePolicyManager] })
-    if (created && readers.length) {
-      await manager.putMembers(readers.map((d) => ({ did: d, read: true, write: false })) as never)
-      return { space: uri, created, readers, added: readers, listed: readers }
+    const members: { did: string; read?: boolean; write?: boolean }[] = []
+    if (!created) for await (const m of manager.members()) members.push(m as { did: string; read?: boolean; write?: boolean })
+    const have = new Set(members.map((m) => m.did))
+    const missing = readers.filter((d) => !have.has(d))
+    // Added when the inbox is made, or when AtMcp asks again for a reader a
+    // sign-in couldn't add (`addReaders`): never one the account removed.
+    if ((created || addReaders) && missing.length) {
+      try {
+        const all = [...members, ...missing.map((d) => ({ did: d, read: true, write: false }))]
+        await manager.putMembers(all.map((m) => ({ did: m.did, read: m.read ?? true, write: m.write ?? false })) as never)
+        return { space: uri, created, readers, added: missing, listed: readers }
+      } catch (err) {
+        // A sign-in made before AtMcp asked to update the inbox can make it
+        // but not list the reader: the inbox stands, and AtMcp says so.
+        const message = (err as { message?: string }).message ?? String(err)
+        return { space: uri, created, readers, added: [], listed: readers.filter((d) => have.has(d)), readersRefused: message }
+      }
     }
-    const have = new Set<string>()
-    for await (const m of manager.members()) have.add((m as { did: string }).did)
     return { space: uri, created, readers, added: [], listed: readers.filter((d) => have.has(d)) }
   }
 

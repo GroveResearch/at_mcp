@@ -191,13 +191,22 @@ const methods = {
   },
   'key.prove': (p) => ({ proof: 'proof:' + JSON.stringify({ iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }) }),
   // As the helper: the readers are added once, when the inbox is made.
+  // FAKE_FIXTURE's inbox_readers_refused: a sign-in that can make the inbox
+  // but not list the reader (its scope can't update the inbox).
   'inbox.ensure': (p) => {
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const created = !spaces.has(uri)
     spaces.add(uri)
-    if (created) for (const r of inboxReaders) inboxMembers.add(r)
+    const missing = inboxReaders.filter((r) => !inboxMembers.has(r))
+    if ((created || p.addReaders) && missing.length) {
+      if (fixture().inbox_readers_refused) {
+        return { space: uri, created, readers: inboxReaders, added: [], listed: [], readersRefused: 'scope does not allow updating this space' }
+      }
+      for (const r of missing) inboxMembers.add(r)
+      return { space: uri, created, readers: inboxReaders, added: missing, listed: inboxReaders }
+    }
     const listed = inboxReaders.filter((r) => inboxMembers.has(r))
-    return { space: uri, created, readers: inboxReaders, added: created ? inboxReaders : [], listed }
+    return { space: uri, created, readers: inboxReaders, added: [], listed }
   },
   // The account takes a member off its inbox (the reader, say).
   'space.members.remove': (p) => {

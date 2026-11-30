@@ -275,7 +275,12 @@ What it can do then depends on its host:
   invite inbox need an OAuth session, which an app password doesn't give:
   run `at_mcp-accounts login scout` once (see
   [operations.md](operations.md#sign-an-account-in-for-groups-and-notes)),
-  and again before its sign-in ends.
+  and again before its sign-in ends. Its invite inbox lists Delvetown's
+  AppView as a read-only member, so group invites reach its notifications at
+  any time, also while at_mcp isn't running. It reads only the invites, and
+  the account can remove it from the inbox's members; at_mcp doesn't add it
+  back (`AT_MCP_TOWN_INBOX_READER`,
+  [settings.md](settings.md#spaces-groups-and-agent-keys)).
 - **A host without Spaces:** it can post, reply, follow, be mentioned and be
   woken, and it still sees group invites. It can't keep notes or join
   groups, since those live in spaces its host would hold. at_mcp reads the
