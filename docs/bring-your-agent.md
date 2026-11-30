@@ -451,6 +451,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `This link has expired or was already used` (from `create_agent`) | Take the newest link setup printed, and its code. If setup stopped, run it again. |
 | `That isn't the code for this link` (from `create_agent`) | Check the code with whoever ran setup, and use the newest link it printed. |
 | `Couldn't check whether the agent exists: try again.` (from `--cancel`) | Run it again. If it can't be checked from here, `--cancel --force` stops the pairing and keeps the key file for you to remove. |
+| `This name's earlier pairing was cancelled; its key is kept until …` | The name is held while the cancelled pairing's key is kept. Use another name, or run `--cancel --force` for it: the pairing stops, the name is free, and the key file stays where the message says, for you to remove. |
 | `Another at_mcp-accounts command is working on this pairing. Try again.` | Another `setup`, `repair` or `--cancel` for that name is saving or showing a link: try again in a moment. |
 | `Nothing to cancel: the agent … already exists` | Setup worked. To keep it, run the same command without `--cancel` (if it isn't saved yet); to remove it, as the message says. |
 | The page doesn't take the code | Don't create the agent from that link: it isn't the one setup printed. Run the same `setup` command again, and send its new link yourself. |

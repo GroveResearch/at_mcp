@@ -518,7 +518,7 @@ defmodule AtMcp.PairingTest do
     assert {:ok, at, 0} = DateTime.from_iso8601(until)
     assert_in_delta DateTime.diff(at, DateTime.utc_now()), 7 * 86_400, 5
     assert [pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
-    assert {:error, :no_pending_pairing} = cancel.()
+    assert {:error, {:cancelled_kept, _, ^pending_key}} = cancel.()
 
     # The agent made from that link meanwhile: the same command again takes
     # the pairing up with the same key, finds it and saves it.
@@ -1028,6 +1028,66 @@ defmodule AtMcp.PairingTest do
 
     assert {:ok, _} = AtMcp.Pairing.Pending.load("scout")
     assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+  end
+
+  # After --cancel the name isn't stuck in silence: setup with other details
+  # and --cancel again both say the key is kept, until when and where, and
+  # that --cancel --force stops keeping it; --force then frees the name.
+  test "a cancelled name says how to free it, and --cancel --force frees it", %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    other = [
+      "--file",
+      path,
+      "setup",
+      "scout",
+      "--principal",
+      "did:plc:other",
+      "--service",
+      @service
+    ]
+
+    cancel =
+      &AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel" | &1],
+        pairing: fakes(known_after: 1_000)
+      )
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    assert {:ok, %{key_kept_until: kept}} = cancel.([])
+    {:ok, kept, 0} = DateTime.from_iso8601(kept)
+    [key_file] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+
+    expected =
+      "This name's earlier pairing was cancelled; its key is kept until #{Calendar.strftime(kept, "%Y-%m-%d %H:%M UTC")} in case an agent was made from its link. Use another name, or --cancel --force to stop keeping it (the key file stays at #{key_file})."
+
+    # setup NAME with other details, then --cancel again: the same words.
+    assert {:error, {:cancelled_kept, _, ^key_file} = reason} =
+             AtMcp.AccountSetup.execute(other, pairing: fakes())
+
+    assert AtMcp.AccountSetup.said(reason) == expected
+    refute AtMcp.AccountSetup.said(reason) =~ "`"
+
+    assert {:error, {:cancelled_kept, _, ^key_file} = reason} = cancel.([])
+    assert AtMcp.AccountSetup.said(reason) == expected
+
+    # --force stops keeping it there; the key file stays, and the name is free.
+    assert {:ok, %{stopped: "scout", key_file: ^key_file}} = cancel.(["--force"])
+    assert File.exists?(key_file)
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(other ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    # --force alone is a mistake, said so.
+    assert {:error, :force_without_cancel = reason} =
+             AtMcp.AccountSetup.execute(args ++ ["--force"], pairing: fakes())
+
+    assert AtMcp.AccountSetup.said(reason) =~ "--force goes with --cancel"
   end
 
   # Can't be checked from here: --force stops the pairing and leaves the key

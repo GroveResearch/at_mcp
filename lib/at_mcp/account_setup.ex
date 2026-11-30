@@ -311,7 +311,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(["setup", id], opts, dependencies) do
-    with :ok <- if(opts[:cancel], do: :cancel, else: :ok),
+    with :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
+         :ok <- if(opts[:cancel], do: :cancel, else: :ok),
          principal when is_binary(principal) <- opts[:principal] || :usage,
          :ok <- wait_valid(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
@@ -399,7 +400,8 @@ defmodule AtMcp.AccountSetup do
   # the agent: its PDS and handle come from its DID document, and the
   # account is saved once the new key signs in.
   defp dispatch(["repair", id], opts, dependencies) do
-    with :ok <- if(opts[:cancel], do: :cancel, else: :ok),
+    with :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
+         :ok <- if(opts[:cancel], do: :cancel, else: :ok),
          :ok <- wait_valid(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
@@ -767,11 +769,17 @@ defmodule AtMcp.AccountSetup do
     case AtMcp.Pairing.Pending.load(id) do
       {:ok, pending} ->
         cond do
+          # Cancelled, its key kept, and asked for with other details: the
+          # same answer --cancel gives, with the way out (--force).
+          Map.take(pending, Map.keys(wanted)) != wanted and
+              is_integer(pending["cancelled_until"]) ->
+            {:error, {:cancelled_kept, pending["cancelled_until"], pending["key_file"]}}
+
           Map.take(pending, Map.keys(wanted)) != wanted ->
             {:error, :pairing_pending}
 
-          # Cancelled while a link may still be used: the same command again
-          # takes it up, so an agent made from that link is found and saved.
+          # Cancelled, its key kept for the pairing's time: the same command
+          # again takes it up, so an agent made from a link is found and saved.
           Map.has_key?(pending, "cancelled_until") ->
             :ok = AtMcp.Pairing.Pending.resume(id)
             {:ok, Map.delete(pending, "cancelled_until"), true}
@@ -814,7 +822,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   # The account was found, and the pairing cancelled before it was saved:
-  # the key is still kept while a link works, so the same command saves it.
+  # the key is kept for the pairing's 7 days (or its newest link's 5 minutes,
+  # if later), so the same command saves it.
   defp found_but_cancelled({:error, :pairing_cancelled}, kind, id, handle, did),
     do:
       {:error,
@@ -822,10 +831,11 @@ defmodule AtMcp.AccountSetup do
 
   defp found_but_cancelled(result, _kind, _id, _handle, _did), do: result
 
-  # A link it printed works for 5 minutes. While the newest still works, the
-  # key stays until then, and the same command again within that time takes
-  # it up; when none does, the key goes now. First, an agent already made
-  # from this pairing is no pairing to cancel: said, with how to remove it.
+  # Once it printed a link, a cancel keeps the key for the pairing's 7 days
+  # (or its newest link's 5 minutes, if later), and the same command again
+  # within that time takes it up; with no link printed, the key goes now.
+  # First, an agent already made from this pairing is no pairing to cancel:
+  # said, with how to remove it.
   # --force, for when whether the agent exists can't be told: the pairing
   # stops, and its key file stays, for the operator to remove.
   defp cancel_pairing(id, kind, opts, dependencies) do
@@ -1389,7 +1399,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_unsettled),
     do:
-      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (the key is kept while a link it printed still works, then discarded)."
+      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (once it printed a link, the key is kept for the pairing's 7 days, then discarded)."
 
   defp message({:key_target_exists, target, pending_key}),
     do:
@@ -1413,7 +1423,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_pending),
     do:
-      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (its key is kept while a link it printed still works, then discarded)."
+      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (once it printed a link, its key is kept for the pairing's 7 days, then discarded)."
 
   defp message(:agent_unknown),
     do:
@@ -1422,6 +1432,14 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_state_unwritable),
     do:
       "The pending pairing's record in the key folder couldn't be written, so no link was shown. Check the folder's permissions and free space, then run the same command again."
+
+  defp message({:cancelled_kept, until, key_file}),
+    do:
+      "This name's earlier pairing was cancelled; its key is kept until #{day_clock(until)} in case an agent was made from its link. Use another name, or --cancel --force to stop keeping it (the key file stays at #{key_file})."
+
+  defp message(:force_without_cancel),
+    do:
+      "--force goes with --cancel: setup NAME --cancel --force (or repair NAME --cancel --force)."
 
   defp message(:pairing_busy),
     do: "Another at_mcp-accounts command is working on this pairing. Try again."

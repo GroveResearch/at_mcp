@@ -103,8 +103,9 @@ defmodule AtMcp.Pairing.Pending do
   def cancel(name) do
     locked(name, fn ->
       case do_load(name) do
-        {:ok, %{"cancelled_until" => _}} ->
-          {:error, :no_pending_pairing}
+        # Cancelled already, its key kept: said with until when and where.
+        {:ok, %{"cancelled_until" => until, "key_file" => key_file}} ->
+          {:error, {:cancelled_kept, until, key_file}}
 
         # No link was ever shown: nothing can have been made with its key.
         {:ok, %{"link_at" => nil}} ->
