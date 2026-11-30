@@ -1332,6 +1332,15 @@ defmodule AtMcp.Reading do
 
   # A tool's next step in at_mcp's fixed words, with identifiers only as
   # identifiers; another tool's next, given at run time, quoted.
+  # With a setup link, its key is on the machine that printed it.
+  defp written_next("create_agent", %{"next" => next}) when is_binary(next) do
+    if next == AtMcp.Spaces.create_agent_link_next(),
+      do:
+        ~L"Its login key stays on the machine that printed the link, and nothing is kept here: the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it.",
+      else:
+        ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+  end
+
   defp written_next("create_agent", r) when is_map_key(r, "next"),
     do:
       ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."

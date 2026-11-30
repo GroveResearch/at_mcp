@@ -1,5 +1,5 @@
 defmodule AtMcp.MCP.ToolsTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias AtMcp.Test.Schema
 
@@ -24,6 +24,30 @@ defmodule AtMcp.MCP.ToolsTest do
     assert status.logged_in == true
     assert status.login_count == 1
     assert status.write_quota.limit == 3
+  end
+
+  # Right after start-up the first sign-in is still under way: said as
+  # starting, with the DID it was set up with, not as nulls.
+  test "identity_status says the account is starting while its first sign-in runs" do
+    Application.put_env(:at_mcp, :mock_login_delay_ms, 500)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_login_delay_ms) end)
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        expected_did: "did:plc:mock"
+      )
+
+    login = Task.async(fn -> AtMcp.Effects.login(effects) end)
+    Process.sleep(100)
+
+    assert {:ok, %{state: "starting", did: "did:plc:mock", logged_in: false}} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert {:ok, _} = Task.await(login)
+
+    assert {:ok, %{state: "running", did: "did:plc:mock", logged_in: true}} =
+             AtMcp.MCP.Tools.identity_status(effects)
   end
 
   test "identity_status reports the write quota reset as one ISO8601 time" do
@@ -572,6 +596,20 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
+
+    # With a setup link, the key is on the machine that ran setup, and
+    # nothing is kept here: the text says so, as next does.
+    linked =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "handle" => "b.test",
+        "next" => AtMcp.Spaces.create_agent_link_next()
+      })
+
+    assert linked =~ "Its login key stays on the machine that printed the link"
+    assert linked =~ "nothing is kept here"
+    refute linked =~ "keeps on this installation"
+    refute linked =~ "Ask the person who runs you to start it there"
 
     labelled =
       AtMcp.Reading.written("create_agent", %{

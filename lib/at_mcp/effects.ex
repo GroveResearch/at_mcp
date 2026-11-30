@@ -138,6 +138,9 @@ defmodule AtMcp.Effects do
       identity_id: Keyword.get(opts, :identity_id),
       expected_did: Keyword.get(opts, :expected_did),
       identity_error: nil,
+      # Why the account's own way in was last refused (its login key, or
+      # the account deactivated), until it next signs in: `stopped/1`.
+      stopped: nil,
       backend: backend,
       backend_state: backend_state,
       login_count: if(logged_in?, do: 1, else: 0),
@@ -224,6 +227,21 @@ defmodule AtMcp.Effects do
 
   @doc "The DID of the account this session acts as, or nil before it has one."
   def account_did(effects), do: did_of(state(effects).backend_state)
+
+  @doc """
+  Why the account's last sign-in was refused for the account itself (the
+  service's error, such as `key_refused`), or nil: kept until it next
+  signs in.
+  """
+  def stopped(effects), do: Map.get(state(effects), :stopped)
+
+  @doc "Whether the account's first sign-in is still under way: it has never had a session yet."
+  def starting?(effects) do
+    case state(effects) do
+      %{login_count: 0, logged_in?: false, signing_in?: true} -> true
+      _ -> false
+    end
+  end
 
   @doc "Whether Effects currently holds a live backend session."
   def logged_in?(effects), do: state(effects).logged_in?
@@ -3716,7 +3734,9 @@ defmodule AtMcp.Effects do
   def init(state), do: {:ok, state}
 
   @impl true
-  def handle_call(:state, _from, state), do: {:reply, public_state(state), state}
+  def handle_call(:state, _from, state),
+    do:
+      {:reply, Map.put(public_state(state), :signing_in?, not is_nil(state.session_task)), state}
 
   def handle_call({:run, lane, fun, id, deadline_at}, {caller, _} = from, state) do
     timer = Process.send_after(self(), {@call, :deadline, id}, deadline_at, abs: true)
@@ -3813,7 +3833,7 @@ defmodule AtMcp.Effects do
   @impl true
   def handle_info({ref, result}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, finish_call(state, ref, result)}
+    {:noreply, state |> note_stopped(result) |> finish_call(ref, result)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{tasks: tasks} = state)
@@ -4118,9 +4138,21 @@ defmodule AtMcp.Effects do
           {forget_session_on_recover(state, work), {:error, {:login_failed, {:exit, reason}}}}
       end
 
+    state = note_stopped(state, answer)
     for {from, style} <- waiters, do: GenServer.reply(from, session_answer(state, answer, style))
     state
   end
+
+  # A sign-in refused for the account itself (its principal stopped it or
+  # replaced its key, or the account is deactivated) is kept until the
+  # next one succeeds, for `at_mcp-accounts status`.
+  @stopped_details ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+       when detail in @stopped_details,
+       do: %{state | stopped: detail}
+
+  defp note_stopped(state, _answer), do: state
 
   # A recovery that ended without a session has already given up the old one.
   defp forget_session_on_recover(state, {:recover, _}),
@@ -4136,6 +4168,7 @@ defmodule AtMcp.Effects do
           credentials: credentials,
           logged_in?: true,
           identity_error: nil,
+          stopped: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
 
@@ -4168,6 +4201,7 @@ defmodule AtMcp.Effects do
         :backend_state,
         :login_count,
         :logged_in?,
+        :stopped,
         :credentials,
         :write_quota,
         :write_limits

@@ -117,7 +117,65 @@ defmodule AtMcp.Accounts do
   complete the call. The result is a snapshot, not a reservation for later work.
   """
   @spec status() :: {:ok, [account_status()]} | {:error, :account_control_unavailable}
-  def status, do: call(:status)
+  # How long one account's look beside the status snapshot may take.
+  @standing_ms 2_000
+
+  def status(opts \\ []) do
+    wake = Keyword.get(opts, :wake, AtMcp.Wake)
+
+    case call(:status) do
+      {:ok, rows} ->
+        # Each account's look at once, each with its own 2 s: a busy
+        # account's Effects holds up no other, and a row that doesn't
+        # answer in time is shown as the snapshot has it.
+        {:ok,
+         rows
+         |> Task.async_stream(&standing(&1, wake),
+           timeout: @standing_ms,
+           on_timeout: :kill_task,
+           max_concurrency: max(length(rows), 1),
+           ordered: true
+         )
+         |> Enum.zip(rows)
+         |> Enum.map(fn
+           {{:ok, row}, _} -> row
+           {{:exit, _}, row} -> row
+         end)}
+
+      other ->
+        other
+    end
+  end
+
+  # Read beside the snapshot, outside this server: an agent its principal
+  # stopped isn't ready, whatever its stream says, and a wake that keeps
+  # failing (AtMcp.Wake.health/1) is said.
+  defp standing(%{id: id, did: did} = row, wake) do
+    stopped =
+      case AtMcp.Identity.effects_name(id) do
+        nil -> nil
+        effects -> AtMcp.Effects.stopped(effects)
+      end
+
+    row =
+      if stopped,
+        do: %{row | ready: false} |> Map.put(:stopped, stopped_said(stopped)),
+        else: row
+
+    case is_binary(did) && AtMcp.Wake.health(did, wake) do
+      sentence when is_binary(sentence) -> Map.put(row, :wake, sentence)
+      _ -> row
+    end
+  catch
+    :exit, _ -> row
+  end
+
+  defp stopped_said("key_refused"),
+    do:
+      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (or at_mcp-accounts repair gives it a new key)."
+
+  defp stopped_said(detail),
+    do: "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
 
   @doc false
   def delivery_route(did) do
