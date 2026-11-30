@@ -4461,6 +4461,15 @@ defmodule AtMcp.SpacesSessionTest do
                dues["did:plc:cxxxxxxxxxxxxxxxxxxxxxxx-fine"] >= 3_600_000
     end
 
+    test "the sync's first pass records its time from the clock it is given", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      state = InboxTokens.initial(clock: fn -> 123_456_789 end)
+      {_, state} = InboxTokens.vouch_all(state, [{:agent, ctx.effects}])
+      assert %{at: 123_456_789} = state.modes[:agent]
+    end
+
     test "after an outage, the groups whose checks failed are tried again spread out, not all at once",
          ctx do
       delve(ctx)

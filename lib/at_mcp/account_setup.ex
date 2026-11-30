@@ -1561,6 +1561,7 @@ defmodule AtMcp.AccountSetup do
   def message_for(reason), do: message(reason)
 
   # What main/1 prints for a refusal, for tests.
+  @doc false
   def said(reason), do: message(reason)
 
   defp message(:usage),
