@@ -3207,6 +3207,8 @@ defmodule AtMcp.SpacesSessionTest do
                inspect(completed)
 
         assert unknown =~ "Some of this may have been done"
+        assert unknown =~ "a count of completed calls at_mcp couldn't use"
+        refute unknown =~ "than was asked"
       end
     end
 

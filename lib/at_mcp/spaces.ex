@@ -4004,7 +4004,7 @@ defmodule AtMcp.Spaces do
        | kind: :indeterminate,
          detail: {:partially_done, nil, code},
          message:
-           "Some of this may have been done: the group host's helper said more of it went through than was asked, so how much isn't known. Nothing after it was sent.",
+           "Some of this may have been done: the group helper returned a count of completed calls at_mcp couldn't use, so how much was done isn't known.",
          service: :group_host
      }}
   end
