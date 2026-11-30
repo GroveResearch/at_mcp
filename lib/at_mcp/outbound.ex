@@ -20,7 +20,14 @@ defmodule AtMcp.Outbound do
   ASCII `xn--` form: at_mcp refuses a URL whose host isn't ASCII, and the
   Spaces helper reads such a host as its `xn--` form, as URLs do. Only
   dotted-quad IPv4 is read as an address here; the helper's URL parser also
-  reads short and hex forms (`127.1`) as one, which at_mcp refuses.
+  reads short and hex forms (`127.1`) as one, which at_mcp refuses. An
+  IPv4-mapped IPv6 address is written `::ffff:1.2.3.4` here and
+  `::ffff:102:304` by the helper: list it in both forms if it's needed.
+
+  A request that carries a credential (Authorization, DPoP, cookies) or a
+  body doesn't follow a redirect to another origin while the list is set:
+  its caller gets the 3xx response back. In a sign-in, that reads as the
+  server answering with a redirect.
 
   Where the checks are:
 
@@ -67,13 +74,44 @@ defmodule AtMcp.Outbound do
     host, then hands it to Req's own adapter, `Req.Finch`.
     """
 
+    # Headers that carry a credential, and so never go to another origin.
+    @credentials ~w(authorization dpop cookie proxy-authorization)
+
     @doc false
     def run(%Req.Request{url: url} = request) do
       case AtMcp.Outbound.check(url) do
-        :ok -> Req.Finch.run(request)
+        :ok -> request |> Req.Finch.run() |> keep_to_origin()
         {:error, refused} -> {request, refused}
       end
     end
+
+    # A redirect to another origin is followed only for a request that
+    # carries no credential and no body: Req drops Authorization on such a
+    # hop, but not DPoP, cookies or a 307/308's body. One that does gets the
+    # redirect itself back (Req's redirect step is turned off for it), as the
+    # Spaces helper does.
+    defp keep_to_origin({request, %Req.Response{status: status} = response})
+         when status in [301, 302, 303, 307, 308] do
+      with [location | _] <- Req.Response.get_header(response, "location"),
+           true <- credentialed?(request),
+           false <- same_origin?(request.url, URI.merge(request.url, location)) do
+        {%{request | options: Map.put(request.options, :redirect, false)}, response}
+      else
+        _ -> {request, response}
+      end
+    end
+
+    defp keep_to_origin(result), do: result
+
+    defp credentialed?(request) do
+      Enum.any?(@credentials, &(Req.Request.get_header(request, &1) != [])) or
+        request.method not in [:get, :head] or request.body not in [nil, ""]
+    end
+
+    defp same_origin?(%URI{} = a, %URI{} = b),
+      do:
+        {a.scheme, String.downcase(a.host || ""), a.port} ==
+          {b.scheme, String.downcase(b.host || ""), b.port}
   end
 
   @doc """

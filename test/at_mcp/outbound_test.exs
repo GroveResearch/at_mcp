@@ -68,6 +68,10 @@ defmodule AtMcp.OutboundTest do
       refute Outbound.allowed?(host, patterns), host
     end
 
+    # A name that isn't ASCII matches no pattern, not even a wildcard it
+    # would otherwise end in.
+    refute Outbound.allowed?("ü.example", ["*.example"])
+
     assert {:error, _} = Outbound.parse("bücher.example")
   end
 
@@ -116,6 +120,40 @@ defmodule AtMcp.OutboundTest do
            end) != []
   end
 
+  # Req drops Authorization on a hop to another origin, but not DPoP, cookies
+  # or a 307's body. While the list is set, a credentialed or body-carrying
+  # request gets such a redirect back instead of following it; within its own
+  # origin, and without credentials, it follows as before.
+  test "a credentialed request doesn't follow a redirect to another allowed origin" do
+    {listener, port} = listen()
+    Application.put_env(:at_mcp, :allowed_hosts, ["127.0.0.1", "localhost"])
+    :ok = Outbound.install()
+    at = "http://127.0.0.1:#{port}"
+
+    for {label, options} <- [
+          authorization: [headers: [authorization: "Bearer t"]],
+          dpop: [headers: [dpop: "proof"]],
+          cookie: [headers: [cookie: "a=b"]],
+          body: [method: :post, body: "signed"]
+        ] do
+      before = accepted(listener)
+
+      assert {:ok, %{status: 307}} =
+               Req.request([url: at <> "/to-other", retry: false] ++ options),
+             "#{label}"
+
+      # Only the request itself reached the listener: the landing was not asked.
+      assert accepted(listener) == before + 1, "#{label}"
+    end
+
+    # The same credential within its own origin follows.
+    assert {:ok, %{status: 200, body: "landed"}} =
+             Req.get(at <> "/to-same", headers: [dpop: "proof"], retry: false)
+
+    # Without a credential or a body, another allowed origin is followed.
+    assert {:ok, %{status: 200, body: "landed"}} = Req.get(at <> "/to-other", retry: false)
+  end
+
   test "the Jetstream WebSocket is refused the same way" do
     Application.put_env(:at_mcp, :allowed_hosts, ["127.0.0.1"])
 
@@ -143,7 +181,14 @@ defmodule AtMcp.OutboundTest do
         script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__)
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    # Linked to the test, the helper may be gone already by the time this runs.
+    on_exit(fn ->
+      try do
+        GenServer.stop(pid)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
 
     assert {:ok, _} =
              AtMcp.Spaces.Helper.call("space.members.remove", %{members: []}, server: pid)
@@ -164,25 +209,34 @@ defmodule AtMcp.OutboundTest do
 
     {:ok, port} = :inet.port(socket)
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-    pid = spawn_link(fn -> serve(socket, counter) end)
+    pid = spawn_link(fn -> serve(socket, counter, port) end)
     on_exit(fn -> Process.exit(pid, :kill) end)
     {counter, port}
   end
 
-  defp serve(socket, counter) do
+  defp serve(socket, counter, port) do
     {:ok, conn} = :gen_tcp.accept(socket)
     Agent.update(counter, &(&1 + 1))
     {:ok, request} = :gen_tcp.recv(conn, 0, 5_000)
+    [_method, path | _] = String.split(request, " ", parts: 3)
+
+    redirect = fn location ->
+      "HTTP/1.1 307 Temporary Redirect\r\nlocation: #{location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    end
 
     reply =
-      if String.starts_with?(request, "GET /redirect "),
-        do:
-          "HTTP/1.1 302 Found\r\nlocation: http://elsewhere.invalid/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        else: "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+      case path do
+        "/redirect" -> redirect.("http://elsewhere.invalid/")
+        # Allowed, but another origin: localhost is not 127.0.0.1.
+        "/to-other" -> redirect.("http://localhost:#{port}/landing")
+        "/to-same" -> redirect.("/landing")
+        "/landing" -> "HTTP/1.1 200 OK\r\ncontent-length: 6\r\nconnection: close\r\n\r\nlanded"
+        _ -> "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+      end
 
     :ok = :gen_tcp.send(conn, reply)
     :gen_tcp.close(conn)
-    serve(socket, counter)
+    serve(socket, counter, port)
   end
 
   defp accepted(counter), do: Agent.get(counter, & &1)
