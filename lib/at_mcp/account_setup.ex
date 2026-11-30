@@ -339,7 +339,9 @@ defmodule AtMcp.AccountSetup do
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
                  cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
-                 linked: fn -> AtMcp.Pairing.Pending.linked(id) end
+                 # Each link made under the pairing's lock, and recorded
+                 # before it is shown (`AtMcp.Pairing.Pending.link/2`).
+                 linking: &AtMcp.Pairing.Pending.link(id, &1)
                },
                deps
              )
@@ -354,11 +356,16 @@ defmodule AtMcp.AccountSetup do
            "key_file" => key_file
          },
          :ok <- AccountConfig.validate(account),
-         :ok <- move_key(pending["key_file"], key_file),
          # Saved before the pairing is forgotten: if the save fails, the
-         # key goes back to the pending pairing, and the same command resumes.
-         {:ok, saved} <- save_paired(path(opts), account, pending["key_file"]),
-         :ok <- AtMcp.Pairing.Pending.finish(id) do
+         # key goes back to the pending pairing, and the same command
+         # resumes. Under the pairing's lock, and only if it wasn't
+         # cancelled: nothing is saved after a cancel.
+         {:ok, saved} <-
+           AtMcp.Pairing.Pending.commit(id, fn ->
+             with :ok <- move_key(pending["key_file"], key_file),
+                  do: save_paired(path(opts), account, pending["key_file"])
+           end)
+           |> found_but_cancelled(id, paired.did, "@" <> paired.handle) do
       {:ok,
        %{
          account: public(saved),
@@ -411,16 +418,22 @@ defmodule AtMcp.AccountSetup do
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
                  cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
-                 linked: fn -> AtMcp.Pairing.Pending.linked(id) end
+                 # Each link made under the pairing's lock, and recorded
+                 # before it is shown (`AtMcp.Pairing.Pending.link/2`).
+                 linking: &AtMcp.Pairing.Pending.link(id, &1)
                },
                deps
              )
            end)
            |> unsettled(id),
          key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
-         :ok <- move_key(pending["key_file"], key_file),
-         :ok <- AtMcp.Pairing.Pending.finish(id),
-         {:ok, saved} <- save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) do
+         # As setup's: under the pairing's lock, and not after a cancel.
+         {:ok, saved} <-
+           AtMcp.Pairing.Pending.commit(id, fn ->
+             with :ok <- move_key(pending["key_file"], key_file),
+                  do: save_repaired(path(opts), Map.put(current, "key_file", key_file), new?)
+           end)
+           |> found_but_cancelled(id, paired.did, "@" <> (current["handle"] || current["did"])) do
       {:ok,
        %{
          account: public(saved),
@@ -793,6 +806,13 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The account was found, and the pairing cancelled before it was saved:
+  # the key is still kept while a link works, so the same command saves it.
+  defp found_but_cancelled({:error, :pairing_cancelled}, id, did, who),
+    do: {:error, {:found_but_cancelled, who, did, AtMcp.Pairing.Pending.cancelled_until(id)}}
+
+  defp found_but_cancelled(result, _id, _did, _who), do: result
+
   # A link it printed works for 5 minutes. While the newest still works, the
   # key stays until then, and the same command again within that time takes
   # it up; when none does, the key goes now. First, an agent already made
@@ -866,8 +886,13 @@ defmodule AtMcp.AccountSetup do
           {:ok, did} ->
             {:done, set_up(id, pending["handle"], did, false)}
 
-          _ ->
+          :not_yet ->
             :ok
+
+          # Whether the agent exists couldn't be told: nothing is cancelled
+          # or discarded on a guess.
+          _ ->
+            {:error, :agent_unknown}
         end
 
       _ ->
@@ -1178,6 +1203,10 @@ defmodule AtMcp.AccountSetup do
   # both together.
   defp grants_path(opts), do: AtMcp.Grants.path_for(path(opts))
 
+  @doc false
+  # What main/1 prints for a refusal, for tests.
+  def said(reason), do: message(reason)
+
   defp message(:usage),
     do: """
     Usage: at_mcp-accounts [--file PATH] COMMAND
@@ -1229,6 +1258,22 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_pending),
     do:
       "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (its key is kept while a link it printed still works, then discarded)."
+
+  defp message(:agent_unknown),
+    do:
+      "Couldn't check whether the agent exists: try again. Nothing was cancelled, and the key is kept."
+
+  defp message(:pairing_state_unwritable),
+    do:
+      "The pending pairing's record in the key folder couldn't be written, so no link was shown. Check the folder's permissions and free space, then run the same command again."
+
+  defp message({:found_but_cancelled, who, did, until}) when is_integer(until),
+    do:
+      "The agent #{who} (#{did}) exists, but this pairing was cancelled: run the same command again before #{clock(until)} to save it; after that it needs repair."
+
+  defp message({:found_but_cancelled, who, did, _}),
+    do:
+      "The agent #{who} (#{did}) exists, but this pairing was cancelled and its key is gone: it needs repair (at_mcp-accounts repair NAME --did #{did})."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:

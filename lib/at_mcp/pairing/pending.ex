@@ -31,7 +31,9 @@ defmodule AtMcp.Pairing.Pending do
   defp path(name), do: Path.join(AtMcp.Spaces.keys_dir(), "pairing-#{name}.json")
 
   @doc "The pending pairing for `name`, or `:none`. An expired one is discarded."
-  def load(name) do
+  def load(name), do: locked(name, fn -> do_load(name) end)
+
+  defp do_load(name) do
     with {:ok, body} <- File.read(path(name)),
          {:ok, %{"key_file" => key_file, "started_at" => started} = pending} <-
            Jason.decode(body),
@@ -40,10 +42,10 @@ defmodule AtMcp.Pairing.Pending do
 
       cond do
         now - started > @max_age_s ->
-          discard(name)
+          do_discard(name)
 
         is_integer(pending["cancelled_until"]) and now >= pending["cancelled_until"] ->
-          discard(name)
+          do_discard(name)
 
         true ->
           {:ok, pending}
@@ -82,8 +84,10 @@ defmodule AtMcp.Pairing.Pending do
 
   @doc "The pairing is settled and its key moved: forget it."
   def finish(name) do
-    _ = File.rm(path(name))
-    :ok
+    locked(name, fn ->
+      _ = File.rm(path(name))
+      :ok
+    end)
   end
 
   @doc """
@@ -92,33 +96,38 @@ defmodule AtMcp.Pairing.Pending do
   look after it discards it. When no link it printed still works, the key is
   discarded now (`{:ok, {:discarded, unix_seconds | nil}}`: when the last
   link stopped working, nil if none was printed). One already cancelled is
-  no pending pairing.
+  no pending pairing. Under the pairing's lock, so a link being made waits
+  for it, or it for the link (`link/2`).
   """
   def cancel(name) do
-    case load(name) do
-      {:ok, %{"cancelled_until" => _}} ->
-        {:error, :no_pending_pairing}
+    locked(name, fn ->
+      case do_load(name) do
+        {:ok, %{"cancelled_until" => _}} ->
+          {:error, :no_pending_pairing}
 
-      {:ok, pending} ->
-        now = System.os_time(:second)
+        {:ok, pending} ->
+          now = System.os_time(:second)
 
-        case link_expiry(pending, now) do
-          until when is_integer(until) and until > now ->
-            write(name, Map.put(pending, "cancelled_until", until))
-            {:ok, {:kept, until}}
+          case link_expiry(pending, now) do
+            until when is_integer(until) and until > now ->
+              # Kept only if that is on record: a cancel that isn't saved
+              # would let a waiting setup go on printing links.
+              with :ok <- write(name, Map.put(pending, "cancelled_until", until)),
+                   do: {:ok, {:kept, until}}
 
-          expired ->
-            discard(name)
-            {:ok, {:discarded, expired}}
-        end
+            expired ->
+              do_discard(name)
+              {:ok, {:discarded, expired}}
+          end
 
-      :none ->
-        {:error, :no_pending_pairing}
+        :none ->
+          {:error, :no_pending_pairing}
 
-      {:error, _} ->
-        discard(name)
-        {:error, :no_pending_pairing}
-    end
+        {:error, _} ->
+          do_discard(name)
+          {:error, :no_pending_pairing}
+      end
+    end)
   end
 
   # When the newest link stops working. A record from before links were
@@ -131,20 +140,57 @@ defmodule AtMcp.Pairing.Pending do
     end
   end
 
-  @doc "A link was printed just now: a cancel keeps the key until it stops working."
-  def linked(name) do
-    case load(name) do
-      {:ok, pending} -> write(name, Map.put(pending, "link_at", System.os_time(:second)))
-      _ -> :ok
+  @doc """
+  Makes a link's proof (`mint`, answering `{:ok, proof}`) under the
+  pairing's lock, and records when, before the link may be shown: only for
+  a pairing still pending and not cancelled, with its key. A cancel waits
+  for it and then keeps the key for that link; one before it means no link.
+  `{:error, :pairing_cancelled}` when it is gone or cancelled, and
+  `{:error, :pairing_state_unwritable}` when the time couldn't be recorded:
+  the link isn't shown then either.
+  """
+  def link(name, mint) do
+    locked(name, fn ->
+      with {:ok, pending} <- pending_now(name),
+           {:ok, proof} <- mint.(),
+           :ok <- write(name, Map.put(pending, "link_at", System.os_time(:second))) do
+        {:ok, proof}
+      end
+    end)
+  end
+
+  @doc """
+  Runs `save` (the account saved, its key moved) under the pairing's lock,
+  only if it is still pending and not cancelled, and forgets the pairing
+  when `save` succeeds: so a cancel lands wholly before a save, which then
+  doesn't happen, or after it, when there is nothing left to cancel.
+  """
+  def commit(name, save) do
+    locked(name, fn ->
+      with {:ok, _pending} <- pending_now(name),
+           {:ok, _} = saved <- save.() do
+        _ = File.rm(path(name))
+        saved
+      end
+    end)
+  end
+
+  defp pending_now(name) do
+    case do_load(name) do
+      {:ok, %{"cancelled_until" => _}} -> {:error, :pairing_cancelled}
+      {:ok, pending} -> {:ok, pending}
+      _ -> {:error, :pairing_cancelled}
     end
   end
 
   @doc "Takes a cancelled pairing up again, as the same command run again does."
   def resume(name) do
-    case load(name) do
-      {:ok, pending} -> write(name, Map.delete(pending, "cancelled_until"))
-      _ -> :ok
-    end
+    locked(name, fn ->
+      case do_load(name) do
+        {:ok, pending} -> write(name, Map.delete(pending, "cancelled_until"))
+        _ -> :ok
+      end
+    end)
   end
 
   @doc "Whether the pairing was cancelled: its record says so, or is gone with its key."
@@ -167,7 +213,9 @@ defmodule AtMcp.Pairing.Pending do
   end
 
   @doc "Its key and record go, now: refused before any link was shown, or past its time."
-  def discard(name) do
+  def discard(name), do: locked(name, fn -> do_discard(name) end)
+
+  defp do_discard(name) do
     with {:ok, body} <- File.read(path(name)),
          {:ok, %{"key_file" => key_file}} <- Jason.decode(body),
          do: File.rm(key_file)
@@ -176,13 +224,53 @@ defmodule AtMcp.Pairing.Pending do
     :none
   end
 
+  # A temporary file of its own for each write, renamed into place.
   defp write(name, pending) do
     file = path(name)
-    tmp = file <> ".tmp"
+    tmp = file <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
 
     with :ok <- File.write(tmp, Jason.encode!(pending)),
          :ok <- File.chmod(tmp, 0o600),
-         :ok <- File.rename(tmp, file),
-         do: :ok
+         :ok <- File.rename(tmp, file) do
+      :ok
+    else
+      _ ->
+        _ = File.rm(tmp)
+        {:error, :pairing_state_unwritable}
+    end
+  end
+
+  # One lock per pairing (a dotfile beside its record), held by whichever of
+  # link/2, commit/2, cancel/1 and the rest is changing it, so a link isn't
+  # made across a cancel and a cancel doesn't land between a check and a
+  # save. Not a blocking wait in the NIF: tried every 20 ms, for up to 30 s.
+  @lock_tries 1_500
+
+  defp locked(name, fun) do
+    dir = AtMcp.Spaces.keys_dir()
+
+    with :ok <- AtMcp.PrivateFile.prepare_directory(dir),
+         lock = Path.join(dir, ".pairing-#{name}.lock"),
+         {:ok, held} <- take(lock, @lock_tries) do
+      try do
+        _ = File.chmod(lock, 0o600)
+        fun.()
+      after
+        AtMcp.NativeLock.unflock(held)
+      end
+    else
+      _ -> {:error, :pairing_state_unreadable}
+    end
+  end
+
+  defp take(lock, tries) do
+    case AtMcp.NativeLock.flock(lock, wait: false) do
+      {:error, :eagain} when tries > 1 ->
+        Process.sleep(20)
+        take(lock, tries - 1)
+
+      other ->
+        other
+    end
   end
 end

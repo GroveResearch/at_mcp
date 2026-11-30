@@ -86,9 +86,7 @@ defmodule AtMcp.Pairing do
       announce(opts, key, deps)
       intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
 
-      with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps),
-           # Cancelled as it was found: nothing is saved after a cancel.
-           :ok <- not_cancelled(opts) do
+      with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
         {:ok,
          %{
            did: did,
@@ -297,14 +295,25 @@ defmodule AtMcp.Pairing do
         {:error, :pairing_timeout}
 
       minted_at == nil or now - minted_at >= @link_ms ->
-        case deps.helper.("key.prove", Map.put(proof, :keyFile, opts.key_file)) do
-          {:ok, %{"proof" => jwt}} ->
+        mint = fn ->
+          case deps.helper.("key.prove", Map.put(proof, :keyFile, opts.key_file)) do
+            {:ok, %{"proof" => jwt}} -> {:ok, jwt}
+            other -> other
+          end
+        end
+
+        # The caller's `linking` makes it under the pairing's lock and records
+        # it before it is shown, so a cancel keeps the key while it works;
+        # a pairing cancelled meanwhile gets no link.
+        case Map.get(opts, :linking, fn mint -> mint.() end).(mint) do
+          {:ok, jwt} ->
             if minted_at == nil, do: deps.say.(opts.intro)
-            # Recorded before it is shown: a cancel keeps the key while it works.
-            Map.get(opts, :linked, fn -> :ok end).()
             deps.say.(link.(jwt))
             if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
             loop(opts, proof, link, account, deps, deadline, now, wait)
+
+          {:error, :pairing_cancelled} ->
+            {:error, :pairing_cancelled}
 
           # The pending key is gone: the pairing was cancelled while this
           # waited (setup --cancel), from another terminal.
@@ -367,12 +376,6 @@ defmodule AtMcp.Pairing do
     end
   end
 
-  defp not_cancelled(opts) do
-    if Map.get(opts, :cancelled?, fn -> false end).(),
-      do: {:error, :pairing_cancelled},
-      else: :ok
-  end
-
   @doc """
   Whether a pending pairing's key already signs in: `{:ok, did}` when the
   account it was for exists (or its key is enrolled), `:not_yet` while the
@@ -411,6 +414,16 @@ defmodule AtMcp.Pairing do
     end
   end
 
+  # The reference PDS's reserved names (vendored; licenses/lexicons/NOTICE.md).
+  # Its length limits (3 to 18 before the domain) are in its code only:
+  # describeServer doesn't say them, so they are the reference PDS's here.
+  @external_resource Path.join(__DIR__, "pairing/reserved_handles.txt")
+  @reserved Path.join(__DIR__, "pairing/reserved_handles.txt")
+            |> File.read!()
+            |> String.split("\n", trim: true)
+            |> Enum.reject(&String.starts_with?(&1, "#"))
+            |> MapSet.new()
+
   @handle ~r/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
   defp handle_syntax(handle) do
@@ -419,8 +432,13 @@ defmodule AtMcp.Pairing do
       else: {:error, {:handle_refused, "Invalid handle: #{handle} is not a valid handle"}}
   end
 
+  # The longest domain the handle ends with, as the PDS would take it: of
+  # ".delve.town" and ".town", "a.delve.town" is under ".delve.town".
   defp handle_domain(handle, domains) do
-    case Enum.find(domains, &String.ends_with?(handle, "." <> String.trim_leading(&1, "."))) do
+    domains
+    |> Enum.filter(&String.ends_with?(handle, "." <> String.trim_leading(&1, ".")))
+    |> Enum.max_by(&byte_size(String.trim_leading(&1, ".")), fn -> nil end)
+    |> case do
       # A PDS that lists no handle domain: a full --handle is its to judge.
       nil when domains == [] ->
         {:ok, nil, nil}
@@ -453,13 +471,19 @@ defmodule AtMcp.Pairing do
       String.length(front) > 18 ->
         {:error, {:handle_refused, "Handle too long: at most 18 characters before #{domain}"}}
 
+      MapSet.member?(@reserved, front) ->
+        {:error,
+         {:handle_refused, "Reserved handle: #{front}#{domain} is a name the PDS keeps back"}}
+
       true ->
         :ok
     end
   end
 
-  # resolveHandle at the PDS finds an account that already has the handle.
-  # A PDS that can't say leaves it to the PDS when the account is created.
+  # resolveHandle at the PDS finds an account that already has the handle;
+  # a 400 (the reference PDS's "Unable to resolve handle") is one nobody
+  # has. Anything else can't tell: said, and left to the PDS when the
+  # account is created, so it reads neither as taken nor silently as free.
   defp handle_free(handle, service, deps) do
     url =
       String.trim_trailing(service, "/") <>
@@ -471,10 +495,22 @@ defmodule AtMcp.Pairing do
          {:before_link,
           {:handle_refused, "Handle already taken: @#{handle} belongs to another account"}}}
 
-      _ ->
+      {:error, {:http, 400}} ->
+        :ok
+
+      other ->
+        deps.say.(
+          "Couldn't check whether @#{handle} is free (#{unchecked(other)}); the PDS checks when the agent is created, and says so then if it's taken."
+        )
+
         :ok
     end
   end
+
+  defp unchecked({:error, {:http, status}}), do: "the PDS answered #{status}"
+  defp unchecked({:error, reason}) when is_atom(reason), do: to_string(reason)
+  defp unchecked({:ok, _}), do: "its answer named no account"
+  defp unchecked(_), do: "no answer"
 
   defp describe(service, deps) do
     base = service |> String.trim_trailing("/")

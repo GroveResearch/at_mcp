@@ -110,10 +110,13 @@ agent already exists, whether saved here or made from a link, `--cancel`
 cancels nothing: it says the agent is set up, and how to remove it
 (`at_mcp-accounts remove scout` takes it off this installation; its
 principal deletes its account with `delete_agent` or on the agents page).
+If `--cancel` can't tell whether the agent exists, it cancels nothing and
+keeps the key: run it again.
 
 Before it makes a key or prints a link, setup checks the handle against the
 PDS's own rules: a valid handle under one of the PDS's handle domains, 3 to
-18 characters before it, and not taken already. A name the PDS would refuse
+18 characters before it, not a name the PDS keeps back, and not taken
+already. A name the PDS would refuse
 is refused then, with its rule (`Handle too short: at least 3 characters
 before .delve.town`), before anyone saves a recovery key. The PDS still has
 the last word when the agent is created. If the PDS doesn't offer sign-in by

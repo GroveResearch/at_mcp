@@ -503,6 +503,7 @@ defmodule AtMcp.PairingTest do
 
     for {args, said} <- [
           {["ab"], "Handle too short: at least 3 characters before .example"},
+          {["admin"], "Reserved handle: admin.example is a name the PDS keeps back"},
           {["abcdefghijklmnopqrs"], "Handle too long: at most 18 characters before .example"},
           {["taken"], "Handle already taken: @taken.example belongs to another account"},
           {["scout", "--handle", "scout.elsewhere.net"],
@@ -517,6 +518,131 @@ defmodule AtMcp.PairingTest do
     refute Enum.any?(msgs, &match?({:proved, _}, &1))
     refute Enum.any?(msgs, &match?({:said, "Key fingerprint" <> _}, &1))
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*")) == []
+  end
+
+  test "setup takes names the PDS takes: 3 and 18 characters, a hyphen, upper case; the longest domain",
+       %{path: path} do
+    base = fakes()
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.server.describeServer" ->
+        {:ok, %{"did" => @pds_did, "availableUserDomains" => [".example", ".town.example"]}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    for {name, handle} <- [
+          {"abc", "abc.example"},
+          {"abcdefghijklmnopqr", "abcdefghijklmnopqr.example"},
+          {"my-agent", "my-agent.example"},
+          {"Wren", "wren.example"}
+        ] do
+      File.rm(path)
+
+      assert {:ok, %{account: %{"handle" => ^handle}}} =
+               AtMcp.AccountSetup.execute(
+                 [
+                   "--file",
+                   path,
+                   "setup",
+                   name,
+                   "--principal",
+                   @principal,
+                   "--service",
+                   @service
+                 ],
+                 pairing: %{base | get_json: get_json}
+               ),
+             name
+    end
+
+    # Under ".town.example", the longer of the two domains it ends with:
+    # "ab" before it is too short, though "ab.town" before ".example" isn't.
+    assert {:error,
+            {:handle_refused, "Handle too short: at least 3 characters before .town.example"}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "short",
+                 "--handle",
+                 "ab.town.example",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | get_json: get_json}
+             )
+  end
+
+  # A resolveHandle that errors can't say: neither taken nor silently free.
+  test "a resolveHandle that fails is said, and the PDS decides when the agent is created", %{
+    path: path
+  } do
+    base = fakes()
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        {:error, {:http, 502}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | get_json: get_json}
+             )
+
+    assert Enum.any?(
+             drain(),
+             &match?(
+               {:said,
+                "Couldn't check whether @scout.example is free (the PDS answered 502)" <> _},
+               &1
+             )
+           )
+
+    # A 400, the reference PDS's "Unable to resolve handle", is free: nothing said.
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=wren.example" ->
+        {:error, {:http, 400}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    File.rm!(path)
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "wren",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | get_json: get_json}
+             )
+
+    refute Enum.any?(drain(), &match?({:said, "Couldn't check" <> _}, &1))
   end
 
   # --cancel from another terminal: the waiting setup stops within a second,
@@ -577,7 +703,7 @@ defmodule AtMcp.PairingTest do
         base.helper.(method, params)
     end
 
-    assert {:error, {:pairing_cancelled, until}} =
+    assert {:error, {:found_but_cancelled, "@scout.example", @agent, until} = reason} =
              AtMcp.AccountSetup.execute(
                [
                  "--file",
@@ -593,8 +719,153 @@ defmodule AtMcp.PairingTest do
              )
 
     assert is_integer(until)
+
+    assert AtMcp.AccountSetup.said(reason) ==
+             "The agent @scout.example (#{@agent}) exists, but this pairing was cancelled: run the same command again before #{Calendar.strftime(DateTime.from_unix!(until), "%H:%M UTC")} to save it; after that it needs repair."
+
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+  end
+
+  # Repair makes the same last check: a key enrolled after a cancel doesn't
+  # replace the account's key.
+  test "a repair whose key is found after --cancel doesn't replace the key", %{path: path} do
+    {:ok, _} =
+      AtMcp.AccountSetup.execute(
+        ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service],
+        pairing: fakes()
+      )
+
+    key_file = AtMcp.Spaces.key_path(@agent)
+    File.write!(key_file, "old")
+    base = fakes(known_after: 1)
+    tries = :counters.new(1, [])
+
+    helper = fn
+      "oauth.login", params ->
+        :counters.add(tries, 1, 1)
+
+        if :counters.get(tries, 1) == 2,
+          do: {:ok, _} = AtMcp.Pairing.Pending.cancel("scout")
+
+        base.helper.("oauth.login", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, {:found_but_cancelled, _, @agent, until}} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"],
+               pairing: %{base | helper: helper}
+             )
+
+    assert is_integer(until)
+    assert File.read!(key_file) == "old"
+  end
+
+  # Whether the agent exists couldn't be told: nothing is cancelled, and
+  # the key stays, rather than "no agent" on a guess.
+  test "--cancel whose look for the agent fails refuses, and keeps the key", %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    # Its newest link long expired: a cancel that took the failure for "no
+    # agent" would discard the key at once.
+    File.write!(
+      record,
+      File.read!(record) |> Jason.decode!() |> Map.put("link_at", 1) |> Jason.encode!()
+    )
+
+    assert {:error, :agent_unknown = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes(known_after: 1_000, login_error: "server_error")
+             )
+
+    assert AtMcp.AccountSetup.said(reason) =~
+             "Couldn't check whether the agent exists: try again."
+
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert AtMcp.Pairing.Pending.cancelled_until("scout") == nil
+  end
+
+  # A link is made under the pairing's lock and recorded before it is shown.
+  # A cancel while its proof is being made waits for it, and keeps the key
+  # for that link; a pairing cancelled first, or whose record can't be
+  # written, shows no link at all.
+  test "a cancel during a link's proof waits for it; a cancelled or unwritable pairing shows no link",
+       %{path: path} do
+    test = self()
+    base = fakes(known_after: 1_000)
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    slow_prove = fn
+      "key.prove", params ->
+        # The cancel starts while this proof is in flight.
+        canceller = Task.async(fn -> AtMcp.Pairing.Pending.cancel("scout") end)
+        send(test, {:canceller, canceller})
+        Process.sleep(300)
+        refute Task.yield(canceller, 0)
+        base.helper.("key.prove", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, {:pairing_cancelled, until}} =
+             AtMcp.AccountSetup.execute(args, pairing: %{base | helper: slow_prove})
+
+    assert_received {:canceller, canceller}
+    assert {:ok, {:kept, ^until}} = Task.await(canceller)
+    # Kept for the link that was shown, which was recorded before the cancel.
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    %{"link_at" => link_at} = File.read!(record) |> Jason.decode!()
+    assert until == link_at + 300
+    assert Enum.count(drain(), &match?({:said, "https://" <> _}, &1)) == 1
+
+    # Cancelled before any link: none is made or shown.
+    AtMcp.Pairing.Pending.discard("scout")
+
+    assert {:ok, pending} =
+             AtMcp.Pairing.Pending.start("scout", %{"kind" => "setup", "service" => @service})
+
+    File.write!(pending["key_file"], ~s({"kty":"EC"}))
+
+    assert {:ok, {:discarded, nil}} = AtMcp.Pairing.Pending.cancel("scout")
+    minted = :counters.new(1, [])
+
+    assert {:error, :pairing_cancelled} =
+             AtMcp.Pairing.Pending.link("scout", fn ->
+               :counters.add(minted, 1, 1)
+               {:ok, "proof"}
+             end)
+
+    assert :counters.get(minted, 1) == 0
+
+    # A record that can't be written: no link.
+    deps = %{
+      base
+      | helper: fn
+          "key.prove", params ->
+            # The record's place taken by a directory: its write fails.
+            File.rm!(record)
+            File.mkdir_p!(Path.join(record, "x"))
+            base.helper.("key.prove", params)
+
+          method, params ->
+            base.helper.(method, params)
+        end
+    }
+
+    drain()
+
+    assert {:error, :pairing_state_unwritable} = AtMcp.AccountSetup.execute(args, pairing: deps)
+    File.rm_rf!(record)
+    refute Enum.any?(drain(), &match?({:said, "https://" <> _}, &1))
   end
 
   test "repair works on a machine that has only the agent's DID, and saves the account", %{
