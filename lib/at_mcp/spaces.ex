@@ -3270,8 +3270,13 @@ defmodule AtMcp.Spaces do
 
   defp space_reply_ref(session, parent_uri) do
     with {:ok, parent} <- space_record(session, parent_uri),
-         :ok <- may_act_on(session, parent_uri, parent["cid"]) do
-      parent_ref = %{uri: parent_uri, cid: parent["cid"]}
+         {:ok, checked} <- may_act_on(session, parent_uri, parent["cid"]),
+         {:ok, parent} <-
+           if(checked == parent["cid"],
+             do: {:ok, parent},
+             else: space_record(session, parent_uri)
+           ) do
+      parent_ref = %{uri: parent_uri, cid: checked}
       value = parent["value"] || %{}
 
       root_ref =
@@ -3311,10 +3316,30 @@ defmodule AtMcp.Spaces do
 
   # A like, repost or reply goes only to a post the group's feed would show,
   # by an explicit decision on its version now (`act_decision/1`).
-  defp may_act_on(session, uri, cid) do
-    case taken_down(session, [{uri, cid}]) do
-      {:ok, %{{^uri, ^cid} => decision}} -> act_decision(decision)
-      _ -> act_decision(:unanswered)
+  # The decision must be on the very version the write names: the post's
+  # version in the snapshot it was decided from is that one. If the post
+  # changed between the reads, it is read once more and checked again, and
+  # a second change is refused, nothing sent. Answers the version checked.
+  defp may_act_on(session, uri, cid, again \\ true) do
+    case taken_down(session, [{uri, cid}], versions: true) do
+      {:ok, %{{^uri, ^cid} => decision}, %{^uri => ^cid}} ->
+        with :ok <- act_decision(decision), do: {:ok, cid}
+
+      {:ok, %{{^uri, ^cid} => decision}, %{^uri => nil}} ->
+        with :ok <- act_decision(decision), do: {:ok, cid}
+
+      {:ok, _, %{^uri => changed}} when is_binary(changed) and again ->
+        with {:ok, now} <- current_version(session, uri, nil),
+             do: may_act_on(session, uri, now, false)
+
+      {:ok, _, %{^uri => changed}} when is_binary(changed) ->
+        refuse_act(
+          :post_changed,
+          "That post changed while it was being checked, so nothing was sent."
+        )
+
+      _ ->
+        act_decision(:unanswered)
     end
   end
 
@@ -3323,7 +3348,8 @@ defmodule AtMcp.Spaces do
   # decision: visible, or by someone it mutes (muting only hides; answering
   # is its own to do), passes. A block either way forbids interaction on
   # atproto, and what is sent would be refused or hidden downstream, so it
-  # is refused before a write slot; so is a collapse that doesn't say why.
+  # is refused before a write slot; so is a collapse that doesn't say why,
+  # in words that claim no cause.
   # Taken down, unknown, or anything else is refused too.
   def act_decision(:visible), do: :ok
   def act_decision({:collapsed, "muted"}), do: :ok
@@ -3335,11 +3361,20 @@ defmodule AtMcp.Spaces do
         "That post's author blocks this account, so it can't like, repost or reply to it. Nothing was sent."
       )
 
-  def act_decision({:collapsed, _}),
+  def act_decision({:collapsed, "blocked"}),
     do:
       refuse_act(
         :blocked,
-        "This account blocks that post's author, or a block stands between them, so it can't like, repost or reply to it. Nothing was sent."
+        "This account blocks that post's author, so it can't like, repost or reply to it. Nothing was sent."
+      )
+
+  # Collapsed for a reason it doesn't say: refused as a block is, without
+  # claiming one.
+  def act_decision({:collapsed, _}),
+    do:
+      refuse_act(
+        :not_actionable,
+        "This account can't act on that post right now. Nothing was sent."
       )
 
   def act_decision({:removed, group}),
@@ -3387,7 +3422,7 @@ defmodule AtMcp.Spaces do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
          :ok <- may_post_in(session, space),
          {:ok, cid} <- current_version(session, uri, cid),
-         :ok <- may_act_on(session, uri, cid),
+         {:ok, cid} <- may_act_on(session, uri, cid),
          {:ok, mine} <- own_records(session, space) do
       collection = AtMcp.Network.collection(kind)
 
@@ -3947,7 +3982,13 @@ defmodule AtMcp.Spaces do
   who blocks it, as the feed decides it. Each space is read once, and the
   authors' profiles once. Every pair asked is answered.
   """
-  def taken_down(session, uris) do
+  def taken_down(session, uris), do: taken_down(session, uris, [])
+
+  @doc false
+  # With `versions: true`, also each post's version (cid) in the snapshot
+  # decided from, by URI: `{:ok, decided, versions}`. A write checks that it
+  # names that same version.
+  def taken_down(session, uris, opts) do
     by_space =
       Enum.group_by(uris, fn {uri, _cid} ->
         case space_uri(uri) do
@@ -3959,16 +4000,16 @@ defmodule AtMcp.Spaces do
     decided =
       Enum.flat_map(by_space, fn
         {nil, asked} ->
-          for key <- asked, do: {key, {:unknown, "malformed"}}
+          for key <- asked, do: {key, {:unknown, "malformed"}, nil}
 
         {space, asked} ->
           {found, present} =
             case given(session, "space.all", %{space: space, limit: @whole_read}) do
               {:ok, %{"records" => r} = all} when is_list(r) ->
-                {evidence(session, space, all), MapSet.new(space_posts(r), & &1["uri"])}
+                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]})}
 
               _ ->
-                {{:unknown, "unreadable"}, MapSet.new()}
+                {{:unknown, "unreadable"}, %{}}
             end
 
           named = if match?({:ok, _}, found), do: group_name(session, group_of(space))
@@ -3990,11 +4031,14 @@ defmodule AtMcp.Spaces do
                      {:unknown, "unversioned"}
 
                    :visible ->
-                     if MapSet.member?(present, uri), do: :visible, else: {:unknown, "missing"}
+                     if Map.has_key?(present, uri), do: :visible, else: {:unknown, "missing"}
                  end
-             end}
+             end, present[uri]}
           end
       end)
+
+    versions = for {{uri, _}, _, v} <- decided, into: %{}, do: {uri, v}
+    decided = for {key, d, _} <- decided, do: {key, d}
 
     # Mute and block of each visible one's author, as the feed decides it:
     # one profile read for the page, and an author it didn't return is
@@ -4018,7 +4062,9 @@ defmodule AtMcp.Spaces do
         {key, if(d == :visible, do: by_viewer(space_uri(uri), me, profiles), else: d)}
       end
 
-    {:ok, Map.new(decided)}
+    if opts[:versions],
+      do: {:ok, Map.new(decided), versions},
+      else: {:ok, Map.new(decided)}
   end
 
   # A visible post's decision by its author's viewer, as the feed's: its

@@ -2440,17 +2440,74 @@ defmodule AtMcp.SpacesSessionTest do
       assert length(creates) == 1
     end
 
-    test "a collapse that doesn't say why is taken as a block" do
+    test "a collapse that doesn't say why is refused without claiming a cause" do
       assert AtMcp.Spaces.act_decision({:collapsed, "muted"}) == :ok
       assert AtMcp.Spaces.act_decision(:visible) == :ok
 
       for unstated <- [{:collapsed, nil}, {:collapsed, "other"}] do
-        assert {:error, %AtMcp.Effects.Failure{detail: :blocked}} =
+        assert {:error, %AtMcp.Effects.Failure{detail: :not_actionable, message: m}} =
                  AtMcp.Spaces.act_decision(unstated)
+
+        # Refused without claiming a block it has no evidence of.
+        assert m == "This account can't act on that post right now. Nothing was sent."
+      end
+
+      for {why, says} <- [
+            {"blocked", "This account blocks"},
+            {"blocked_by", "author blocks this account"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :blocked, message: m}} =
+                 AtMcp.Spaces.act_decision({:collapsed, why})
+
+        assert m =~ says
       end
 
       assert {:error, %AtMcp.Effects.Failure{detail: :post_unchecked}} =
                AtMcp.Spaces.act_decision(:unanswered)
+    end
+
+    # The post changed between the read of its version and the snapshot its
+    # decision came from, and the new version is the one taken down: the
+    # older version mustn't read as visible. Read again once, then refused.
+    test "a like whose post changed between its reads, to a version taken down, is refused",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          # The snapshot: the post at its new version, which is taken down.
+          all: %{
+            feed => [
+              space_record_of(post, "bafynew"),
+              %{
+                "repo" => "did:plc:group",
+                "collection" => "com.atproto.label.record",
+                "rkey" => "l1",
+                "valid" => true,
+                "record" => %{"val" => "!takedown", "uri" => post, "cid" => "bafynew"}
+              }
+            ]
+          },
+          # The record read: still the old version.
+          records: %{post => %{cid: "bafyold", value: %{text: "before the edit"}}}
+        })
+      )
+
+      for write <- [
+            fn -> AtMcp.Effects.like(ctx.effects, post, nil) end,
+            fn -> AtMcp.Effects.repost(ctx.effects, post, nil) end,
+            fn -> AtMcp.Effects.reply(ctx.effects, post, "a reply") end
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :post_changed, message: m}} = write.()
+        assert m =~ "nothing was sent"
+      end
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
     # Listed, then gone before the delete: nothing to undo, not an error.
