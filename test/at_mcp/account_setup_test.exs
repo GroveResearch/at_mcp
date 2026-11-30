@@ -11,7 +11,7 @@ defmodule AtMcp.AccountSetupTest do
     path: path
   } do
     for name <- ["grug", "gregory", "reader"] do
-      assert {:ok, %{account: account}} =
+      assert {:ok, %{account: account, next: next}} =
                AtMcp.AccountSetup.execute(
                  ["--file", path, "add", name, "--handle", name <> ".test"],
                  password: fn -> "private-password" end,
@@ -22,6 +22,9 @@ defmodule AtMcp.AccountSetupTest do
 
       assert account["did"] == "did:plc:" <> name
       refute Map.has_key?(account, "password")
+      # A service running on this file reloads it; one not yet running starts.
+      assert next =~ "reload or restart it to apply this file"
+      refute next =~ "Start or restart the shared service"
     end
 
     assert {:ok, %{accounts: accounts}} = AtMcp.AccountSetup.execute(["--file", path, "list"])

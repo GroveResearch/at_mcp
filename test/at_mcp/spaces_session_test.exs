@@ -3891,10 +3891,14 @@ defmodule AtMcp.SpacesSessionTest do
       assert itself =~ "An account can't endorse itself as its own agent"
       refute itself =~ "enroll"
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: own}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :own_principal, message: own} = refused} =
                endorse.("did:plc:boss")
 
       assert own =~ "own principal"
+
+      # Said as at_mcp's own check before sending, as the other refusals are.
+      assert {:ok, %{structuredContent: %{code: "refused_before_sending"}}, :state} =
+               AtMcp.MCP.Tools.respond({:error, refused}, :state)
 
       assert {:error, %AtMcp.Effects.Failure{detail: :not_agent_of, message: other}} =
                endorse.("did:plc:wren")

@@ -3576,7 +3576,7 @@ defmodule AtMcp.Spaces do
          # to set its label, keeping its key, and its notes' home are that
          # at_mcp's, when the agent first signs in there.
          automation_label:
-           "not set here: the agent's own at_mcp sets it when the agent first signs in, on the machine that ran setup, where its key is.",
+           "not set here: the agent's own at_mcp sets it once it runs the agent, on the machine that ran setup, where its key is; the web shows it after the AppView reads the profile again, which can take a minute or two.",
          next: @link_next
        }}
     end
@@ -5352,11 +5352,14 @@ defmodule AtMcp.Spaces do
 
   defp not_own_principal(session, agent) do
     case principal_of(session) do
+      # A check of at_mcp's own, before anything is sent, as the others are.
       {:ok, ^agent} ->
-        invalid(
-          "agent",
-          "is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal"
-        )
+        {:error,
+         Failure.new(:refused,
+           detail: :own_principal,
+           message:
+             "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
+         )}
 
       _ ->
         :ok

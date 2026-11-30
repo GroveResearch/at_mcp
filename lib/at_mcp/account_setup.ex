@@ -219,7 +219,8 @@ defmodule AtMcp.AccountSetup do
              account: public(saved),
              file: path(opts),
              next:
-               "Start or restart the shared service with AT_MCP_ACCOUNTS_FILE set to this file, then use the connection command."
+               reload_message() <>
+                 " If no service runs on this file yet, start it with AT_MCP_ACCOUNTS_FILE set to it. Then use the connection command."
            }}
 
         {:error, reason} ->
@@ -895,10 +896,10 @@ defmodule AtMcp.AccountSetup do
     links =
       cond do
         is_integer(link_until) and link_until > now ->
-          "The newest link it printed still works until #{clock(link_until)}: if the agent is created from it, run the same command again (without --cancel) and it finds and saves it."
+          "The newest link it printed still works until #{day_clock(link_until)}: if the agent is created from it, run the same command again (without --cancel) and it finds and saves it."
 
         is_integer(link_until) ->
-          "No link it printed still works (the newest stopped working at #{clock(link_until)})."
+          "No link it printed still works (the newest stopped working at #{day_clock(link_until)})."
 
         true ->
           "A link it printed may still work for up to 5 minutes."
@@ -946,24 +947,30 @@ defmodule AtMcp.AccountSetup do
         account = if kind == "repair", do: pending["did"], else: service
 
         case pairing(dependencies, fn deps ->
-               AtMcp.Pairing.signs_in(
-                 account,
-                 key_file,
-                 AtMcp.Spaces.scope_for(pending["did"], service),
-                 deps
-               )
+               with {:ok, did} <-
+                      AtMcp.Pairing.signs_in(
+                        account,
+                        key_file,
+                        AtMcp.Spaces.scope_for(pending["did"], service),
+                        deps
+                      ) do
+                 # Its handle, for the answer: the one asked for, else its
+                 # identity's.
+                 {:ok, did, pending["handle"] || AtMcp.Pairing.handle_of(did, deps)}
+               end
              end) do
-          {:ok, did} when kind == "repair" ->
+          {:ok, did, handle} when kind == "repair" ->
             {:done,
              %{
                nothing_to_cancel: id,
                did: did,
+               handle: handle,
                next:
                  "Nothing to cancel: the agent's principal already enrolled this pairing's key, so it signs in with it. Run the same repair command again without --cancel to put it in place here."
              }}
 
-          {:ok, did} ->
-            {:done, set_up(id, pending["handle"], did, false)}
+          {:ok, did, handle} ->
+            {:done, set_up(id, handle, did, false)}
 
           # Refused: no agent, or one made and stopped. The cancel goes
           # ahead, and keeps the key (`AtMcp.Pairing.Pending.cancel/1`).
@@ -981,10 +988,13 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # One shape whether the agent is saved here or only made: its name here,
+  # DID and handle (nil only when its identity doesn't say).
   defp set_up(id, handle, did, saved?) do
     %{
       nothing_to_cancel: id,
       did: did,
+      handle: handle,
       next:
         "Nothing to cancel: the agent #{if handle, do: "@" <> handle <> " ", else: ""}(#{did}) already exists, so setup worked." <>
           if(saved?,
@@ -1000,7 +1010,9 @@ defmodule AtMcp.AccountSetup do
   defp reason_said(reason) when is_atom(reason), do: to_string(reason)
   defp reason_said(reason), do: inspect(reason)
 
-  defp clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%H:%M UTC")
+  # Every time a command says, the same way: the date and the minute, in
+  # UTC, the minute it falls in (a link that stops at 02:42:10 stopped at
+  # 02:42).
   defp day_clock(unix), do: Calendar.strftime(DateTime.from_unix!(unix), "%Y-%m-%d %H:%M UTC")
 
   defp repair_target(accounts, id, opts, dependencies) do

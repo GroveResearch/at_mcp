@@ -600,10 +600,16 @@ defmodule AtMcp.PairingTest do
         base.get_json.(url)
     end
 
+    drain()
+
     assert {:ok, %{account: %{"did" => @agent}, key_file: key_file}} =
              AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
 
     assert File.read!(key_file) == key
+    # Found at its first look: no code asked for, no link shown.
+    msgs = drain()
+    refute Enum.any?(msgs, &match?({:said, "Key fingerprint" <> _}, &1))
+    refute Enum.any?(msgs, &match?({:said, "https://" <> _}, &1))
   end
 
   # Discarded only when the record says, under the lock, that it is this
@@ -892,6 +898,9 @@ defmodule AtMcp.PairingTest do
     {:ok, at, 0} = DateTime.from_iso8601(until)
     assert DateTime.to_unix(at) == started + 7 * 86_400
     assert next =~ "No link it printed still works (the newest stopped working at"
+    # Every time to the minute, with its date, in UTC.
+    assert next =~ ~r/stopped working at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)/
+    assert next =~ ~r/kept until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC:/
     assert next =~ "Its key is kept until"
     assert next =~ "can't tell here that none was made"
     assert [_] = keys.()
@@ -934,8 +943,12 @@ defmodule AtMcp.PairingTest do
                pairing: fakes(known_after: 1_000)
              )
 
-    assert {:ok, %{nothing_to_cancel: "scout", did: @agent, next: next} = said} =
+    assert {:ok,
+            %{nothing_to_cancel: "scout", did: @agent, handle: "scout.example", next: next} = said} =
              cancel.(fakes(known_after: 0))
+
+    # Its handle named, from its identity, when setup was given none.
+    assert next =~ "@scout.example (#{@agent})"
 
     refute Map.has_key?(said, :cancelled)
     assert next =~ "already exists"
@@ -949,9 +962,15 @@ defmodule AtMcp.PairingTest do
              AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
 
     # Saved: setup is done, so there is nothing to cancel either.
-    assert {:ok, %{nothing_to_cancel: "scout", did: @agent, next: next}} =
+    assert {:ok,
+            %{nothing_to_cancel: "scout", did: @agent, handle: "scout.example", next: next2} =
+              saved} =
              cancel.(fakes(known_after: 0))
 
+    # One shape both ways.
+    assert Map.keys(saved) |> Enum.sort() == Map.keys(said) |> Enum.sort()
+    assert next2 =~ "@scout.example (#{@agent})"
+    next = next2
     assert next =~ "saved on this installation as scout"
     assert next =~ "at_mcp-accounts remove scout"
   end

@@ -83,7 +83,9 @@ defmodule AtMcp.Pairing do
           )
       end
 
-      announce(opts, key, deps)
+      # Said just before the first link, so a resumed run that finds the
+      # agent at its first look asks for no code.
+      opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
       intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
 
       with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
@@ -125,7 +127,9 @@ defmodule AtMcp.Pairing do
           "/start#" <> URI.encode_query(v: 1, key: key["didKey"], proof: proof_jwt)
       end
 
-      announce(opts, key, deps)
+      # Said just before the first link, so a resumed run that finds the
+      # agent at its first look asks for no code.
+      opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
 
       intro =
         "Open this link signed in as the agent's principal (#{given_or(opts, principal)}) to start it again:"
@@ -244,6 +248,20 @@ defmodule AtMcp.Pairing do
     a <> "-" <> b
   end
 
+  @doc "The handle an account's DID document names (its `at://` alias), or nil."
+  def handle_of(did, deps) do
+    case did_doc(did, defaults(deps)) do
+      {:ok, %{} = doc} ->
+        Enum.find_value(doc["alsoKnownAs"] || [], fn
+          "at://" <> h -> h
+          _ -> nil
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
   @doc "The PDS an account's DID document names, for `repair` on a machine that has only the DID."
   # A document that couldn't be read (the directory unreachable, or no such
   # DID there) is said as that, apart from one that names no PDS.
@@ -306,7 +324,11 @@ defmodule AtMcp.Pairing do
         # it before it is shown, so a cancel keeps the key while it works;
         # a pairing cancelled meanwhile gets no link.
         show = fn jwt ->
-          if minted_at == nil, do: deps.say.(opts.intro)
+          if minted_at == nil do
+            Map.get(opts, :announce, fn -> :ok end).()
+            deps.say.(opts.intro)
+          end
+
           deps.say.(link.(jwt))
           if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
         end
