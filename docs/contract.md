@@ -276,6 +276,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -547,7 +548,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept
 - `rkey` (string): The note's key
 
 Structured content:
@@ -580,6 +581,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -687,6 +689,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -796,6 +799,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -1400,6 +1404,7 @@ Arguments:
 Structured content:
 
 - `cursor` (string): Pass to get_notes for the next page
+- `later_page` (boolean): true for a page reached with a cursor: its notes aren't all of them
 - `notes` (array) Fields: `cid`, `created_at`, `readable_by`, `rkey`, `tags`, `text`, `title`, `updated_at`, `uri`.
 - `readable_by` (string): Who can read these notes, and that they are not encrypted
 
@@ -1427,9 +1432,9 @@ Arguments:
 - `grouped` (boolean): Read the groups the app's Notifications screen shows instead of one notification at a time. Not with reasons
 - `include_group_posts` (boolean): true also lists posts in this account's groups (space-post)
 - `limit` (integer): Max notifications, or groups (1-50)
-- `mark_read` (boolean): Set to false to read with since: last_read and leave the read position where it is. Set to true to move the read position on a read without since. A read with since set to a time leaves the position alone. When more new items wait below this page, the position moves only after you follow the cursor back to the old position.
+- `mark_read` (boolean): Reading notifications never marks them seen, so true is refused; false is the same as leaving it out. To mark them seen, call update_seen.
 - `reasons` (array): Only notifications for these reasons. The service filters after it pages, so a page can be short or empty while more remain: follow the cursor until there is none. Omit for all
-- `since` (string): Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. For the notifications, last_read is the app's seen marker; reading never moves it, update_seen does.
+- `since` (string): Pass last_read to get only the notifications newer than the app's seen marker, the one the app counts unread from. Reading never moves it; update_seen does. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the notifications newer than that time. Newest first; the result says how many are new, and its cursor, passed with the same since, reads the rest.
 - `uris` (array): Only these, by uri, as a wake names them: up to 50, among the newest 250; any not found are in uris_missing
 
 Structured content:
@@ -2016,6 +2021,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2154,6 +2160,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2236,6 +2243,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2343,6 +2351,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2487,6 +2496,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2745,6 +2755,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2991,6 +3002,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3041,6 +3053,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3102,6 +3115,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3154,6 +3168,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3325,6 +3340,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3373,6 +3389,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3455,6 +3472,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3503,6 +3521,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3551,6 +3570,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3599,6 +3619,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3647,6 +3668,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3729,6 +3751,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3811,6 +3834,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3859,6 +3883,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3907,6 +3932,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3995,7 +4021,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept
 - `rkey` (string): The note's key
 - `tags` (array): The new tags; empty to remove them
 - `text` (string): The new text
@@ -4045,6 +4071,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -4074,7 +4101,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `seen_at` (string): ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one after now is sent as given, and the result's note says so
+- `seen_at` (string): ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one up to 5 minutes after now is sent as given, with a note saying so, and one later is refused, since the marker never moves back
 
 Structured content:
 
@@ -4093,6 +4120,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)

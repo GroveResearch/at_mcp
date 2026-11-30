@@ -98,6 +98,28 @@ defmodule AtMcp.AccountsConcurrencyTest do
     refute Identity.whereis(a)
   end
 
+  # An account its operator didn't stop is never said to be disconnected
+  # while it starts: a tool answers "starting", to try again in a moment.
+  test "an account still starting is starting, not disconnected, until it is ready", %{a: a} do
+    did = "did:plc:#{a}"
+    authentication = start_slow(a)
+    assert_receive {:auth_entered, worker, ^a}, 2_000
+    assert {:error, :account_starting} == Store.ready(a)
+
+    {:ok, text, _} =
+      AtMcp.MCP.Tools.respond({:error, :account_starting}, :state) |> then(&{:ok, &1, nil})
+
+    {:ok, %{structuredContent: content, content: [%{text: said}]}, :state} = text
+    assert content.retry == "after"
+    assert said =~ "still starting"
+    refute said =~ "disconnected"
+    refute said =~ "will not help"
+
+    send(worker, {:release_auth, did})
+    assert {:ok, _} = Task.await(authentication)
+    assert eventually(fn -> Store.ready(a) == :ok end)
+  end
+
   test "an alias discovered after another alias disconnects cannot reconnect it", %{a: a, b: b} do
     did = "did:plc:#{b}"
     start_ready(b)
@@ -107,7 +129,10 @@ defmodule AtMcp.AccountsConcurrencyTest do
     send(worker, {:release_auth, did})
     assert {:error, :account_runtime_unavailable} = Task.await(authentication)
     assert Store.accounts()[b].disabled
-    assert {:error, :account_disconnected} == Store.ready(a)
+    # Never ready: its start is tried again, and refused then as the
+    # disconnected account's alias.
+    assert {:error, reason} = Store.ready(a)
+    assert reason in [:account_starting, :account_disconnected]
     refute Identity.whereis(a)
     refute Identity.whereis(b)
   end

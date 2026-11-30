@@ -482,7 +482,7 @@ defmodule AtMcp.SpacesSessionTest do
                  %{text: "second", cid: "bafyolder"}
                ])
 
-      assert message =~ "nothing was written"
+      assert message =~ "Nothing was written"
       assert puts.() == before
 
       assert {:error, %AtMcp.Effects.Failure{detail: :note_changed}} =
@@ -495,6 +495,117 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert puts.() == before + 1
+    end
+
+    # Two sessions read the same version; the first writes, and the second,
+    # interleaved after it, is refused with the version the first made. Text
+    # copied from get_notes' cut copy is refused before anything is read.
+    test "an interleaved second change with the same cid is refused; cut text is refused", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      space =
+        AtMcp.Spaces.agent_space_uri(
+          "did:plc:principalxxxxxxxxxxxxxxx",
+          "did:plc:oauthagentxxxxxxxxxxxxxx"
+        )
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:oauthagentxxxxxxxxxxxxxx",
+          space: space,
+          collection: "town.delve.notes.note",
+          rkey: "3knote3",
+          record: %{"text" => "first", "createdAt" => "2026-11-29T00:00:00.000Z"}
+        })
+
+      assert {:ok, %{cid: cid}} = AtMcp.Effects.spaces(ctx.effects, :get_note, ["3knote3"])
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knote3",
+                 %{text: "session one", cid: cid}
+               ])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_changed}} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knote3",
+                 %{text: "session two", cid: cid}
+               ])
+
+      assert {:ok, %{text: "session one"}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_note, ["3knote3"])
+
+      cut =
+        "the start of a long note\n[… 900 more characters: get_note with rkey 3knote3 reads it whole]"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :update_note, [
+                 "3knote3",
+                 %{text: cut, cid: cid}
+               ])
+
+      assert message =~ "get_note"
+    end
+
+    # A change without the version it was read at would overwrite another
+    # session's edit unseen (L95).
+    test "update_note and delete_note need the cid, and a missing note says so", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      space =
+        AtMcp.Spaces.agent_space_uri(
+          "did:plc:principalxxxxxxxxxxxxxxx",
+          "did:plc:oauthagentxxxxxxxxxxxxxx"
+        )
+
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:oauthagentxxxxxxxxxxxxxx",
+          space: space,
+          collection: "town.delve.notes.note",
+          rkey: "3knote2",
+          record: %{"text" => "first", "createdAt" => "2026-11-29T00:00:00.000Z"}
+        })
+
+      writes = fn ->
+        Enum.count(
+          calls(ctx.log),
+          &(&1["method"] in ["space.records.put", "space.records.delete"])
+        )
+      end
+
+      before = writes.()
+
+      for {verb, args} <- [
+            update_note: ["3knote2", %{text: "second"}],
+            delete_note: ["3knote2", nil]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, verb, args)
+
+        assert message =~ "cid"
+        assert message =~ "Read the note first with get_note"
+      end
+
+      assert writes.() == before
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :note_not_found, message: missing}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_note, ["3knever"])
+
+      assert missing =~ "There's no note with rkey 3knever"
+
+      for {verb, args} <- [
+            update_note: ["3knever", %{text: "x", cid: "bafy"}],
+            delete_note: ["3knever", "bafy"]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :note_not_found, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, verb, args)
+
+        assert message =~ "No note with rkey 3knever; nothing was changed."
+        refute message =~ "deleted"
+      end
+
+      assert writes.() == before
     end
 
     test "a listed note has its rkey and its URI, so it can be updated after", ctx do

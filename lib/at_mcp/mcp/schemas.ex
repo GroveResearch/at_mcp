@@ -247,6 +247,23 @@ defmodule AtMcp.MCP.Schemas do
     )
   end
 
+  @doc "`since` on get_notifications, whose last_read is the app's seen marker."
+  defmacro since_notifications do
+    Macro.escape(
+      description:
+        "Pass last_read to get only the notifications newer than the app's seen marker, the one the app counts unread from. Reading never moves it; update_seen does. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the notifications newer than that time. Newest first; the result says how many are new, and its cursor, passed with the same since, reads the rest.",
+      schema: %{type: "string"}
+    )
+  end
+
+  @doc "`mark_read` on get_notifications, which never marks anything."
+  defmacro mark_read_notifications do
+    Macro.escape(
+      description:
+        "Reading notifications never marks them seen, so true is refused; false is the same as leaving it out. To mark them seen, call update_seen."
+    )
+  end
+
   @doc "`mark_read` beside `since`."
   defmacro mark_read do
     Macro.escape(
@@ -958,6 +975,10 @@ defmodule AtMcp.MCP.Schemas do
       "note" =>
         nullable_string(
           "save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read"
+        ),
+      "marker_at" =>
+        nullable_string(
+          "update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)"
         ),
       "status" => nullable_string("set_status: live, or clear"),
       "duration_minutes" => %{
@@ -1843,12 +1864,20 @@ defmodule AtMcp.MCP.Schemas do
           "items" => %{"type" => "object", "properties" => note_properties()}
         },
         "cursor" => nullable_string("Pass to get_notes for the next page"),
+        "later_page" => %{
+          "type" => ["boolean", "null"],
+          "description" => "true for a page reached with a cursor: its notes aren't all of them"
+        },
         "readable_by" =>
           nullable_string("Who can read these notes, and that they are not encrypted")
       })
 
   defp spaces_schema(:deleted),
-    do: object(%{"deleted" => nullable_boolean(), "rkey" => nullable_string()})
+    do:
+      object(%{
+        "deleted" => nullable_boolean(),
+        "rkey" => nullable_string()
+      })
 
   defp spaces_schema(:invites),
     do:

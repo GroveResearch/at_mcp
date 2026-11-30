@@ -1095,7 +1095,42 @@ defmodule AtMcp.ReadingTest do
         "readable_by" => readable
       })
 
-    assert notes =~ "1 note in this agent's state space."
+    # A page with a cursor after it isn't the count of notes.
+    assert notes =~ "Showing 1 note from this agent's state space, newest first; there are more"
+    refute notes =~ "1 note in this agent's state space."
+
+    assert AtMcp.Reading.notes(%{"notes" => [], "cursor" => nil, "readable_by" => readable}) =~
+             "0 notes in this agent's state space."
+
+    # Five 30,000-character notes read as a page near 40,000 characters.
+    long = String.duplicate("a", 30_000)
+
+    page =
+      AtMcp.Reading.notes(%{
+        "notes" => for(n <- 1..5, do: %{"rkey" => "3kl#{n}", "text" => long}),
+        "cursor" => nil,
+        "readable_by" => readable
+      })
+
+    assert String.length(page) < 42_000
+    assert page =~ "more characters: get_note with rkey 3kl1 reads it whole"
+    # The last page of a paged read isn't the count of notes.
+    last =
+      AtMcp.Reading.notes(%{
+        "notes" => [%{"rkey" => "3kz1", "text" => "x"}],
+        "cursor" => nil,
+        "later_page" => true,
+        "readable_by" => readable
+      })
+
+    assert last =~ "Showing the last 1 note in this agent's state space"
+    refute last =~ "1 note in this agent's state space."
+
+    # Cut, it says so plainly: an edit starts from the whole note.
+    assert page =~ "Cut here: read it with get_note before changing it"
+    # Each of the five is cut, none dropped.
+    for n <- 1..5, do: assert(page =~ "rkey 3kl#{n}")
+
     assert notes =~ "[1] rkey 3kn1"
     assert notes =~ ~s|"Plan"|
     assert notes =~ "> line one\n> line two"

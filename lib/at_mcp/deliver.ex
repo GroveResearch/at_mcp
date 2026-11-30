@@ -117,6 +117,28 @@ defmodule AtMcp.Deliver do
     end
   end
 
+  @doc """
+  Whether `event` has a receiver: an account's own delivery address, or a
+  callback (`AT_MCP_DELIVER_URL` sets one). An event without one is never
+  kept for delivery. A store used on its own, outside the service, keeps
+  everything, for a host that sets its callback later.
+  """
+  def receiver?(event) do
+    case AtMcp.Accounts.delivery_route(matched_did(event)) do
+      {:account, %{"url" => url}} when is_binary(url) ->
+        true
+
+      {:account, _} ->
+        false
+
+      :callbacks ->
+        is_nil(Process.whereis(AtMcp.Supervisor)) or not is_nil(resolve_callback(event))
+
+      _ ->
+        true
+    end
+  end
+
   defp resolve_callback(event) do
     did = matched_did(event)
 

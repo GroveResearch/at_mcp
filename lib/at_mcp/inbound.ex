@@ -128,6 +128,12 @@ defmodule AtMcp.Inbound do
       # Also emit an own_repo echo when the commit author is tracked.
       echo_own?: Keyword.get(opts, :echo_own, true),
       store: Keyword.get(opts, :store, AtMcp.Inbound.Store),
+      # As AtMcp.Notifications: the service's stream asks AtMcp.Deliver.
+      receivers:
+        if(Keyword.get(opts, :receivers) == :deliver,
+          do: &AtMcp.Inbound.Store.receivers/1,
+          else: fn _events -> %{} end
+        ),
       paused: nil,
       checkpoint_ms: Keyword.get(opts, :checkpoint_ms, 1_000),
       # The stream position to resume from on (re)start.
@@ -241,7 +247,7 @@ defmodule AtMcp.Inbound do
       {:ok, state} ->
         {:noreply, maybe_start_jetstream(%{state | paused: nil})}
 
-      {:error, :full} ->
+      {:error, why} when why in [:full, :wake_not_kept] ->
         Process.send_after(self(), :retry_paused, @retry_paused_ms)
         {:noreply, state}
     end
@@ -359,8 +365,15 @@ defmodule AtMcp.Inbound do
           {:ok, state} ->
             state
 
-          {:error, :full} ->
-            Logger.error("AtMcp inbound outbox full; pausing Jetstream without advancing cursor")
+          {:error, why} when why in [:full, :wake_not_kept] ->
+            Logger.error(
+              if(why == :full,
+                do: "AtMcp inbound outbox full; pausing Jetstream without advancing cursor",
+                else:
+                  "AtMcp inbound: the wake couldn't keep what it should hear of; pausing Jetstream without advancing cursor"
+              )
+            )
+
             Process.send_after(self(), :retry_paused, @retry_paused_ms)
             %{end_jetstream(state) | paused: {events, cursor}}
         end
@@ -368,17 +381,31 @@ defmodule AtMcp.Inbound do
   end
 
   defp accept(events, cursor, state) do
-    case AtMcp.Inbound.Store.accept(state.store, events, cursor) do
-      {:ok, added} ->
-        Enum.each(added, fn summary ->
-          AtMcp.Listen.notify(summary, :events)
-          AtMcp.Listen.notify(summary, {:did, summary.matched_did})
-        end)
+    notify = fn events ->
+      Enum.each(events, fn summary ->
+        AtMcp.Listen.notify(summary, :events)
+        AtMcp.Listen.notify(summary, {:did, summary.matched_did})
+      end)
+    end
 
+    case AtMcp.Inbound.Store.accept_routed(
+           state.store,
+           events,
+           cursor,
+           state.receivers.(events)
+         ) do
+      {:ok, added} ->
+        notify.(added)
         {:ok, %{state | cursor: cursor}}
 
-      {:error, :full} = error ->
-        error
+      # A full outbox holds back delivery, never the wake.
+      {:error, :full, heard} ->
+        notify.(heard)
+        {:error, :full}
+
+      # Delivery went ahead; the wake's copy comes again with the retry.
+      {:error, {:wake_not_kept, _}} ->
+        {:error, :wake_not_kept}
     end
   end
 

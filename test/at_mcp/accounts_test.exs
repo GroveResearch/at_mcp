@@ -37,7 +37,9 @@ defmodule AtMcp.AccountsTest do
     assert :ok = Supervisor.terminate_child(supervisor, child_id)
     assert {:error, :account_runtime_unavailable} = Identities.start_identity(opts(id, did))
     refute AtMcp.Identity.whereis(id)
-    assert {:error, :account_disconnected} = Store.ready(id)
+    # Configured, and its start is tried again: starting, never ready, and
+    # never said to be disconnected, which only its operator does.
+    assert {:error, :account_starting} = Store.ready(id)
   end
 
   test "disconnect fences active delivery, keeps accepted events, and covers all DID aliases" do
@@ -150,6 +152,32 @@ defmodule AtMcp.AccountsTest do
     assert {:error, {:write_outcome_unknown, _}} = Task.await(first)
     assert {:error, :account_runtime_unavailable} = Task.await(waiting)
     refute_received {:writing, "waiting", _}
+  end
+
+  test "status says delivery is off for an account with no receiver, never stalled" do
+    id = unique()
+    did = "did:plc:#{id}"
+    start!(id, did)
+    AtMcp.Deliver.clear_callback(did)
+
+    assert eventually(fn -> row(id).delivery == %{state: "off"} end)
+
+    # Notifications nobody takes aren't kept for delivery.
+    event = %{matched_did: did, uri: "at://#{did}/post/nobody-takes"}
+    assert {:ok, [_]} = Store.accept_routed([event], nil, Store.receivers([event]))
+    assert row(id).delivery == %{state: "off"}
+
+    # One kept from before, while it had a receiver: counted, and kept.
+    kept = %{matched_did: did, uri: "at://#{did}/post/kept-from-before"}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:ok, [_]} = Store.accept_routed([kept], nil, %{did => true})
+      assert eventually(fn -> row(id).delivery == %{state: "off", queued: 1} end)
+    end)
+
+    # A receiver again: it goes out.
+    AtMcp.Deliver.set_callback(did, fn _ -> :ok end)
+    assert eventually(fn -> row(id).delivery == nil end)
   end
 
   test "status shows an account whose delivery is stalled, why, and since when" do

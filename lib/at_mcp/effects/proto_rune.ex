@@ -4546,11 +4546,31 @@ defmodule AtMcp.Effects.ProtoRune do
 
   @impl true
   def update_seen(session, %DateTime{} = seen_at) do
+    done = %{ok: true, action: :update_seen, seen_at: DateTime.to_iso8601(seen_at)}
+
     case AtMcp.ATProto.update_seen(session, %{seen_at: DateTime.to_iso8601(seen_at)}) do
-      {:ok, _} -> {:ok, %{ok: true, action: :update_seen, seen_at: DateTime.to_iso8601(seen_at)}}
-      :ok -> {:ok, %{ok: true, action: :update_seen, seen_at: DateTime.to_iso8601(seen_at)}}
+      {:ok, _} -> {:ok, marker_after(session, seen_at, done)}
+      :ok -> {:ok, marker_after(session, seen_at, done)}
       {:error, reason} -> {:error, failure(reason)}
     end
+  end
+
+  # The app's marker never moves back: a mark older than where it is
+  # changes nothing, and the answer says where it is instead of claiming the
+  # older time. A marker that can't be read leaves
+  # the answer as it was.
+  defp marker_after(session, seen_at, done) do
+    with {:ok, response} <-
+           AtMcp.ATProto.list_notifications(session, AtMcp.ATProto.params(%{limit: 1})),
+         marker when is_binary(marker) <- seen_at(response),
+         {:ok, marker_dt, _} <- DateTime.from_iso8601(marker),
+         :gt <- DateTime.compare(marker_dt, seen_at) do
+      Map.merge(done, %{unchanged: true, marker_at: marker})
+    else
+      _ -> done
+    end
+  rescue
+    _ -> done
   end
 
   # --- a post's link card ---
