@@ -373,8 +373,10 @@ Whether a subscription can be answered depends on how the client connects:
 
 On the service's HTTP endpoint with MCP 2026-07-28, a client opens the stream
 with a `subscriptions/listen` request, with the grant and DID headers as for
-any other request. As every request in that version, it carries the protocol
-version and the client's capabilities in its `_meta`:
+any other request, and the two that version requires on every request:
+`MCP-Protocol-Version: 2026-07-28` and `Mcp-Method: subscriptions/listen`
+(without them the endpoint answers 400). As every request in that version,
+it carries the protocol version and the client's capabilities in its `_meta`:
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
