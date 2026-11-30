@@ -445,7 +445,8 @@ defmodule AtMcp.AccountSetup do
          key_file: key_file,
          fingerprint: paired.fingerprint,
          next:
-           "Done; this command exits now. The agent signs in with its new key when the service runs it: run `at_mcp-accounts reload` (or start the service)."
+           "Done; this command exits now. The agent signs in with its new key when the service runs it. " <>
+             reload_message()
        }}
     else
       :cancel -> cancel_pairing(id, "repair", opts, dependencies)

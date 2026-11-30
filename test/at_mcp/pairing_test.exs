@@ -374,7 +374,9 @@ defmodule AtMcp.PairingTest do
              AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
 
     assert next =~ "Done; this command exits now."
-    assert next =~ "at_mcp-accounts reload"
+    # Worded as setup words the reload step, with no backticks.
+    assert next =~ "reload or restart it to apply this file"
+    refute next =~ "`"
     assert File.exists?(key_file)
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
     {:ok, [saved]} = AtMcp.AccountConfig.load(path)

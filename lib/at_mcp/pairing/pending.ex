@@ -36,7 +36,7 @@ defmodule AtMcp.Pairing.Pending do
 
   defp do_load(name) do
     with {:ok, body} <- File.read(path(name)),
-         {:ok, %{"key_file" => key_file, "started_at" => started} = pending} <-
+         {:ok, %{"key_file" => key_file, "started_at" => _} = pending} <-
            Jason.decode(body),
          true <- File.regular?(key_file) do
       now = System.os_time(:second)
