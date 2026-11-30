@@ -319,23 +319,31 @@ defmodule AtMcp.Wake do
         do:
           "Wake handler timed out #{timeouts} times in a row; start long work detached (setsid … &) and exit 0."
 
-    # Backing off (wakes failed twice or more in a row): when the next try is.
+    # Backing off (wakes failed twice or more in a row): when the next try
+    # is, or, with no try waiting, that one is running now.
     failing =
-      if account.failures >= 2 do
-        left =
-          case account.timer && Process.read_timer(account.timer) do
-            ms when is_integer(ms) ->
-              ms
+      cond do
+        account.failures >= 2 and is_nil(account.timer) and not is_nil(state.hook.(did)) ->
+          "Wake handler failing (#{account.failures} times in a row); a retry is running now."
 
-            _ ->
-              max(
-                0,
-                (account.last || 0) + state.interval_ms * backoff(account.failures) -
-                  state.clock.()
-              )
-          end
+        account.failures >= 2 ->
+          left =
+            case account.timer && Process.read_timer(account.timer) do
+              ms when is_integer(ms) ->
+                ms
 
-        "Wake handler failing (#{account.failures} times in a row); next try in #{until_next(left)}."
+              _ ->
+                max(
+                  0,
+                  (account.last || 0) + state.interval_ms * backoff(account.failures) -
+                    state.clock.()
+                )
+            end
+
+          "Wake handler failing (#{account.failures} times in a row); next try in #{until_next(left)}."
+
+        true ->
+          nil
       end
 
     {:reply,

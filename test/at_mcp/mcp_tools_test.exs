@@ -1,5 +1,5 @@
 defmodule AtMcp.MCP.ToolsTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias AtMcp.Test.Schema
 
@@ -24,6 +24,30 @@ defmodule AtMcp.MCP.ToolsTest do
     assert status.logged_in == true
     assert status.login_count == 1
     assert status.write_quota.limit == 3
+  end
+
+  # Right after start-up the first sign-in is still under way: said as
+  # starting, with the DID it was set up with, not as nulls.
+  test "identity_status says the account is starting while its first sign-in runs" do
+    Application.put_env(:at_mcp, :mock_login_delay_ms, 500)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_login_delay_ms) end)
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        expected_did: "did:plc:mock"
+      )
+
+    login = Task.async(fn -> AtMcp.Effects.login(effects) end)
+    Process.sleep(100)
+
+    assert {:ok, %{state: "starting", did: "did:plc:mock", logged_in: false}} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert {:ok, _} = Task.await(login)
+
+    assert {:ok, %{state: "running", did: "did:plc:mock", logged_in: true}} =
+             AtMcp.MCP.Tools.identity_status(effects)
   end
 
   test "identity_status reports the write quota reset as one ISO8601 time" do
@@ -567,6 +591,98 @@ defmodule AtMcp.MCP.ToolsTest do
     assert Enum.sort(AtMcp.MCP.Output.json_text_writes()) == ~w(identity_status post reply)
   end
 
+  # A group post's at:space/ URI names a record only its space's members
+  # read: the public AppView can't, and answered get_posts with a 400. Each
+  # tool that would send it there refuses it first, naming the tool that
+  # reads it, and nothing is sent.
+  test "a group post's at:space URI is refused by the public post reads, naming the group tool" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    post =
+      "at:space/did:plc:group/town.delve.space.feed/general/did:plc:friend/app.bsky.feed.post/3k1"
+
+    for {tool, args, names} <- [
+          {"get_posts", %{"uris" => [post]}, "get_thread"},
+          {"get_thread_chain", %{"uri" => post}, "get_thread"},
+          {"get_likes", %{"uri" => post}, "get_thread"},
+          {"get_reposted_by", %{"uri" => post}, "get_thread"},
+          {"get_quotes", %{"uri" => post}, "can't be quoted"}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "a post in a group's space, which the public AppView can't read", tool
+      assert text =~ names, tool
+    end
+
+    # report sends to a moderation service, which can't read a group: it
+    # points to the group's own moderators.
+    assert {:ok, %{isError: true} = refused, _} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "report",
+               %{"subject" => post, "reason" => "spam"},
+               state
+             )
+
+    [%{text: text}] = refused.content
+    assert text =~ "report_in_group"
+    refute text =~ "Change actor"
+
+    # A hidden group post's reference names nothing to read or act on: each
+    # tool says so, and sends nothing.
+    hidden = "hidden:abcdefghijklmnop"
+
+    for {tool, args} <- [
+          {"get_posts", %{"uris" => [hidden]}},
+          {"get_thread", %{"uri" => hidden}},
+          {"like", %{"uri" => hidden}},
+          {"repost", %{"uri" => hidden}},
+          {"reply", %{"uri" => hidden, "text" => "hi"}}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "hidden group post's reference", tool
+      refute text =~ "Invalid at-uri", tool
+    end
+
+    # The feed's one-line page points at the tool that reads a group post.
+    page = %{
+      "items" => [%{"uri" => post, "text" => "hi", "author" => "friend.test"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(page) =~ "Pass a uri to get_thread to read the whole post."
+    refute AtMcp.Reading.brief_posts(page) =~ "get_posts"
+
+    public = %{
+      "items" => [%{"uri" => "at://did:plc:friend/app.bsky.feed.post/3k1", "text" => "hi"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(public) =~ "Pass a uri to get_posts"
+  end
+
+  # group-host answers requestJoin "admitted" or "pending"; only the first
+  # is a join (story 6, run 1: "Joined the group." for a pending request).
+  test "a join that is only a request says so, and names the group" do
+    g = %{"did" => "did:plc:g", "display_name" => "Readers", "handle" => "readers.groups.test"}
+
+    for tool <- ~w(accept_group_invite join_group) do
+      asked = AtMcp.Reading.written(tool, %{"status" => "pending", "group" => g})
+      assert asked =~ ~s(Asked to join "Readers" @readers.groups.test)
+      assert asked =~ "Its admins decide"
+      refute asked =~ "Joined"
+
+      joined = AtMcp.Reading.written(tool, %{"status" => "admitted", "group" => g})
+      assert joined =~ ~s(Joined "Readers")
+    end
+  end
+
   test "a write says what it did in words, and its JSON when asked for format json" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
@@ -613,6 +729,20 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
+
+    # With a setup link, the key is on the machine that ran setup, and
+    # nothing is kept here: the text says so, as next does.
+    linked =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "handle" => "b.test",
+        "next" => AtMcp.Spaces.create_agent_link_next()
+      })
+
+    assert linked =~ "Its login key stays on the machine that printed the link"
+    assert linked =~ "nothing is kept here"
+    refute linked =~ "keeps on this installation"
+    refute linked =~ "Ask the person who runs you to start it there"
 
     labelled =
       AtMcp.Reading.written("create_agent", %{

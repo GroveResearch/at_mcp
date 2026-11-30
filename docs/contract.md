@@ -70,7 +70,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -171,9 +171,13 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `consumed` (boolean): For the town AppView: the group host took the approval, so the request is used and can't be approved again
+- `delivered` (string): For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What became of the approval, and what follows, for the town AppView
 - `previewed` (boolean)
+- `reading` (boolean): For the town AppView: whether it says it reads the group after the approval (approved is true only then)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
@@ -316,7 +320,7 @@ Arguments:
 
 - `handle` (string): The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)
 - `invite_code` (string): One of this account's invite codes (get_invite_codes)
-- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's
+- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code
 
 Structured content:
 
@@ -372,11 +376,12 @@ Structured content:
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
 - `feeds` (array): The group's feed, an at:space/ URI: post there with post's space
-- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `join_policy` (string): The join policy the group host has for the group
 - `join_policy_confirmed` (boolean): Whether the group host's policy, read back, is the one asked for
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
 - `members_space` (string): The group's members space
+- `name_note` (string): When this account already runs a group with the same name: which one (the new group is made all the same)
 - `next` (string): What to do next: invite people
 - `notifications_member` (string): How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove
 - `role` (string): This account's role in the new group: admin
@@ -462,7 +467,7 @@ Arguments:
 
 - `agent` (string): The agent's DID
 - `confirm` (boolean): true, to confirm: deleting an agent can't be undone
-- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused.
+- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway.
 
 Structured content:
 
@@ -906,7 +911,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -952,7 +957,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -998,7 +1003,7 @@ Structured content:
 
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `bookmarked_at`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `bookmarked_at`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1037,7 +1042,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1238,7 +1243,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1362,7 +1367,7 @@ Arguments:
 Structured content:
 
 - `cursor` (string)
-- `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `total` (integer)
 
 ## `get_note`
@@ -1498,7 +1503,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1631,7 +1636,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1713,7 +1718,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1851,6 +1856,7 @@ Structured content:
 - `author_viewer` (object): The viewing account's relationship to the author, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `blocked_by`, `blocking`, `blocking_by_list`, `followed_by`, `following`, `muted`, `muted_by_list`, `muted_quotes`, `muted_reposts`.
 - `blocked` (boolean)
 - `cid` (string): CID of the post
+- `collapsed` (string): In a group: muted, blocked or blocked_by when the post is by someone this account mutes, blocks, or is blocked by; its author and text aren't shown, as the app collapses it
 - `context` (object): The settings used to read the thread: depth (levels of replies), breadth (replies under each reply), sort (the order of replies), and view (linear or tree, from the account's settings)
 - `created_at` (string): When the author says they wrote it, as an ISO 8601 timestamp; the author chooses it. The app shows it beside indexed_at, as 'Archived from', when it is more than a day earlier
 - `display_name` (string): Author display name, as the account set it
@@ -1858,7 +1864,7 @@ Structured content:
 - `facets` (array): Normalized link, mention and tag destinations Fields: `did`, `tag`, `text`, `type`, `uri`.
 - `feed_context` (string): What a custom feed's generator said about this item when it served it; feed_feedback takes it. Null when it said nothing, and outside feeds
 - `hidden_by_threadgate` (boolean): True when the thread's author hid this post; the app leaves it out of the thread. Replies repeat this flag
-- `hidden_replies` (array): With include_hidden: the replies the app leaves out that this read did not return (those it returned are marked left_out in place). Absent otherwise Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `depth`, `display_name`, `embed_type`, `facets`, `feed_context`, `hidden_by_threadgate`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `muted_by_viewer`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `hidden_replies` (array): With include_hidden: the replies the app leaves out that this read did not return (those it returned are marked left_out in place). Absent otherwise Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `depth`, `display_name`, `embed_type`, `facets`, `feed_context`, `hidden_by_threadgate`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `muted_by_viewer`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `hidden_replies_unread` (string): With include_hidden: why the replies the thread leaves out could not be read. The thread is as read
 - `images` (array): Image alt text and available URLs, not image pixels; a gallery's images too Fields: `alt`, `availability`, `blob_cid`, `fullsize`, `mime_type`, `size`, `thumb`.
 - `indexed_at` (string): When the service first saw the post, as an ISO 8601 timestamp: the time the app shows on it
@@ -1875,12 +1881,14 @@ Structured content:
 - `op_thread_count` (integer): The number of posts in that series
 - `op_thread_index` (integer): Where this post falls, counting from 1, in the series of posts the original poster wrote in a row from the root
 - `other_replies` (boolean): True when some replies to this thread are hidden, by its author or by this account's settings. Call again with include_hidden set to true to read them.
+- `own` (boolean): In a group, on a post shown without its text: true when it is this account's own post, which keeps its URI
 - `parent` (object): The parent post, if retained
 - `parent_omitted` (boolean): True when the service reports more parent posts above the ones it returned
 - `quote` (object): One attributed quoted record: a post, feed, list, starter pack or labeler; null when absent Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `created_at`, `creator`, `creator_did`, `description`, `display_name`, `facets`, `images`, `indexed_at`, `kind`, `labels`, `langs`, `link`, `name`, `nested_uri`, `raw_text`, `record_type`, `status`, `tags`, `text`, `uri`, `video`, `web_url`.
 - `quote_count` (integer): How many posts the service counts quoting the post
 - `raw_text` (string): Exact author text, without appended observations
 - `reason` (object): Why a feed shows this post: someone reposted it, or the author pinned it. Null when it is there as a post, and outside feeds Fields: `at`, `by`, `by_did`, `by_display_name`, `type`, `uri`.
+- `ref` (string): In a group, a post shown without its URI (removed, collapsed or withheld): an opaque reference, which a reply to it names as its parent
 - `removed_by` (string): In a group's feed: the group whose moderators took this post down, which has replies; its text isn't shown
 - `replies` (array)
 - `replies_cut` (integer): How many direct replies the tool left out to keep the reading under 40000 characters. replies_omitted includes them.
@@ -1900,6 +1908,8 @@ Structured content:
 - `video` (object): The post's video; null when absent Fields: `alt`, `playlist`, `thumbnail`.
 - `viewer` (object): The viewing account's relationship to this, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `bookmarked`, `embedding_disabled`, `like`, `pinned`, `reply_disabled`, `repost`, `thread_muted`.
 - `web_url` (string): Web link a person opens and shares in the app; the AT URI stays what tools take
+- `withheld` (string): In a group: unknown when at_mcp couldn't read what it needs to check this post (the group's takedowns, or this account's mutes and blocks of its author); it is withheld, with no author, text or URI
+- `withheld_why` (string): Why a withheld group post couldn't be checked: unreadable (the group's spaces couldn't be read, as for a former member), too_large (the group is too large to check here), profile (its author's profile, which says mute and block, didn't come back), unversioned, or missing (deleted)
 
 ## `get_thread_chain`
 
@@ -1914,12 +1924,12 @@ Arguments:
 
 Structured content:
 
-- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`.
+- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `chain_before` (string): The uri to read from next to continue upward: pass it as `before` to get the page of the conversation above this one. Null means there is nowhere to resume from, not that the conversation is complete: read chain_truncated for that
 - `chain_omitted` (integer): Ancestors read but not returned: a conversation longer than the chain keeps the elements nearest the requested post and drops this many from the root end
 - `chain_truncated` (boolean): True when the chain is not known to run unbroken from the root: an element could not be read, the read stopped before reaching it, or elements were omitted
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
-- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`.
+- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `replies_omitted` (integer): Direct replies present but not returned
 - `root_uri` (string): AT URI of the thread root
 
@@ -1942,7 +1952,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -2051,6 +2061,7 @@ Structured content:
 - `login_count` (integer)
 - `network` (object): The AT Protocol network this account acts on, and the limits its record lexicons declare. Fields: `label`, `name`, `namespace`, `post_limits`.
 - `oauth_sign_in` (object): For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends Fields: `status`, `until`.
+- `state` (string): starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after
 - `stopped` (string): When it can't act: why, and who must act
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 - `write_quota` (object): The account's write quota: how many attempted writes the account may make per window, shared by every client, when one is in force. Fields: `limit`, `resets_at`, `used`, `window_seconds`.
@@ -2083,7 +2094,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -2100,6 +2111,7 @@ Structured content:
 
 - `confirmation_removed` (boolean): Whether this account's membership confirmation was removed first
 - `group` (string)
+- `group_name` (string): The group as people know it: its name, else its handle
 - `left` (boolean)
 
 ## `like`
@@ -2422,9 +2434,13 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `consumed` (boolean): For the town AppView: the group host took the approval, so the request is used and can't be approved again
+- `delivered` (string): For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What became of the approval, and what follows, for the town AppView
 - `previewed` (boolean)
+- `reading` (boolean): For the town AppView: whether it says it reads the group after the approval (approved is true only then)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
@@ -2618,12 +2634,16 @@ Arguments:
 
 Structured content:
 
+- `cid` (string): For a post: the version reported, as this account read it
 - `created_at` (string): When the group host took it
 - `event_id` (string): The report's id in the group's moderation queue
 - `group` (object) Fields: `did`, `display_name`, `handle`.
 - `reason` (string)
 - `reported` (boolean): True when the report was sent to the group's moderation queue
+- `reported_before` (string): When this account last reported the same subject in this group, by its own record; null for a first report
+- `reported_times_before` (integer): How many times this account reported the same subject in this group before, by its own record; null for a first report
 - `subject` (string): What was reported: a post's at:space/ URI, or a DID
+- `subject_handle` (string): For a member reported: their handle
 
 ## `repost`
 
@@ -2830,7 +2850,7 @@ Structured content:
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
 - `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read

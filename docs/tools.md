@@ -5,7 +5,7 @@ declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
 at_mcp offers 144 tools, 60 for reading and 84 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves.
+A client gets the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets every tool its scope allows and its network serves. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 142 on Delvetown and 143 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -140,7 +140,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `remove_group_member` | full |  | manage | Put a member out of a group you run: their membership is deleted, and they can no longer read or post there. |
 | `reply` | default | yes | write | Reply to a post by AT URI. |
 | `report` | full |  | write | Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. |
-| `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. |
+| `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |

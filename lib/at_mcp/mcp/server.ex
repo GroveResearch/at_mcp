@@ -3443,12 +3443,7 @@ defmodule AtMcp.MCP.Server do
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(
-          state.effects,
-          :join_group,
-          [Map.fetch!(a, :group)],
-          :accept_group_invite
-        ),
+        AtMcp.Effects.spaces(state.effects, :accept_group_invite, [Map.fetch!(a, :group)]),
         state
       )
     end)
@@ -3508,7 +3503,7 @@ defmodule AtMcp.MCP.Server do
   tool "report_in_group",
        write_description(
          :report_in_group,
-         "Report a post in a group, or one of its members, to that group's moderation queue, as the web app does: a group is its own moderation service. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
+         "Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. Its moderators see who sent it; the member reported never does. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
        ) do
     annotations(
       write_annotations(:report_in_group, %{
@@ -3589,7 +3584,7 @@ defmodule AtMcp.MCP.Server do
   tool "appeal_group_moderation",
        write_description(
          :appeal_group_moderation,
-         "Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. Also after leaving the group. Only on delve.town."
+         "Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. Also after leaving the group. None is sent while one waits, though two sessions at once could each send one. Only on delve.town."
        ) do
     annotations(
       write_annotations(:appeal_group_moderation, %{
@@ -4110,7 +4105,12 @@ defmodule AtMcp.MCP.Server do
 
     param(:link, :string,
       description:
-        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's"
+        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code"
+    )
+
+    param(:code, :string,
+      description:
+        "With link, required: the code (XXXX-XXXX) at_mcp-accounts setup printed beside the link, from whoever ran it. A code that isn't the link's is refused before anything is sent"
     )
 
     run(fn a, state ->
@@ -4118,7 +4118,8 @@ defmodule AtMcp.MCP.Server do
         AtMcp.Effects.spaces(state.effects, :create_agent, [
           a[:handle],
           Map.fetch!(a, :invite_code),
-          a[:link]
+          a[:link],
+          a[:code]
         ]),
         state
       )
@@ -4284,7 +4285,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. Only on delve.town."
+         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. It is refused while the agent is the only admin of a group, checked just before the deletion: a change to a group's admins in that moment isn't caught. Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
@@ -4305,7 +4306,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:make_principal_admin, :boolean,
       description:
-        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused."
+        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway."
     )
 
     run(fn a, state ->

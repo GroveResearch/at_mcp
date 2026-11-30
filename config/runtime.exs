@@ -126,7 +126,7 @@ if config_env() != :test do
     # app's spacesInboxReader, and apart from AT_MCP_SPACES_MEMBER_PATH.
     # Either way AtMcp hands the AppView tokens for each inbox while it runs
     # (AtMcp.Spaces.InboxTokens), and approves its read grant with a login key.
-    {"AT_MCP_TOWN_INBOX_READER", flag, false},
+    {"AT_MCP_TOWN_INBOX_READER", flag, true},
     # Whether the town AppView may read a group as its bot member, admitted
     # when it asks to join, where it holds no grant: the member path, as the
     # web app's spacesMemberPath. Off, it reads a group only through a read

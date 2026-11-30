@@ -64,6 +64,93 @@ test('acting as a group: a group token for a service token, then calls with it, 
   }
 })
 
+// The host's metadata is read, then its name stops resolving: the call as
+// the group is refused as a name DNS has no answer for, nothing sent.
+test("a group host whose name stops resolving is said as that, after its metadata was read", async () => {
+  const h = await host()
+  let reads = 0
+  const flaky: typeof fetch = async (input, init) => {
+    if (reads++ === 0) return fetch(input, init)
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND group-host.invalid'), { code: 'ENOTFOUND' }) })
+  }
+  try {
+    await assert.rejects(
+      asGroup(flaky, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:p/org.atgrp.inbox/self',
+        calls: [{ method: 'com.atproto.space.createRecord', body: {} }],
+      }),
+      (err: { failureClass: string; code: string; message: string }) =>
+        err.failureClass === 'refused' && err.code === 'no_such_host' && /doesn't resolve/.test(err.message),
+    )
+    assert.equal(h.seen.length, 0)
+  } finally {
+    h.close()
+  }
+})
+
+// A lookup that failed for now (EAI_AGAIN) is not a name that doesn't exist.
+test("a group host's address that can't be looked up just now is said as that, not as a name that doesn't resolve", async () => {
+  const h = await host()
+  let reads = 0
+  const later: typeof fetch = async (input, init) => {
+    if (reads++ === 0) return fetch(input, init)
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN groups.example'), { code: 'EAI_AGAIN' }) })
+  }
+  try {
+    await assert.rejects(
+      asGroup(later, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:p/org.atgrp.inbox/self',
+        calls: [{ method: 'com.atproto.space.createRecord', body: {} }],
+      }),
+      (err: { failureClass: string; code: string; message: string }) =>
+        err.failureClass === 'refused' &&
+        err.code === 'dns_unavailable' &&
+        /couldn't be looked up just now/.test(err.message) &&
+        !/doesn't resolve/.test(err.message),
+    )
+  } finally {
+    h.close()
+  }
+})
+
+// A batch whose first write goes through and whose second meets a name
+// that stopped resolving: refused, saying how many went through.
+test('a batch that fails after some of its calls went through says how many did', async () => {
+  const h = await host()
+  let writes = 0
+  const partway: typeof fetch = async (input, init) => {
+    if (String(input).endsWith('/xrpc/com.atproto.space.createRecord') && writes++ === 1) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND groups.example'), { code: 'ENOTFOUND' }) })
+    }
+    return fetch(input, init)
+  }
+  try {
+    await assert.rejects(
+      asGroup(partway, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:g/org.atgrp.members/self',
+        calls: [
+          { method: 'com.atproto.space.createRecord', body: { collection: 'org.atgrp.role' } },
+          { method: 'com.atproto.space.createRecord', body: { collection: 'org.atgrp.membership' } },
+        ],
+      }),
+      (err: { failureClass: string; code: string; details?: { completed?: number } }) =>
+        err.failureClass === 'refused' && err.code === 'no_such_host' && err.details?.completed === 1,
+    )
+    assert.deepEqual(h.seen.map((s) => s.method), ['org.atgrp.internal.getGroupAuth', 'com.atproto.space.createRecord'])
+  } finally {
+    h.close()
+  }
+})
+
 test("a group host's refusal is the helper's refusal, naming the host's error", async () => {
   const h = await host()
   try {

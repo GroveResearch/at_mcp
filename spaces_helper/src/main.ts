@@ -136,7 +136,7 @@ export class Helper {
     'space.members.remove': async (p) => this.#s.members(p.did, p.space, 'remove', p.members),
     'space.members.list': async (p) => this.#s.members(p.did, p.space, 'list'),
     'space.pull': async (p) => this.#s.pull(p.did, p.space, p.repo),
-    'inbox.ensure': async (p) => this.#s.ensureInbox(p.did),
+    'inbox.ensure': async (p) => this.#s.ensureInbox(p.did, p.addReaders === true, p.vetoed === true),
     'space.delegationToken': async (p) => this.#s.delegationToken(p.did, p.space),
   }
 

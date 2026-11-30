@@ -31,6 +31,9 @@ defmodule AtMcp.Notifications do
   @interval_ms 60_000
   # The overlap with the last completed sweep, for late indexing (see above).
   @overlap_us 300_000_000
+  # How long a group post's notification that couldn't be checked is read
+  # again before it wakes the host anyway, without its content.
+  @hold_unknown_us 3_600_000_000
   # The town AppView adds Spaces activity to the same list, under the same
   # seen marker (`space-*`): mentions, replies and posts in an account's
   # groups, and group invites.
@@ -75,7 +78,12 @@ defmodule AtMcp.Notifications do
       initial_at: clock.(),
       cursor: nil,
       sweep: nil,
-      timer: nil
+      timer: nil,
+      # Group posts' notifications that couldn't be checked yet, by their
+      # reference, with when they were indexed: each sweep reads back to the
+      # oldest, for up to an hour, then wakes the host without its content.
+      # Committed with the checkpoint (`Store`), so a restart keeps them.
+      held: %{}
     }
 
     enabled? =
@@ -126,14 +134,16 @@ defmodule AtMcp.Notifications do
       sweep = %{
         sweep
         | watermark: min(newest, sweep.started_at),
-          collected: [events(dated, sweep, levels_marker(page)) | sweep.collected]
+          collected: [events(dated, sweep, levels_marker(page)) | sweep.collected],
+          unknown: sweep.unknown ++ unchecked(dated, sweep)
       }
 
       if is_nil(page[:cursor]) or
            (dated != [] and Enum.all?(dated, fn {_, at} -> at < sweep.since end)) do
         with :ok <- accept_sweep(state, sweep),
-             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark) do
-          {:ok, %{state | cursor: nil, sweep: nil}}
+             held = still_held(sweep),
+             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark, held) do
+          {:ok, %{state | cursor: nil, sweep: nil, held: held}}
         end
       else
         sweep = %{sweep | cursors: MapSet.put(sweep.cursors, page.cursor)}
@@ -209,7 +219,14 @@ defmodule AtMcp.Notifications do
        %{
          did: did,
          watermark: watermark,
-         since: watermark - @overlap_us,
+         # Back to the oldest notification still held, unchecked, so it is
+         # read again.
+         since:
+           Enum.min([
+             watermark - @overlap_us
+             | Map.values(Map.merge(Store.notification_holds(state.store, did), state.held))
+           ]),
+         unknown: [],
          started_at: started_at,
          cursors: MapSet.new(),
          # Each page's {event, indexed_at} pairs, most recent page first.
@@ -218,10 +235,31 @@ defmodule AtMcp.Notifications do
     end
   end
 
+  defp unknown?(item), do: item[:withheld] == "unknown"
+
+  # What a finished sweep leaves held: each notification it read still
+  # unchecked and indexed within the hour. One read checked, or past the
+  # hour (delivered without its content by `events/2`), or not read again,
+  # is let go.
+  defp still_held(sweep), do: Map.new(sweep.unknown)
+
+  # Held only within this sweep's window, which the holds already widen: one
+  # the window no longer reaches is let go.
+  defp unchecked(dated, sweep) do
+    for {item, at} <- dated,
+        unknown?(item),
+        at >= sweep.since,
+        at > sweep.started_at - @hold_unknown_us,
+        do: {item[:ref], at}
+  end
+
   defp date_items(items) do
     Enum.reduce_while(items, {:ok, []}, fn item, {:ok, dated} ->
       with true <- is_map(item),
-           uri when is_binary(uri) and uri != "" <- item[:uri],
+           # A group post's notification shown without its URI (removed,
+           # collapsed or withheld) is dated by its reference, so the sweep
+           # moves past it; it wakes no one (`events/2`).
+           uri when is_binary(uri) and uri != "" <- item[:uri] || item[:ref],
            reason when is_binary(reason) and reason != "" <- item[:reason],
            at when is_binary(at) <- item[:indexed_at],
            {:ok, datetime, _offset} <- DateTime.from_iso8601(at) do
@@ -261,7 +299,9 @@ defmodule AtMcp.Notifications do
   defp events(dated, sweep, marker) do
     for {item, at} <- dated,
         at >= sweep.since,
-        item[:reason] in @reasons do
+        item[:reason] in @reasons,
+        is_binary(item[:uri]) or
+          (unknown?(item) and at <= sweep.started_at - @hold_unknown_us) do
       event =
         item
         |> Map.delete(:is_read)
@@ -271,6 +311,16 @@ defmodule AtMcp.Notifications do
             else: &1
           )
         )
+        |> then(fn e ->
+          if unknown?(e),
+            do:
+              Map.put(
+                e,
+                :note,
+                "A group post that at_mcp couldn't check against its group's moderation for an hour; read get_notifications for it."
+              ),
+            else: e
+        end)
         |> Map.merge(%{
           source: :notifications,
           matched_did: sweep.did,

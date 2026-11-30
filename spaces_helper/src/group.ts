@@ -9,7 +9,7 @@
 // (`/.well-known/oauth-protected-resource`'s `resource`), and a call the
 // host answers with `use_dpop_nonce` is sent once more with its nonce.
 import { exportJWK, generateKeyPair } from 'jose'
-import { refused, indeterminate } from './errors.ts'
+import { HelperError, refused, indeterminate } from './errors.ts'
 import { dpopProof, type LoginKey } from './keys.ts'
 
 export type GroupCall = { method: string; body: Record<string, unknown> }
@@ -25,7 +25,24 @@ export async function asGroup(
   }: { hostUrl: string; serviceToken: string; group: string; space: string; calls: GroupCall[] },
 ) {
   const base = hostUrl.replace(/\/+$/, '')
-  const meta = await read(await fetch(`${base}/.well-known/oauth-protected-resource`), 'the host\'s metadata')
+  // A host name DNS has no answer for is said as that, a refusal (nothing
+  // reached the host), apart from any other failure to reach it.
+  const reach = async (url: string, init?: RequestInit) => {
+    try {
+      return await fetch(url, init)
+    } catch (err) {
+      const code = String((err as { cause?: { code?: unknown } })?.cause?.code ?? '')
+      if (code === 'ENOTFOUND') {
+        throw refused('no_such_host', `${new URL(url).host} doesn't resolve: DNS has no answer for it`)
+      }
+      // A lookup that failed for now (EAI_AGAIN): not a name that doesn't exist.
+      if (code === 'EAI_AGAIN') {
+        throw refused('dns_unavailable', `${new URL(url).host}'s address couldn't be looked up just now`)
+      }
+      throw err
+    }
+  }
+  const meta = await read(await reach(`${base}/.well-known/oauth-protected-resource`), 'the host\'s metadata')
   const resource = String((meta as { resource?: string }).resource ?? base).replace(/\/+$/, '')
   const pair = await generateKeyPair('ES256', { extractable: true })
   const key = { jwk: await exportJWK(pair.publicKey), privateKey: pair.privateKey } as unknown as LoginKey
@@ -34,7 +51,7 @@ export async function asGroup(
   const post = async (method: string, authorization: string, token: string | undefined, body: unknown) => {
     for (let attempt = 0; ; attempt++) {
       const proof = await dpopProof(key, 'POST', `${resource}/xrpc/${method}`, { accessToken: token, nonce })
-      const res = await fetch(`${base}/xrpc/${method}`, {
+      const res = await reach(`${base}/xrpc/${method}`, {
         method: 'POST',
         headers: { authorization, dpop: proof, 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -54,7 +71,17 @@ export async function asGroup(
   if (!auth.accessJwt) throw refused('GroupAuthRefused', 'the group host gave no group token')
   const token = auth.accessJwt
   const results: unknown[] = []
-  for (const call of calls) results.push(await post(call.method, `DPoP ${token}`, token, call.body))
+  // The calls go one after another: one that fails after others went
+  // through says how many did (`completed`), so what was done is known.
+  for (const call of calls) {
+    try {
+      results.push(await post(call.method, `DPoP ${token}`, token, call.body))
+    } catch (err) {
+      if (results.length === 0) throw err
+      const e = err instanceof HelperError ? err : indeterminate('transport', `${new URL(base).host} didn't answer`)
+      throw new HelperError(e.failureClass, e.code, e.message, { ...(e.details ?? {}), completed: results.length })
+    }
+  }
   return { results }
 }
 

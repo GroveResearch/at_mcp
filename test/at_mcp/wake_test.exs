@@ -523,8 +523,18 @@ defmodule AtMcp.WakeTest do
       AtMcp.AccountConfig.load(path) |> elem(1) |> hd() |> Map.get("wake", :unset)
     end
 
+    listed = fn ->
+      {:ok, %{accounts: [account]}} = AtMcp.AccountSetup.execute(["--file", path, "list"])
+      Map.get(account, "wake", :unset)
+    end
+
+    # None of its own: the installation's applies, and list says nothing.
+    assert listed.() == :unset
+
     assert {:ok, %{wake: "command"}} = run.(["--command", "start-agent waker"])
     assert stored.() == %{"command" => "start-agent waker"}
+    # list shows the account's own wake, as wake said it (never a secret's path).
+    assert listed.() == "command"
 
     assert {:ok, %{wake: "https://wake.example/hook"}} =
              run.(["--url", "https://wake.example/hook", "--secret-file", "/etc/wake-secret"])
@@ -534,8 +544,11 @@ defmodule AtMcp.WakeTest do
              "secret_file" => "/etc/wake-secret"
            }
 
+    assert listed.() == "https://wake.example/hook"
+
     assert {:ok, %{wake: "disabled"}} = run.(["--disable"])
     assert stored.() == nil
+    assert listed.() == "disabled"
 
     # Both, or a URL without its secret, is a usage error, and changes nothing.
     assert {:error, :usage} = run.(["--command", "x", "--url", "https://wake.example"])
@@ -728,6 +741,45 @@ defmodule AtMcp.WakeTest do
 
       assert Wake.health("did:plc:agent", pid) =~
                ~r/^Wake handler failing \(4 times in a row\); next try in \d+ s\.$/
+    end)
+  end
+
+  # While a retry is on its way, the status says so, not a next try that
+  # is already happening.
+  test "while a retry runs, the account's status says a retry is running" do
+    test = self()
+
+    {:ok, pid} =
+      Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 50,
+        hook: fn did -> {:test, did} end,
+        run: fn _hook, payload ->
+          if payload.attempt >= 3 do
+            send(test, {:running, self()})
+
+            receive do
+              :finish -> :ok
+            end
+          else
+            {:error, {:status, 503}}
+          end
+        end,
+        notify: fn _ -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    capture_log(fn ->
+      send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
+      assert_receive {:running, runner}, 3_000
+
+      assert Wake.health("did:plc:agent", pid) ==
+               "Wake handler failing (2 times in a row); a retry is running now."
+
+      send(runner, :finish)
+      Process.sleep(50)
+      assert Wake.health("did:plc:agent", pid) == nil
     end)
   end
 

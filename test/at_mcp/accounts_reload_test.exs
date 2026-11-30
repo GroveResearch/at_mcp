@@ -127,6 +127,37 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(b["id"])
   end
 
+  # repair of a saved agent replaces its key file in place: the entry names
+  # the same path, and reload must still run the account with the new key.
+  test "reload restarts an account whose key file changed in place", %{
+    config_file: file,
+    rows: [a, b]
+  } do
+    key = Path.join(Path.dirname(file), "a-key.json")
+    File.write!(key, ~s({"kty":"EC","d":"old"}))
+    File.chmod!(key, 0o600)
+    keyed = Map.put(a, "key_file", key)
+    write(file, [keyed, b])
+    assert {:ok, _} = Accounts.reload()
+    assert eventually(fn -> Store.ready(a["id"]) == :ok end)
+    a_pid = Identity.whereis(a["id"])
+    b_pid = Identity.whereis(b["id"])
+    assert is_pid(a_pid)
+
+    # Nothing changed: nothing restarts.
+    assert {:ok, %{unchanged: unchanged}} = Accounts.reload()
+    assert a["id"] in unchanged
+    assert Identity.whereis(a["id"]) == a_pid
+
+    # The same path, a new key in it.
+    File.write!(key, ~s({"kty":"EC","d":"new"}))
+    assert {:ok, %{accounts: [%{id: id}]}} = Accounts.reload()
+    assert id == a["id"]
+    assert eventually(fn -> is_pid(Identity.whereis(a["id"])) end)
+    assert Identity.whereis(a["id"]) != a_pid
+    assert Identity.whereis(b["id"]) == b_pid
+  end
+
   test "an invalid or missing whole file leaves every current owner untouched", %{
     config_file: file,
     rows: [a, b]
