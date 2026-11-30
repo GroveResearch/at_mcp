@@ -31,8 +31,9 @@
 # run; with --accept-surface (after a person read the differences) the
 # snapshots are replaced with the new one instead.
 #
-# --commit commits the result on the branch beta-repin/at_mcp (made from the
-# current HEAD if it doesn't exist); --pr also pushes it and opens a draft
+# --commit commits the result on a new local branch beta-repin/at_mcp made
+# from the current HEAD (or on that branch, if it is checked out); an existing
+# one not checked out is refused (exit 2). --pr also pushes it and opens a draft
 # pull request. Nothing is merged, tagged or released.
 #
 # Needs Node 22 and npm; for mix, Elixir 1.19.6 on OTP 28.5.0.9 (check.yml's
@@ -69,6 +70,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$choice" ] || { echo "spaces_repin: give --version, --tag or --tarballs" >&2; exit 2; }
+
+# With --commit, the re-pin commit's parent is the head this runs on. A local
+# beta-repin/at_mcp left from before would put it elsewhere, and a bare `git
+# switch` would make one from origin's (#303's draft): refuse, before any step.
+if [ "${commit:-0}" = 1 ] && [ "$(git rev-parse --abbrev-ref HEAD)" != beta-repin/at_mcp ] &&
+  git show-ref --verify --quiet refs/heads/beta-repin/at_mcp; then
+  echo "spaces_repin: the local branch beta-repin/at_mcp already exists; delete it, or run this on it" >&2
+  exit 2
+fi
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -266,7 +276,8 @@ if [ "$commit" = 1 ]; then
   branch=beta-repin/at_mcp
   current=$(git rev-parse --abbrev-ref HEAD)
   if [ "$current" != "$branch" ]; then
-    git switch "$branch" 2>/dev/null || git switch -c "$branch"
+    # Checked before any step ran (see the arguments).
+    git switch --no-guess -c "$branch"
   fi
   git add spaces_helper/package.json spaces_helper/package-lock.json spaces_helper/surface
   if git diff --cached --quiet; then

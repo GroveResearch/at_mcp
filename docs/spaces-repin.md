@@ -66,7 +66,12 @@ The script runs every step even after one fails, and exits 1 if any did.
 
 ## Committing
 
-`--commit` commits the pins, lockfile and snapshots on `beta-repin/at_mcp`.
+`--commit` commits the pins, lockfile and snapshots on `beta-repin/at_mcp`:
+a new local branch made from the head the script runs on, so that head is
+the commit's parent (or that branch itself, if it is checked out). If a local
+`beta-repin/at_mcp` already exists and isn't checked out, the script exits 2
+before any step: delete it, or check it out. With nothing changed it makes no
+commit, and the branch is the head it ran on.
 `--pr` also pushes it and opens a draft pull request with the report. The
 script never merges, tags or releases. Before that pull request is ready,
 update decisions.md "Spaces" (the pinned version, and whether it is still a
