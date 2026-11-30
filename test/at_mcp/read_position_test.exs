@@ -515,6 +515,215 @@ defmodule AtMcp.ReadPositionTest do
       assert other.isError
     end
 
+    # A notification a wake hasn't delivered yet is never marked seen by an
+    # update_seen with no time: its agent would then never answer it.
+    test "update_seen with no time stops before a notification a wake hasn't delivered", ctx do
+      reader = Map.put(ctx.state, :connection, "reader-held")
+      _ = notifications(reader, %{"limit" => 2})
+      did = AtMcp.Effects.account_did(ctx.state.effects)
+
+      held = %{
+        reason: "mention",
+        uri: "at://did:plc:friend/app.bsky.feed.post/held",
+        author: "did:plc:friend",
+        indexed_at: "2026-10-29T10:03:00.000Z",
+        clock: :appview
+      }
+
+      :sys.replace_state(AtMcp.Wake, fn state ->
+        account = Map.get(state.accounts, did) || %{pending: [], retry: nil, inflight: []}
+        put_in(state, [:accounts, did], Map.merge(account, %{pending: [held]}))
+      end)
+
+      on_exit(fn ->
+        :sys.replace_state(AtMcp.Wake, fn state ->
+          %{state | accounts: Map.delete(state.accounts, did)}
+        end)
+      end)
+
+      {:ok, marked, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      refute marked[:isError], inspect(marked)
+      # Read up to 10:05, but a wake still holds 10:03: marked just before it.
+      assert_received {:seen, "2026-10-29T10:02:59.999Z"}
+
+      # A time given is held back the same, and the note says what was used;
+      # one equal to the held notification's is held back too.
+      for given <- ["2026-10-29T10:05:00.000Z", "2026-10-29T10:03:00.000Z"] do
+        {:ok, marked, _} =
+          AtMcp.MCP.Server.handle_call_tool("update_seen", %{"seen_at" => given}, reader)
+
+        refute marked[:isError], inspect(marked)
+        assert_received {:seen, "2026-10-29T10:02:59.999Z"}
+        assert inspect(marked) =~ "Marked seen up to 2026-10-29T10:02:59.999Z, not #{given}"
+      end
+
+      # A time on another clock than the AppView's (the stream's) is allowed
+      # a minute.
+      :sys.replace_state(AtMcp.Wake, fn state ->
+        update_in(state, [:accounts, did, :pending], fn [h] -> [Map.put(h, :clock, :other)] end)
+      end)
+
+      {:ok, _, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      assert_received {:seen, "2026-10-29T10:01:59.999Z"}
+
+      # One held with no time it can read: nothing is marked.
+      :sys.replace_state(AtMcp.Wake, fn state ->
+        update_in(state, [:accounts, did, :pending], fn [h] -> [Map.delete(h, :indexed_at)] end)
+      end)
+
+      {:ok, refused, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      assert refused.isError
+      assert hd(refused.content).text =~ "nothing was marked seen"
+      refute_received {:seen, _}
+    end
+
+    test "the held time: the AppView's as it is, another a minute earlier, none unknown" do
+      alias AtMcp.Wake.Held
+      assert Held.oldest([]) == {:ok, nil}
+
+      assert Held.oldest([
+               %{indexed_at: "2026-10-29T10:03:00.000Z", clock: :appview},
+               %{indexed_at: "2026-10-29T10:03:30.000Z", clock: :other}
+             ]) == {:ok, "2026-10-29T10:02:30.000Z"}
+
+      assert Held.oldest([%{indexed_at: nil}]) == :unknown
+      # Only its author's client's time: unknown, never held by it.
+      assert Held.oldest([%{indexed_at: "2026-10-29T10:03:00.000Z", clock: :unknown}]) == :unknown
+      assert Held.oldest([%{indexed_at: "not a time", clock: :appview}]) == :unknown
+      # A wake or store not there (restarting) can't say: unknown, not none.
+      assert AtMcp.Wake.oldest_undelivered("did:plc:x", :no_such_wake) == :unknown
+      assert AtMcp.Inbound.Store.oldest_unwoken("did:plc:x", :no_such_store) == :unknown
+    end
+
+    # What the store keeps for a wake that couldn't take it yet counts too.
+    test "update_seen with no time stops before a notification the store keeps for the wake",
+         ctx do
+      reader = Map.put(ctx.state, :connection, "reader-store-held")
+      _ = notifications(reader, %{"limit" => 2})
+      did = AtMcp.Effects.account_did(ctx.state.effects)
+
+      held = %{
+        source: :notifications,
+        kind: :inbound_notification,
+        inbound?: true,
+        matched_did: did,
+        reason: "mention",
+        uri: "at://did:plc:friend/app.bsky.feed.post/store-held",
+        indexed_at: "2026-10-29T10:02:00.000Z"
+      }
+
+      :sys.replace_state(AtMcp.Inbound.Store, fn state ->
+        put_in(state, [:data, :unwoken], [held | Map.get(state.data, :unwoken, [])])
+      end)
+
+      on_exit(fn ->
+        :sys.replace_state(AtMcp.Inbound.Store, fn state ->
+          put_in(state, [:data, :unwoken], Enum.reject(state.data.unwoken, &(&1 == held)))
+        end)
+      end)
+
+      {:ok, marked, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      refute marked[:isError], inspect(marked)
+      assert_received {:seen, "2026-10-29T10:01:59.999Z"}
+    end
+
+    # An event the store hands to the wake while update_seen reads them is
+    # read in one or the other: the store is read first, and lets an event go
+    # only once the wake has it.
+    test "update_seen with no time never misses an event moving from the store to the wake",
+         ctx do
+      reader = Map.put(ctx.state, :connection, "reader-moving")
+      _ = notifications(reader, %{"limit" => 2})
+      did = AtMcp.Effects.account_did(ctx.state.effects)
+
+      held = %{
+        source: :notifications,
+        kind: :inbound_notification,
+        inbound?: true,
+        matched_did: did,
+        reason: "mention",
+        uri: "at://did:plc:friend/app.bsky.feed.post/moving",
+        indexed_at: "2026-10-29T10:02:00.000Z"
+      }
+
+      :sys.replace_state(AtMcp.Inbound.Store, fn state ->
+        put_in(state, [:data, :unwoken], [held | Map.get(state.data, :unwoken, [])])
+      end)
+
+      on_exit(fn ->
+        :sys.resume(AtMcp.Inbound.Store)
+
+        :sys.replace_state(AtMcp.Inbound.Store, fn state ->
+          put_in(state, [:data, :unwoken], Enum.reject(state.data.unwoken, &(&1 == held)))
+        end)
+
+        :sys.replace_state(AtMcp.Wake, fn state ->
+          %{state | accounts: Map.delete(state.accounts, did)}
+        end)
+      end)
+
+      # The store is held up while update_seen reads, and the event moves to
+      # the wake meanwhile, as a hand-off does: the wake has it, then the
+      # store lets it go.
+      :ok = :sys.suspend(AtMcp.Inbound.Store)
+
+      marking =
+        Task.async(fn -> AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader) end)
+
+      Process.sleep(100)
+
+      :sys.replace_state(AtMcp.Wake, fn state ->
+        account = Map.get(state.accounts, did) || %{pending: [], retry: nil, inflight: []}
+
+        item = %{
+          reason: "mention",
+          uri: held.uri,
+          indexed_at: held.indexed_at,
+          clock: :appview
+        }
+
+        put_in(state, [:accounts, did], Map.merge(account, %{pending: [item]}))
+      end)
+
+      :sys.replace_state(AtMcp.Inbound.Store, fn state ->
+        put_in(state, [:data, :unwoken], Enum.reject(state.data.unwoken, &(&1 == held)))
+      end)
+
+      :sys.resume(AtMcp.Inbound.Store)
+      {:ok, marked, _} = Task.await(marking)
+      refute marked[:isError], inspect(marked)
+      assert_received {:seen, "2026-10-29T10:01:59.999Z"}
+    end
+
+    test "update_seen with no time marks nothing while the wake isn't running", ctx do
+      reader = Map.put(ctx.state, :connection, "reader-wake-gone")
+      _ = notifications(reader, %{"limit" => 2})
+      :ok = Supervisor.terminate_child(AtMcp.Supervisor, AtMcp.Wake)
+      on_exit(fn -> Supervisor.restart_child(AtMcp.Supervisor, AtMcp.Wake) end)
+
+      {:ok, refused, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      {:ok, _} = Supervisor.restart_child(AtMcp.Supervisor, AtMcp.Wake)
+      assert refused.isError
+      assert hd(refused.content).text =~ "nothing was marked seen"
+      refute_received {:seen, _}
+    end
+
+    # A wake that can't say what it still holds is never taken for one
+    # holding nothing: nothing is marked.
+    test "update_seen with no time marks nothing when the wake can't say what it still holds",
+         ctx do
+      reader = Map.put(ctx.state, :connection, "reader-wake-down")
+      _ = notifications(reader, %{"limit" => 2})
+      :ok = :sys.suspend(AtMcp.Wake)
+      on_exit(fn -> :sys.resume(AtMcp.Wake) end)
+
+      {:ok, refused, _} = AtMcp.MCP.Server.handle_call_tool("update_seen", %{}, reader)
+      :sys.resume(AtMcp.Wake)
+      assert refused.isError
+      assert hd(refused.content).text =~ "nothing was marked seen"
+      refute_received {:seen, _}
+    end
+
     # A woken agent reads what its wake named, by uri (L97): exactly those,
     # group posts included, those not found named, and update_seen with no
     # time then marks up to the newest of them, not past what it read.

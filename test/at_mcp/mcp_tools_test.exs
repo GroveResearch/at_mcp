@@ -224,6 +224,21 @@ defmodule AtMcp.MCP.ToolsTest do
              AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{include_group_posts: true})
   end
 
+  test "at_mcp's own refusals keep their own code" do
+    for {detail, code} <- [
+          note_changed: "note_changed",
+          note_not_found: "note_not_found",
+          already_replied: "already_replied",
+          maybe_replied: "maybe_replied"
+        ] do
+      assert {:ok, %{structuredContent: %{code: ^code}}, :state} =
+               AtMcp.MCP.Tools.respond(
+                 {:error, AtMcp.Effects.Failure.new(:refused, detail: detail, message: "said")},
+                 :state
+               )
+    end
+  end
+
   test "a service failure reports what it said and whether retrying can help" do
     cases = [
       {400, "Profile not found", "upstream_rejected", "Change the request", "change_argument"},
@@ -361,8 +376,8 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_my_groups", %{}},
     {"preview_group_app", %{"request_uri" => "urn:ietf:params:oauth:request_uri:x"}},
     {"get_space_feed", %{"space" => "at:space/did:plc:group/town.delve.space.feed/general"}},
-    {"update_note", %{"rkey" => "3k3333333333n", "title" => "t"}},
-    {"delete_note", %{"rkey" => "3k3333333333n"}},
+    {"update_note", %{"rkey" => "3k3333333333n", "title" => "t", "cid" => "bafyread"}},
+    {"delete_note", %{"rkey" => "3k3333333333n", "cid" => "bafyread"}},
     {"get_group_invites", %{}},
     {"accept_group_invite", %{"group" => "did:plc:group"}},
     {"join_group", %{"group" => "did:plc:group"}},

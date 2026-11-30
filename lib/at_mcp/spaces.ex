@@ -247,12 +247,7 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
          {:ok, space} <- notes_space(session),
-         {:ok, got} <-
-           helper(session, "space.records.get", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }) do
+         {:ok, got} <- get_note_record(session, space, names, rkey) do
       {:ok,
        note_summary(
          note_uri(space, session, names, got["uri"], rkey),
@@ -283,6 +278,8 @@ defmodule AtMcp.Spaces do
              )
            end,
          cursor: page["cursor"],
+         # A page after the first: its notes aren't all of them.
+         later_page: is_binary(cursor) and cursor != "",
          readable_by: @readable_by
        }}
     else
@@ -299,13 +296,10 @@ defmodule AtMcp.Spaces do
 
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
+         :ok <- cid_arg(cid, "change"),
          {:ok, space} <- notes_space(session),
-         {:ok, got} <-
-           helper(session, "space.records.get", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }),
+         :ok <- not_cut_text(fields[:text]),
+         {:ok, got} <- changed_note_record(session, space, names, rkey),
          :ok <- same_version(cid, got, session, space, names, rkey, fields),
          {:ok, record} <- note_record(fields, got["value"] || %{}) do
       helper(session, "space.records.put", %{
@@ -321,28 +315,89 @@ defmodule AtMcp.Spaces do
   def delete_note(session, rkey, cid \\ nil) do
     with {:ok, names} <- names(),
          :ok <- rkey_arg(rkey),
-         {:ok, space} <- notes_space(session),
-         :ok <-
-           if(is_nil(cid),
-             do: :ok,
-             else:
-               with(
-                 {:ok, got} <-
-                   helper(session, "space.records.get", %{
-                     space: space,
-                     collection: names.note,
-                     rkey: rkey
-                   }),
-                 do: same_version(cid, got, session, space, names, rkey, %{})
-               )
-           ),
-         {:ok, _} <-
-           helper(session, "space.records.delete", %{
-             space: space,
-             collection: names.note,
-             rkey: rkey
-           }) do
-      {:ok, %{deleted: true, rkey: rkey}}
+         :ok <- cid_arg(cid, "delete"),
+         {:ok, space} <- notes_space(session) do
+      case changed_note_record(session, space, names, rkey) do
+        # Deleted already, or never written: this can't tell which, so it
+        # says neither.
+        {:error, _} = error ->
+          error
+
+        {:ok, got} ->
+          with :ok <- same_version(cid, got, session, space, names, rkey, %{}),
+               {:ok, _} <-
+                 helper(session, "space.records.delete", %{
+                   space: space,
+                   collection: names.note,
+                   rkey: rkey
+                 }) do
+            {:ok, %{deleted: true, rkey: rkey}}
+          end
+      end
+    end
+  end
+
+  # A change or delete names the version it was read at (L95): without it,
+  # an edit another session made since would be silently overwritten.
+  defp cid_arg(cid, _verb) when is_binary(cid) and cid != "", do: :ok
+
+  defp cid_arg(_cid, verb),
+    do:
+      invalid(
+        "cid",
+        "is required. Read the note first with get_note (or get_notes), and pass the cid it gives for this note: a #{verb} made from an old read would otherwise overwrite what another session changed since. If the note changed after your read, the #{verb} is refused with its current version"
+      )
+
+  # A note to change or delete that isn't there: nothing was changed.
+  defp changed_note_record(session, space, names, rkey) do
+    case get_note_record(session, space, names, rkey) do
+      {:error, %Failure{detail: :note_not_found}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :note_not_found,
+           message:
+             "No note with rkey #{rkey}; nothing was changed. get_notes lists the notes there."
+         )}
+
+      other ->
+        other
+    end
+  end
+
+  # get_notes cuts a long note, and says so after it: text that carries
+  # that line was pasted from the cut copy, and would shorten the note.
+  defp not_cut_text(text) when is_binary(text) do
+    if String.contains?(text, "more characters: get_note with rkey"),
+      do:
+        invalid(
+          "text",
+          "carries get_notes' cut line: it was copied from a note get_notes cut short, and writing it would cut the note. Read it whole with get_note, then change that"
+        ),
+      else: :ok
+  end
+
+  defp not_cut_text(_text), do: :ok
+
+  # One note by its rkey; a note that isn't there says so plainly.
+  defp get_note_record(session, space, names, rkey) do
+    case helper(session, "space.records.get", %{
+           space: space,
+           collection: names.note,
+           rkey: rkey
+         }) do
+      {:ok, got} ->
+        {:ok, got}
+
+      {:error, reason} = error ->
+        if not_found?(reason),
+          do:
+            {:error,
+             Failure.new(:refused,
+               detail: :note_not_found,
+               message:
+                 "There's no note with rkey #{rkey} in this agent's state space: it was deleted, or never written. get_notes lists the notes there."
+             )},
+          else: error
     end
   end
 
@@ -361,19 +416,29 @@ defmodule AtMcp.Spaces do
   # side, for the agent to decide whether to apply its change; nothing is
   # written meanwhile.
   defp same_version(cid, got, _session, _space, _names, _rkey, draft) when is_binary(cid) do
-    now = (got["value"] || %{})["text"]
-    wanted = draft[:text] || draft["text"]
+    now = short((got["value"] || %{})["text"])
+    wanted = short(draft[:text] || draft["text"])
 
     {:error,
      Failure.new(:refused,
        detail: :note_changed,
        message:
-         "The note changed since it was read (its cid is now #{got["cid"]}, not #{cid}); nothing was written. " <>
+         "The note's cid is now #{got["cid"]}, not #{cid}: it changed since that cid was read, or the cid is wrong. Nothing was written. " <>
            "Its text now: #{inspect(now)}. " <>
            if(is_binary(wanted), do: "Your draft: #{inspect(wanted)}. ", else: "") <>
            "Decide whether to apply your change, with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
      )}
   end
+
+  # A note's text in a refusal: enough to recognize it, never all of a long
+  # one (get_note reads it whole).
+  defp short(text) when is_binary(text) do
+    if String.length(text) > 500,
+      do: String.slice(text, 0, 500) <> "… (#{String.length(text) - 500} more characters)",
+      else: text
+  end
+
+  defp short(other), do: other
 
   # A new note's record, or an existing one's with the changes. A field
   # given as an empty string or list is removed, except text.

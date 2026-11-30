@@ -322,6 +322,9 @@ defmodule AtMcp.MCP.Tools do
   end
 
   @account_errors %{
+    account_starting:
+      {~L"This account is still starting; nothing was done.",
+       {:soon, ~L"Try again in a few seconds: it is ready within seconds."}},
     account_disconnected:
       {~L"This account is disconnected. Its operator can reconnect it through at_mcp's account controls.",
        {:stop, ~L"Until then, trying again will not help."}},
@@ -778,6 +781,31 @@ defmodule AtMcp.MCP.Tools do
         ~L"This link will be refused again: ask whoever ran at_mcp setup for the newest link it printed, with its code."
       )
     )
+  end
+
+  # AtMcp's own refusals, made before anything was sent: said in its own
+  # words, never as the account's service answering, each with what to do.
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = own}, state)
+      when detail in [:already_replied, :maybe_replied, :note_changed, :note_not_found] do
+    {code, advice} =
+      case detail do
+        :already_replied ->
+          {"already_replied", stop(~L"The post has its answer: don't send another.")}
+
+        :maybe_replied ->
+          {"maybe_replied", stop(~L"Check the post's thread for this account's reply first.")}
+
+        :note_changed ->
+          {"note_changed",
+           change_any(
+             ~L"Read the note again with get_note, then decide whether to apply your change with its cid."
+           )}
+
+        :note_not_found ->
+          {"note_not_found", stop(~L"get_notes lists the notes there.")}
+      end
+
+    error(state, code, composed(own), advice)
   end
 
   # A group host refusing a group call (`AtMcp.Spaces`): at_mcp's own code,
@@ -1422,14 +1450,66 @@ defmodule AtMcp.MCP.Tools do
   Where update_seen with no time marks up to: just past the newest
   notification this connection read (`{:ok, iso}`), or `:none` when it read
   none, so nothing it never showed is marked seen, as Slack marks read only
-  what the reader saw.
+  what the reader saw; `{:error, :delivery_unknown}` when what is still being
+  delivered to its agent couldn't be read, and nothing is marked.
   """
   def read_up_to(state) do
     with did when is_binary(did) <- account(state),
          {:ok, %{at: at}} when is_binary(at) <- AtMcp.ReadPositions.get(did, read_key(state)) do
-      {:ok, just_past(at)}
+      before_undelivered(did, just_past(at))
     else
       _ -> :none
+    end
+  end
+
+  # Never past a notification a wake hasn't delivered yet (waiting, on its
+  # way, or to be tried again, in the wake or kept by the store for it):
+  # marked seen, its agent would never answer it. Where either can't say,
+  # nothing is marked (`:delivery_unknown`).
+  @doc false
+  # update_seen's time, given or not, kept before what is still being
+  # delivered to the account's agent: `{:ok, time}` or `{:error,
+  # :delivery_unknown}`.
+  def seen_before_undelivered(state, at) do
+    case account(state) do
+      did when is_binary(did) -> before_undelivered(did, at)
+      _ -> {:ok, at}
+    end
+  end
+
+  defp before_undelivered(did, at) do
+    # The store first: what it keeps it hands to the wake, and lets go only
+    # once the wake has it, so an event moving between them meanwhile is
+    # read in one or the other, never missed by both.
+    with {:ok, in_store} <- AtMcp.Inbound.Store.oldest_unwoken(did),
+         {:ok, in_wake} <- AtMcp.Wake.oldest_undelivered(did) do
+      oldest =
+        [in_wake, in_store]
+        |> Enum.flat_map(fn
+          t when is_binary(t) ->
+            case DateTime.from_iso8601(t) do
+              {:ok, dt, _} -> [dt]
+              _ -> []
+            end
+
+          _ ->
+            []
+        end)
+        |> Enum.min(DateTime, fn -> nil end)
+
+      with %DateTime{} <- oldest,
+           {:ok, at_dt, _} <- DateTime.from_iso8601(at),
+           order when order in [:gt, :eq] <- DateTime.compare(at_dt, oldest) do
+        {:ok,
+         oldest
+         |> DateTime.add(-1, :millisecond)
+         |> DateTime.truncate(:millisecond)
+         |> DateTime.to_iso8601()}
+      else
+        _ -> {:ok, at}
+      end
+    else
+      _ -> {:error, :delivery_unknown}
     end
   end
 
@@ -2469,6 +2549,7 @@ defmodule AtMcp.MCP.Tools do
     {to_text(advice.sentence), %{retry: advice.retry}}
   end
 
+  defp advice({:soon, sentence}), do: %{retry: "after", sentence: sentence, fields: %{}}
   defp advice({:stop, sentence}), do: stop(sentence)
   defp advice({:check_first, sentence}), do: check_first(sentence)
   defp advice({:change, argument}), do: change(argument)

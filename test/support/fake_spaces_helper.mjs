@@ -6,8 +6,11 @@
 // AtMcp's margin), every later one in an hour. Each call is appended to the
 // file `FAKE_LOG`, one JSON line, so a test can see what AtMcp asked.
 import { createInterface } from 'node:readline'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, createHash } from 'node:crypto'
 import { appendFileSync, writeFileSync, mkdirSync, existsSync, readFileSync, unlinkSync } from 'node:fs'
+
+// A version per content, as a real record's cid is: a write changes it.
+const keyedCid = (record) => 'bafykeyed' + createHash('sha256').update(JSON.stringify(record)).digest('hex').slice(0, 12)
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
 const dpopJwk = privateKey.export({ format: 'jwk' })
@@ -168,7 +171,7 @@ const methods = {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
     keyed.set(`${p.space} ${p.collection} ${p.rkey}`, p.record)
-    return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed' }
+    return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: keyedCid(p.record) }
   },
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
@@ -194,7 +197,7 @@ const methods = {
     if (given) return { uri, cid: given.cid, value: given.value }
     const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`)
     if (!record) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
-    return { uri, cid: 'bafykeyed', value: record }
+    return { uri, cid: keyedCid(record), value: record }
   },
   'space.records.delete': (p) => {
     // Deleted elsewhere between a listing and this delete, where a test says so.

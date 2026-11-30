@@ -68,7 +68,9 @@ defmodule AtMcp.ToolSetTest do
   # appeal while one waits, and that two sessions at once could each send one.
   # 2026-11-30: +200 for create_agent's code, the code setup printed beside
   # the link, checked before anything is sent; full set only.
-  @full_bound 136_300
+  # 2026-11-30: +300 for update_note's and delete_note's word that their
+  # cid check doesn't cover two installations at once (L95); full set only.
+  @full_bound 136_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

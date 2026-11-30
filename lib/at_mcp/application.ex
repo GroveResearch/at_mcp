@@ -82,10 +82,12 @@ defmodule AtMcp.Application do
       [
         {Registry, keys: :unique, name: AtMcp.Identity.Registry},
         {Registry, keys: :duplicate, name: AtMcp.Listen.Registry},
-        {AtMcp.Inbound.Store, []},
+        # What wakes an agent is handed to AtMcp.Wake, and kept there, before
+        # the store records it as accepted.
+        {AtMcp.Inbound.Store, [hand_off: &AtMcp.Wake.hand_off/1, bind: &AtMcp.Wake.binding/1]},
         # Wakes an account's agent when a notification needs it: before the
         # identities whose notifications it hears.
-        {AtMcp.Wake, []},
+        {AtMcp.Wake, [pending_path: :default, hand_off: true]},
         # The Spaces helper, before the identities whose OAuth sessions it holds.
         {AtMcp.Spaces.Helper, []},
         {AtMcp.WriteQuota, Application.get_env(:at_mcp, :write_quota, [])},
@@ -93,11 +95,12 @@ defmodule AtMcp.Application do
         AtMcp.AcceptLabelers,
         # Each account's saved settings for a new post's gates, kept briefly.
         AtMcp.PostDefaults,
+        AtMcp.RecentReplies,
         AtMcp.MCP.GrantAttempts,
         AtMcp.Spaces.Previews,
         AtMcp.Spaces.Hearing,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
-        {AtMcp.Inbound, name: AtMcp.Inbound},
+        {AtMcp.Inbound, name: AtMcp.Inbound, receivers: :deliver},
         # N identities (Effects + Listen + optional MCP) — never communal login.
         {AtMcp.Identities, []},
         {Task.Supervisor, name: AtMcp.Accounts.TaskSupervisor},
