@@ -108,6 +108,35 @@ defmodule AtMcp.ToolSurfaceTest do
            "docs/contract.md is out of date: run mix at_mcp.contract_doc"
   end
 
+  # The counts README.md and docs/settings.md give are written by hand in
+  # their sentences, so they are checked against the tools the server
+  # declares (docs/tools.md's are generated).
+  test "README.md and docs/settings.md give the tool counts the server declares" do
+    %{all: all, networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
+
+    readme = File.read!("README.md") |> String.replace(~r/\s+/, " ")
+    settings = File.read!("docs/settings.md") |> String.replace(~r/\s+/, " ")
+
+    for {doc, text, phrases} <- [
+          {"README.md", readme,
+           [
+             "lists #{d.default} of them (#{b.default} on Bluesky)",
+             "groups, #{d.with_spaces} in all",
+             "#{all} tools in all",
+             "(#{d.full} on Delvetown, #{b.full} on Bluesky)"
+           ]},
+          {"docs/settings.md", settings,
+           [
+             "`default`, #{d.default} tools (",
+             "#{b.default} on Bluesky; on Delvetown with the Spaces helper running, #{d.with_spaces},",
+             "(#{d.full} on Delvetown, #{b.full} on Bluesky)"
+           ]}
+        ],
+        phrase <- phrases do
+      assert text =~ phrase, "#{doc} should say \"#{phrase}\": its tool counts are out of date"
+    end
+  end
+
   test "docs/tools.md is what `mix at_mcp.tools_doc` writes from the served tools" do
     path = Mix.Tasks.AtMcp.ToolsDoc.path()
 

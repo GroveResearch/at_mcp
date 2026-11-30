@@ -263,6 +263,17 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # A write as the group that may have been done in part, wrapped as an
+  # unknown outcome by the write path: what was written, and what may have
+  # been, in at_mcp's words, never as the account's service's answer.
+  def respond(
+        {:error,
+         {:write_outcome_unknown,
+          %AtMcp.Effects.Failure{detail: {:partially_done, _, _}} = partial}},
+        state
+      ),
+      do: respond({:error, partial}, state)
+
   def respond({:error, {:write_outcome_unknown, reason}}, state) do
     error(
       state,
@@ -736,6 +747,78 @@ defmodule AtMcp.MCP.Tools do
           change_any(~L"Check the handle or DID, then try again with one that exists.")
         )
     end
+  end
+
+  # Spaces need the account's operator to sign it in (`AtMcp.Spaces.sign_in_needed/2`):
+  # no change to the request helps, and the message names the commands.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal},
+        state
+      )
+      when detail in [:sign_in_needed, :sign_in_ended] do
+    error(
+      state,
+      "sign_in_needed",
+      cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
+      stop(
+        ~L"Trying again won't help until the account's operator signs it in: tell the person who runs you."
+      )
+    )
+  end
+
+  # A setup link the PDS took as spent or expired (`AtMcp.Spaces`): at_mcp's
+  # words for it, since the same link is refused again however the request
+  # changes; only a newer link helps.
+  def respond({:error, %AtMcp.Effects.Failure{detail: :setup_link_spent} = refusal}, state) do
+    error(
+      state,
+      "setup_link_spent",
+      cat([~L"error: ", own_words(refusal)]),
+      stop(
+        ~L"This link will be refused again: ask whoever ran at_mcp setup for the newest link it printed, with its code."
+      )
+    )
+  end
+
+  # A group host refusing a group call (`AtMcp.Spaces`): at_mcp's own code,
+  # a plain sentence and what to do next, with the host's words after them
+  # only where they name none of its methods or scopes. Never said as the
+  # account's service's answer.
+  def respond({:error, %AtMcp.Effects.Failure{} = refusal}, state)
+      when (refusal.kind == :refused and refusal.service == :group_host) or
+             (is_tuple(refusal.detail) and tuple_size(refusal.detail) == 3 and
+                elem(refusal.detail, 0) == :partially_done) or
+             refusal.detail in [
+               :request_expired,
+               :request_not_offered,
+               :no_invite_inbox,
+               :group_host_auth_refused,
+               :group_host_unavailable
+             ] or
+             (is_tuple(refusal.detail) and elem(refusal.detail, 0) == :founding) do
+    {code, plain, advice} = group_host_refusal(refusal)
+
+    host_code =
+      case refusal.detail do
+        {:founding, c} when is_binary(c) -> c
+        c when is_binary(c) -> c
+        _ -> nil
+      end
+
+    error(
+      state,
+      code,
+      cat([~L"error: ", plain, group_host_said(refusal)]),
+      advice,
+      Map.reject(
+        %{
+          http_status: refusal.status,
+          group_host_error: host_code,
+          outcome: if(refusal.kind == :indeterminate, do: "unknown")
+        },
+        fn {_, v} -> is_nil(v) end
+      )
+    )
   end
 
   # at_mcp's own refusal, made before it sent what was asked: an argument it
@@ -1674,6 +1757,166 @@ defmodule AtMcp.MCP.Tools do
   defp without_keys(list, keys) when is_list(list), do: Enum.map(list, &without_keys(&1, keys))
   defp without_keys(other, _keys), do: other
 
+  # A founding refusal at_mcp already put in its own words (`founding_failure`).
+  defp group_host_refusal(%{detail: {:founding, host}} = f) do
+    {code, advice} =
+      case host do
+        "HandleTaken" ->
+          {"group_name_taken", change("name")}
+
+        "InvalidHandle" ->
+          {"group_name_invalid", change("name")}
+
+        "FounderCheckUnavailable" ->
+          {"group_host_unavailable", wait(60)}
+
+        "AccountCreationFailed" ->
+          {"group_host_unavailable", now()}
+
+        _ ->
+          {"group_founding_not_allowed",
+           stop(
+             ~L"Trying again will be refused the same way: the group host decides who may start groups."
+           )}
+      end
+
+    {code, composed_words(f), advice}
+  end
+
+  defp group_host_refusal(%{detail: :request_expired} = f),
+    do:
+      {"request_expired", composed_words(f),
+       stop(
+         ~L"Ask the app for a fresh request. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting for a member."
+       )}
+
+  defp group_host_refusal(%{detail: :group_host_auth_refused} = f),
+    do:
+      {"group_host_credentials_refused", composed_words(f),
+       stop(
+         ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
+       )}
+
+  defp group_host_refusal(%{detail: :group_host_unavailable} = f),
+    do: {"group_host_unavailable", composed_words(f), wait(30)}
+
+  # A batch as the group that failed after some of its writes went through:
+  # what was done and what wasn't, never "nothing was changed".
+  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}, kind: :refused} = f),
+    do:
+      {"group_partially_done", composed_words(f),
+       stop(
+         ~L"Check the group before trying again: what was written stays written, and the whole call would write it again."
+       )}
+
+  # Part of it may have been done: the outcome of the rest is unknown.
+  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}} = f),
+    do:
+      {"group_partially_done", composed_words(f),
+       check_first(
+         ~L"Check the group before trying again: some of this may have been written, and the whole call would write it again."
+       )}
+
+  # A group host whose name DNS has no answer for, on any group call: it
+  # couldn't be reached, not a request it turned down.
+  defp group_host_refusal(%{detail: :no_such_host}),
+    do:
+      {"group_host_unavailable",
+       ~L"The group host couldn't be reached (its address doesn't resolve). Nothing was changed.",
+       wait(30)}
+
+  # A lookup of its name that failed for now (EAI_AGAIN): not a name that
+  # doesn't exist.
+  defp group_host_refusal(%{detail: :dns_unavailable}),
+    do:
+      {"group_host_unavailable",
+       ~L"The group host couldn't be reached (its address couldn't be looked up just now). Nothing was changed.",
+       wait(30)}
+
+  defp group_host_refusal(%{detail: :request_not_offered} = f),
+    do:
+      {"request_not_offered", composed_words(f),
+       stop(
+         ~L"Trying again will be refused the same way: ask the app for a new sign-in link. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting for a member."
+       )}
+
+  defp group_host_refusal(%{detail: :no_invite_inbox} = f),
+    do:
+      {"no_invite_inbox", composed_words(f),
+       stop(
+         ~L"Trying again will be refused the same way until they have an invite inbox: ask them to open groups in their app first."
+       )}
+
+  defp group_host_refusal(%{detail: detail, status: status}) do
+    cond do
+      status == 429 or detail == "RateLimitExceeded" ->
+        {"group_host_rate_limited",
+         ~L"The group host is limiting how often this account calls it. Nothing was changed.",
+         wait(60)}
+
+      detail in ["InsufficientScope", "ScopeMissing"] ->
+        {"group_sign_in_lacks_access",
+         ~L"The group host says this account's sign-in doesn't cover that. Nothing was changed.",
+         stop(
+           ~L"Trying again won't help until the person who runs you signs this account in again with that access: tell them."
+         )}
+
+      detail in ["GroupNotFound", "NotFound"] or status == 404 ->
+        {"group_not_found", ~L"The group host doesn't know that group. Nothing was changed.",
+         change(
+           "group",
+           ~L"Check the group's DID or handle with get_my_groups, and try again."
+         )}
+
+      status == 403 or
+          detail in ["NotAllowed", "Forbidden", "InsufficientRole", "NotAMember", "NotMember"] ->
+        {"group_not_allowed",
+         ~L"The group host didn't let this account do that: its role in the group doesn't allow it, or it isn't a member. Nothing was changed.",
+         stop(
+           ~L"Trying again will be refused the same way: ask one of the group's admins, or check your groups and roles with get_my_groups."
+         )}
+
+      is_integer(status) and status >= 500 ->
+        {"group_host_unavailable", ~L"The group host is unavailable. Nothing was changed.",
+         wait(30)}
+
+      true ->
+        {"group_host_refused", ~L"The group host turned this request down. Nothing was changed.",
+         change_any(~L"Change the request before trying again: the same one is refused again.")}
+    end
+  end
+
+  defp composed_words(%{message: m}) when is_binary(m) and m != "", do: literal(m)
+  defp composed_words(_), do: ~L"The group host refused this."
+
+  # The host's own words after at_mcp's, without the method that answered
+  # (the helper's "org.atgrp.x answered 403 Code: words") and only when they
+  # name no method or scope themselves.
+  @nsid ~r/\b(?:org\.atgrp|com\.atproto|town\.delve|app\.bsky|chat\.bsky|tools\.ozone)\.[A-Za-z0-9.#]+|\brpc:|\bspace:|\binclude:/
+
+  defp group_host_said(%{detail: {:founding, _}}), do: ~L""
+  defp group_host_said(%{detail: :request_expired}), do: ~L""
+  defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
+  defp group_host_said(%{detail: :request_not_offered}), do: ~L""
+  defp group_host_said(%{detail: :no_such_host}), do: ~L""
+  defp group_host_said(%{detail: :dns_unavailable}), do: ~L""
+  defp group_host_said(%{detail: {:partially_done, _, _}}), do: ~L""
+  defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
+  defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""
+
+  defp group_host_said(%{message: m, detail: detail}) when is_binary(m) do
+    said =
+      m
+      |> String.replace(~r/\A\S+ answered \d{3}(?: [A-Za-z]+)?(?:: )?/, "")
+      |> String.trim()
+
+    if said == "" or said == detail or Regex.match?(@nsid, said),
+      do: ~L"",
+      else: cat([~L" The group host said: ", literal(said)])
+  end
+
+  defp group_host_said(_), do: ~L""
+
   # What a refusal's message says, which AtMcp composed from its own words
   # and, at times, the service's: one literal.
   defp composed(%{message: message}), do: cat([~L"error: ", literal(message)])
@@ -1868,9 +2111,16 @@ defmodule AtMcp.MCP.Tools do
   end
 
   def identity_status(effects) do
+    starting? = AtMcp.Effects.starting?(effects)
+
     status = %{
+      # Right after start-up, before the first sign-in ends, it says so,
+      # with the DID it was set up with, rather than nulls and zeros.
+      state: if(starting?, do: "starting", else: "running"),
       logged_in: AtMcp.Effects.logged_in?(effects),
-      did: AtMcp.Effects.session_did(effects),
+      did:
+        AtMcp.Effects.session_did(effects) ||
+          if(starting?, do: AtMcp.Effects.expected_did(effects)),
       login_count: AtMcp.Effects.login_count(effects),
       handle: AtMcp.Effects.session_handle(effects),
       # Which network this account acts on, and what its post record allows.
@@ -1965,7 +2215,7 @@ defmodule AtMcp.MCP.Tools do
           {:ok, %{"held" => false}},
           AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
         ) ->
-          AtMcp.Spaces.SignIns.needed(identity[:handle] || identity[:did])
+          AtMcp.Spaces.SignIns.needed(identity[:did], identity[:handle])
 
         true ->
           nil

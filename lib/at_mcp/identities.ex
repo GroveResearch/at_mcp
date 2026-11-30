@@ -250,6 +250,15 @@ defmodule AtMcp.Identities do
       key_file: account["key_file"]
     ]
 
+    # The key file's contents, as a digest: a key replaced in place (repair
+    # of a saved agent) changes the account's options, so reload restarts
+    # it with the new key, though its entry names the same path.
+    opts =
+      case key_digest(account["key_file"]) do
+        nil -> opts
+        digest -> Keyword.put(opts, :key_digest, digest)
+      end
+
     opts =
       if Map.has_key?(account, "delivery"),
         do: Keyword.put(opts, :delivery, account["delivery"]),
@@ -267,6 +276,15 @@ defmodule AtMcp.Identities do
         opts
     end
   end
+
+  defp key_digest(path) when is_binary(path) do
+    case File.read(path) do
+      {:ok, body} -> Base.encode16(:crypto.hash(:sha256, body), case: :lower)
+      _ -> nil
+    end
+  end
+
+  defp key_digest(_), do: nil
 
   defp put_present(opts, _key, nil), do: opts
   defp put_present(opts, key, value), do: Keyword.put(opts, key, value)

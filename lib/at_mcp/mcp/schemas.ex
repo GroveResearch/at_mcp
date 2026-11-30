@@ -1524,6 +1524,10 @@ defmodule AtMcp.MCP.Schemas do
 
   defp identity_status_schema do
     object(%{
+      "state" =>
+        nullable_string(
+          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after"
+        ),
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
         nullable_string("When the account is logged out: that it is, and what happens next"),
@@ -1761,7 +1765,25 @@ defmodule AtMcp.MCP.Schemas do
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
           ),
         "appview_request" =>
-          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
+          nullable_string(
+            "The AppView's request_uri to approve, with preview_group_app first; given only while the group host still takes it"
+          ),
+        "appview_request_used" =>
+          nullable_boolean(
+            "True when the AppView still asks with a request approved here, so it doesn't read the group yet: nothing to approve on it"
+          ),
+        "appview_delivery" =>
+          nullable_string(
+            "For a request used here: yes, its approval reached the AppView (a request is recorded as used only then)"
+          ),
+        "appview_request_expired" =>
+          nullable_boolean(
+            "True when the group host says the AppView's last request is gone (expired, or used): nothing to approve until it asks again"
+          ),
+        "appview_request_unavailable" =>
+          nullable_boolean(
+            "True when the group host turned down a check of the AppView's request, so it isn't offered: nothing to approve until it asks again"
+          ),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"
@@ -1872,6 +1894,10 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "group" => group_schema(),
         "role" => nullable_string("This account's role in the new group: admin"),
+        "name_note" =>
+          nullable_string(
+            "When this account already runs a group with the same name: which one (the new group is made all the same)"
+          ),
         "members_space" => nullable_string("The group's members space"),
         "feeds" => %{
           "type" => ["array", "null"],
@@ -1980,6 +2006,7 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "left" => nullable_boolean(),
         "group" => nullable_string(),
+        "group_name" => nullable_string("The group as people know it: its name, else its handle"),
         "confirmation_removed" =>
           nullable_boolean("Whether this account's membership confirmation was removed first")
       })
@@ -1991,7 +2018,18 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when the report was sent to the group's moderation queue"),
         "group" => moderation_group_schema(),
         "subject" => nullable_string("What was reported: a post's at:space/ URI, or a DID"),
+        "cid" => nullable_string("For a post: the version reported, as this account read it"),
         "reason" => nullable_string(),
+        "reported_before" =>
+          nullable_string(
+            "When this account last reported the same subject in this group, by its own record; null for a first report"
+          ),
+        "reported_times_before" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many times this account reported the same subject in this group before, by its own record; null for a first report"
+        },
+        "subject_handle" => nullable_string("For a member reported: their handle"),
         "event_id" => nullable_string("The report's id in the group's moderation queue"),
         "created_at" => nullable_string("When the group host took it")
       })
@@ -2067,6 +2105,20 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
           ),
+        "consumed" =>
+          nullable_boolean(
+            "For the town AppView: the group host took the approval, so the request is used and can't be approved again"
+          ),
+        "delivered" =>
+          nullable_string(
+            "For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on"
+          ),
+        "reading" =>
+          nullable_boolean(
+            "For the town AppView: whether it says it reads the group after the approval (approved is true only then)"
+          ),
+        "note" =>
+          nullable_string("What became of the approval, and what follows, for the town AppView"),
         "request" => any_object()
       })
 

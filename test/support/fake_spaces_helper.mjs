@@ -29,6 +29,8 @@ const expandSets = (scope) =>
     `rpc?${agentMethods.map((m) => `lxm=town.delve.agent.${m}`).join('&')}&aud=${aud}`)
 const written = []
 const keyed = new Map()
+// How many times each fixture record has been read, for one that changes.
+const recordReads = new Map()
 
 // As the account asked for, when a call names one (an agent signing in
 // with its own key, say).
@@ -44,6 +46,8 @@ const creds = (as) => ({
 
 const methods = {
   'oauth.credentials': (p) => {
+    // A helper whose saved sign-in can't be read now, where a test says so.
+    if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
     if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = p.relogin.scope
     if (p.refresh) {
       n++
@@ -127,7 +131,7 @@ const methods = {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
     const rkey = `3kfake${written.length}`
-    written.push({ rkey, record: p.record })
+    written.push({ rkey, record: p.record, space, collection: p.collection })
     return { uri: `${space}/${did}/${p.collection}/${rkey}`, cid: 'bafyfake' }
   },
   // As the PDS answers: records with their key and CID, and no URI. A space
@@ -140,6 +144,14 @@ const methods = {
     const known = fixture().existing
     if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
       return { records: (fixture().own ?? {})[space] ?? [] }
+    }
+    // A group's feed: this account's own records there, from its own repository.
+    if (space.includes('/town.delve.space.feed/')) {
+      return {
+        records: written
+          .filter((w) => w.space === space)
+          .map(({ rkey, record, collection }) => ({ collection, rkey, cid: 'bafyfake', value: record })),
+      }
     }
     // Its own spaces, and its state space under its principal.
     if (!space.startsWith(`at:space/${did}/`) && !space.endsWith(`/town.delve.space.agent/${did}`)) {
@@ -159,21 +171,70 @@ const methods = {
     return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed' }
   },
   'space.records.get': (p) => {
+    const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // A generic NotFound for a record, where a test says so.
+    if ((fixture().not_found ?? []).includes(uri)) {
+      throw { class: 'refused', code: 'NotFound', status: 404, message: 'not found' }
+    }
+    // A space this account may not read, where a test says so.
+    if ((fixture().deny ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
+    }
+    // Another account's record a test puts there (the fixture's records, by
+    // URI, with its cid), or one this helper wrote. A list is the record as
+    // each read finds it, one read after another, the last staying: a
+    // record that changes between reads.
+    const given = (fixture().records ?? {})[uri]
+    if (Array.isArray(given)) {
+      const n = recordReads.get(uri) ?? 0
+      recordReads.set(uri, n + 1)
+      const now = given[Math.min(n, given.length - 1)]
+      return { uri, cid: now.cid, value: now.value }
+    }
+    if (given) return { uri, cid: given.cid, value: given.value }
     const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`)
     if (!record) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
-    return { uri: `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`, cid: 'bafykeyed', value: record }
+    return { uri, cid: 'bafykeyed', value: record }
   },
   'space.records.delete': (p) => {
+    // Deleted elsewhere between a listing and this delete, where a test says so.
+    if (fixture().delete_missing) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
     // An old space's host that is down, where a test says so.
     if (fixture().refuse_delete) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     keyed.delete(`${p.space} ${p.collection} ${p.rkey}`)
+    const at = written.findIndex((w) => w.rkey === p.rkey && w.space === p.space)
+    if (at >= 0) written.splice(at, 1)
     return {}
   },
   // Calls as a group: each answered as written. FAKE_GROUP_REFUSE, or the
   // fixture's group_refuse, names an error the host gives instead.
   'group.act': (p) => {
     const refuse = process.env.FAKE_GROUP_REFUSE ?? fixture().group_refuse
-    if (refuse) throw { class: 'refused', code: refuse, status: 400, message: 'refused' }
+    // A refusal after the first `group_refuse_after` calls went through.
+    if (refuse && fixture().group_refuse_after > 0 && p.calls.length > fixture().group_refuse_after) {
+      const f = fixture()
+      throw {
+        class: f.group_refuse_class ?? 'refused',
+        code: refuse,
+        message: f.group_refuse_message ?? 'refused',
+        // As many as went through, or a count a test gives.
+        completed: f.group_refuse_completed ?? f.group_refuse_after,
+      }
+    }
+    if (refuse) {
+      // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".
+      const f = fixture()
+      // A status of null: a refusal the host never answered (its name doesn't resolve).
+      const status = 'group_refuse_status' in f ? (f.group_refuse_status ?? undefined) : 400
+      throw { class: 'refused', code: refuse, status, message: f.group_refuse_message ?? 'refused' }
+    }
+    // A record the group writes is there to read back, as on the host,
+    // unless the fixture says the host answers without applying it.
+    if (!fixture().group_drop_writes) {
+      for (const c of p.calls) {
+        if (c.method === 'com.atproto.space.putRecord') keyed.set(`${c.body.space} ${c.body.collection} ${c.body.rkey}`, c.body.record)
+      }
+    }
     return {
       results: p.calls.map((c) => ({
         uri: `${c.body.space ?? 'at:space/x'}/${c.body.repo ?? 'x'}/${c.body.collection ?? 'x'}/${c.body.rkey ?? '3kgroupfake'}`,
@@ -183,8 +244,17 @@ const methods = {
   },
   'space.records.clear': (p) => ({}),
   'space.all': (p) => {
-    const given = (fixture().all ?? {})[p.space]
-    if (given) return { records: given, more: false }
+    const f = fixture()
+    // A space this account may not read (a former member's), or one cut off
+    // past the read's limit, where a test says so.
+    if ((f.deny ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
+    }
+    const more = (f.more ?? []).includes(p.space)
+    const given = (f.all ?? {})[p.space]
+    if (given) return { records: given, more }
+    // A group's members space, which every member reads: empty unless given.
+    if (p.space.endsWith('/org.atgrp.members/self')) return { records: [], more }
     if (!p.space.startsWith(`at:space/${did}/`)) {
       throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
     }
@@ -197,17 +267,42 @@ const methods = {
   },
   'key.prove': (p) => ({ proof: 'proof:' + JSON.stringify({ iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }) }),
   // As the helper: the readers are added once, when the inbox is made.
+  // FAKE_FIXTURE's inbox_readers_refused: a sign-in that can make the inbox
+  // but not list the reader (its scope can't update the inbox).
   'inbox.ensure': (p) => {
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const created = !spaces.has(uri)
     spaces.add(uri)
-    if (created) for (const r of inboxReaders) inboxMembers.add(r)
+    const missing = inboxReaders.filter((r) => !inboxMembers.has(r))
+    if (!p.vetoed && (created || p.addReaders) && missing.length) {
+      if (fixture().inbox_readers_refused) {
+        return { space: uri, created, readers: inboxReaders, added: [], listed: [], readersRefused: 'scope does not allow updating this space' }
+      }
+      if (fixture().inbox_readers_added_unknown) {
+        // Listed, but the answer was lost.
+        for (const r of missing) inboxMembers.add(r)
+        throw { class: 'indeterminate', code: 'socket_hang_up', message: 'socket hang up' }
+      }
+      if (fixture().inbox_readers_unknown) {
+        // An answer that says neither: thrown, as the helper does.
+        throw { class: 'indeterminate', code: 'socket_hang_up', message: 'socket hang up' }
+      }
+      for (const r of missing) inboxMembers.add(r)
+      return { space: uri, created, readers: inboxReaders, added: missing, listed: inboxReaders }
+    }
     const listed = inboxReaders.filter((r) => inboxMembers.has(r))
-    return { space: uri, created, readers: inboxReaders, added: created ? inboxReaders : [], listed }
+    return { space: uri, created, readers: inboxReaders, added: [], listed }
   },
   // The account takes a member off its inbox (the reader, say).
   'space.members.remove': (p) => {
     for (const m of p.members ?? []) inboxMembers.delete(m.did ?? m)
+    return { members: [...inboxMembers].map((d) => ({ did: d })) }
+  },
+  'space.members.list': (p) => ({ members: [...inboxMembers].map((d) => ({ did: d })) }),
+  // For tests: the account's inbox gone, as if deleted, so the next is new.
+  'test.inbox.forget': (p) => {
+    spaces.delete(`at:space/${did}/org.atgrp.inbox/self`)
+    inboxMembers.clear()
     return {}
   },
   'init': (p) => {
@@ -239,7 +334,7 @@ rl.on('line', async (line) => {
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }
   } catch (e) {
-    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status } } }
+    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status, completed: e.completed } } }
   }
   process.stdout.write(JSON.stringify(out) + '\n')
 })
