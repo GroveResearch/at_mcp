@@ -5477,6 +5477,9 @@ defmodule AtMcp.Effects.ProtoRune do
       {:error, :invalid_format} ->
         {:error, {:handle_not_resolved, handle}}
 
+      # Said as not resolving now (`handle_not_resolved`), never as no
+      # account having it: the PDS answers so too when the handle's own DNS
+      # or HTTPS fails.
       {:error, %ProtoRune.XRPC.Error{http_status: 400, reason: reason}}
       when reason in [:handle_not_found, :invalid_request] ->
         {:error, {:handle_not_resolved, handle}}

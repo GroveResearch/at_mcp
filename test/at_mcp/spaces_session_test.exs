@@ -44,8 +44,12 @@ defmodule AtMcp.SpacesSessionTest do
             handle == "broken.test" ->
               {503, %{error: "InternalServerError", message: "resolver failed"}}
 
-            is_nil(Application.get_env(:at_mcp, :spaces_session_test_handles, %{})[handle]) ->
+            # A 400 that isn't the lexicon's HandleNotFound.
+            handle == "unclear.test" ->
               {400, %{error: "InvalidRequest", message: "Unable to resolve handle"}}
+
+            is_nil(Application.get_env(:at_mcp, :spaces_session_test_handles, %{})[handle]) ->
+              {400, %{error: "HandleNotFound", message: "Unable to resolve handle"}}
 
             true ->
               nil
@@ -1024,12 +1028,20 @@ defmodule AtMcp.SpacesSessionTest do
             record: %{agent: "did:plc:someonexxxxxxxxxxxxxxxxx"}
           },
           "did:plc:nonexxxxxxxxxxxxxxxxxxxx" => %{found: false},
-          "did:plc:forgedxxxxxxxxxxxxxxxxxx" => "ProofInvalid"
+          "did:plc:forgedxxxxxxxxxxxxxxxxxx" => "ProofInvalid",
+          # The helper can't check a proof against the key it was given.
+          "did:plc:keylessxxxxxxxxxxxxxxxxx" => "KeyUnreadable"
         }
       })
     )
 
     s = session_of()
+
+    assert AtMcp.Spaces.endorsement(
+             s,
+             "did:plc:keylessxxxxxxxxxxxxxxxxx",
+             "did:plc:agentxxxxxxxxxxxxxxxxxxx"
+           ) == "key_unreadable"
 
     assert AtMcp.Spaces.endorsement(
              s,
@@ -1062,14 +1074,19 @@ defmodule AtMcp.SpacesSessionTest do
            ) == "unavailable"
 
     # Checked at the principal's PDS, against the key its DID document names.
-    [check | _] = Enum.filter(calls(ctx.log), &(&1["method"] == "record.verify"))
+    [check | _] =
+      Enum.filter(
+        calls(ctx.log),
+        &(&1["method"] == "record.verify" and
+            &1["params"]["did"] == "did:plc:goodxxxxxxxxxxxxxxxxxxxx")
+      )
 
     assert check["params"] == %{
              "pds" => "https://pds.test",
              "did" => "did:plc:goodxxxxxxxxxxxxxxxxxxxx",
              "collection" => "link.ident.endorsement",
              "rkey" => "did:plc:agentxxxxxxxxxxxxxxxxxxx",
-             "signingKey" => "did:key:zQ3shKey"
+             "signingKey" => "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"
            }
 
     # A DID document with its key in the legacy form (the bare point,
@@ -1158,12 +1175,45 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     # A handle its PDS says no account has.
-    assert {"account_not_found", text} = said.(AtMcp.Spaces.get_principals(s, "nobody.test"))
-    assert text =~ "No account has the handle nobody.test."
+    assert {"handle_not_resolved", text} = said.(AtMcp.Spaces.get_principals(s, "nobody.test"))
+    assert text =~ "@nobody.test doesn't resolve to an account right now."
 
     # A DID its directory has no document for.
     assert {"account_not_found", text} = said.(AtMcp.Spaces.get_principals(s, gone))
     assert text =~ "No DID #{gone} is registered."
+
+    # A 400 that isn't HandleNotFound: not a no.
+    assert {"account_unchecked", text} = said.(AtMcp.Spaces.get_principals(s, "unclear.test"))
+    assert text =~ "Couldn't check whether unclear.test names an account"
+    refute text =~ "No account"
+
+    # A tombstoned DID: deactivated at its directory, not never registered.
+    tombed = "did:plc:aaaaaaaaaaaaaaaaaatombed"
+
+    assert {"account_deactivated", text} = said.(AtMcp.Spaces.get_principals(s, tombed))
+    assert text =~ "#{tombed} has been deactivated at its directory."
+    refute text =~ "is registered"
+
+    # A did:plc whose directory's own name doesn't resolve: couldn't check,
+    # not a DID that isn't registered (that is a did:web's host alone).
+    previous = Req.default_options()
+
+    Req.default_options(
+      Keyword.put(previous, :adapter, fn req ->
+        if req.url.host == "plc-directory.test",
+          do: {req, %Req.TransportError{reason: :nxdomain}},
+          else: Req.Finch.run(req)
+      end)
+    )
+
+    Application.put_env(:at_mcp, :plc_url, "http://plc-directory.test")
+
+    assert {"account_unchecked", text} = said.(AtMcp.Spaces.get_principals(s, gone))
+    assert text =~ "its directory's address doesn't resolve"
+    refute text =~ "is registered"
+
+    Req.default_options(previous)
+    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
 
     # A resolver that fails: couldn't check, never doesn't exist.
     for actor <- ["broken.test", broken] do
@@ -1182,10 +1232,10 @@ defmodule AtMcp.SpacesSessionTest do
 
     # get_profile: the AppView's refusal of a profile is checked with the
     # resolver, and said as it says.
-    assert {"account_not_found", text} =
+    assert {"handle_not_resolved", text} =
              said.(AtMcp.Effects.get_profile(ctx.effects, "nobody.test"))
 
-    assert text =~ "No account has the handle nobody.test."
+    assert text =~ "@nobody.test doesn't resolve to an account right now."
 
     assert {"account_not_found", text} = said.(AtMcp.Effects.get_profile(ctx.effects, gone))
     assert text =~ "No DID #{gone} is registered."
@@ -3269,6 +3319,10 @@ defmodule AtMcp.SpacesSessionTest do
         did == "did:plc:gonexxxxxxxxxxxxxxxxxxxx" or String.ends_with?(did, "gone") ->
           send_resp(conn, 404, "not found")
 
+        # A tombstone: registered, then deactivated.
+        String.ends_with?(did, "tombed") ->
+          send_resp(conn, 410, "gone")
+
         # A directory failing, where a test asks for it.
         did == "did:plc:brokenxxxxxxxxxxxxxxxxxx" or String.ends_with?(did, "broken") ->
           send_resp(conn, 503, "unavailable")
@@ -3282,7 +3336,11 @@ defmodule AtMcp.SpacesSessionTest do
               ["at://#{did}.test"] ++ Enum.map(agent_of, &"https://ident.link/agent-of/#{&1}"),
             verificationMethod: [
               Application.get_env(:at_mcp, :spaces_session_test_key_methods, %{})[did] ||
-                %{id: "#{did}#atproto", type: "Multikey", publicKeyMultibase: "zQ3shKey"}
+                %{
+                  id: "#{did}#atproto",
+                  type: "Multikey",
+                  publicKeyMultibase: "zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"
+                }
             ],
             service: [
               %{
@@ -3697,17 +3755,17 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~
                "@helper.test did:plc:newagentxxxxxxxxxxxxxxxx · active, 1 open session · last active 2026-11-28T18:30:00.000Z"
 
-      # Its session from create_agent, still held here: said as at_mcp's,
-      # never as the agent's own.
-      assert a.session_here == false
+      # Credentials saved here (create_agent's sign-in): said as that, never
+      # as one of the open sessions the PDS counts, which isn't known.
+      assert a.credentials_here == false
       File.write!(ctx.fixture, Jason.encode!(%{held: ["did:plc:newagentxxxxxxxxxxxxxxxx"]}))
       on_exit(fn -> File.write!(ctx.fixture, Jason.encode!(%{})) end)
 
       assert {:ok, %{agents: [held]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
-      assert held.session_here == true
+      assert held.credentials_here == true
 
       assert AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [held]}))) =~
-               "active, 1 open session (at_mcp on this installation holds one, from setting the agent up or from the agent running here) · last active"
+               "active, 1 open session; at_mcp on this installation keeps a sign-in for it (from setting the agent up, or from the agent running here) · last active"
 
       File.write!(ctx.fixture, Jason.encode!(%{}))
 

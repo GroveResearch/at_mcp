@@ -2211,9 +2211,9 @@ defmodule AtMcp.MCP.Schemas do
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
               "sessions" => %{"type" => ["integer", "null"]},
-              "session_here" =>
+              "credentials_here" =>
                 nullable_boolean(
-                  "True when at_mcp on this installation holds one of the agent's open sessions: the one create_agent signed in with to set it up, or the agent's own where it runs here"
+                  "True when at_mcp on this installation keeps a sign-in for the agent: create_agent's, or the agent's own where it runs here. Whether it is among the open sessions the PDS counts isn't known"
                 ),
               "last_active_at" =>
                 nullable_string(

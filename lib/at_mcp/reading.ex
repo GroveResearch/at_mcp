@@ -2123,9 +2123,9 @@ defmodule AtMcp.Reading do
                 cat([
                   ~L", ",
                   count(a["sessions"], ~L"open session", ~L"open sessions"),
-                  if(a["session_here"] == true and a["sessions"] > 0,
+                  if(a["credentials_here"] == true,
                     do:
-                      ~L" (at_mcp on this installation holds one, from setting the agent up or from the agent running here)"
+                      ~L"; at_mcp on this installation keeps a sign-in for it (from setting the agent up, or from the agent running here)"
                   )
                 ])
             )

@@ -82,6 +82,7 @@ const methods = {
   'record.verify': (p) => {
     const v = (fixture().verify ?? {})[p.did]
     if (v === 'ProofInvalid') throw { class: 'refused', code: 'ProofInvalid', message: 'proof does not hold' }
+    if (v === 'KeyUnreadable') throw { class: 'refused', code: 'KeyUnreadable', message: "the signing key isn't one whose proofs can be checked" }
     if (!v) throw { class: 'indeterminate', code: 'transport', message: 'no answer' }
     return v
   },

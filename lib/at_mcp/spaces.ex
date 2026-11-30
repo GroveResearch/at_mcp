@@ -4970,7 +4970,7 @@ defmodule AtMcp.Spaces do
       views =
         for a <- listed["agents"] || [] do
           view = agent_view(a)
-          Map.put(view, :session_here, view.sessions > 0 and session_here?(view.did))
+          Map.put(view, :credentials_here, credentials_here?(view.did))
         end
 
       me = Session.did(session)
@@ -4992,15 +4992,15 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Whether at_mcp on this installation holds a session for the agent: the
-  # one create_agent signed in with to set it up, or the agent's own where it
-  # runs here. The PDS counts it among the agent's open sessions, so they
-  # are said with it, never as the agent's own doing.
-  defp session_here?(did) when is_binary(did) do
+  # Whether at_mcp on this installation has saved credentials for the agent
+  # (a session the helper keeps: create_agent's, or the agent's own where it
+  # runs here). That they are among the sessions the PDS counts isn't known,
+  # so only that they are saved here is said.
+  defp credentials_here?(did) when is_binary(did) do
     match?({:ok, %{"held" => true}}, Helper.call("oauth.status", %{did: did}))
   end
 
-  defp session_here?(_did), do: false
+  defp credentials_here?(_did), do: false
 
   defp agent_view(a) do
     keys = a["loginKeys"] || []
@@ -5465,6 +5465,7 @@ defmodule AtMcp.Spaces do
         {:ok, %{"found" => true, "record" => %{"agent" => ^agent}}} -> "confirmed"
         {:ok, %{"found" => _}} -> "not_endorsed"
         {:error, %Failure{detail: "ProofInvalid"}} -> "proof_invalid"
+        {:error, %Failure{detail: "KeyUnreadable"}} -> "key_unreadable"
         _ -> "unavailable"
       end
     else
@@ -5545,8 +5546,16 @@ defmodule AtMcp.Spaces do
   `0x80 0x24` P-256) and compressed. `{:error, :key_unreadable}` for any
   other form, which is never taken for a key that doesn't verify.
   """
-  def signing_did_key(%{"type" => "Multikey", "publicKeyMultibase" => "z" <> _ = multibase}),
-    do: {:ok, "did:key:" <> multibase}
+  def signing_did_key(%{"type" => "Multikey", "publicKeyMultibase" => "z" <> encoded} = m) do
+    # Taken as it is once it is a K-256 or P-256 key on its curve.
+    with {:ok, <<codec::binary-2, point::binary-33>>} <- base58_decode(encoded),
+         {:ok, curve} <- curve_of(codec),
+         :ok <- on_curve(point, curve) do
+      {:ok, "did:key:" <> m["publicKeyMultibase"]}
+    else
+      _ -> {:error, :key_unreadable}
+    end
+  end
 
   def signing_did_key(%{"type" => type, "publicKeyMultibase" => "z" <> encoded})
       when type in ["EcdsaSecp256k1VerificationKey2019", "EcdsaSecp256r1VerificationKey2019"] do
@@ -5554,7 +5563,9 @@ defmodule AtMcp.Spaces do
       if type == "EcdsaSecp256k1VerificationKey2019", do: <<0xE7, 0x01>>, else: <<0x80, 0x24>>
 
     with {:ok, bytes} <- base58_decode(encoded),
-         {:ok, point} <- compressed_point(bytes, codec) do
+         {:ok, point} <- compressed_point(bytes, codec),
+         {:ok, curve} <- curve_of(codec),
+         :ok <- on_curve(point, curve) do
       {:ok, "did:key:z" <> base58_encode(codec <> point)}
     else
       _ -> {:error, :key_unreadable}
@@ -5563,12 +5574,22 @@ defmodule AtMcp.Spaces do
 
   def signing_did_key(_method), do: {:error, :key_unreadable}
 
-  # The point compressed: `02` or `03` (y's parity) and x. A point already
-  # carrying its multicodec, as some servers write it under the legacy
-  # type, is taken as it is.
-  defp compressed_point(<<0x04, x::binary-32, y::binary-32>>, _codec) do
-    parity = if rem(:binary.last(y), 2) == 0, do: 0x02, else: 0x03
-    {:ok, <<parity>> <> x}
+  # The point compressed: `02` or `03` (y's parity) and x, from an
+  # uncompressed point that is on its curve. A point already carrying its
+  # multicodec, as some servers write it under the legacy type, is taken as
+  # it is.
+  defp compressed_point(<<0x04, x::binary-32, y::binary-32>>, codec) do
+    {:ok, curve} = curve_of(codec)
+    %{p: p, a: a, b: b} = curve
+    xi = :binary.decode_unsigned(x)
+    yi = :binary.decode_unsigned(y)
+
+    if xi < p and yi < p and Integer.mod(yi * yi - (xi * xi * xi + a * xi + b), p) == 0 do
+      parity = if rem(yi, 2) == 0, do: 0x02, else: 0x03
+      {:ok, <<parity>> <> x}
+    else
+      :error
+    end
   end
 
   defp compressed_point(<<prefix, _x::binary-32>> = point, _codec) when prefix in [0x02, 0x03],
@@ -5579,6 +5600,43 @@ defmodule AtMcp.Spaces do
        do: {:ok, binary_part(bytes, 2, 33)}
 
   defp compressed_point(_bytes, _codec), do: :error
+
+  # The two curves atproto signs with. Both have p ≡ 3 (mod 4), so a square
+  # root mod p is a power.
+  @k256 %{
+    p: 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
+    a: 0,
+    b: 7
+  }
+  @p256 %{
+    p: 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF,
+    a: 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC,
+    b: 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+  }
+
+  defp curve_of(<<0xE7, 0x01>>), do: {:ok, @k256}
+  defp curve_of(<<0x80, 0x24>>), do: {:ok, @p256}
+  defp curve_of(_codec), do: :error
+
+  # A compressed point is on its curve when its x is below p and has a y:
+  # x³ + ax + b is a square mod p.
+  defp on_curve(<<prefix, x::binary-32>>, %{p: p, a: a, b: b}) when prefix in [0x02, 0x03] do
+    xi = :binary.decode_unsigned(x)
+    rhs = Integer.mod(xi * xi * xi + a * xi + b, p)
+    y = pow_mod(rhs, div(p + 1, 4), p)
+
+    if xi < p and Integer.mod(y * y, p) == rhs, do: :ok, else: :error
+  end
+
+  defp on_curve(_point, _curve), do: :error
+
+  # b^e mod m, by squaring.
+  defp pow_mod(_b, 0, _m), do: 1
+
+  defp pow_mod(b, e, m) do
+    half = pow_mod(Integer.mod(b * b, m), div(e, 2), m)
+    if rem(e, 2) == 1, do: Integer.mod(half * b, m), else: half
+  end
 
   @base58 ~c"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 

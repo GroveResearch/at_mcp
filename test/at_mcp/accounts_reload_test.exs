@@ -149,6 +149,29 @@ defmodule AtMcp.AccountsReloadTest do
     assert again.unchanged == Enum.sort([a["id"], b["id"]])
   end
 
+  # What a reload compares and what it starts come from one read of the
+  # file, so a change written between two reads can't be started unnamed.
+  test "a reload reads the accounts file once", %{config_file: file, rows: [a, b]} do
+    write(file, [
+      Map.put(a, "rotation_key", "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"),
+      b
+    ])
+
+    accounts = Process.whereis(AtMcp.Accounts)
+    mfa = {AtMcp.AccountConfig, :load, 1}
+    :erlang.trace(accounts, true, [:call])
+    :erlang.trace_pattern(mfa, true, [:call_count])
+
+    on_exit(fn ->
+      :erlang.trace_pattern(mfa, false, [:call_count])
+    end)
+
+    assert {:ok, %{changed_fields: fields}} = Accounts.reload()
+    assert fields == %{a["id"] => ["rotation_key"]}
+    assert {:call_count, 1} = :erlang.trace_info(mfa, :call_count)
+    :erlang.trace(accounts, false, [:call])
+  end
+
   test "an invalid or missing whole file leaves every current owner untouched", %{
     config_file: file,
     rows: [a, b]

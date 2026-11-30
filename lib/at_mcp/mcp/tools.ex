@@ -537,9 +537,9 @@ defmodule AtMcp.MCP.Tools do
       state,
       "handle_not_resolved",
       cat([
-        ~L"error: No account has the handle ",
+        ~L"error: @",
         ident(handle),
-        ~L". Nothing was sent, and nothing was counted against the write quota."
+        ~L" doesn't resolve to an account right now. Nothing was sent, and nothing was counted against the write quota."
       ]),
       change("actor"),
       %{handle: handle}
@@ -700,7 +700,7 @@ defmodule AtMcp.MCP.Tools do
         {:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal},
         state
       )
-      when detail in [:no_such_handle, :no_such_did, :account_unchecked] do
+      when detail in [:no_such_handle, :no_such_did, :did_deactivated, :account_unchecked] do
     case detail do
       :account_unchecked ->
         error(
@@ -708,6 +708,24 @@ defmodule AtMcp.MCP.Tools do
           "account_unchecked",
           cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
           wait(30)
+        )
+
+      # Not resolving now isn't no account having it: the same code as a
+      # handle the account's service can't resolve.
+      :no_such_handle ->
+        error(
+          state,
+          "handle_not_resolved",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          change_any(~L"Check the handle, then try again with one that resolves.")
+        )
+
+      :did_deactivated ->
+        error(
+          state,
+          "account_deactivated",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          stop(~L"Trying again will be refused the same way while it is deactivated.")
         )
 
       _ ->

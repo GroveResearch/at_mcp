@@ -147,7 +147,8 @@ defmodule AtMcp.Accounts do
   def init(_) do
     Process.flag(:trap_exit, true)
     :ok = Store.account(:reset_runtime)
-    configs = Map.new(AtMcp.Identities.env_identity_specs(), &{to_string(&1[:id]), &1})
+    {specs, accounts} = AtMcp.Identities.env_identity_snapshot()
+    configs = Map.new(specs, &{to_string(&1[:id]), &1})
 
     config_path =
       if(
@@ -163,7 +164,7 @@ defmodule AtMcp.Accounts do
        # or reload, so a reload can say which fields changed, those read
        # where they are used (`rotation_key`, `wake`) as well as those an
        # account runs with.
-       entries: saved_entries(config_path),
+       entries: if(config_path, do: entries_of(accounts), else: %{}),
        config_path: config_path,
        supervisor: nil,
        monitor: nil,
@@ -304,7 +305,7 @@ defmodule AtMcp.Accounts do
     do: {:reply, {:error, :named_configuration_required}, state}
 
   defp handle_request(:reload, from, state) do
-    with {:ok, specs} <- AtMcp.Identities.named_identity_specs(state.config_path),
+    with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
          :ok <- validate_saved_identities(specs) do
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
 
@@ -341,7 +342,7 @@ defmodule AtMcp.Accounts do
       # or reload took effect with it: those it runs with by its restart,
       # the rest because they are read where they are used. An account is
       # unchanged only when none did and it wasn't restarted.
-      entries = saved_entries(state.config_path)
+      entries = entries_of(accounts)
 
       fields =
         for {id, entry} <- entries,
@@ -828,14 +829,7 @@ defmodule AtMcp.Accounts do
     end
   end
 
-  defp saved_entries(nil), do: %{}
-
-  defp saved_entries(path) do
-    case AtMcp.AccountConfig.load(path) do
-      {:ok, accounts} -> Map.new(accounts, &{to_string(&1["id"]), &1})
-      _ -> %{}
-    end
-  end
+  defp entries_of(accounts), do: Map.new(accounts, &{to_string(&1["id"]), &1})
 
   # The names of the fields that differ between an account's two entries
   # (a new account has none of its own to compare: it is started).
