@@ -1,0 +1,50 @@
+{
+  "comment": "Every export of Bluesky's Spaces and OAuth packages the helper (src/, test/) uses, and the lexicons of the space methods it and at_mcp call. surface.mjs reads them; pinned.json is the snapshot of the pinned versions. Add an entry when the helper starts using another export.",
+  "packages": {
+    "@atproto/lex-space": {
+      "exports": [
+        "SpaceClient", "SpaceClient.openSpace", "SpaceClient.createSpace", "SpaceClient#uri",
+        "SpaceClient#createRecord", "SpaceClient#putRecord", "SpaceClient#getRecord", "SpaceClient#listRecords",
+        "SpaceClient#deleteRecord", "SpaceClient#clearRecords", "SpaceClient#listWriters", "SpaceClient#allRecords",
+        "SpaceClient#authorize", "SpaceClient#pullRepo",
+        "SpaceClient.Options", "SpaceClient.OpenSpaceOptions", "SpaceClient.CreateSpaceOptions", "SpaceClient.CreateSpaceInput",
+        "SpaceClient.ListRecordsOptions", "SpaceClient.GetRecordOptions", "SpaceClient.RepoOptions",
+        "SpaceReader", "SpaceReader.Options", "SpaceReader.RepoPull", "SpaceReader.RepoChanges", "SpaceReader.RepoSnapshot", "SpaceReader.RepoHead", "SpaceReader.PullRepoOptions",
+        "SpaceReader.AllRecordsItem", "SpaceReader.AllRecordsOptions", "SpaceReader.ListWritersOptions",
+        "SpaceManager", "SpaceManager.open", "SpaceManager.ManagePolicyOptions", "SpaceManager.PolicyManagerOf", "SpaceManager#getSpace",
+        "MemberspacePolicyManager#putMembers", "MemberspacePolicyManager#removeMembers", "MemberspacePolicyManager#members",
+        "MemberspacePolicyManager", "memberspace", "personalspace", "listSpaces",
+        "SpaceCredential", "SpaceCredentialProvider", "SpaceRepoVerificationError"
+      ],
+      "files": [
+        "dist/lexicons/com/atproto/space/*.defs.d.ts",
+        "dist/lexicons/com/atproto/memberspace/*.defs.d.ts",
+        "dist/lexicons/com/atproto/personalspace/*.defs.d.ts",
+        "dist/lexicons/com/atproto/managedspace/*.defs.d.ts"
+      ]
+    },
+    "@atproto/lex": {
+      "exports": ["Client", "Client#agent", "Client#call", "lexToJson", "jsonToLex", "LexValue",
+        "l.record", "l.object", "l.string", "l.optional", "l.array", "l.space"]
+    },
+    "@atproto/oauth-scopes": {
+      "exports": ["SpacePermission", "SpacePermission.fromString", "SpacePermission#spaceType",
+        "SpacePermission#authority", "SpacePermission#manage", "SpacePermission#action"]
+    },
+    "@atproto/oauth-client-node": {
+      "exports": ["NodeOAuthClient", "NodeOAuthClientOptions", "NodeOAuthClient#authorize", "NodeOAuthClient#callback",
+        "NodeOAuthClient#restore", "NodeOAuthClient#revoke", "NodeSavedSession", "NodeSavedState",
+        "OAuthSession", "OAuthSession#did", "OAuthSession#signOut", "OAuthSession#getTokenInfo", "OAuthSession#server",
+        "buildAtprotoLoopbackClientMetadata"]
+    },
+    "@atproto/oauth-client": {
+      "exports": ["Session", "TokenSet", "TokenInfo", "RuntimeImplementation", "OAuthServerAgent#request"]
+    },
+    "@atproto/oauth-types": { "exports": ["buildAtprotoLoopbackClientId"] },
+    "@atproto/jwk-jose": { "exports": ["JoseKey.generate"] },
+    "@atproto/repo": { "exports": ["verifyRecords", "MemoryBlockstore", "Repo.create", "Repo#applyWrites", "WriteOpAction", "getRecords"] },
+    "@atproto/crypto": { "exports": ["P256Keypair.import", "P256Keypair#did", "Secp256k1Keypair.create", "parseDidKey", "P256_JWT_ALG", "SECP256K1_JWT_ALG"] },
+    "@atproto-labs/did-resolver": { "exports": ["createDidResolver"] },
+    "@atproto/syntax": { "exports": ["SpaceRef", "SpaceRef.parse", "SpaceRef#toString", "AtUri", "isSpaceRefString", "SpaceRefString"] }
+  }
+}
