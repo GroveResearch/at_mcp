@@ -42,7 +42,7 @@ defmodule AtMcp.Pairing.Pending do
       now = System.os_time(:second)
 
       cond do
-        now - started > @max_age_s ->
+        now > kept_until(pending) ->
           do_discard(name)
 
         is_integer(pending["cancelled_until"]) and now >= pending["cancelled_until"] ->
@@ -117,7 +117,7 @@ defmodule AtMcp.Pairing.Pending do
         # time, and the waiting setup stops.
         {:ok, pending} ->
           now = System.os_time(:second)
-          until = pending["started_at"] + @max_age_s
+          until = kept_until(pending)
 
           # Kept only if that is on record: a cancel that isn't saved would
           # let a waiting setup go on printing links.
@@ -132,6 +132,16 @@ defmodule AtMcp.Pairing.Pending do
           {:error, :no_pending_pairing}
       end
     end)
+  end
+
+  # The later of the pairing's own 7 days and its newest link's 5 minutes: a
+  # pairing resumed near its end can show a link that outlives it, and the
+  # key stays while that link works.
+  defp kept_until(%{"started_at" => started} = pending) do
+    case pending["link_at"] do
+      at when is_integer(at) -> max(started + @max_age_s, at + @link_s)
+      _ -> started + @max_age_s
+    end
   end
 
   # When the newest link stops working. A record from before links were
@@ -209,6 +219,14 @@ defmodule AtMcp.Pairing.Pending do
       end
     end)
   end
+
+  @doc """
+  Runs `fun` under a lock for the account `did`, apart from any pairing's,
+  so two commands placing a key for one agent (two names, a setup and a
+  repair) take turns. Taken inside a pairing's lock, never around one.
+  """
+  def with_did(did, fun) when is_binary(did),
+    do: locked("did-" <> String.replace(did, ~r/[^A-Za-z0-9._-]/, "_"), fun)
 
   @doc "Takes a cancelled pairing up again, as the same command run again does."
   def resume(name) do

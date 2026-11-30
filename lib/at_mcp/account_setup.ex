@@ -363,8 +363,9 @@ defmodule AtMcp.AccountSetup do
          # cancelled: nothing is saved after a cancel.
          {:ok, saved} <-
            AtMcp.Pairing.Pending.commit(id, fn ->
-             with :ok <- move_key(pending["key_file"], key_file),
-                  do: save_paired(path(opts), account, pending["key_file"])
+             install_key(pending["key_file"], key_file, paired.did, false, fn ->
+               save_paired(path(opts), account)
+             end)
            end)
            |> found_but_cancelled("setup", id, paired.handle, paired.did) do
       {:ok,
@@ -428,11 +429,14 @@ defmodule AtMcp.AccountSetup do
            end)
            |> unsettled(id),
          key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
-         # As setup's: under the pairing's lock, and not after a cancel.
+         # As setup's: under the pairing's lock and the DID's, not after a
+         # cancel; the new key placed and the account saved before the
+         # pairing is forgotten (`install_key/5`).
          {:ok, saved} <-
            AtMcp.Pairing.Pending.commit(id, fn ->
-             with :ok <- move_key(pending["key_file"], key_file),
-                  do: save_repaired(path(opts), Map.put(current, "key_file", key_file), new?)
+             install_key(pending["key_file"], key_file, current["did"], not new?, fn ->
+               save_repaired(path(opts), Map.put(current, "key_file", key_file), new?)
+             end)
            end)
            |> found_but_cancelled("repair", id, nil, paired.did) do
       {:ok,
@@ -440,7 +444,8 @@ defmodule AtMcp.AccountSetup do
          account: public(saved),
          key_file: key_file,
          fingerprint: paired.fingerprint,
-         next: reload_message() <> " The agent signs in with its new key from then on."
+         next:
+           "Done; this command exits now. The agent signs in with its new key when the service runs it: run `at_mcp-accounts reload` (or start the service)."
        }}
     else
       :cancel -> cancel_pairing(id, "repair", opts, dependencies)
@@ -1031,25 +1036,110 @@ defmodule AtMcp.AccountSetup do
     :exit, _ -> false
   end
 
-  defp save_paired(file, account, pending_key) do
+  defp save_paired(file, account) do
     case AccountConfig.add(file, account) do
-      {:ok, _} = saved ->
-        saved
-
-      {:error, reason} ->
-        _ = move_key(account["key_file"], pending_key)
-        {:error, {:not_saved, reason}}
+      {:ok, _} = saved -> saved
+      {:error, reason} -> {:error, {:not_saved, reason}}
     end
   end
 
+  # An agent with no entry on this machine (--did) is saved as a new
+  # account; one already saved keeps its entry and gets the new key in place.
   defp save_repaired(file, account, true) do
-    with :ok <- AccountConfig.validate(account), do: AccountConfig.add(file, account)
+    with :ok <- AccountConfig.validate(account),
+         {:ok, _} = saved <- AccountConfig.add(file, account) do
+      saved
+    else
+      {:error, reason} -> {:error, {:not_saved_repair, reason}}
+    end
   end
 
   defp save_repaired(_file, account, false), do: {:ok, account}
 
-  defp move_key(from, to) do
-    with :ok <- File.rename(from, to), :ok <- File.chmod(to, 0o600), do: :ok
+  # Puts a pairing's new key at `target` and saves the account (`save`),
+  # under a lock for `did`, so two commands for one agent take turns. The
+  # pending key stays where the pairing records it until all of it has
+  # worked: a crash or a failure anywhere leaves a key the same command
+  # resumes with. The key is staged as a copy of its own (0600) and placed
+  # from there:
+  #
+  #   * `replace?` (repair of a saved account): over its old key, in one
+  #     rename, which is what repair is for;
+  #   * otherwise as a new file, never over one: a target that holds
+  #     another key is refused before anything changes (it may be the only
+  #     key of an account), one that holds this key already (a run that
+  #     stopped after placing it) is taken as placed.
+  #
+  # A save that fails takes back a key placed as new; if that fails too,
+  # the answer says where the key is.
+  @doc false
+  def install_key(pending_key, target, did, replace?, save) do
+    AtMcp.Pairing.Pending.with_did(did, fn ->
+      staged =
+        target <> ".new-" <> Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
+
+      result =
+        with :ok <- copy_private(pending_key, staged),
+             {:ok, placed?} <- place(staged, target, pending_key, replace?) do
+          case save.() do
+            {:ok, _} = saved ->
+              saved
+
+            {:error, reason} ->
+              {:error, taken_back(reason, placed?, target, pending_key)}
+          end
+        end
+
+      _ = File.rm(staged)
+      # Only once the account is saved with its key in place.
+      with {:ok, _} <- result, do: File.rm(pending_key)
+      result
+    end)
+  end
+
+  defp copy_private(from, to) do
+    with {:ok, body} <- File.read(from),
+         :ok <- File.write(to, body, [:exclusive]),
+         :ok <- File.chmod(to, 0o600) do
+      :ok
+    else
+      _ ->
+        _ = File.rm(to)
+        {:error, {:key_not_placed, to, from}}
+    end
+  end
+
+  defp place(staged, target, _pending_key, true) do
+    case File.rename(staged, target) do
+      :ok -> {:ok, false}
+      _ -> {:error, {:key_not_placed, target, staged}}
+    end
+  end
+
+  # A hard link is created only where nothing is: never over a file.
+  defp place(staged, target, pending_key, false) do
+    case File.ln(staged, target) do
+      :ok ->
+        {:ok, true}
+
+      {:error, :eexist} ->
+        if File.read(target) == File.read(pending_key),
+          do: {:ok, true},
+          else: {:error, {:key_target_exists, target, pending_key}}
+
+      _ ->
+        {:error, {:key_not_placed, target, pending_key}}
+    end
+  end
+
+  defp taken_back(reason, false, _target, _pending_key), do: reason
+
+  defp taken_back(reason, true, target, pending_key) do
+    case File.rm(target) do
+      :ok -> reason
+      {:error, :enoent} -> reason
+      _ -> {:key_left, reason, target, pending_key}
+    end
   end
 
   defp wait_valid(opts) do
@@ -1299,6 +1389,22 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_unsettled),
     do:
       "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (the key is kept while a link it printed still works, then discarded)."
+
+  defp message({:key_target_exists, target, pending_key}),
+    do:
+      "A different key is already at #{target}, where this agent's key goes, so nothing was changed: it may be the only key of an account. The new key is kept with the pending pairing (#{pending_key}). Move that file aside once you know what it is, then run the same command again."
+
+  defp message({:key_not_placed, target, pending_key}),
+    do:
+      "The new key couldn't be put at #{target}, so nothing was saved. It is kept with the pending pairing (#{pending_key}): check the key folder's permissions and free space, then run the same command again."
+
+  defp message({:key_left, reason, target, pending_key}),
+    do:
+      "#{message(reason)} Its key is in two places: #{pending_key}, which the pending pairing keeps, and a copy at #{target}, which couldn't be taken back. Run the same command again once that is fixed; it uses the same key."
+
+  defp message({:not_saved_repair, reason}),
+    do:
+      "#{message(reason)} The agent's new key signs in, but the account wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same repair command again; it signs in with the same key and saves the account."
 
   defp message({:not_saved, reason}),
     do:
