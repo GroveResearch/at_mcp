@@ -89,4 +89,33 @@ defmodule AtMcp.InboxReaderCliTest do
     marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
     assert File.read!(marks) =~ "did:plc:scoutinbox"
   end
+
+  test "a removal record it can't change is said as that, never as a sign-in to make", %{
+    path: path
+  } do
+    marks = AtMcp.Spaces.reader_record_path()
+    File.mkdir_p!(Path.dirname(marks))
+    helper = fn _, _ -> {:ok, %{"members" => []}} end
+
+    # Not valid: nothing removed, the file named and left untouched.
+    {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, "{}", :ok} end)
+
+    assert {:error, {:inbox_unreadable, :reader_record_invalid} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "inbox", "scout", "--remove-reader"],
+               inbox_helper: helper
+             )
+
+    said = AtMcp.AccountSetup.message_for(reason)
+    assert said =~ "Nothing was removed"
+    assert said =~ marks
+    assert said =~ "left it untouched"
+    refute said =~ "login"
+    assert File.read!(marks) == "{}"
+
+    # Another process writing it: try again in a moment.
+    said = AtMcp.AccountSetup.message_for({:inbox_unreadable, :config_busy})
+    assert said =~ marks
+    assert said =~ "Try again in a moment"
+    refute said =~ "login"
+  end
 end

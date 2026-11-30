@@ -739,7 +739,7 @@ defmodule AtMcp.Spaces do
 
           true ->
             # Said once, when the inbox is made without the reader.
-            {"off", if(inbox["created"] == true, do: tokens_notice(session))}
+            {"off", if(inbox["created"] == true, do: tokens_notice(session, reader_veto(did)))}
         end
 
       {:ok, space, notifications, notice}
@@ -830,22 +830,27 @@ defmodule AtMcp.Spaces do
 
   # A record that can't be read says nothing either way, so the reader is
   # never added then (fail closed), and the log says why.
-  defp reader_removed?(did) do
+  defp reader_removed?(did), do: reader_veto(did) != :none
+
+  # Why the reader isn't listed for this account: it took it off
+  # (`:removed`), the record of that can't be read or checked
+  # (`:record_unreadable`, fail-closed), or neither (`:none`).
+  defp reader_veto(did) do
     case read_marks() do
       :missing ->
-        false
+        :none
 
       {:ok, body} ->
         case checked_marks(body) do
           {:ok, data} ->
-            did in data["removed"]
+            if did in data["removed"], do: :removed, else: :none
 
           :invalid ->
             Logger.warning(
               "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{reader_pending_path()} isn't valid); it lists the reader for none until it can"
             )
 
-            true
+            :record_unreadable
         end
 
       {:error, reason} ->
@@ -853,7 +858,7 @@ defmodule AtMcp.Spaces do
           "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{inspect(reason)}); it lists the reader for none until it can"
         )
 
-        true
+        :record_unreadable
     end
   end
 
@@ -992,12 +997,28 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Only an account with a login key approves the AppView's read grant.
-  defp tokens_notice(session) do
+  # Only an account with a login key approves the AppView's read grant. The
+  # notice names why the inbox was made without the reader: this
+  # installation's setting, the account's own removal, or a removal record
+  # at_mcp couldn't read.
+  defp tokens_notice(session, :none) do
     if AtMcp.Spaces.Login.key?(Session.did(session)),
       do: @tokens_notice,
       else: @tokens_notice_no_key
   end
+
+  defp tokens_notice(session, :removed),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because the account took it off (at_mcp-accounts inbox NAME --remove-reader), and at_mcp doesn't add it back. So " <>
+        tokens_notice_tail(session)
+
+  defp tokens_notice(session, :record_unreadable),
+    do:
+      "This account's invite inbox was made without the town's AppView as a reader, because at_mcp couldn't read its record of which accounts took the reader off (#{reader_pending_path()}); it left that file as it is and lists the reader for no account until the file can be read. Until then, " <>
+        tokens_notice_tail(session)
+
+  @doc "Where at_mcp keeps which accounts took the town AppView off their inbox."
+  def reader_record_path, do: reader_pending_path()
 
   @doc """
   Hands the town AppView a fresh delegation token for this account's inbox

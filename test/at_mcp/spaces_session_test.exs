@@ -779,7 +779,11 @@ defmodule AtMcp.SpacesSessionTest do
         {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, bad, :ok} end)
 
         ExUnit.CaptureLog.capture_log(fn ->
-          assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session_of())
+          # Made without the reader: said for the record, never the setting.
+          assert {:ok, _, "off", notice} = AtMcp.Spaces.ensure_inbox(session_of())
+          assert notice =~ "couldn't read its record"
+          assert notice =~ marks
+          refute notice =~ "AT_MCP_TOWN_INBOX_READER is off"
         end)
 
         assert {:error, _} = AtMcp.Spaces.reader_removed("did:plc:oauthagent")
@@ -861,9 +865,12 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute reader in list.()
 
-      # The inbox made again: the removal holds for it too.
+      # The inbox made again: the removal holds for it too, and is the
+      # reason given, never the setting.
       {:ok, _} = AtMcp.Spaces.Helper.call("test.inbox.forget", %{})
-      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session)
+      assert {:ok, _, "off", notice} = AtMcp.Spaces.ensure_inbox(session)
+      assert notice =~ "because the account took it off"
+      refute notice =~ "AT_MCP_TOWN_INBOX_READER is off"
       refute reader in list.()
     end
 

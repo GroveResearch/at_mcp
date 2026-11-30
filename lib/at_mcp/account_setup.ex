@@ -1348,6 +1348,14 @@ defmodule AtMcp.AccountSetup do
     do:
       "The town AppView is still listed among this inbox's members after the removal. It is recorded as removed, so at_mcp won't list it again; run the same command again to take it off."
 
+  defp message({:inbox_unreadable, :reader_record_invalid}),
+    do:
+      "Nothing was removed: at_mcp's record of which accounts took the town AppView off their invite inbox (#{AtMcp.Spaces.reader_record_path()}) isn't valid, and at_mcp left it untouched. Restore or remove that file, then run the same command again."
+
+  defp message({:inbox_unreadable, :config_busy}),
+    do:
+      "Nothing was removed: another at_mcp process is writing its record of which accounts took the town AppView off their invite inbox (#{AtMcp.Spaces.reader_record_path()}). Try again in a moment."
+
   defp message({:inbox_unreadable, reason}),
     do:
       "Couldn't read this account's invite inbox (#{reason_said(reason)}). It needs the account's sign-in for groups and notes: at_mcp-accounts login NAME, or a login key."
