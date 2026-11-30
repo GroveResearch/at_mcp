@@ -2209,7 +2209,11 @@ defmodule AtMcp.E2E.RoundTripTest do
     response =
       case sign_in.("identifier") do
         %{status: 400, body: body} = refused ->
-          if inspect(body) =~ "Unrecognized key", do: sign_in.("username"), else: refused
+          # Only the provider's refusal of `identifier` itself means the
+          # older field; any other refusal stands.
+          if inspect(body) =~ ~r/Unrecognized key[^"]*'identifier'/,
+            do: sign_in.("username"),
+            else: refused
 
         response ->
           response
