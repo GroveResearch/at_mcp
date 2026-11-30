@@ -3610,7 +3610,9 @@ defmodule AtMcp.SpacesSessionTest do
       for bad <- [
             "garbage",
             "at:space/did:plc:group/town.delve space.feed/general",
-            "at:space/did:plc:group/town.delve.space.feed/gen?eral"
+            "at:space/did:plc:group/town.delve.space.feed/gen?eral",
+            # A domain authority of 254 characters, past atproto's 253.
+            "at:space/did:plc:group/#{Enum.join([String.duplicate("a", 63), String.duplicate("b", 63), String.duplicate("c", 63), String.duplicate("d", 62)], ".")}.feed/general"
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_group_spaces, [
           %{uri: "at:space/did:plc:group/town.delve.space.feed/general"},

@@ -58,7 +58,13 @@ defmodule AtMcp.Spaces do
   @nsid ~r/\A[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+\.[a-zA-Z][a-zA-Z0-9]{0,62}\z/
   @record_key ~r/\A[A-Za-z0-9._:~-]{1,512}\z/
 
-  defp nsid?(s), do: is_binary(s) and byte_size(s) <= 317 and Regex.match?(@nsid, s)
+  # An NSID: its pattern, at most 317 characters, and its domain authority
+  # (all but the last segment, the name) at most 253, as a domain name is.
+  defp nsid?(s) do
+    is_binary(s) and byte_size(s) <= 317 and Regex.match?(@nsid, s) and
+      byte_size(s) - byte_size(s |> String.split(".") |> List.last()) - 1 <= 253
+  end
+
   defp record_key?(s), do: is_binary(s) and s not in [".", ".."] and Regex.match?(@record_key, s)
 
   @doc "What a note result says about who can read it."
