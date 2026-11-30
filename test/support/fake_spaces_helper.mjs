@@ -182,8 +182,17 @@ const methods = {
   },
   'space.records.clear': (p) => ({}),
   'space.all': (p) => {
-    const given = (fixture().all ?? {})[p.space]
-    if (given) return { records: given, more: false }
+    const f = fixture()
+    // A space this account may not read (a former member's), or one cut off
+    // past the read's limit, where a test says so.
+    if ((f.deny ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
+    }
+    const more = (f.more ?? []).includes(p.space)
+    const given = (f.all ?? {})[p.space]
+    if (given) return { records: given, more }
+    // A group's members space, which every member reads: empty unless given.
+    if (p.space.endsWith('/org.atgrp.members/self')) return { records: [], more }
     if (!p.space.startsWith(`at:space/${did}/`)) {
       throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
     }

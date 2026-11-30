@@ -384,6 +384,8 @@ defmodule AtMcp.SummaryTest do
             "removed_by" => "Garden Club",
             # In a group: a post by someone the account mutes.
             "collapsed" => "muted",
+            "withheld" => "unknown",
+            "ref" => "hidden:abc",
             "embed" => %{
               "$type" => "app.bsky.embed.recordWithMedia#view",
               "record" => %{"record" => %{"uri" => "at://author.test/app.bsky.feed.post/q"}},

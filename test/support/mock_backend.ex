@@ -333,6 +333,10 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, _args) when op in [:create_note, :get_note, :update_note], do: @note
 
+  # Every group post's notification visible.
+  defp spaces_summary(:taken_down, [asked]),
+    do: Map.new(asked, fn {uri, _} -> {uri, :visible} end)
+
   defp spaces_summary(:list_notes, _args),
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 

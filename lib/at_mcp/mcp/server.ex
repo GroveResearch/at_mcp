@@ -3588,7 +3588,7 @@ defmodule AtMcp.MCP.Server do
   tool "appeal_group_moderation",
        write_description(
          :appeal_group_moderation,
-         "Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. Also after leaving the group. Only on delve.town."
+         "Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. Also after leaving the group. None is sent while one waits, though two sessions at once could each send one. Only on delve.town."
        ) do
     annotations(
       write_annotations(:appeal_group_moderation, %{

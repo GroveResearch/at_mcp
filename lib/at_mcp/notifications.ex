@@ -221,7 +221,10 @@ defmodule AtMcp.Notifications do
   defp date_items(items) do
     Enum.reduce_while(items, {:ok, []}, fn item, {:ok, dated} ->
       with true <- is_map(item),
-           uri when is_binary(uri) and uri != "" <- item[:uri],
+           # A group post's notification shown without its URI (removed,
+           # collapsed or withheld) is dated by its reference, so the sweep
+           # moves past it; it wakes no one (`events/2`).
+           uri when is_binary(uri) and uri != "" <- item[:uri] || item[:ref],
            reason when is_binary(reason) and reason != "" <- item[:reason],
            at when is_binary(at) <- item[:indexed_at],
            {:ok, datetime, _offset} <- DateTime.from_iso8601(at) do
@@ -249,7 +252,8 @@ defmodule AtMcp.Notifications do
   defp events(dated, sweep) do
     for {item, at} <- dated,
         at >= sweep.since,
-        item[:reason] in @reasons do
+        item[:reason] in @reasons,
+        is_binary(item[:uri]) do
       event =
         item
         |> Map.delete(:is_read)

@@ -286,6 +286,10 @@ defmodule AtMcp.Effects do
            :ok <- grouped_feed(feed),
            {:ok, opts} <- page_options(Keyword.delete(opts, :reasons)) do
         with_session(effects, fn backend, session ->
+          # No group posts come grouped, so `group_takedowns/3` has nothing to
+          # decide here: the town's dataplane adds space notifications only
+          # to listNotifications and getUnreadCount, and only when asked with
+          # includeSpaces, which this read doesn't send.
           backend.get_grouped_notifications(session, Keyword.put(opts, :feed, feed || "all"))
         end)
       end
@@ -363,41 +367,83 @@ defmodule AtMcp.Effects do
   defp name_invite_groups(page, _backend, _session), do: page
 
   # A group post's notification carries the town AppView's preview of its
-  # text, kept from when the post was made: a post the group's moderators
-  # took down since keeps none of it here, as get_space_feed and get_thread
-  # show it ("Removed by {group}'s moderators"). Where the group's spaces
-  # can't be read the preview stays, as the feed does.
+  # text and its author, kept from when the post was made. Each is shown as
+  # the group's feed would show the post now (`AtMcp.Spaces.taken_down/2`):
+  # visible as it came; removed by the group's moderators, or unknown (the
+  # group's spaces couldn't be read whole: this account left it, a read was
+  # refused, failed or cut off), from an allowlist alone: why, when, whether
+  # it's read, and an opaque reference, never its text, author or URI (whose
+  # repository is its author's DID). A lookup that fails makes every group
+  # post's notification on the page unknown, never visible.
   @group_post_reasons ["space-mention", "space-reply", "space-post"]
-  @preview_fields ~w(text raw_text facets langs tags images link video quote embed_type
-                     author author_did display_name author_labels labels)a
+  @placeholder_fields [:reason, :indexed_at, :is_read]
 
   defp group_takedowns(%{items: items} = page, backend, session) when is_list(items) do
-    asked =
-      for %{reason: reason, uri: "at:space/" <> _ = uri} = item <- items,
-          reason in @group_post_reasons,
-          uniq: true,
-          do: {uri, item[:cid]}
-
-    with [_ | _] <- asked,
-         %{} <- AtMcp.Network.spaces(),
-         {:ok, %{} = gone} when map_size(gone) > 0 <-
-           backend.spaces(session, :taken_down, [asked]) do
-      %{
-        page
-        | items:
-            Enum.map(items, fn item ->
-              case gone[item[:uri]] do
-                nil -> item
-                group -> item |> Map.drop(@preview_fields) |> Map.put(:removed_by, group)
-              end
-            end)
-      }
-    else
-      _ -> page
+    group_post? = fn item ->
+      item[:reason] in @group_post_reasons and is_binary(item[:uri]) and
+        String.starts_with?(item[:uri], "at:space/")
     end
+
+    asked = for item <- items, group_post?.(item), uniq: true, do: {item[:uri], item[:cid]}
+
+    decided =
+      with [_ | _] <- asked,
+           {:ok, %{} = d} <- backend.spaces(session, :taken_down, [asked]) do
+        d
+      else
+        _ -> %{}
+      end
+
+    %{
+      page
+      | items:
+          Enum.map(items, fn item ->
+            if group_post?.(item) do
+              case Map.get(decided, item[:uri], :unknown) do
+                :visible ->
+                  case collapse(item[:author_viewer]) do
+                    nil -> item
+                    why -> placeholder(item) |> Map.put(:collapsed, why)
+                  end
+
+                {:removed, group} ->
+                  placeholder(item) |> Map.put(:removed_by, group)
+
+                _ ->
+                  placeholder(item) |> Map.put(:withheld, "unknown")
+              end
+            else
+              item
+            end
+          end)
+    }
   end
 
   defp group_takedowns(page, _backend, _session), do: page
+
+  # The town's own mute and block of a group post's author, as its feed
+  # applies them (`AtMcp.Spaces`): a mute or block, by list too, either way.
+  defp collapse(%{} = viewer) do
+    cond do
+      viewer[:blocking] not in [nil, ""] or viewer[:blocking_by_list] not in [nil, %{}, []] ->
+        "blocked"
+
+      viewer[:blocked_by] == true ->
+        "blocked_by"
+
+      viewer[:muted] == true or viewer[:muted_by_list] not in [nil, %{}, []] ->
+        "muted"
+
+      true ->
+        nil
+    end
+  end
+
+  defp collapse(_viewer), do: nil
+
+  defp placeholder(item),
+    do:
+      item |> Map.take(@placeholder_fields) |> Map.put(:ref, AtMcp.Spaces.hidden_ref(item[:uri]))
 
   defp invite_group_did(item) do
     case String.split(item[:uri] || "", "/") do
@@ -1389,6 +1435,9 @@ defmodule AtMcp.Effects do
     end
   end
 
+  # A like or repost of a post in a space is a record in that space
+  # (`at:space/` URI, as like and repost answer it), deleted there.
+  def unlike(effects, "at:space/" <> _ = like_uri), do: space_undo(effects, :unlike, like_uri)
   def unlike(effects, like_uri) when is_binary(like_uri), do: undo(effects, :unlike, like_uri)
 
   # A repost, like a like, names its subject by DID: the AppView counts a
@@ -1482,8 +1531,17 @@ defmodule AtMcp.Effects do
     end
   end
 
+  def unrepost(effects, "at:space/" <> _ = repost_uri),
+    do: space_undo(effects, :unrepost, repost_uri)
+
   def unrepost(effects, repost_uri) when is_binary(repost_uri),
     do: undo(effects, :unrepost, repost_uri)
+
+  defp space_undo(effects, action, uri) do
+    take_and_write(effects, action, fn backend, session ->
+      backend.spaces(session, :space_undo, [action, uri])
+    end)
+  end
 
   # A follow, block or mute names its subject by DID, so a handle is resolved
   # first, with a session, like a reply's parent. A handle that names no
@@ -2159,6 +2217,15 @@ defmodule AtMcp.Effects do
   # ReportDialog/utils at 485405a): a post, list, feed or starter pack, or an
   # account. A live status and a profile link go only to Bluesky's own
   # service in the app, and are not offered here.
+  # A post in a group's space goes to that group's own moderation queue, not
+  # to a moderation service, which can't read it.
+  defp report_subject("at:space/" <> _),
+    do:
+      invalid(
+        "subject",
+        "is a post in a group's space: report it to the group's own moderators with report_in_group"
+      )
+
   defp report_subject("at://" <> _ = uri) do
     with {:ok, parts} <-
            record_argument(

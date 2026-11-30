@@ -164,7 +164,13 @@ defmodule AtMcp.Reading do
   What `get_thread` read around one post: its parents, oldest first, the post,
   then its replies, each labelled with where it sits.
   """
-  def thread(%{"uri" => uri} = node) when is_binary(uri) do
+  # A thread's post is named by its URI, or, a group post shown without it
+  # (removed, collapsed or withheld), by its reference.
+  def thread(%{"uri" => uri} = node) when is_binary(uri), do: thread_text(node)
+  def thread(%{"ref" => ref} = node) when is_binary(ref), do: thread_text(node)
+  def thread(_other), do: nil
+
+  defp thread_text(node) do
     parents = ancestors(node["parent"], [])
     count = length(parents)
 
@@ -195,8 +201,6 @@ defmodule AtMcp.Reading do
       )
     )
   end
-
-  def thread(_other), do: nil
 
   # A post in the original poster's own series of posts from the root,
   # numbered from 1 as the service numbers it.
@@ -1462,10 +1466,16 @@ defmodule AtMcp.Reading do
     tail =
       [
         if(is_binary(r["cursor"]), do: cat([~L"More: cursor ", ident(r["cursor"]), ~L"."])),
-        if(Enum.any?(events, &(&1["kind"] in ["label", "ejection"])),
-          do:
-            ~L"Appeal a label or an ejection with appeal_group_moderation (group, and the subject above)."
-        ),
+        case Enum.find(events, &(&1["kind"] in ["appeal", "status", "label", "ejection"])) do
+          %{"kind" => "appeal"} ->
+            ~L"An appeal is waiting for the group's moderators; another isn't sent until they act on it."
+
+          _ ->
+            if(Enum.any?(events, &(&1["kind"] in ["label", "ejection"])),
+              do:
+                ~L"Appeal a label or an ejection with appeal_group_moderation (group, and the subject above)."
+            )
+        end,
         ~L"Reports are not listed here, this account's own included."
       ]
       |> Enum.reject(&is_nil/1)
@@ -1646,7 +1656,10 @@ defmodule AtMcp.Reading do
             ~L"Sent to ",
             moderation_group(r),
             ~L"'s moderation queue: a report of ",
-            ident(r["subject"]),
+            if(is_binary(r["subject_handle"]),
+              do: cat([~L"@", ident(r["subject_handle"]), ~L" (", ident(r["subject"]), ~L")"]),
+              else: ident(r["subject"])
+            ),
             if(is_binary(r["reason"]), do: cat([~L" for ", ident(r["reason"])])),
             if(is_binary(r["event_id"]), do: cat([~L" (report ", ident(r["event_id"]), ~L")"])),
             ~L"."
@@ -1654,9 +1667,13 @@ defmodule AtMcp.Reading do
           if(is_binary(r["reported_before"]),
             do:
               cat([
-                ~L"This account reported it there before, ",
+                ~L"This account reported it there before (",
+                count(r["reported_times_before"] || 1, ~L"time", ~L"times"),
+                ~L", the last ",
                 time(r["reported_before"]),
-                ~L"; this is a second report."
+                ~L"); this is report ",
+                int((r["reported_times_before"] || 1) + 1),
+                ~L" of it."
               ])
           )
         ],
@@ -2902,6 +2919,13 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"removed_by" => group} = post) when is_binary(group),
     do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
 
+  defp unavailable(%{"withheld" => "unknown"} = post),
+    do:
+      cat([
+        where(post),
+        ~L": Withheld: at_mcp couldn't check it against the group's moderation and this account's mutes and blocks."
+      ])
+
   defp unavailable(%{"collapsed" => "muted"} = post),
     do: cat([where(post), ~L": Post from someone you muted."])
 
@@ -2921,6 +2945,7 @@ defmodule AtMcp.Reading do
   defp unavailable(_post), do: nil
 
   defp where(%{"uri" => uri}) when is_binary(uri), do: cat([~L"The post ", ident(uri)])
+  defp where(%{"ref" => ref}) when is_binary(ref), do: cat([~L"A post (", ident(ref), ~L")"])
   defp where(_post), do: ~L"A post"
 
   # A group of notifications, as the app's Notifications screen shows it: who
@@ -3042,6 +3067,28 @@ defmodule AtMcp.Reading do
     join([header | body(item)] ++ [next, ids(item)], :line)
   end
 
+  defp notification(%{"withheld" => "unknown"} = item, label) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        ~L"A group post, withheld: at_mcp couldn't read the group's spaces to check it (this account may have left the group).",
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
+      ],
+      :line
+    )
+  end
+
   defp notification(%{"removed_by" => group} = item, label) when is_binary(group) do
     join(
       [
@@ -3058,7 +3105,7 @@ defmodule AtMcp.Reading do
           )
         ]),
         cat([~L"Removed by ", shown(group), ~L"'s moderators."]),
-        ids(item)
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
       ],
       :line
     )

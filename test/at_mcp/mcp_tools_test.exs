@@ -555,6 +555,19 @@ defmodule AtMcp.MCP.ToolsTest do
       assert text =~ names, tool
     end
 
+    # report sends to a moderation service, which can't read a group: it
+    # points to the group's own moderators.
+    assert {:ok, %{isError: true} = refused, _} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "report",
+               %{"subject" => post, "reason" => "spam"},
+               state
+             )
+
+    [%{text: text}] = refused.content
+    assert text =~ "report_in_group"
+    refute text =~ "Change actor"
+
     # The feed's one-line page points at the tool that reads a group post.
     page = %{
       "items" => [%{"uri" => post, "text" => "hi", "author" => "friend.test"}]

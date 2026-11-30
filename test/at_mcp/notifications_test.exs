@@ -15,6 +15,15 @@ defmodule AtMcp.NotificationsTest do
       end)
     end
 
+    # How each group post's notification may show (`AtMcp.Spaces.taken_down/2`):
+    # visible, unless a test says otherwise.
+    def spaces(_, :taken_down, [asked]),
+      do:
+        {:ok,
+         Map.new(asked, fn {uri, _cid} ->
+           {uri, Application.get_env(:at_mcp, :mock_taken_down, %{})[uri] || :visible}
+         end)}
+
     def update_seen(_, datetime) do
       Agent.get(__MODULE__, fn %{owner: owner} -> send(owner, {:seen, datetime}) end)
       {:ok, %{ok: true}}
@@ -107,6 +116,30 @@ defmodule AtMcp.NotificationsTest do
 
     for reason <- ~w(space-mention space-reply space-post space-invite),
         do: assert(reason in AtMcp.Notifications.reasons())
+  end
+
+  # A group post's notification shown without its URI (the group took the
+  # post down, or it couldn't be checked) wakes no one, and the sweep moves
+  # past it rather than stopping at it.
+  test "a group post shown without its URI wakes no one and doesn't stop the sweep", ctx do
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+    taken = "#{space}/did:plc:author/town.delve.feed.post/3ktaken"
+    Application.put_env(:at_mcp, :mock_taken_down, %{taken => {:removed, "G"}})
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_taken_down) end)
+
+    removed = Map.merge(item("removed", -20), %{reason: "space-post", uri: taken})
+    later = item("later", -10)
+    pages(%{nil => page([later, removed])})
+    parent = self()
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(parent, {:delivered, event})
+      :ok
+    end)
+
+    send(poller(ctx), :poll)
+    assert_receive {:delivered, %{text: "later"}}, 2_000
+    refute_receive {:delivered, %{reason: "space-post"}}, 300
   end
 
   test "first collection takes a recent window rather than waking the entire unread inbox", ctx do

@@ -58,7 +58,9 @@ defmodule AtMcp.ToolSetTest do
   # link another machine printed (story 1); full set only.
   # +300 for the hand-off tools' banner (hand-offs off on Delvetown at
   # launch).
-  @full_bound 134_900
+  # 2026-11-30: +100 for appeal_group_moderation saying it sends no second
+  # appeal while one waits, and that two sessions at once could each send one.
+  @full_bound 135_000
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

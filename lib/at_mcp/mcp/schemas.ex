@@ -1997,6 +1997,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "When this account last reported the same subject in this group, by its own record; null for a first report"
           ),
+        "reported_times_before" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many times this account reported the same subject in this group before, by its own record; null for a first report"
+        },
+        "subject_handle" => nullable_string("For a member reported: their handle"),
         "event_id" => nullable_string("The report's id in the group's moderation queue"),
         "created_at" => nullable_string("When the group host took it")
       })
