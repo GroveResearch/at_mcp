@@ -64,6 +64,33 @@ test('acting as a group: a group token for a service token, then calls with it, 
   }
 })
 
+// The host's metadata is read, then its name stops resolving: the call as
+// the group is refused as a name DNS has no answer for, nothing sent.
+test("a group host whose name stops resolving is said as that, after its metadata was read", async () => {
+  const h = await host()
+  let reads = 0
+  const flaky: typeof fetch = async (input, init) => {
+    if (reads++ === 0) return fetch(input, init)
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND group-host.invalid'), { code: 'ENOTFOUND' }) })
+  }
+  try {
+    await assert.rejects(
+      asGroup(flaky, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:p/org.atgrp.inbox/self',
+        calls: [{ method: 'com.atproto.space.createRecord', body: {} }],
+      }),
+      (err: { failureClass: string; code: string; message: string }) =>
+        err.failureClass === 'refused' && err.code === 'no_such_host' && /doesn't resolve/.test(err.message),
+    )
+    assert.equal(h.seen.length, 0)
+  } finally {
+    h.close()
+  }
+})
+
 test("a group host's refusal is the helper's refusal, naming the host's error", async () => {
   const h = await host()
   try {

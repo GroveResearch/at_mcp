@@ -170,7 +170,9 @@ const methods = {
     if (refuse) {
       // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".
       const f = fixture()
-      throw { class: 'refused', code: refuse, status: f.group_refuse_status ?? 400, message: f.group_refuse_message ?? 'refused' }
+      // A status of null: a refusal the host never answered (its name doesn't resolve).
+      const status = 'group_refuse_status' in f ? (f.group_refuse_status ?? undefined) : 400
+      throw { class: 'refused', code: refuse, status, message: f.group_refuse_message ?? 'refused' }
     }
     return {
       results: p.calls.map((c) => ({

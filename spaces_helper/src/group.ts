@@ -25,7 +25,20 @@ export async function asGroup(
   }: { hostUrl: string; serviceToken: string; group: string; space: string; calls: GroupCall[] },
 ) {
   const base = hostUrl.replace(/\/+$/, '')
-  const meta = await read(await fetch(`${base}/.well-known/oauth-protected-resource`), 'the host\'s metadata')
+  // A host name DNS has no answer for is said as that, a refusal (nothing
+  // reached the host), apart from any other failure to reach it.
+  const reach = async (url: string, init?: RequestInit) => {
+    try {
+      return await fetch(url, init)
+    } catch (err) {
+      const code = String((err as { cause?: { code?: unknown } })?.cause?.code ?? '')
+      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+        throw refused('no_such_host', `${new URL(url).host} doesn't resolve: DNS has no answer for it`)
+      }
+      throw err
+    }
+  }
+  const meta = await read(await reach(`${base}/.well-known/oauth-protected-resource`), 'the host\'s metadata')
   const resource = String((meta as { resource?: string }).resource ?? base).replace(/\/+$/, '')
   const pair = await generateKeyPair('ES256', { extractable: true })
   const key = { jwk: await exportJWK(pair.publicKey), privateKey: pair.privateKey } as unknown as LoginKey
@@ -34,7 +47,7 @@ export async function asGroup(
   const post = async (method: string, authorization: string, token: string | undefined, body: unknown) => {
     for (let attempt = 0; ; attempt++) {
       const proof = await dpopProof(key, 'POST', `${resource}/xrpc/${method}`, { accessToken: token, nonce })
-      const res = await fetch(`${base}/xrpc/${method}`, {
+      const res = await reach(`${base}/xrpc/${method}`, {
         method: 'POST',
         headers: { authorization, dpop: proof, 'content-type': 'application/json' },
         body: JSON.stringify(body),

@@ -689,6 +689,24 @@ defmodule AtMcp.SpacesSessionTest do
     }
   end
 
+  # A host name DNS has no answer for, stubbed where at_mcp's own requests
+  # are made (Req's adapter), so the test needs no DNS: what `http/4` gets
+  # from a name that doesn't resolve.
+  defp unresolvable(host) do
+    previous = Req.default_options()
+    ExUnit.Callbacks.on_exit(fn -> Req.default_options(previous) end)
+
+    Req.default_options(
+      Keyword.put(previous, :adapter, fn req ->
+        if req.url.host == host,
+          do: {req, %Req.TransportError{reason: :nxdomain}},
+          else: Req.Finch.run(req)
+      end)
+    )
+
+    "http://" <> host
+  end
+
   defp delve(_ctx) do
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
@@ -2990,12 +3008,31 @@ defmodule AtMcp.SpacesSessionTest do
       assert conflict.code == "group_host_refused"
       assert text =~ ~s(The group host said: "someone else is inviting them")
 
-      # A group host whose name doesn't resolve couldn't be reached: not a
-      # request it turned down, and nothing to change but to wait.
+      # The warm path: the host was found (its describeServer is known), then
+      # its name stops resolving where the helper calls it as the group.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "no_such_host",
+          group_refuse_status: nil,
+          group_refuse_message: "group-host.invalid doesn't resolve: DNS has no answer for it"
+        })
+      )
+
+      {warm, text} = said.(invite.())
+      assert warm.code == "group_host_unavailable"
+      assert warm.retry == "after"
+      assert text =~ "its address doesn't resolve"
+      refute text =~ "Change the request"
+      refute text =~ "group-host.invalid"
+
+      # The cold path: a group host whose name doesn't resolve couldn't be
+      # reached (its describeServer, the first call): not a request it
+      # turned down, and nothing to change but to wait.
       File.write!(ctx.fixture, Jason.encode!(%{}))
       host = Application.get_env(:at_mcp, :group_host)
       on_exit(fn -> Application.put_env(:at_mcp, :group_host, host) end)
-      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      Application.put_env(:at_mcp, :group_host, unresolvable("unresolved-host.test"))
 
       {unreachable, text} = said.(invite.())
       assert unreachable.code == "group_host_unavailable"
@@ -3100,8 +3137,8 @@ defmodule AtMcp.SpacesSessionTest do
         assert text =~ "it didn't answer"
       end
 
-      # A name DNS has no answer for (.invalid never resolves).
-      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      # A name DNS has no answer for, stubbed.
+      Application.put_env(:at_mcp, :group_host, unresolvable("unresolved-host.test"))
 
       for {structured, text} <- calls.() do
         assert structured.code == "group_host_unavailable", inspect(structured)

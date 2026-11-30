@@ -3934,6 +3934,11 @@ defmodule AtMcp.Spaces do
   # Every answer of the group host's is marked, and so is one that didn't
   # come (a transport failure): whatever its kind, it is the group host's,
   # never the account's service's.
+  # The helper's word for the group host's name not resolving (`group.act`
+  # once the host's describeServer is known): the same as at_mcp's own.
+  defp from_group_host({:error, %Failure{detail: "no_such_host"} = f}),
+    do: {:error, %{f | detail: :no_such_host, service: :group_host}}
+
   defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
     do: {:error, %{f | service: :group_host}}
 
