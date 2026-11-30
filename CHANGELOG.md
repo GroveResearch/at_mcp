@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- A group write's version check needs a version in the snapshot (none is refused); a version the caller named is a precondition, never moved to a newer one; and a reply is built from the parent's version checked, or refused. A member reporting a post that isn't there is told there's no such post in the group. This account's own removed post keeps its URI. `get_thread` on a hidden post's reference says it names nothing to read.
 - A group like, repost or reply is checked on the very version it names: when the post changed between its reads, it is read once more, and a second change is refused, nothing sent, so an older version can't pass while its new one is taken down. A collapse that doesn't say why is refused without claiming a block.
 - A group post by someone this account mutes may be liked, reposted or replied to; one across a block, by either account, is refused before a write slot, with why, as atproto forbids interaction across a block.
 - A group like or repost names the post's version now, read from its space: a `cid` given must be it, and a post that can't be read is refused, so a stale version can't be liked while the version now is taken down. Only an explicit decision (visible, or collapsed) lets one through. A group record deleted between its listing and the delete is nothing to undo.

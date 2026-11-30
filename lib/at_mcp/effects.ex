@@ -529,6 +529,14 @@ defmodule AtMcp.Effects do
   """
   def get_thread(effects, uri, opts \\ [])
 
+  # A hidden group post's reference names no post that can be read.
+  def get_thread(_effects, "hidden:" <> _, _opts),
+    do:
+      invalid(
+        "uri",
+        "is a hidden group post's reference: the post was removed, collapsed or withheld, so it can't be read"
+      )
+
   # A post in a space (`at:space/` URI) is read from the space's own records.
   def get_thread(effects, "at:space/" <> _ = uri, _opts),
     do:

@@ -1428,16 +1428,19 @@ defmodule AtMcp.Spaces do
         {:ok, now}
 
       {_, {:error, %Failure{detail: detail}}} when detail in ["RecordNotFound", "NotFound"] ->
-        invalid(
-          "subject",
-          "is no post: nothing is at #{uri} in its space (deleted, or never there)"
-        )
+        {:error,
+         Failure.new(:refused,
+           detail: :report_unchecked,
+           message: "There's no such post in this group's spaces. Nothing was sent."
+         )}
 
       {_, other} ->
         message =
           case other do
-            {:error, %Failure{kind: :refused} = f} ->
-              "This account can't read that post (#{to_failure(f).message}), so it can't report it: only the group's members can report to its moderators. Nothing was sent."
+            # This account is a member (asked first), so a post it can't
+            # read in the group's spaces isn't there for it to report.
+            {:error, %Failure{kind: :refused}} ->
+              "There's no such post in this group's spaces. Nothing was sent."
 
             {:error, f} ->
               "The post couldn't be read just now to check it before reporting (#{to_failure(f).message}), so nothing was sent."
@@ -3270,12 +3273,10 @@ defmodule AtMcp.Spaces do
 
   defp space_reply_ref(session, parent_uri) do
     with {:ok, parent} <- space_record(session, parent_uri),
-         {:ok, checked} <- may_act_on(session, parent_uri, parent["cid"]),
-         {:ok, parent} <-
-           if(checked == parent["cid"],
-             do: {:ok, parent},
-             else: space_record(session, parent_uri)
-           ) do
+         {:ok, checked} <- may_act_on(session, parent_uri, parent["cid"], true),
+         # The reply's parent, root and languages all from the version
+         # checked: the record read again must be that one.
+         {:ok, parent} <- checked_record(session, parent_uri, parent, checked) do
       parent_ref = %{uri: parent_uri, cid: checked}
       value = parent["value"] || %{}
 
@@ -3317,27 +3318,27 @@ defmodule AtMcp.Spaces do
   # A like, repost or reply goes only to a post the group's feed would show,
   # by an explicit decision on its version now (`act_decision/1`).
   # The decision must be on the very version the write names: the post's
-  # version in the snapshot it was decided from is that one. If the post
-  # changed between the reads, it is read once more and checked again, and
-  # a second change is refused, nothing sent. Answers the version checked.
-  defp may_act_on(session, uri, cid, again \\ true) do
+  # version in the snapshot it was decided from is that one, a non-empty
+  # cid. If the post changed between the reads, and no version was asked
+  # for (`retry`), it is read once more and checked again; a second change,
+  # or any change to a version the caller named, is refused, nothing sent.
+  # Answers the version checked.
+  defp may_act_on(session, uri, cid, retry) do
     case taken_down(session, [{uri, cid}], versions: true) do
-      {:ok, %{{^uri, ^cid} => decision}, %{^uri => ^cid}} ->
+      {:ok, %{{^uri, ^cid} => decision}, %{^uri => ^cid}} when is_binary(cid) and cid != "" ->
         with :ok <- act_decision(decision), do: {:ok, cid}
 
-      {:ok, %{{^uri, ^cid} => decision}, %{^uri => nil}} ->
-        with :ok <- act_decision(decision), do: {:ok, cid}
-
-      {:ok, _, %{^uri => changed}} when is_binary(changed) and again ->
+      {:ok, _, %{^uri => changed}} when is_binary(changed) and changed != "" and retry ->
         with {:ok, now} <- current_version(session, uri, nil),
              do: may_act_on(session, uri, now, false)
 
-      {:ok, _, %{^uri => changed}} when is_binary(changed) ->
+      {:ok, _, %{^uri => changed}} when is_binary(changed) and changed != "" ->
         refuse_act(
           :post_changed,
           "That post changed while it was being checked, so nothing was sent."
         )
 
+      # No version in the snapshot, or no answer: nothing to check against.
       _ ->
         act_decision(:unanswered)
     end
@@ -3394,6 +3395,21 @@ defmodule AtMcp.Spaces do
   defp refuse_act(detail, message),
     do: {:error, Failure.new(:refused, detail: detail, message: message)}
 
+  defp checked_record(_session, _uri, %{"cid" => checked} = record, checked), do: {:ok, record}
+
+  defp checked_record(session, uri, _record, checked) do
+    case space_record(session, uri) do
+      {:ok, %{"cid" => ^checked} = record} ->
+        {:ok, record}
+
+      _ ->
+        refuse_act(
+          :post_changed,
+          "That post changed while it was being checked, so nothing was sent."
+        )
+    end
+  end
+
   defp space_record(session, uri) do
     case space_uri(uri) do
       {:record, space, repo, collection, rkey} ->
@@ -3421,8 +3437,9 @@ defmodule AtMcp.Spaces do
   def prepare_space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
          :ok <- may_post_in(session, space),
-         {:ok, cid} <- current_version(session, uri, cid),
-         {:ok, cid} <- may_act_on(session, uri, cid),
+         {:ok, named} <- current_version(session, uri, cid),
+         # A version the caller named is a precondition: never moved off.
+         {:ok, cid} <- may_act_on(session, uri, named, cid in [nil, ""]),
          {:ok, mine} <- own_records(session, space) do
       collection = AtMcp.Network.collection(kind)
 
@@ -3604,7 +3621,9 @@ defmodule AtMcp.Spaces do
       {shown, hidden} = shown(session, space, all, pick, nil)
 
       items =
-        for {view, _} <- shown, do: view |> redact(hidden) |> AtMcp.Effects.ProtoRune.post_view()
+        for {view, _} <- shown,
+            do:
+              view |> redact(hidden, Session.did(session)) |> AtMcp.Effects.ProtoRune.post_view()
 
       {:ok, %{count: length(items), items: items, cursor: nil}}
     else
@@ -3650,7 +3669,13 @@ defmodule AtMcp.Spaces do
 
         {shown, hidden} ->
           {:ok,
-           %{thread: for({view, depth} <- shown, do: item(redact(view, hidden), depth))}
+           %{
+             thread:
+               for(
+                 {view, depth} <- shown,
+                 do: item(redact(view, hidden, Session.did(session)), depth)
+               )
+           }
            |> AtMcp.Effects.ProtoRune.summarize_thread()
            |> Map.put(:context, %{space: space})}
       end
@@ -3908,10 +3933,17 @@ defmodule AtMcp.Spaces do
 
   # A view shown from the allowlist when it isn't visible, and any reply
   # reference to a hidden post given as its reference.
-  defp redact(view, hidden) do
+  # This account's own post keeps its URI, which names no one else: its
+  # author reads which of its posts the group removed, as its moderation
+  # history names it.
+  defp redact(view, hidden, me) do
+    own? = fn uri -> match?({:record, _, ^me, _, _}, space_uri(uri)) end
+
     ref = fn
       %{"uri" => uri} = r when is_binary(uri) ->
-        if MapSet.member?(hidden, uri), do: %{"uri" => hidden_ref(uri)}, else: r
+        if MapSet.member?(hidden, uri) and not own?.(uri),
+          do: %{"uri" => hidden_ref(uri)},
+          else: r
 
       r ->
         r
@@ -3943,6 +3975,7 @@ defmodule AtMcp.Spaces do
         "withheld_why"
       ])
       |> Map.put("ref", hidden_ref(view["uri"]))
+      |> then(&if(own?.(view["uri"]), do: Map.put(&1, "uri", view["uri"]), else: &1))
       |> Map.update("record", %{}, &Map.take(&1, ["reply"]))
     end
   end

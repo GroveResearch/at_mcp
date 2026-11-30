@@ -1828,6 +1828,12 @@ defmodule AtMcp.SpacesSessionTest do
       own_text = AtMcp.Reading.thread(Jason.decode!(Jason.encode!(own)))
       assert own_text =~ ~s(Removed by "G"'s moderators.)
       refute own_text =~ "secret 3k5"
+      # Its own post keeps its URI, as its moderation history names it.
+      assert own.uri == uri.("did:plc:oauthagent", "3k5")
+
+      # A hidden post's reference names nothing to read.
+      assert {:error, {:invalid_argument, "uri", _}} =
+               AtMcp.Effects.get_thread(ctx.effects, AtMcp.Spaces.hidden_ref(taken))
     end
 
     # The town AppView's notification of a group post carries a preview of
@@ -2505,6 +2511,161 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:error, %AtMcp.Effects.Failure{detail: :post_changed, message: m}} = write.()
         assert m =~ "nothing was sent"
       end
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    # The post changes between the first read of its version and the
+    # snapshot its decision comes from: it is read once more. Found at the
+    # snapshot's version (visible), the like goes on that version; found
+    # changed again, it is refused, nothing sent.
+    test "a like re-reads a post that changed between its reads, and goes on the version checked",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      snapshot_with = fn reads ->
+        File.write!(
+          ctx.fixture,
+          Jason.encode!(%{
+            # The snapshot: the post at its new version, visible.
+            all: %{feed => [space_record_of(post, "bafynew")]},
+            # Each read of the record, one after another.
+            records: %{post => for(cid <- reads, do: %{cid: cid, value: %{text: cid}})}
+          })
+        )
+      end
+
+      # First read old, the re-read at the snapshot's version: liked on it.
+      snapshot_with.(["bafyold", "bafynew"])
+      assert {:ok, liked} = AtMcp.Effects.like(ctx.effects, post, nil)
+      assert liked.subject_cid == "bafynew"
+      [create] = for %{"method" => "space.records.create", "params" => p} <- calls(ctx.log), do: p
+      assert get_in(create, ["record", "subject", "cid"]) == "bafynew"
+    end
+
+    test "a like whose post changes again on its re-read is refused, nothing sent", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, "bafynew")]},
+          # Old at the first read, another version still at the re-read.
+          records: %{
+            post => [
+              %{cid: "bafyold", value: %{text: "old"}},
+              %{cid: "bafyother", value: %{text: "other"}}
+            ]
+          }
+        })
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :post_changed}} =
+               AtMcp.Effects.like(ctx.effects, post, nil)
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    # A snapshot naming no version of the post checks nothing: refused.
+    test "a like is refused when the snapshot gives the post no version", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, nil)]},
+          records: %{post => %{cid: "bafy", value: %{text: "a post"}}}
+        })
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :post_unchecked}} =
+               AtMcp.Effects.like(ctx.effects, post, nil)
+
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    # A version the caller named is a precondition: changed in the snapshot,
+    # it is refused, never moved onto the new version.
+    test "a like naming a version is refused when the post changed, not moved to the new one",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, "bafynew")]},
+          records: %{
+            post => [
+              %{cid: "bafyold", value: %{text: "old"}},
+              %{cid: "bafynew", value: %{text: "new"}}
+            ]
+          }
+        })
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :post_changed}} =
+               AtMcp.Effects.like(ctx.effects, post, "bafyold")
+
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    # A reply's parent, root and languages come from the version checked: a
+    # later read at another version is refused, not mixed in.
+    test "a reply is built from the parent's version checked, or refused", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      root = fn n ->
+        %{uri: "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/#{n}", cid: n}
+      end
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, "bafynew")]},
+          # Old at the first read, the snapshot's at the re-read, then a
+          # third version with another root and languages.
+          records: %{
+            post => [
+              %{
+                cid: "bafyold",
+                value: %{text: "old", reply: %{root: root.("r1"), parent: root.("r1")}}
+              },
+              %{
+                cid: "bafynew",
+                value: %{text: "new", reply: %{root: root.("r2"), parent: root.("r2")}}
+              },
+              %{
+                cid: "bafynewer",
+                value: %{
+                  text: "newer",
+                  langs: ["fr"],
+                  reply: %{root: root.("r3"), parent: root.("r3")}
+                }
+              }
+            ]
+          }
+        })
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :post_changed}} =
+               AtMcp.Effects.reply(ctx.effects, post, "a reply")
 
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
       refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
@@ -3373,12 +3534,28 @@ defmodule AtMcp.SpacesSessionTest do
         assert message =~ said
       end
 
+      # A member reporting a post in no space it can read, as a made-up feed:
+      # no such post in the group.
+      made_up =
+        "at:space/did:plc:group/town.delve.space.feed/nowhere/did:plc:friend/app.bsky.feed.post/3k2"
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                message: "There's no such post in this group's spaces. Nothing was sent."
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 made_up,
+                 "spam"
+               ])
+
       # The group host takes a report of any URI in its spaces without
       # looking, so a post that isn't there, or not at that version, is
       # refused here.
       missing = String.replace(@post, "3k2", "3zzzzzzzzzzzz")
 
-      assert {:error, %AtMcp.Effects.Failure{message: "subject is no post" <> _}} =
+      assert {:error,
+              %AtMcp.Effects.Failure{message: "There's no such post in this group's spaces." <> _}} =
                AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
                  "did:plc:group",
                  missing,
@@ -3694,7 +3871,7 @@ defmodule AtMcp.SpacesSessionTest do
                  "spam"
                ])
 
-      assert f.message =~ "nothing" or f.message =~ "no post"
+      assert f.message =~ "Nothing was sent"
       refute_received {:reported, _}
 
       # Not a post: a like in the space.

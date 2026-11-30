@@ -29,6 +29,8 @@ const expandSets = (scope) =>
     `rpc?${agentMethods.map((m) => `lxm=town.delve.agent.${m}`).join('&')}&aud=${aud}`)
 const written = []
 const keyed = new Map()
+// How many times each fixture record has been read, for one that changes.
+const recordReads = new Map()
 
 // As the account asked for, when a call names one (an agent signing in
 // with its own key, say).
@@ -163,8 +165,16 @@ const methods = {
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
     // Another account's record a test puts there (the fixture's records, by
-    // URI, with its cid), or one this helper wrote.
+    // URI, with its cid), or one this helper wrote. A list is the record as
+    // each read finds it, one read after another, the last staying: a
+    // record that changes between reads.
     const given = (fixture().records ?? {})[uri]
+    if (Array.isArray(given)) {
+      const n = recordReads.get(uri) ?? 0
+      recordReads.set(uri, n + 1)
+      const now = given[Math.min(n, given.length - 1)]
+      return { uri, cid: now.cid, value: now.value }
+    }
     if (given) return { uri, cid: given.cid, value: given.value }
     const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`)
     if (!record) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
