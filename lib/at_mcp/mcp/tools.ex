@@ -1134,6 +1134,7 @@ defmodule AtMcp.MCP.Tools do
   """
   def without_group_posts({:ok, %{items: items} = page}, args) when is_list(items) do
     {missing?, page} = Map.pop(page, :levels_missing, false)
+    page = Map.delete(page, :levels_unknown)
 
     asked? =
       Map.get(args, :uris) not in [nil, []] or

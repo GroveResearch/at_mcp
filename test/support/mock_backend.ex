@@ -532,6 +532,13 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:levels_not_served?, []),
     do: Application.get_env(:at_mcp, :mock_levels_missing, false)
 
+  defp spaces_summary(:levels_state, []),
+    do:
+      if(Application.get_env(:at_mcp, :mock_levels_missing, false),
+        do: :not_served,
+        else: :served
+      )
+
   defp spaces_summary(:join_check, [group | _]), do: %{group: group, invite: nil, message: nil}
 
   defp spaces_summary(:write_join, [%{group: group}]),

@@ -1082,46 +1082,54 @@ defmodule AtMcp.Spaces do
   # five minutes, so a failing read costs one request per service a window.
   @levels_unknown_ms 300_000
 
-  def levels_not_served?(session) do
+  def levels_not_served?(session), do: levels_state(session) == :not_served
+
+  @doc """
+  Whether the AppView that answers this account's levels serves them:
+  `:served`, `:not_served` (it answered 501), or `:unknown` (its read failed
+  some other way, or couldn't be made). Unknown leaves nothing out of a
+  page, and wakes no one for a group post, as not served doesn't.
+  """
+  def levels_state(session) do
     key = levels_route(session)
 
     case :persistent_term.get({__MODULE__, :levels, key}, nil) do
       {served?, at} when is_boolean(served?) ->
         if System.monotonic_time(:millisecond) - at < @levels_cache_ms,
-          do: not served?,
+          do: if(served?, do: :served, else: :not_served),
           else: probe_levels(session, key)
 
       {:unknown, at} ->
         if System.monotonic_time(:millisecond) - at < @levels_unknown_ms,
-          do: false,
+          do: :unknown,
           else: probe_levels(session, key)
 
       _ ->
         probe_levels(session, key)
     end
   rescue
-    _ -> false
+    _ -> :unknown
   end
 
   defp probe_levels(session, key) do
     case AtMcp.ATProto.get_group_notification_prefs(session) do
       {:ok, %{}} ->
         remember_levels(key, true)
-        false
+        :served
 
       {:error, reason} ->
         if levels_missing?(to_failure(reason)) do
           remember_levels(key, false)
-          true
+          :not_served
         else
           # Neither: nothing learned, and nothing left out.
           remember_levels(key, :unknown)
-          false
+          :unknown
         end
 
       _ ->
         remember_levels(key, :unknown)
-        false
+        :unknown
     end
   end
 
@@ -1489,7 +1497,11 @@ defmodule AtMcp.Spaces do
   end
 
   # A group by DID, or by its handle on the group host.
-  defp group_arg(_session, "did:" <> _ = did), do: {:ok, did}
+  defp group_arg(_session, "did:" <> _ = did) do
+    if AtMcp.WebLink.did?(did),
+      do: {:ok, did},
+      else: invalid("group", "must be a group's DID or handle; #{did} isn't a DID")
+  end
 
   defp group_arg(session, handle) when is_binary(handle) and handle != "" do
     handle = String.trim_leading(handle, "@")

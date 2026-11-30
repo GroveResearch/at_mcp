@@ -42,7 +42,8 @@ defmodule AtMcp.Wake do
   # A post in a group (`space-post`) wakes too when the AppView answers it,
   # which it does only for a group the account set to all (L40). An AppView
   # without the levels answers every group's posts: those (marked
-  # `levels_missing`) wake no one.
+  # `levels_missing`) wake no one, nor do those where whether it serves
+  # them is unknown (`levels_unknown`).
   @reasons ~w(mention reply quote space-mention space-reply space-invite)
   @notification_reasons @reasons ++ ~w(space-post)
 
@@ -88,9 +89,15 @@ defmodule AtMcp.Wake do
     reason = to_string(event[:reason])
 
     cond do
-      reason == "space-post" and event[:levels_missing] == true -> nil
-      reason in @notification_reasons -> reason
-      true -> nil
+      reason == "space-post" and
+          (event[:levels_missing] == true or event[:levels_unknown] == true) ->
+        nil
+
+      reason in @notification_reasons ->
+        reason
+
+      true ->
+        nil
     end
   end
 

@@ -16,8 +16,8 @@ defmodule AtMcp.NotificationsTest do
     end
 
     # Whether the AppView serves the groups' levels (L40), as a test sets it.
-    def spaces(_, :levels_not_served?, []),
-      do: Agent.get(__MODULE__, &Map.get(&1, :levels_missing, false))
+    def spaces(_, :levels_state, []),
+      do: Agent.get(__MODULE__, &Map.get(&1, :levels, :served))
 
     def update_seen(_, datetime) do
       Agent.get(__MODULE__, fn %{owner: owner} -> send(owner, {:seen, datetime}) end)
@@ -521,7 +521,11 @@ defmodule AtMcp.NotificationsTest do
       )
 
     on_exit(fn -> if Process.alive?(wake), do: GenServer.stop(wake) end)
-    AtMcp.Deliver.set_callback(@did, fn _event -> :ok end)
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(test, {:delivered, event})
+      :ok
+    end)
 
     space = "at:space/did:plc:group/town.delve.space.feed/general"
 
@@ -550,12 +554,26 @@ defmodule AtMcp.NotificationsTest do
 
     # An AppView without the levels answers every group's posts: delivered,
     # and no wake.
-    Agent.update(Backend, &Map.put(&1, :levels_missing, true))
-    pages(%{nil => page([post.("3kbusy", -10)])})
+    Agent.update(Backend, &Map.put(&1, :levels, :not_served))
+    busy = post.("3kbusy", -10)
+    pages(%{nil => page([busy])})
     send(poller, :poll)
-    assert_receive {:page, nil}, 2_000
-    :sys.get_state(poller)
+    busy_uri = busy.uri
+    assert_receive {:delivered, %{reason: "space-post", uri: ^busy_uri}}, 2_000
     refute_receive {:woke, _}, 500
+
+    # Whether it serves them unknown (its read failed some other way): the
+    # same. The group post is delivered and wakes no one; a mention beside
+    # it still wakes.
+    Agent.update(Backend, &Map.put(&1, :levels, :unknown))
+    mention = Map.merge(item("3kmention", -4), %{reason: "mention"})
+    unknown = post.("3kunknown", -5)
+    pages(%{nil => page([mention, unknown])})
+    send(poller, :poll)
+    unknown_uri = unknown.uri
+    assert_receive {:delivered, %{reason: "space-post", uri: ^unknown_uri}}, 2_000
+    assert_receive {:woke, %{notifications: woke}}, 2_000
+    assert Enum.map(woke, & &1.reason) == ["mention"]
   end
 
   defp pages(pages), do: Agent.update(Backend, &%{&1 | pages: pages})

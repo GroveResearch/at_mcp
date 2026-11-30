@@ -312,21 +312,28 @@ defmodule AtMcp.Effects do
   end
 
   # Every group post the AppView answers was asked for by its group's level
-  # (L40), and is passed on as it is. Only an AppView without the levels'
-  # methods (not served) marks the page, for a busy group's posts to be left
-  # out as before; a read that fails says nothing either way.
+  # (L40), and is passed on as it is. An AppView without the levels' methods
+  # (not served) marks the page, for a busy group's posts to be left out as
+  # before. Where whether it serves them is unknown, the page is marked so
+  # too: its group posts are kept, but wake no one.
   defp levels_served(%{items: items} = page, backend, session) when is_list(items) do
     if AtMcp.Network.spaces() &&
          Enum.any?(items, &((&1[:reason] || &1["reason"]) == "space-post")) do
-      case backend.spaces(session, :levels_not_served?, []) do
-        missing when missing in [true, {:ok, true}] -> Map.put(page, :levels_missing, true)
-        _ -> page
+      case backend.spaces(session, :levels_state, []) do
+        state when state in [:served, {:ok, :served}] ->
+          page
+
+        state when state in [:not_served, {:ok, :not_served}] ->
+          Map.put(page, :levels_missing, true)
+
+        _ ->
+          Map.put(page, :levels_unknown, true)
       end
     else
       page
     end
   rescue
-    _ -> page
+    _ -> Map.put(page, :levels_unknown, true)
   end
 
   defp levels_served(page, _backend, _session), do: page

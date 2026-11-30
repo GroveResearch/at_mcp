@@ -2371,6 +2371,24 @@ defmodule AtMcp.SpacesSessionTest do
       assert message =~ "all, mentionsAndReplies, none"
       refute_received {:group_level_put, _}
 
+      # A group argument that only starts like a DID, or is longer than a DID
+      # may be, is refused here: nothing is asked of the host or written.
+      long = "did:plc:" <> String.duplicate("a", 2041)
+      assert byte_size(long) == 2049
+
+      for bad <- ["did:", "did:plc:", long] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 set.(bad, "all")
+
+        assert message =~ "isn't a DID"
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+                 AtMcp.Effects.spaces(ctx.effects, :join_group, [bad, nil, nil])
+      end
+
+      refute_received {:group_level_put, _}
+      refute_received {:joined, _}
+
       groups = fn ->
         {:ok, %{groups: [g]} = r} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
         {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(r)))}
