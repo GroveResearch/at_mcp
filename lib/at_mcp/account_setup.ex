@@ -17,6 +17,7 @@ defmodule AtMcp.AccountSetup do
     did_key: :string,
     principal: :string,
     cancel: :boolean,
+    force: :boolean,
     name: :string,
     wait_minutes: :integer,
     transport: :string,
@@ -365,7 +366,7 @@ defmodule AtMcp.AccountSetup do
              with :ok <- move_key(pending["key_file"], key_file),
                   do: save_paired(path(opts), account, pending["key_file"])
            end)
-           |> found_but_cancelled(id, paired.did, "@" <> paired.handle) do
+           |> found_but_cancelled("setup", id, paired.handle, paired.did) do
       {:ok,
        %{
          account: public(saved),
@@ -433,7 +434,7 @@ defmodule AtMcp.AccountSetup do
              with :ok <- move_key(pending["key_file"], key_file),
                   do: save_repaired(path(opts), Map.put(current, "key_file", key_file), new?)
            end)
-           |> found_but_cancelled(id, paired.did, "@" <> (current["handle"] || current["did"])) do
+           |> found_but_cancelled("repair", id, nil, paired.did) do
       {:ok,
        %{
          account: public(saved),
@@ -808,16 +809,42 @@ defmodule AtMcp.AccountSetup do
 
   # The account was found, and the pairing cancelled before it was saved:
   # the key is still kept while a link works, so the same command saves it.
-  defp found_but_cancelled({:error, :pairing_cancelled}, id, did, who),
-    do: {:error, {:found_but_cancelled, who, did, AtMcp.Pairing.Pending.cancelled_until(id)}}
+  defp found_but_cancelled({:error, :pairing_cancelled}, kind, id, handle, did),
+    do:
+      {:error,
+       {:found_but_cancelled, kind, id, handle, did, AtMcp.Pairing.Pending.cancelled_until(id)}}
 
-  defp found_but_cancelled(result, _id, _did, _who), do: result
+  defp found_but_cancelled(result, _kind, _id, _handle, _did), do: result
 
   # A link it printed works for 5 minutes. While the newest still works, the
   # key stays until then, and the same command again within that time takes
   # it up; when none does, the key goes now. First, an agent already made
   # from this pairing is no pairing to cancel: said, with how to remove it.
+  # --force, for when whether the agent exists can't be told: the pairing
+  # stops, and its key file stays, for the operator to remove.
   defp cancel_pairing(id, kind, opts, dependencies) do
+    if opts[:force],
+      do: stop_pairing(id, kind, opts),
+      else: cancel_checked(id, kind, opts, dependencies)
+  end
+
+  defp stop_pairing(id, kind, opts) do
+    with :ok <- not_set_up(id, kind, opts),
+         {:ok, key_file} <- AtMcp.Pairing.Pending.stop(id) do
+      {:ok,
+       %{
+         stopped: id,
+         key_file: key_file,
+         next:
+           "The pairing is stopped. Its key is kept in #{key_file} in case the agent was created; remove it yourself once you're sure."
+       }}
+    else
+      {:done, said} -> {:ok, said}
+      error -> error
+    end
+  end
+
+  defp cancel_checked(id, kind, opts, dependencies) do
     with :ok <- not_set_up(id, kind, opts),
          :ok <- no_agent_yet(id, kind, dependencies),
          {:ok, outcome} <- AtMcp.Pairing.Pending.cancel(id) do
@@ -1241,8 +1268,9 @@ defmodule AtMcp.AccountSetup do
       key NAME --key-file ABSOLUTE_PATH
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
       setup NAME | --name NAME --principal HANDLE [--handle HANDLE] [--service URL]
-                 [--wait-minutes N] [--cancel]
-      repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N] [--cancel]
+                 [--wait-minutes N] [--cancel [--force]]
+      repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
+                  [--cancel [--force]]
       rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
@@ -1282,19 +1310,31 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:agent_unknown),
     do:
-      "Couldn't check whether the agent exists: try again. Nothing was cancelled, and the key is kept."
+      "Couldn't check whether the agent exists: try again. Nothing was cancelled, and the key is kept. If it can't be checked from here, --cancel --force stops the pairing and leaves its key file for you to remove."
 
   defp message(:pairing_state_unwritable),
     do:
       "The pending pairing's record in the key folder couldn't be written, so no link was shown. Check the folder's permissions and free space, then run the same command again."
 
-  defp message({:found_but_cancelled, who, did, until}) when is_integer(until),
-    do:
-      "The agent #{who} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs repair."
+  defp message(:pairing_busy),
+    do: "Another at_mcp-accounts command is working on this pairing. Try again."
 
-  defp message({:found_but_cancelled, who, did, _}),
+  defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
-      "The agent #{who} (#{did}) exists, but this pairing was cancelled and its key is gone: it needs repair (at_mcp-accounts repair NAME --did #{did})."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs repair."
+
+  defp message({:found_but_cancelled, "setup", id, handle, did, _}),
+    do:
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: give it one with at_mcp-accounts repair #{id} --did #{did}."
+
+  defp message({:found_but_cancelled, "repair", id, _handle, did, until})
+       when is_integer(until),
+       do:
+         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair #{id} again before #{day_clock(until)} to put it in place; until then #{id} keeps its old key."
+
+  defp message({:found_but_cancelled, "repair", id, _handle, did, _}),
+    do:
+      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key, and at_mcp-accounts repair #{id} makes a new one."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:

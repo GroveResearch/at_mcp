@@ -114,7 +114,13 @@ cancels nothing: it says the agent is set up, and how to remove it
 (`at_mcp-accounts remove scout` takes it off this installation; its
 principal deletes its account with `delete_agent` or on the agents page).
 If `--cancel` can't tell whether the agent exists, it cancels nothing and
-keeps the key: run it again.
+keeps the key: run it again. If it still can't tell (the PDS is unreachable
+from here, say), `at_mcp-accounts setup scout --cancel --force` stops the
+pairing without deciding about the key: "The pairing is stopped. Its key is
+kept in {path} in case the agent was created; remove it yourself once you're
+sure." Nothing discards that file for you; if the agent turns out to exist,
+`at_mcp-accounts add-agent scout --did DID --key-file {path}` saves it with
+that key.
 
 Before it makes a key or prints a link, setup checks the handle against the
 PDS's own rules: a valid handle under one of the PDS's handle domains, 3 to
@@ -444,6 +450,8 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `… does not offer agent authorization by key` | That PDS can't host an agent that signs in with a key. Nothing was kept. |
 | `This link has expired or was already used` (from `create_agent`) | Take the newest link setup printed, and its code. If setup stopped, run it again. |
 | `That isn't the code for this link` (from `create_agent`) | Check the code with whoever ran setup, and use the newest link it printed. |
+| `Couldn't check whether the agent exists: try again.` (from `--cancel`) | Run it again. If it can't be checked from here, `--cancel --force` stops the pairing and keeps the key file for you to remove. |
+| `Another at_mcp-accounts command is working on this pairing. Try again.` | Another `setup`, `repair` or `--cancel` for that name is saving or showing a link: try again in a moment. |
 | `Nothing to cancel: the agent … already exists` | Setup worked. To keep it, run the same command without `--cancel` (if it isn't saved yet); to remove it, as the message says. |
 | The page doesn't take the code | Don't create the agent from that link: it isn't the one setup printed. Run the same `setup` command again, and send its new link yourself. |
 | `principal_confirmed: false` | The principal's endorsement is missing. The principal writes it from delve.town/agents, or with `endorse_agent`. |

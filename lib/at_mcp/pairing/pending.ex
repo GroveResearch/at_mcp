@@ -191,6 +191,25 @@ defmodule AtMcp.Pairing.Pending do
     end
   end
 
+  @doc """
+  Stops the pairing without deciding about its key (`--cancel --force`):
+  the record goes, so a waiting setup stops and nothing takes it up again,
+  and the key file stays where it is, never discarded here. Answers its
+  path.
+  """
+  def stop(name) do
+    locked(name, fn ->
+      with {:ok, body} <- File.read(path(name)),
+           {:ok, %{"key_file" => key_file}} <- Jason.decode(body),
+           :ok <- File.rm(path(name)) do
+        {:ok, key_file}
+      else
+        {:error, :enoent} -> {:error, :no_pending_pairing}
+        _ -> {:error, :pairing_state_unreadable}
+      end
+    end)
+  end
+
   @doc "Takes a cancelled pairing up again, as the same command run again does."
   def resume(name) do
     locked(name, fn ->
@@ -251,15 +270,16 @@ defmodule AtMcp.Pairing.Pending do
   # One lock per pairing (a dotfile beside its record), held by whichever of
   # link/2, commit/2, cancel/1 and the rest is changing it, so a link isn't
   # made across a cancel and a cancel doesn't land between a check and a
-  # save. Not a blocking wait in the NIF: tried every 20 ms, for up to 30 s.
-  @lock_tries 1_500
+  # save. Not a blocking wait in the NIF: tried every 20 ms, for up to 30 s
+  # (`:pairing_lock_wait_ms`, for tests).
 
   defp locked(name, fun) do
     dir = AtMcp.Spaces.keys_dir()
 
     with :ok <- AtMcp.PrivateFile.prepare_directory(dir),
          lock = Path.join(dir, ".pairing-#{name}.lock"),
-         {:ok, held} <- take(lock, @lock_tries) do
+         {:ok, held} <-
+           take(lock, div(Application.get_env(:at_mcp, :pairing_lock_wait_ms, 30_000), 20)) do
       try do
         _ = File.chmod(lock, 0o600)
         fun.()
@@ -267,6 +287,8 @@ defmodule AtMcp.Pairing.Pending do
         AtMcp.NativeLock.unflock(held)
       end
     else
+      # Held by another command all that time.
+      {:error, :eagain} -> {:error, :pairing_busy}
       _ -> {:error, :pairing_state_unreadable}
     end
   end
