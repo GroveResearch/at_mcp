@@ -8227,7 +8227,7 @@ defmodule AtMcp.SpacesSessionTest do
         AtMcp.Reading.written("accept_agent_handoff", Jason.decode!(Jason.encode!(accepted)))
 
       assert text =~ "This account is now the principal of did:plc:offeredxxxxxxxxxxxxxxxxx."
-      assert text =~ "The agent's state space under this account is ready."
+      assert text =~ "The place for the agent's notes under this account is ready."
       assert text =~ ~s("the agent's operator": "pair it again where it runs)
     end
 

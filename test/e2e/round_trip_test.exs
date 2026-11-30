@@ -2173,32 +2173,54 @@ defmodule AtMcp.E2E.RoundTripTest do
     assert page.status == 200, inspect(page.body, limit: 20)
     jar = cookies(%{}, page)
 
-    api = fn jar, endpoint, body ->
-      response =
-        Req.post!(origin <> "/@atproto/oauth-provider/~api" <> endpoint,
-          json: body,
-          retry: false,
-          headers: [
-            {"origin", origin},
-            {"referer", url},
-            {"sec-fetch-mode", "same-origin"},
-            {"sec-fetch-site", "same-origin"},
-            {"x-csrf-token", jar["csrf-token"]},
-            {"cookie", Enum.map_join(jar, "; ", fn {k, v} -> "#{k}=#{v}" end)}
-          ]
-        )
+    post = fn jar, endpoint, body ->
+      Req.post!(origin <> "/@atproto/oauth-provider/~api" <> endpoint,
+        json: body,
+        retry: false,
+        headers: [
+          {"origin", origin},
+          {"referer", url},
+          {"sec-fetch-mode", "same-origin"},
+          {"sec-fetch-site", "same-origin"},
+          {"x-csrf-token", jar["csrf-token"]},
+          {"cookie", Enum.map_join(jar, "; ", fn {k, v} -> "#{k}=#{v}" end)}
+        ]
+      )
+    end
 
+    api = fn jar, endpoint, body ->
+      response = post.(jar, endpoint, body)
       assert response.status == 200, inspect(response.body)
       {cookies(jar, response), response.body}
     end
 
-    {jar, _} =
-      api.(jar, "/sign-in", %{
+    # The sign-in field is `identifier` in newer oauth-provider releases and
+    # `username` before; each refuses the other as an unrecognized key. Send
+    # whichever the PDS's own version accepts, as its own page does.
+    sign_in = fn field ->
+      post.(jar, "/sign-in", %{
         "locale" => "en",
-        "username" => account["handle"],
+        field => account["handle"],
         "password" => account["password"],
         "remember" => true
       })
+    end
+
+    response =
+      case sign_in.("identifier") do
+        %{status: 400, body: body} = refused ->
+          # Only the provider's refusal of `identifier` itself means the
+          # older field; any other refusal stands.
+          if inspect(body) =~ ~r/Unrecognized key[^"]*'identifier'/,
+            do: sign_in.("username"),
+            else: refused
+
+        response ->
+          response
+      end
+
+    assert response.status == 200, inspect(response.body)
+    jar = cookies(jar, response)
 
     {_jar, %{"url" => redirect}} = api.(jar, "/consent", %{"did" => account["did"]})
 

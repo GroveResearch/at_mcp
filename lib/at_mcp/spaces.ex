@@ -395,7 +395,7 @@ defmodule AtMcp.Spaces do
              Failure.new(:refused,
                detail: :note_not_found,
                message:
-                 "There's no note with rkey #{rkey} in this agent's state space: it was deleted, or never written. get_notes lists the notes there."
+                 "There's no note with rkey #{rkey} among this agent's notes: it was deleted, or never written. get_notes lists them."
              )},
           else: error
     end
@@ -709,7 +709,7 @@ defmodule AtMcp.Spaces do
        %{
          f
          | message:
-             "This agent's state space (#{space}) doesn't exist yet: its principal's at_mcp makes it when it creates the agent, or the principal can make it."
+             "The place for this agent's notes (#{space}) doesn't exist yet: its principal's at_mcp makes it when it creates the agent, or the principal can make it."
        }}
 
   defp missing_state_space(result, _space), do: result
@@ -6428,7 +6428,7 @@ defmodule AtMcp.Spaces do
         agent_space_uri(principal, agent)
 
       {:error, failure} ->
-        %{error: "The agent's state space wasn't made: #{to_failure(failure).message}"}
+        %{error: "The place for the agent's notes wasn't made: #{to_failure(failure).message}"}
     end
   end
 
@@ -7252,7 +7252,7 @@ defmodule AtMcp.Spaces do
              last_admin: last,
              expires_at: offered["expiresAt"],
              next:
-               "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account is still its principal; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: its state space here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
+               "#{to} accepts it with accept_agent_handoff (agent: #{agent}) before #{offered["expiresAt"] || "the offer expires"}. Until then this account is still its principal; withdraw the offer with cancel true. Accepting stops the agent until it is paired again with a key its new principal enrolls. Keep this account until the agent has run again and carried its notes to its new principal: the place for its notes here goes with this account. For 72 hours after, this account's PLC rotation key can still undo the hand-off."
            }}
         end
       end

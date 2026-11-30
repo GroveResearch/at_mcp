@@ -851,20 +851,20 @@ defmodule AtMcp.Reading do
               cat([
                 ~L"Showing ",
                 count(length(notes), ~L"note", ~L"notes"),
-                ~L" from this agent's state space, newest first; there are more (cursor at the end)."
+                ~L" kept for this agent, newest first; there are more (cursor at the end)."
               ])
 
             page["later_page"] == true ->
               cat([
                 ~L"Showing the last ",
                 count(length(notes), ~L"note", ~L"notes"),
-                ~L" in this agent's state space, the oldest; the pages before held the rest."
+                ~L" kept for this agent, the oldest; the pages before held the rest."
               ])
 
             true ->
               cat([
                 count(length(notes), ~L"note", ~L"notes"),
-                ~L" in this agent's state space."
+                ~L" kept for this agent."
               ])
           end,
           readable(page["readable_by"])
@@ -1642,7 +1642,7 @@ defmodule AtMcp.Reading do
     cat([
       ~L"Created ",
       person(%{"handle" => r["handle"], "did" => r["did"]}),
-      ~L"; this account is its principal. Its notes live in its state space here",
+      ~L"; this account is its principal. Its notes are kept here",
       if(is_binary(r["agent_space"]), do: cat([~L" (", ident(r["agent_space"]), ~L")"])),
       case r["endorsement"] do
         %{"written_by" => "the PDS"} -> ~L"; the PDS wrote this account's endorsement of it."
@@ -1836,7 +1836,7 @@ defmodule AtMcp.Reading do
         if(is_binary(r["title"]) and r["title"] != "", do: cat([~L" ", shown(r["title"])])),
         ~L" (rkey ",
         ident(r["rkey"]),
-        ~L") in this agent's state space."
+        ~L") among this agent's notes."
       ])
 
   defp written_line("update_note", r),
@@ -1928,8 +1928,8 @@ defmodule AtMcp.Reading do
           ~L" Its endorsement of the agent isn't confirmed."
       end,
       if(r["state_space_ready"] == true,
-        do: ~L" The agent's state space under this account is ready.",
-        else: ~L" The agent's state space under this account wasn't made."
+        do: ~L" The place for the agent's notes under this account is ready.",
+        else: ~L" The place for the agent's notes under this account wasn't made."
       ),
       ~L" The agent is stopped until it is paired again, and its notes aren't carried yet.",
       case r["next_steps"] do
@@ -2101,7 +2101,7 @@ defmodule AtMcp.Reading do
                 "confirmed" ->
                   cat([
                     person(principal),
-                    ~L", confirmed by its endorsement; it governs this account's identity and its agent state space."
+                    ~L", confirmed by its endorsement; it governs this account's identity and holds its notes."
                   ])
 
                 "self" ->
@@ -2128,7 +2128,7 @@ defmodule AtMcp.Reading do
 
                 is_binary(notes["space"]) and notes["ready"] == true ->
                   cat([
-                    ~L"its agent state space is ready (",
+                    ~L"the place for them is ready (",
                     ident(notes["space"]),
                     ~L"). Readable by this agent, its principal and the apps they grant; not encrypted.",
                     if(writes?,
@@ -2140,14 +2140,14 @@ defmodule AtMcp.Reading do
 
                 is_binary(notes["space"]) and notes["ready"] == false ->
                   cat([
-                    ~L"its agent state space isn't made yet (",
+                    ~L"the place for them isn't made yet (",
                     ident(notes["space"]),
                     ~L"): its principal makes it."
                   ])
 
                 is_binary(notes["space"]) ->
                   cat([
-                    ~L"its agent state space is ",
+                    ~L"the place for them is ",
                     ident(notes["space"]),
                     ~L"; whether it's ready couldn't be read now."
                   ])

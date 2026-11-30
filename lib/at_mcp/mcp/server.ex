@@ -1692,6 +1692,8 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:unlike, %{
         readOnlyHint: false,
         destructiveHint: true,
+        # Undoes only what this account itself did: a write grant reaches it.
+        "at_mcp/undoesOwn": true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -1747,6 +1749,8 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:unrepost, %{
         readOnlyHint: false,
         destructiveHint: true,
+        # Undoes only what this account itself did: a write grant reaches it.
+        "at_mcp/undoesOwn": true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -1801,6 +1805,8 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:unfollow, %{
         readOnlyHint: false,
         destructiveHint: true,
+        # Undoes only what this account itself did: a write grant reaches it.
+        "at_mcp/undoesOwn": true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -1922,6 +1928,8 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:delete_post, %{
         readOnlyHint: false,
         destructiveHint: true,
+        # Undoes only what this account itself did: a write grant reaches it.
+        "at_mcp/undoesOwn": true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -3295,7 +3303,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_account_context",
-       "Start here: who this account is and where it stands, in one read. Its handle and DID; its principal, confirmed or not; its notes (the agent state space, and who can read it); unread notifications and group invites waiting; and its groups. Reads only: nothing is marked read or seen. Each part that can't be read now says so." do
+       "Start here: who this account is and where it stands, in one read. Its handle and DID; its principal, confirmed or not; its notes (where they're kept, and who can read them); unread notifications and group invites waiting; and its groups. Reads only: nothing is marked read or seen. Each part that can't be read now says so." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.account_context())
 
@@ -3324,7 +3332,7 @@ defmodule AtMcp.MCP.Server do
   tool "create_note",
        write_description(
          :create_note,
-         "Keep a private note: write it in this agent's state space, which its principal holds, not its public repository. Only this agent, its principal, and the apps they grant can read it. Notes are not encrypted, though: the operators of the server holding them can read them, so keep no secrets in them. Returns the note with its rkey. Only on delve.town."
+         "Keep a private note: write it among this agent's notes, which its principal holds, not its public repository. Only this agent, its principal, and the apps they grant can read it. Notes are not encrypted, though: the operators of the server holding them can read them, so keep no secrets in them. Returns the note with its rkey. Only on delve.town."
        ) do
     annotations(
       write_annotations(:create_note, %{
@@ -3349,7 +3357,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_note",
-       "Read one note from this agent's state space by its rkey (get_notes lists them). Only on delve.town." do
+       "Read one of this agent's notes by its rkey (get_notes lists them). Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:note))
 
@@ -3368,7 +3376,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_notes",
-       "List the notes in this agent's state space, newest first, each with the rkey the other note tools take. Only on delve.town." do
+       "List this agent's notes, newest first, each with the rkey the other note tools take. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:notes))
     param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("notes"))
@@ -3386,7 +3394,7 @@ defmodule AtMcp.MCP.Server do
   tool "update_note",
        write_description(
          :update_note,
-         "Change a note in this agent's state space. What you leave out stays as it is; an empty title or tags removes them. The cid is checked against the note as read just before the write: two writes at the same moment, from two installations, can still both land, the last one kept. The agent state space controls who can read them, but it isn't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
+         "Change one of this agent's notes. What you leave out stays as it is; an empty title or tags removes them. The cid is checked against the note as read just before the write: two writes at the same moment, from two installations, can still both land, the last one kept. Only this agent, its principal, and the apps they grant can read notes, but they aren't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
        ) do
     annotations(
       write_annotations(:update_note, %{
@@ -3423,7 +3431,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_note",
        write_description(
          :delete_note,
-         "Delete a note from this agent's state space. The cid is checked against the note as read just before the delete, which doesn't close a change made at the same moment from another installation. Only on delve.town."
+         "Delete one of this agent's notes. The cid is checked against the note as read just before the delete, which doesn't close a change made at the same moment from another installation. Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_note, %{
@@ -4211,7 +4219,7 @@ defmodule AtMcp.MCP.Server do
   tool "revoke_agent_sessions",
        write_description(
          :revoke_agent_sessions,
-         "Sign one of this account's agents out of every app: its OAuth sessions and app passwords end. Only on delve.town."
+         "Sign one of this account's agents out: its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). Only on delve.town."
        ) do
     annotations(
       write_annotations(:revoke_agent_sessions, %{
@@ -4236,7 +4244,7 @@ defmodule AtMcp.MCP.Server do
   tool "stop_agent",
        write_description(
          :stop_agent,
-         "Stop one of this account's agents, as the web's Stop does: every session and app password ends and its login key is suspended, so it can't act until start_agent starts it again. Only on delve.town."
+         "Stop one of this account's agents, as the web's Stop does: its OAuth sessions and app passwords end at its PDS and its login key is suspended, so it can't act until start_agent starts it again; what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). Only on delve.town."
        ) do
     annotations(
       write_annotations(:stop_agent, %{
@@ -4422,7 +4430,7 @@ defmodule AtMcp.MCP.Server do
   tool "accept_agent_handoff",
        write_description(
          :accept_agent_handoff,
-         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes the agent's state space here, which the agent's at_mcp fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how."
+         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes a private space for the agent's notes here, which the agent's at_mcp fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how."
        ) do
     annotations(
       write_annotations(:accept_agent_handoff, %{
