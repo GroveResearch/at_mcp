@@ -44,6 +44,8 @@ const creds = (as) => ({
 
 const methods = {
   'oauth.credentials': (p) => {
+    // A helper whose saved sign-in can't be read now, where a test says so.
+    if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
     if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = p.relogin.scope
     if (p.refresh) {
       n++

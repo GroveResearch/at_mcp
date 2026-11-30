@@ -695,14 +695,14 @@ defmodule AtMcp.Spaces do
 
     # The scope that counts is the sign-in the helper holds for Spaces (a
     # browser sign-in, or a key's), not this session's, which may be the
-    # account's app password one.
-    granted = granted_session(did, session)
+    # account's app password one. Unknown is unknown: never this session's.
+    granted = granted_session(did)
 
     # A key account with a mark signs in anew when its sign-in can't update
     # the inbox (its stored one may be an older one's).
     granted =
       if marked? and not inbox_update_scope?(granted) and AtMcp.Spaces.Login.key?(did),
-        do: fresh_session(did, granted),
+        do: fresh_session(did, session),
         else: granted
 
     add? = marked? and inbox_update_scope?(granted)
@@ -711,7 +711,9 @@ defmodule AtMcp.Spaces do
     # included (vetoed).
     with {:ok, %{"space" => space} = inbox} <-
            helper(session, "inbox.ensure", %{addReaders: add?, vetoed: removed?}) do
-      if add? or removed? or inbox["readers"] in [nil, []], do: reader_pending(did, false)
+      # The mark goes once the reader is listed, or can't be any more.
+      if removed? or inbox["readers"] in [nil, []] or inbox["listed"] not in [nil, []],
+        do: reader_pending(did, false)
 
       inbox =
         if is_binary(inbox["readersRefused"]) and AtMcp.Spaces.Login.key?(did),
@@ -879,19 +881,19 @@ defmodule AtMcp.Spaces do
 
   defp inbox_update_scope?(_session), do: false
 
-  defp granted_session(did, session) do
+  defp granted_session(did) do
     case AtMcp.Spaces.Login.credentials(did) do
-      {:ok, %{"scope" => scope}} when is_binary(scope) -> Map.put(session, :scope, scope)
-      _ -> session
+      {:ok, %{"scope" => scope}} when is_binary(scope) -> %{scope: scope}
+      _ -> :unknown
     end
   catch
-    _, _ -> session
+    _, _ -> :unknown
   end
 
   defp fresh_session(did, session) do
     case AtMcp.Spaces.Login.fresh(did) do
       {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
-      _ -> session
+      _ -> :unknown
     end
   end
 
@@ -923,35 +925,34 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # A record as at_mcp writes it, every entry checked: its version, each
+  # mark a DID with a time, each removal a DID. Anything else is invalid.
   defp checked_marks(body) do
-    with {:ok, %{} = data} <- Jason.decode(body),
-         accounts when is_map(accounts) <- Map.get(data, "accounts", %{}),
-         removed when is_list(removed) <- Map.get(data, "removed", []) do
+    with {:ok, %{"version" => 1, "accounts" => accounts} = data} when is_map(accounts) <-
+           Jason.decode(body),
+         removed when is_list(removed) <- Map.get(data, "removed", []),
+         true <- Enum.all?(accounts, fn {did, at} -> did?(did) and is_integer(at) end),
+         true <- Enum.all?(removed, &did?/1) do
       {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
     else
       _ -> :invalid
     end
   end
 
-  defp decoded_marks(body) do
-    with true <- is_binary(body), {:ok, %{} = data} <- Jason.decode(body) do
-      %{
-        "version" => 1,
-        "accounts" => if(is_map(data["accounts"]), do: data["accounts"], else: %{}),
-        "removed" => if(is_list(data["removed"]), do: data["removed"], else: [])
-      }
-    else
-      _ -> %{"version" => 1, "accounts" => %{}, "removed" => []}
-    end
-  end
+  defp did?(did), do: is_binary(did) and String.starts_with?(did, "did:")
 
   # A mark waits for a person to sign the account in again, for as long as
   # that takes; only a key account's, which signs in anew itself, is let go
   # after 14 days.
   defp reader_pending?(did) do
-    body = with {:ok, body} <- read_marks(), do: body, else: (_ -> nil)
+    # A record that can't be read or checked marks no one.
+    marks =
+      with {:ok, body} <- read_marks(),
+           {:ok, data} <- checked_marks(body),
+           do: data["accounts"],
+           else: (_ -> %{})
 
-    case decoded_marks(body)["accounts"][did] do
+    case marks[did] do
       at when is_integer(at) ->
         if not AtMcp.Spaces.Login.key?(did) or
              System.system_time(:second) - at <= @reader_mark_days * 86_400,

@@ -730,6 +730,59 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _, "registered", _} = AtMcp.Spaces.ensure_inbox(password_session)
     end
 
+    test "a helper sign-in whose scope can't be read adds nothing, and a mark stays until the reader is listed",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      session = session_of()
+      marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+      marked? = fn -> File.exists?(marks) and File.read!(marks) =~ "did:plc:oauthagent" end
+
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session)
+      assert marked?.()
+
+      # The helper's scope can't be read: unknown, never this session's.
+      File.write!(ctx.fixture, Jason.encode!(%{credentials_unknown: true}))
+      assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+      assert marked?.()
+
+      # Tried, and refused for the scope again: the mark stays.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+      assert marked?.()
+
+      # Listed: now the mark goes.
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      assert {:ok, _, "registered", _} = AtMcp.Spaces.ensure_inbox(session)
+      refute marked?.()
+    end
+
+    test "a removal record that isn't as at_mcp writes it (empty, or an entry not a DID) is fail-closed and never written over",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+
+      for bad <- [
+            "{}",
+            ~s({"version":1,"accounts":{},"removed":["not-a-did"]}),
+            ~s({"version":2,"accounts":{}})
+          ] do
+        {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, bad, :ok} end)
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session_of())
+        end)
+
+        assert {:error, _} = AtMcp.Spaces.reader_removed("did:plc:oauthagent")
+        assert File.read!(marks) == bad
+        {:ok, _} = AtMcp.Spaces.Helper.call("test.inbox.forget", %{})
+      end
+    end
+
     test "a removal record that can't be read lists the reader for no one, and isn't written over",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
