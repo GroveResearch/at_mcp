@@ -46,13 +46,15 @@ defmodule AtMcp.WakeTest do
     pid
   end
 
-  test "mentions, replies, quotes and group invites wake an agent; likes, reposts and group posts don't" do
+  test "mentions, replies, quotes and group invites wake an agent, and a group post the AppView answers; likes and reposts don't" do
     did = "did:plc:agent"
 
-    for reason <- ~w(mention reply quote space-mention space-reply space-invite),
+    # A group post in the notifications is one the AppView answered for a
+    # group the account set to all (L40): it wakes, with the rest.
+    for reason <- ~w(mention reply quote space-mention space-reply space-invite space-post),
         do: assert(Wake.wakes?(event(did, reason, 1)), reason)
 
-    for reason <- ~w(like repost follow space-post),
+    for reason <- ~w(like repost follow),
         do: refute(Wake.wakes?(event(did, reason, 1)), reason)
 
     refute Wake.wakes?(%{source: :other, matched_did: did, reason: "mention"})
@@ -133,6 +135,43 @@ defmodule AtMcp.WakeTest do
       end)
 
     assert log =~ "AtMcp wake for did:plc:agent delivered 1 notifications"
+  end
+
+  # The AppView answers a group's posts only where the account set it to
+  # all (L40): each one it answers wakes, beside mentions and invites; at
+  # mentionsAndReplies or none it answers none, and nothing of them wakes.
+  test "a group post the AppView answers wakes the agent, with the mentions and invites beside it" do
+    pid = start_wake(interval_ms: 300)
+    did = "did:plc:agent"
+
+    post = fn n ->
+      %{
+        event(did, "space-post", n)
+        | uri:
+            "at:space/did:plc:loud/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/#{n}"
+      }
+    end
+
+    # At all: the post, with a mention and an invite.
+    for e <- [post.(1), event(did, "mention", 2), event(did, "space-invite", 3)],
+        do: send(pid, {:at_mcp_listen, e})
+
+    woken = fn woken, acc ->
+      receive do
+        {:woke, %{notifications: n}} -> woken.(woken, acc ++ n)
+      after
+        800 -> acc
+      end
+    end
+
+    assert Enum.sort(Enum.map(woken.(woken, []), & &1.reason)) ==
+             ~w(mention space-invite space-post)
+
+    # At mentionsAndReplies or none, the AppView answers no post: only what
+    # it answers wakes.
+    send(pid, {:at_mcp_listen, event(did, "reply", 4)})
+    assert_receive {:woke, %{notifications: [%{reason: "reply"}]}}, 1_000
+    refute_receive {:woke, _}, 400
   end
 
   test "one wake an interval: the first at once, what arrives meanwhile in the next, duplicates once" do

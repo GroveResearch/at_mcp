@@ -36,7 +36,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       # An AppView without the per-group levels, where a test says so (L40).
       levels_missing? =
-        (String.ends_with?(url, ".notification.getGroupNotificationPrefs") or
+        (String.contains?(url, ".notification.getGroupNotificationPrefs") or
            String.ends_with?(url, ".notification.putGroupNotificationPref")) and
           Application.get_env(:at_mcp, :spaces_session_test_group_levels) == :missing
 
@@ -94,8 +94,26 @@ defmodule AtMcp.SpacesSessionTest do
                 %{token: "aaa.bbb.ccc"}
 
               # The account's stored level per group (L40), as a test gives them.
-              String.ends_with?(url, ".notification.getGroupNotificationPrefs") ->
-                %{settings: Application.get_env(:at_mcp, :spaces_session_test_group_levels, [])}
+              String.contains?(url, ".notification.getGroupNotificationPrefs") ->
+                query = URI.decode_query(URI.parse(url).query || "")
+                params = Map.merge(Map.new(opts[:params] || []), query)
+
+                case params[:group] || params["group"] do
+                  # One group asked for by itself: its own choice, as a test gives it.
+                  group when is_binary(group) ->
+                    send(owner, {:group_level_asked, group})
+
+                    %{
+                      settings:
+                        Application.get_env(:at_mcp, :spaces_session_test_group_level_one, [])
+                    }
+
+                  _ ->
+                    %{
+                      settings:
+                        Application.get_env(:at_mcp, :spaces_session_test_group_levels, [])
+                    }
+                end
 
               String.ends_with?(url, ".notification.putGroupNotificationPref") ->
                 raw = opts[:body] || opts[:json]
@@ -2278,10 +2296,12 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
 
-      assert {:ok, %{group: "did:plc:group", level: "all"}} = set.("did:plc:group", "all")
+      assert {:ok, %{group: %{did: "did:plc:group"}, level: "all"}} = set.("did:plc:group", "all")
       assert_received {:group_level_put, %{"group" => "did:plc:group", "level" => "all"}}
 
-      assert {:ok, %{group: "did:plc:group", level: "none"}} = set.("g.groups.test", "none")
+      assert {:ok, %{group: %{did: "did:plc:group", handle: "g.groups.test"}, level: "none"}} =
+               set.("g.groups.test", "none")
+
       assert_received {:group_level_put, %{"group" => "did:plc:group", "level" => "none"}}
 
       assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
@@ -2316,6 +2336,54 @@ defmodule AtMcp.SpacesSessionTest do
                set.("did:plc:group", "all")
 
       assert message =~ "nothing was changed"
+    end
+
+    test "a group's level: only for a group the account is in, a malformed answer is unavailable, and past 200 choices a group is asked for by itself",
+         ctx do
+      delve(ctx)
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_group_levels,
+              :spaces_session_test_group_level_one,
+              :spaces_session_test_member
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      set = &AtMcp.Effects.spaces(ctx.effects, :set_group_notifications, [&1, &2])
+
+      groups = fn ->
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+        g.notifications
+      end
+
+      # Malformed: never the default, never a crash.
+      for bad <- [%{"not" => "a list"}, ["did:plc:group"], [%{group: 7, level: "all"}]] do
+        Application.put_env(:at_mcp, :spaces_session_test_group_levels, bad)
+        assert groups.() == "unavailable"
+      end
+
+      # A full page of choices without this group: asked for by itself.
+      others = for n <- 1..200, do: %{group: "did:plc:other#{n}", level: "none"}
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, others)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_level_one, [
+        %{group: "did:plc:group", level: "all"}
+      ])
+
+      assert groups.() == "all"
+      assert_received {:group_level_asked, "did:plc:group"}
+
+      # Not in the group: refused, nothing changed.
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member, message: message}} =
+               set.("did:plc:group", "all")
+
+      assert message == "This account isn't in did:plc:group; nothing was changed."
+      refute_received {:group_level_put, _}
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",

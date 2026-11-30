@@ -161,10 +161,10 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   # The AppView applies each group's level (L40) to the list it answers
-  # and to the count: what it answers is passed on, never filtered twice.
-  # Only a busy group's posts are left out, unless the account set that
-  # group to all.
-  test "notifications pass on the AppView's answer for each group's level, filtering nothing twice" do
+  # and to the count: what it answers is passed on as it is, a group's posts
+  # included. Only an AppView without the levels' methods has a busy
+  # group's posts left out here.
+  test "notifications pass on the AppView's answer, filtering nothing twice" do
     item = fn group, reason, rkey ->
       %{
         reason: reason,
@@ -173,8 +173,6 @@ defmodule AtMcp.MCP.ToolsTest do
       }
     end
 
-    # As the AppView answers with loud at all, quiet at none and plain at
-    # the default: quiet's activity is already gone.
     answered = [
       item.("did:plc:loud", "space-post", "1"),
       item.("did:plc:loud", "space-reply", "2"),
@@ -186,35 +184,20 @@ defmodule AtMcp.MCP.ToolsTest do
       %{reason: "mention", uri: "at://did:plc:a/app.bsky.feed.post/8"}
     ]
 
-    page = %{
-      items: answered,
-      group_levels: %{"did:plc:loud" => "all", "did:plc:quiet" => "none"}
-    }
+    assert {:ok, %{items: ^answered} = out} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{items: answered}}, %{})
 
-    assert {:ok, out} = AtMcp.MCP.Tools.without_group_posts({:ok, page}, %{})
-    assert out.items == answered
-    assert out.group_posts_hidden == 0
-    refute Map.has_key?(out, :hidden_by_group_level)
-    refute Map.has_key?(out, :group_levels)
+    refute Map.has_key?(out, :group_posts_hidden)
 
-    # A mention the AppView answered for a group at none is passed on too:
-    # the level is the AppView's to apply.
-    late = item.("did:plc:quiet", "space-mention", "9")
+    # Without the levels' methods: the posts are left out, as before levels.
+    missing = %{items: answered, levels_missing: true}
+    assert {:ok, out} = AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{})
+    assert Enum.map(out.items, & &1.reason) == ~w(space-reply space-mention space-invite mention)
+    assert out.group_posts_hidden == 1
+    refute Map.has_key?(out, :levels_missing)
 
-    assert {:ok, %{items: [^late]}} =
-             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [late]}}, %{})
-
-    # A post from a group at the default, where an AppView answers one, is
-    # left out as a busy group's; asked for, it is listed.
-    plain = item.("did:plc:plain", "space-post", "5")
-
-    assert {:ok, %{items: [], group_posts_hidden: 1}} =
-             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [plain]}}, %{})
-
-    assert {:ok, %{items: [^plain]}} =
-             AtMcp.MCP.Tools.without_group_posts({:ok, %{page | items: [plain]}}, %{
-               include_group_posts: true
-             })
+    assert {:ok, %{items: ^answered}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{include_group_posts: true})
   end
 
   test "a service failure reports what it said and whether retrying can help" do

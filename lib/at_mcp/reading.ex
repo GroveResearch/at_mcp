@@ -1597,6 +1597,17 @@ defmodule AtMcp.Reading do
     ])
   end
 
+  defp written_line("set_group_notifications", r) do
+    cat([
+      group_named(r),
+      case r["level"] do
+        "all" -> ~L": you'll now hear about every post."
+        "none" -> ~L": you'll now hear only about an invite."
+        _ -> ~L": you'll now hear about invites, mentions and replies."
+      end
+    ])
+  end
+
   defp written_line("invite_to_group", r),
     do: cat([~L"Invited ", ident(r["invited"]), ~L" to ", group_named(r), ~L"."])
 
@@ -3964,6 +3975,7 @@ defmodule AtMcp.Reading do
   defp still_unread(_page), do: nil
 
   # New posts in the account's groups aren't listed by default.
+
   defp group_posts_hidden(%{"group_posts_hidden" => n}) when is_integer(n) and n > 0,
     do:
       cat([

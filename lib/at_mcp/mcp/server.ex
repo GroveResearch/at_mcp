@@ -159,7 +159,8 @@ defmodule AtMcp.MCP.Server do
     param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
 
     param(:include_group_posts, :boolean,
-      description: "true also lists posts in this account's groups (space-post)"
+      description:
+        "true also lists posts in this account's groups (space-post) where the AppView lacks group levels"
     )
 
     param(:uris, {:array, :string}, AtMcp.MCP.Schemas.notification_uris())

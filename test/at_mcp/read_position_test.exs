@@ -436,8 +436,7 @@ defmodule AtMcp.ReadPositionTest do
       assert read.structuredContent["mark_seen_at"] == "2026-10-29T10:02:00.001Z"
       refute_received {:seen, _}
 
-      # The stand-in on a group post, which the list holds back: still told
-      # apart, before the post leaves the page (9D on RC3).
+      # The stand-in on a group post: told apart as on any other.
       Application.put_env(:at_mcp, :read_position_test_seen_at, at.(2))
 
       Application.put_env(:at_mcp, :read_position_test_notifications, [
@@ -447,7 +446,7 @@ defmodule AtMcp.ReadPositionTest do
 
       held_back = notifications(ctx.state, %{"since" => "last_read", "format" => "json"})
       assert hd(held_back.content).text =~ uri(1)
-      assert held_back.structuredContent["group_posts_hidden"] == 1
+      refute Map.has_key?(held_back.structuredContent, "group_posts_hidden")
       refute Map.has_key?(held_back.structuredContent, "seen_stand_in")
 
       Application.put_env(:at_mcp, :read_position_test_notifications, [
@@ -655,7 +654,9 @@ defmodule AtMcp.ReadPositionTest do
     end
   end
 
-  test "posts in the account's groups aren't listed unless asked for; invites, mentions and replies are",
+  # The AppView applies each group's level (L40): a group post in its
+  # answer is for a group set to all, and is listed as it is.
+  test "the notifications are listed as the AppView answers them, a group's posts included",
        ctx do
     at = &"2026-10-29T10:0#{&1}:00.000Z"
     Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T09:00:00.000Z")
@@ -667,16 +668,15 @@ defmodule AtMcp.ReadPositionTest do
       reply(3, at.(3), at.(3))
     ])
 
-    read = fn args ->
-      {:ok, result, _} = AtMcp.MCP.Server.handle_call_tool("get_notifications", args, ctx.state)
-      refute result[:isError], inspect(result)
-      Jason.decode!(hd(result.content).text)
-    end
+    {:ok, result, _} =
+      AtMcp.MCP.Server.handle_call_tool("get_notifications", %{"mark_read" => false}, ctx.state)
 
-    plain = read.(%{"mark_read" => false})
-    assert Enum.map(plain["items"], & &1["reason"]) == ["reply", "reply"]
-    assert plain["group_posts_hidden"] == 1
+    refute result[:isError], inspect(result)
+    plain = Jason.decode!(hd(result.content).text)
+    assert Enum.map(plain["items"], & &1["reason"]) == ["reply", "space-post", "reply"]
+    refute Map.has_key?(plain, "group_posts_hidden")
 
+    # And in words, as any other notification.
     text =
       AtMcp.MCP.Server.handle_call_tool(
         "get_notifications",
@@ -688,18 +688,10 @@ defmodule AtMcp.ReadPositionTest do
       |> hd()
       |> Map.get(:text)
 
-    assert text =~ "1 new post in your groups not listed: get_my_groups counts them by group"
-
-    all = read.(%{"include_group_posts" => true, "mark_read" => false})
-    assert Enum.map(all["items"], & &1["reason"]) == ["reply", "space-post", "reply"]
-
-    asked = read.(%{"reasons" => ["space-post"], "mark_read" => false})
-    assert "space-post" in Enum.map(asked["items"], & &1["reason"]) or asked["items"] == []
-    refute asked["group_posts_hidden"]
+    refute text =~ ~s("items")
+    assert text =~ "space-post"
   end
 
-  # An account that never marked its notifications seen: the AppView gives the
-  # newest notification's time as seenAt, and counts that one unread.
   test "the first notifications read of a never-seen account returns the newest, which the app counts unread",
        ctx do
     # at_mcp's own notifications position, apart from the seen marker: the

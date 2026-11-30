@@ -1654,16 +1654,16 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
           ),
+        "group_posts_hidden" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
+        },
         "uris_missing" => %{
           "type" => ["array", "null"],
           "items" => %{"type" => "string"},
           "description" =>
             "With uris: those not found among the account's newest notifications (older, or gone)"
-        },
-        "group_posts_hidden" => %{
-          "type" => ["integer", "null"],
-          "description" =>
-            "How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
         },
         "read_position_unsaved" =>
           nullable_string("The error that stopped at_mcp from saving the read position."),
@@ -1818,7 +1818,14 @@ defmodule AtMcp.MCP.Schemas do
   defp spaces_schema(:group_level),
     do:
       object(%{
-        "group" => nullable_string("The group's DID"),
+        "group" => %{
+          "type" => ["object", "null"],
+          "description" => "The group: its DID, and its handle where it was given by one",
+          "properties" => %{
+            "did" => %{"type" => "string"},
+            "handle" => %{"type" => ["string", "null"]}
+          }
+        },
         "level" => nullable_string("all, mentionsAndReplies or none, as set")
       })
 

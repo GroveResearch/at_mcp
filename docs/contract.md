@@ -905,7 +905,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -951,7 +951,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1036,7 +1036,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1237,7 +1237,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1420,7 +1420,7 @@ Arguments:
 - `feed` (string): With grouped: which tab of the app's Notifications screen: all (the default), people-i-follow, followers, conversations (replies) or activity
 - `format` (string): "json" returns every field as JSON, for a program.
 - `grouped` (boolean): Read the groups the app's Notifications screen shows instead of one notification at a time. Not with reasons
-- `include_group_posts` (boolean): true also lists posts in this account's groups (space-post)
+- `include_group_posts` (boolean): true also lists posts in this account's groups (space-post) where the AppView lacks group levels
 - `limit` (integer): Max notifications, or groups (1-50)
 - `mark_read` (boolean): Set to false to read with since: last_read and leave the read position where it is. Set to true to move the read position on a read without since. A read with since set to a time leaves the position alone. When more new items wait below this page, the position moves only after you follow the cursor back to the old position.
 - `reasons` (array): Only notifications for these reasons. The service filters after it pages, so a page can be short or empty while more remain: follow the cursor until there is none. Omit for all
@@ -1432,7 +1432,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array)
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1493,7 +1493,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1626,7 +1626,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1708,7 +1708,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -1937,7 +1937,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -2825,7 +2825,7 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
@@ -2895,7 +2895,7 @@ Arguments:
 
 Structured content:
 
-- `group` (string): The group's DID
+- `group` (object): The group: its DID, and its handle where it was given by one Fields: `did`, `handle`.
 - `level` (string): all, mentionsAndReplies or none, as set
 
 ## `set_label_visibility`

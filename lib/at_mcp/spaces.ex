@@ -965,13 +965,7 @@ defmodule AtMcp.Spaces do
           )
           # What this account hears from it; not available is said as that,
           # never as the default.
-          |> Map.put(
-            :notifications,
-            case levels do
-              {:ok, map} -> Map.get(map, view.did, @default_group_level)
-              :unavailable -> "unavailable"
-            end
-          )
+          |> Map.put(:notifications, level_of(session, levels, view.did))
           # Asked only for the tool's reading: it registers each group again.
           |> Map.merge(
             cond do
@@ -988,6 +982,49 @@ defmodule AtMcp.Spaces do
 
   # --- what to hear from each group (L40) ---
 
+  # The AppView lists at most this many choices in one answer; a group not
+  # in a full list is asked for by itself.
+  @levels_page 200
+
+  defp level_of(_session, :unavailable, _group), do: "unavailable"
+
+  defp level_of(session, {:ok, map}, group) do
+    case Map.fetch(map, group) do
+      {:ok, level} ->
+        level
+
+      :error when map_size(map) >= @levels_page ->
+        # Never the default as if set: the group's own answer, or unavailable.
+        case AtMcp.ATProto.get_group_notification_prefs(session, %{group: group}) do
+          {:ok, %{} = body} ->
+            case level_settings(body["settings"] || body[:settings] || []) do
+              {:ok, one} -> Map.get(one, group, @default_group_level)
+              :unavailable -> "unavailable"
+            end
+
+          _ ->
+            "unavailable"
+        end
+
+      :error ->
+        @default_group_level
+    end
+  rescue
+    _ -> "unavailable"
+  end
+
+  @doc false
+  # Whether the AppView lacks the levels' methods (not served): only then
+  # does at_mcp leave a busy group's posts out itself.
+  def levels_not_served?(session) do
+    case AtMcp.ATProto.get_group_notification_prefs(session) do
+      {:error, reason} -> levels_missing?(to_failure(reason))
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
   @doc "The levels a group can be set to, and the one a group without a choice has."
   def group_levels, do: {@group_levels, @default_group_level}
 
@@ -997,16 +1034,26 @@ defmodule AtMcp.Spaces do
   invites, mentions and replies) or `none` (only an invite). Where the
   AppView doesn't serve the levels yet, nothing is changed, and it says so.
   """
-  def set_group_notifications(session, group, level) do
-    with {:ok, group} <- group_arg(session, group),
+  def set_group_notifications(session, given, level) do
+    with {:ok, group} <- group_arg(session, given),
          :ok <-
            if(level in @group_levels,
              do: :ok,
              else: invalid("level", "must be one of #{Enum.join(@group_levels, ", ")}")
-           ) do
+           ),
+         :ok <- in_group(session, group, given) do
       case AtMcp.ATProto.put_group_notification_pref(session, %{group: group, level: level}) do
         {:ok, _} ->
-          {:ok, %{group: group, level: level}}
+          # Named as it was given, beside its DID.
+          handle =
+            if is_binary(given) and not String.starts_with?(given, "did:"),
+              do: String.trim_leading(given, "@")
+
+          {:ok,
+           %{
+             group: Map.reject(%{did: group, handle: handle}, fn {_, v} -> is_nil(v) end),
+             level: level
+           }}
 
         {:error, reason} ->
           failure = to_failure(reason)
@@ -1015,6 +1062,33 @@ defmodule AtMcp.Spaces do
             do: {:error, levels_unavailable()},
             else: {:error, failure}
       end
+    end
+  end
+
+  # Only a group this account is in has a level to set; a host that can't
+  # be read isn't taken for a no.
+  defp in_group(session, group, given) do
+    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+           "actor" => Session.did(session),
+           "limit" => 100
+         }) do
+      {:ok, body} ->
+        if Enum.any?(body["groups"] || [], &(&1["did"] == group)),
+          do: :ok,
+          else:
+            {:error,
+             Failure.new(:refused,
+               detail: :not_a_member,
+               message: "This account isn't in #{given}; nothing was changed."
+             )}
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :membership_unknown,
+           message:
+             "Couldn't check whether this account is in #{given}; nothing was changed. Trying again is safe."
+         )}
     end
   end
 
@@ -1027,22 +1101,34 @@ defmodule AtMcp.Spaces do
   def group_level_map(session) do
     case AtMcp.ATProto.get_group_notification_prefs(session) do
       {:ok, %{} = body} ->
-        settings = body["settings"] || body[:settings] || []
-
-        {:ok,
-         for(
-           s <- settings,
-           group = s["group"] || s[:group],
-           level = s["level"] || s[:level],
-           level in @group_levels,
-           into: %{},
-           do: {group, level}
-         )}
+        level_settings(body["settings"] || body[:settings] || [])
 
       _ ->
         :unavailable
     end
+  rescue
+    _ -> :unavailable
   end
+
+  # The AppView's answer, as its lexicon gives it: a list of settings, each
+  # a group DID and a level. Anything else isn't read as the default; it is
+  # unavailable.
+  defp level_settings(settings) when is_list(settings) do
+    Enum.reduce_while(settings, {:ok, %{}}, fn
+      %{} = s, {:ok, acc} ->
+        group = s["group"] || s[:group]
+        level = s["level"] || s[:level]
+
+        if is_binary(group) and String.starts_with?(group, "did:") and level in @group_levels,
+          do: {:cont, {:ok, Map.put(acc, group, level)}},
+          else: {:halt, :unavailable}
+
+      _, _ ->
+        {:halt, :unavailable}
+    end)
+  end
+
+  defp level_settings(_settings), do: :unavailable
 
   # As the web tells the methods apart from a refusal: not served (501,
   # MethodNotImplemented, or an InvalidRequest saying so) means the AppView
