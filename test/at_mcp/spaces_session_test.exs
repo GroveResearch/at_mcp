@@ -2945,34 +2945,88 @@ defmodule AtMcp.SpacesSessionTest do
       assert founding.retry == "no"
       assert founding.http_status == 403
 
-      # A role that doesn't allow it, in words naming the method and scope.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {403, "Forbidden",
-         "org.atgrp.internal.getAuthorization needs rpc:org.atgrp.internal.getAuthorization"}
+      # Acting as the group, refused by a role that doesn't allow it, in
+      # the helper's words, which name the method and a scope.
+      on_exit(fn -> File.write!(ctx.fixture, Jason.encode!(%{})) end)
+
+      invite = fn ->
+        AtMcp.Effects.spaces(ctx.effects, :invite_to_group, [
+          "did:plc:group",
+          "did:plc:newcomer",
+          nil
+        ])
+      end
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "Forbidden",
+          group_refuse_status: 403,
+          group_refuse_message:
+            "com.atproto.space.putRecord answered 403 Forbidden: org.atgrp.internal.getGroupAuth needs rpc:org.atgrp.internal.getGroupAuth"
+        })
       )
 
-      {forbidden, text} =
-        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
-
+      {forbidden, text} = said.(invite.())
       assert forbidden.code == "group_not_allowed"
       assert forbidden.group_host_error == "Forbidden"
       assert text =~ "ask one of the group's admins"
       refute text =~ "rpc:"
+      refute text =~ "putRecord"
 
       # Words of its own that name nothing internal are quoted after at_mcp's.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {409, "Conflict", "someone else is approving it"}
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "Conflict",
+          group_refuse_status: 409,
+          group_refuse_message:
+            "com.atproto.space.putRecord answered 409 Conflict: someone else is inviting them"
+        })
       )
 
-      {conflict, text} =
-        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
-
+      {conflict, text} = said.(invite.())
       assert conflict.code == "group_host_refused"
-      assert text =~ ~s(The group host said: "someone else is approving it")
+      assert text =~ ~s(The group host said: "someone else is inviting them")
+    end
+
+    # A refusal of an app's request, of any kind but ExpiredRequest, is
+    # at_mcp's own sentence: the host's words (which tell a person to go
+    # back to the app) are never passed on.
+    test "a preview of a request the group host refuses says so in at_mcp's words alone", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_authorization) end)
+
+      for {status, error, said} <- [
+            {404, "ExpiredRequest",
+             "this sign-in request has expired; go back to the app and try again"},
+            {404, "NotFound", "no such request: go back to the app"},
+            {403, "Forbidden",
+             "org.atgrp.internal.getAuthorization needs rpc:org.atgrp.internal.getAuthorization"},
+            {409, "Conflict", "go back to the app and try again"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_authorization, {status, error, said})
+
+        for result <- [
+              AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]),
+              AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req", nil, false])
+            ] do
+          {:ok, %{structuredContent: structured, content: [%{text: text}]}, _} =
+            AtMcp.MCP.Tools.respond(result, %{})
+
+          assert structured.code == "request_not_offered", inspect({status, error})
+          assert text =~ "doesn't offer that request"
+          assert text =~ "ask the app for a new sign-in link"
+          refute text =~ "go back to the app"
+          refute text =~ "The group host said"
+          refute text =~ "org.atgrp"
+          refute Map.has_key?(structured, :group_host_error)
+        end
+      end
+
+      refute_received {:approved, _}
+      refute_received {:declined, _}
     end
 
     test "get_my_groups offers the AppView's request only while it can be approved, and never says a used one is done",

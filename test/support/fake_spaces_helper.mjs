@@ -167,7 +167,11 @@ const methods = {
   // fixture's group_refuse, names an error the host gives instead.
   'group.act': (p) => {
     const refuse = process.env.FAKE_GROUP_REFUSE ?? fixture().group_refuse
-    if (refuse) throw { class: 'refused', code: refuse, status: 400, message: 'refused' }
+    if (refuse) {
+      // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".
+      const f = fixture()
+      throw { class: 'refused', code: refuse, status: f.group_refuse_status ?? 400, message: f.group_refuse_message ?? 'refused' }
+    }
     return {
       results: p.calls.map((c) => ({
         uri: `${c.body.space ?? 'at:space/x'}/${c.body.repo ?? 'x'}/${c.body.collection ?? 'x'}/${c.body.rkey ?? '3kgroupfake'}`,

@@ -1052,8 +1052,10 @@ defmodule AtMcp.Spaces do
 
   # getAuthorization for an app's request. group-host (0.6.1) answers 400
   # `ExpiredRequest` for a request that expired or was used: that error
-  # alone is said as expired (at_mcp's words, so no longer marked as the
-  # host's). Any other refusal is passed on as the host's.
+  # alone is said as expired. Any other refusal is said as a request the
+  # host doesn't offer, and a rate limit as a rate limit. All in at_mcp's
+  # own words, never the host's: its words for these tell a person to go
+  # back to an app, which an agent can't do.
   defp authorization(session, uri) do
     case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
       {:error, %Failure{kind: :refused, status: 400, detail: "ExpiredRequest"} = f} ->
@@ -1064,6 +1066,19 @@ defmodule AtMcp.Spaces do
              service: nil,
              message:
                "The group host no longer has that request (it expired, or was used), so there is nothing to preview or approve. Nothing was approved."
+         }}
+
+      {:error, %Failure{kind: :refused, status: 429} = f} ->
+        {:error, %{f | message: nil}}
+
+      {:error, %Failure{kind: :refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :request_not_offered,
+             service: nil,
+             message:
+               "The group host doesn't offer that request to this account, so there is nothing to preview or approve. Nothing was approved."
          }}
 
       other ->
