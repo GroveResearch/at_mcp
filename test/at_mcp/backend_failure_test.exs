@@ -55,10 +55,13 @@ defmodule AtMcp.BackendFailureTest do
   test "a service rejection is a refusal: the action did not happen", ctx do
     mode({:status, 400, "InvalidRequest", "Profile not found"})
 
-    assert {:error, %Failure{kind: :refused, status: 400, message: message}} =
+    # A profile refused is checked with the resolver, which here refuses
+    # too, with an error that isn't HandleNotFound: a refusal still, and
+    # whether an account has the handle wasn't checked (AtMcp.Actors).
+    assert {:error, %Failure{kind: :refused, detail: :account_unchecked, message: message}} =
              Backend.get_profile(ctx.session, "missing.test")
 
-    assert message =~ "Profile not found"
+    assert message =~ "Couldn't check whether missing.test names an account"
   end
 
   test "a refused credential is distinguishable, so a session can be recovered", ctx do

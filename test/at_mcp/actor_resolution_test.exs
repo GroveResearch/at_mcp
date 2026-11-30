@@ -194,7 +194,9 @@ defmodule AtMcp.ActorResolutionTest do
         assert result.structuredContent.handle == handle
 
         assert text(result) =~
-                 "Nothing was sent: the account's service could not resolve the handle #{handle}."
+                 "@#{handle} doesn't resolve to an account right now. Nothing was sent"
+
+        refute text(result) =~ "account's service"
       end
     end
 

@@ -517,8 +517,22 @@ defmodule AtMcp.Effects.ProtoRune do
   @impl true
   def get_profile(session, actor) when is_binary(actor) do
     case AtMcp.ATProto.get_profile(session, %{actor: actor}) do
-      {:ok, profile} -> {:ok, summarize_profile(profile)}
-      {:error, reason} -> {:error, failure(reason)}
+      {:ok, profile} ->
+        {:ok, summarize_profile(profile)}
+
+      # The AppView refusing a profile isn't its account missing: the
+      # resolver is asked, and only its no is said as one.
+      {:error, reason} ->
+        refused = failure(reason)
+
+        if refused.kind == :refused and refused.status in [400, 404] do
+          case AtMcp.Actors.exists(session, actor) do
+            :ok -> {:error, refused}
+            {:error, missing} -> {:error, missing}
+          end
+        else
+          {:error, refused}
+        end
     end
   end
 
@@ -5463,6 +5477,9 @@ defmodule AtMcp.Effects.ProtoRune do
       {:error, :invalid_format} ->
         {:error, {:handle_not_resolved, handle}}
 
+      # Said as not resolving now (`handle_not_resolved`), never as no
+      # account having it: the PDS answers so too when the handle's own DNS
+      # or HTTPS fails.
       {:error, %ProtoRune.XRPC.Error{http_status: 400, reason: reason}}
       when reason in [:handle_not_found, :invalid_request] ->
         {:error, {:handle_not_resolved, handle}}

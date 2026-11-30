@@ -548,9 +548,9 @@ defmodule AtMcp.MCP.Tools do
       state,
       "handle_not_resolved",
       cat([
-        ~L"error: Nothing was sent: the account's service could not resolve the handle ",
+        ~L"error: @",
         ident(handle),
-        ~L". Nothing was counted against the write quota."
+        ~L" doesn't resolve to an account right now. Nothing was sent, and nothing was counted against the write quota."
       ]),
       change("actor"),
       %{handle: handle}
@@ -702,6 +702,51 @@ defmodule AtMcp.MCP.Tools do
       ),
       Map.reject(%{http_status: refusal.status, upstream_error: code}, fn {_, v} -> is_nil(v) end)
     )
+  end
+
+  # An account a tool named that its resolver says doesn't exist, or that
+  # couldn't be checked (`AtMcp.Actors`): at_mcp's words, never the
+  # account's service's refusal.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal},
+        state
+      )
+      when detail in [:no_such_handle, :no_such_did, :did_deactivated, :account_unchecked] do
+    case detail do
+      :account_unchecked ->
+        error(
+          state,
+          "account_unchecked",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          wait(30)
+        )
+
+      # Not resolving now isn't no account having it: the same code as a
+      # handle the account's service can't resolve.
+      :no_such_handle ->
+        error(
+          state,
+          "handle_not_resolved",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          change_any(~L"Check the handle, then try again with one that resolves.")
+        )
+
+      :did_deactivated ->
+        error(
+          state,
+          "account_deactivated",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          stop(~L"Trying again will be refused the same way while it is deactivated.")
+        )
+
+      _ ->
+        error(
+          state,
+          "account_not_found",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          change_any(~L"Check the handle or DID, then try again with one that exists.")
+        )
+    end
   end
 
   # Spaces need the account's operator to sign it in (`AtMcp.Spaces.sign_in_needed/2`):
@@ -1927,9 +1972,9 @@ defmodule AtMcp.MCP.Tools do
   @doc "Several handles or DIDs, each read as `actor/1` reads one."
   def actors(actors), do: actors |> List.wrap() |> Enum.map(&actor/1)
 
-  def get_profile(effects, actor) do
+  def get_profile(effects, given) do
     actor =
-      case actor do
+      case given do
         nil -> AtMcp.Effects.session_did(effects) || AtMcp.Effects.session_handle(effects)
         "" -> AtMcp.Effects.session_did(effects) || AtMcp.Effects.session_handle(effects)
         other -> other
@@ -1938,6 +1983,11 @@ defmodule AtMcp.MCP.Tools do
     cond do
       not is_binary(actor) or actor == "" ->
         {:error, "no actor and this identity is not connected"}
+
+      # A DID the caller gave is checked for its form here, nothing sent.
+      actor == given and String.starts_with?(actor, "did:") and
+          AtMcp.Actors.well_formed(actor) != :ok ->
+        AtMcp.Actors.well_formed(actor)
 
       true ->
         AtMcp.Effects.get_profile(effects, actor)

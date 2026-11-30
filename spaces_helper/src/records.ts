@@ -4,6 +4,7 @@
 // record whose JSON says the right thing but whose proof doesn't hold is
 // refused, never taken for the record.
 
+import { parseDidKey, P256_JWT_ALG, SECP256K1_JWT_ALG } from '@atproto/crypto'
 import { verifyRecords } from '@atproto/repo'
 import { lexToJson, type LexValue } from '@atproto/lex'
 import { indeterminate, refused } from './errors.ts'
@@ -18,11 +19,27 @@ export type VerifyArgs = {
 
 const NO_RECORD = ['RecordNotFound', 'RepoNotFound', 'RepoDeactivated', 'RepoTakendown', 'RepoSuspended']
 
+// Whether a did:key is a K-256 or P-256 point on its curve: one that isn't
+// can't check a proof, so a proof against it is never said not to hold.
+// (parseDidKey decompresses the point, which fails for one off its curve.)
+function readableKey(signingKey: string): boolean {
+  try {
+    const { jwtAlg } = parseDidKey(signingKey)
+    return jwtAlg === P256_JWT_ALG || jwtAlg === SECP256K1_JWT_ALG
+  } catch {
+    return false
+  }
+}
+
 export async function verifiedRecord(
   { pds, did, collection, rkey, signingKey }: VerifyArgs,
   allowHttp = false,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<{ found: boolean; record?: unknown; cid?: string }> {
+  // Checked first: a key that can't check a proof sends nothing.
+  if (!readableKey(signingKey)) {
+    throw refused('KeyUnreadable', `the signing key ${signingKey} isn't a key whose proofs can be checked`)
+  }
   const base = new URL(pds)
   if (base.protocol !== 'https:' && !(allowHttp && base.protocol === 'http:')) {
     throw refused('InsecureService', `${pds} isn't https`)
