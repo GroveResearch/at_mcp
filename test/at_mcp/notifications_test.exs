@@ -20,8 +20,8 @@ defmodule AtMcp.NotificationsTest do
     def spaces(_, :taken_down, [asked]),
       do:
         {:ok,
-         Map.new(asked, fn {uri, _cid} ->
-           {uri, Application.get_env(:at_mcp, :mock_taken_down, %{})[uri] || :visible}
+         Map.new(asked, fn {uri, _cid} = key ->
+           {key, Application.get_env(:at_mcp, :mock_taken_down, %{})[uri] || :visible}
          end)}
 
     def update_seen(_, datetime) do
@@ -85,6 +85,7 @@ defmodule AtMcp.NotificationsTest do
       Map.merge(item("space reply", -20), %{
         reason: "space-reply",
         uri: "#{space}/did:plc:author/town.delve.feed.post/3kreply",
+        author_viewer: %{},
         reply_parent_uri: "#{space}/did:plc:paged/town.delve.feed.post/3kparent",
         subject_uri: "#{space}/did:plc:paged/town.delve.feed.post/3kparent"
       })
@@ -140,6 +141,57 @@ defmodule AtMcp.NotificationsTest do
     send(poller(ctx), :poll)
     assert_receive {:delivered, %{text: "later"}}, 2_000
     refute_receive {:delivered, %{reason: "space-post"}}, 300
+  end
+
+  # One that couldn't be checked (its group's spaces unreadable for now)
+  # isn't lost: the watermark holds at it and the next sweeps read it again;
+  # after an hour it wakes the host without its content, so the host knows
+  # something waits.
+  test "a group post that couldn't be checked holds the sweep, then wakes the host without its content",
+       ctx do
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+    unchecked = "#{space}/did:plc:author/town.delve.feed.post/3kunk"
+    Application.put_env(:at_mcp, :mock_taken_down, %{unchecked => {:unknown, "unreadable"}})
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_taken_down) end)
+
+    row =
+      Map.merge(item("secret unchecked", -20), %{
+        reason: "space-mention",
+        uri: unchecked,
+        author_viewer: %{}
+      })
+
+    later = item("later", -10)
+    pages(%{nil => page([later, row])})
+    parent = self()
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(parent, {:delivered, event})
+      :ok
+    end)
+
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:delivered, %{text: "later"}}, 2_000
+    refute_receive {:delivered, %{reason: "space-mention"}}, 300
+    # Held: the poller reads back to it on each sweep.
+    assert map_size(:sys.get_state(poller).held) == 1
+
+    # Ten minutes on, past the sweep's usual overlap: still read, still held.
+    Agent.update(Backend, &%{&1 | now: @now + 600_000_000})
+    send(poller, :poll)
+    assert_receive {:page, nil}, 2_000
+    refute_receive {:delivered, %{reason: "space-mention"}}, 300
+    assert map_size(:sys.get_state(poller).held) == 1
+
+    # An hour on, still unchecked: delivered without its content.
+    Agent.update(Backend, &%{&1 | now: @now + 3_700_000_000})
+    send(poller, :poll)
+    assert_receive {:delivered, %{reason: "space-mention"} = woke}, 2_000
+    assert woke.withheld == "unknown"
+    assert is_binary(woke.ref) and is_binary(woke.note)
+    refute Map.has_key?(woke, :uri)
+    refute inspect(woke) =~ "secret"
   end
 
   test "first collection takes a recent window rather than waking the entire unread inbox", ctx do

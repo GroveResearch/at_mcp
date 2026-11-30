@@ -316,6 +316,26 @@ tool list, and refuses a call that needs one anyway with the code
 
 `report` sends reports to Delvetown's own moderation service.
 
+A post in a group, or a member of it, is reported to that group's own
+moderation queue with `report_in_group`, as the web app reports in a group.
+The group's moderators see who sent the report; the member reported never
+does. at_mcp reads the post first, and sends nothing for a post that isn't
+there, or isn't at the version given. `get_my_group_moderation` lists what
+the group's moderators did to this account and its posts there, and
+`appeal_group_moderation` appeals a label or an ejection.
+
+Known limits:
+
+- No tool lists the reports an account sent: the group host shows them to
+  no one who sent them. at_mcp counts this account's own repeat reports from
+  its own record, on this installation only.
+- at_mcp sends no second appeal while the group's history shows one waiting,
+  but the group host itself takes duplicates: two sessions of one account
+  appealing at the same moment could each send one.
+- A group post's notification that at_mcp couldn't check against the
+  group's moderation (its spaces couldn't be read whole) is withheld, and
+  wakes no one, even when the check failed only for a moment.
+
 ## Delvetown's record types
 
 Delvetown publishes its lexicons, the definitions of its record types and

@@ -237,6 +237,21 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
+  # A group post's record, as `space.all` lists it.
+  defp space_record_of(uri, cid) do
+    [_, _, _, _, repo, collection, rkey] = String.split(uri, "/")
+
+    %{
+      "repo" => repo,
+      "collection" => collection,
+      "rkey" => rkey,
+      "uri" => uri,
+      "cid" => cid,
+      "valid" => true,
+      "record" => %{"text" => "in its space", "createdAt" => "2026-11-29T10:00:00.000Z"}
+    }
+  end
+
   defp calls(log) do
     log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
   end
@@ -1819,6 +1834,8 @@ defmodule AtMcp.SpacesSessionTest do
         Jason.encode!(%{
           all: %{
             feed => [
+              space_record_of(taken, "bafy3k1"),
+              space_record_of(kept, "bafy3k4"),
               %{
                 "repo" => "did:plc:group",
                 "collection" => "com.atproto.label.record",
@@ -1838,7 +1855,7 @@ defmodule AtMcp.SpacesSessionTest do
           reason: "space-mention",
           isRead: false,
           indexedAt: "2026-11-29T10:00:00.000Z",
-          author: %{did: "did:plc:friend", handle: "friend.test"},
+          author: %{did: "did:plc:friend", handle: "friend.test", viewer: %{}},
           record: %{
             "$type" => "town.delve.notification.defs#spacePreview",
             space: feed,
@@ -1992,12 +2009,21 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The members space (account takedowns) refused, as to a former
       # member, or cut off past the read's limit: every post withheld.
-      for fixture <- [%{deny: [members]}, %{more: [members]}, %{more: [feed]}] do
+      for {fixture, why} <- [
+            {%{deny: [members]}, "unreadable"},
+            {%{more: [members]}, "too_large"},
+            {%{more: [feed]}, "too_large"}
+          ] do
         {items, text} = read.(fixture)
+        assert Enum.all?(items, &(&1.withheld_why == why)), inspect(fixture)
+
+        if why == "too_large",
+          do: assert(text =~ "this group is too large to check here")
+
         assert Enum.all?(items, &(&1.withheld == "unknown")), inspect(fixture)
         assert length(items) == 2
         refute Jason.encode!(items) =~ ~r/did:plc:(friend|stranger)|secret/
-        assert text =~ "Withheld: at_mcp couldn't check it"
+        assert text =~ "Withheld: "
         refute text =~ "secret"
       end
 
@@ -2006,7 +2032,10 @@ defmodule AtMcp.SpacesSessionTest do
       {items, text} = read.(%{})
       by = Map.new(items, &{&1.uri || &1.ref, &1})
       assert by[uri.("did:plc:friend", "3k1")].text =~ "secret 3k1"
-      assert by[AtMcp.Spaces.hidden_ref(uri.("did:plc:stranger", "3k2"))].withheld == "unknown"
+
+      assert by[AtMcp.Spaces.hidden_ref(uri.("did:plc:stranger", "3k2"))].withheld_why ==
+               "profile"
+
       refute Jason.encode!(items) =~ "stranger"
       refute text =~ "secret 3k2"
     end
@@ -2029,7 +2058,7 @@ defmodule AtMcp.SpacesSessionTest do
           reason: "space-post",
           isRead: false,
           indexedAt: "2026-11-29T10:00:00.000Z",
-          author: %{did: "did:plc:friend", handle: "friend.test"},
+          author: %{did: "did:plc:friend", handle: "friend.test", viewer: %{}},
           record: %{
             "$type" => "town.delve.notification.defs#spacePreview",
             space: space,
@@ -2048,7 +2077,18 @@ defmodule AtMcp.SpacesSessionTest do
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_notifications) end)
 
       check = fn fixture, open_shown? ->
-        File.write!(ctx.fixture, Jason.encode!(Map.merge(%{all: %{open => []}}, fixture)))
+        File.write!(
+          ctx.fixture,
+          Jason.encode!(
+            Map.merge(
+              %{
+                all: %{open => [space_record_of("#{open}/did:plc:friend/#{col}/3k1", "bafy3k1")]}
+              },
+              fixture
+            )
+          )
+        )
+
         assert {:ok, %{items: items}} = AtMcp.Effects.get_notifications(ctx.effects)
         [first, second] = items
         text = AtMcp.Reading.notifications(Jason.decode!(Jason.encode!(%{items: items})))
@@ -2056,7 +2096,11 @@ defmodule AtMcp.SpacesSessionTest do
         # The group this account left: its feed refused. Withheld, by its
         # reference alone, in the structured result and the text.
         assert second.withheld == "unknown"
-        assert Map.keys(second) |> Enum.sort() == ~w(indexed_at is_read reason ref withheld)a
+
+        assert Map.keys(second) |> Enum.sort() ==
+                 ~w(indexed_at is_read reason ref withheld withheld_why)a
+
+        assert second.withheld_why == "unreadable"
         refute text =~ "secret 3k2"
         assert text =~ "A group post, withheld"
 
@@ -2083,7 +2127,26 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       col = AtMcp.Network.collection(:post)
       feed = "at:space/did:plc:group/town.delve.space.feed/general"
-      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => []}}))
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed =>
+              Enum.map(
+                [
+                  {"did:plc:muted", "3k1"},
+                  {"did:plc:blocked", "3k2"},
+                  {"did:plc:blocker", "3k3"},
+                  {"did:plc:friend", "3k4"}
+                ],
+                fn {who, rkey} ->
+                  space_record_of("#{feed}/#{who}/#{col}/#{rkey}", "bafy#{rkey}")
+                end
+              )
+          }
+        })
+      )
 
       note = fn rkey, who, viewer ->
         %{
@@ -2131,6 +2194,16 @@ defmodule AtMcp.SpacesSessionTest do
       assert friend.text =~ "secret 3k4"
       json = Jason.encode!([muted, blocked, blocker])
       refute json =~ ~r/secret|did:plc:(muted|blocked|blocker)/
+
+      text =
+        AtMcp.Reading.notifications(
+          Jason.decode!(Jason.encode!(%{items: [muted, blocked, blocker, friend]}))
+        )
+
+      assert text =~ "Post from someone you muted."
+      assert text =~ "Post from someone you blocked."
+      assert text =~ "Post from someone who blocked you."
+      refute text =~ ~r/secret 3k[123]/
     end
 
     # A group post or reply by an account that isn't a member (never was, or
@@ -2138,12 +2211,22 @@ defmodule AtMcp.SpacesSessionTest do
     test "a non-member's post or reply in a group's feed is refused before a write slot", ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      feed = "at:space/did:plc:group/town.delve.space.feed/general"
-      Application.put_env(:at_mcp, :spaces_session_test_viewer, %{member: false})
-      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_viewer) end)
+      # A group the group host doesn't list among this account's.
+      feed = "at:space/did:plc:notmine/town.delve.space.feed/general"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member, message: said}} =
+               AtMcp.Effects.post(ctx.effects, "hello", space: feed)
+
+      assert said =~ "so it can't post in its space: nothing was sent"
+
+      # A like or a repost of a post there too: refused before a slot.
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
 
       assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member}} =
-               AtMcp.Effects.post(ctx.effects, "hello", space: feed)
+               AtMcp.Effects.repost(ctx.effects, post, "bafy")
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member}} =
+               AtMcp.Effects.like(ctx.effects, post, "bafy")
 
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
       refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
@@ -2161,6 +2244,10 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{deleted: [^like]}} = AtMcp.Effects.unlike(ctx.effects, like)
       assert {:ok, %{deleted: [^repost]}} = AtMcp.Effects.unrepost(ctx.effects, repost)
 
+      # One already gone says there was nothing to undo, not "Done".
+      gone = %{"unchanged" => true, "uri" => like, "deleted" => [], "action" => "unlike"}
+      assert AtMcp.Reading.written("unlike", gone) =~ "Nothing to undo: there is no record at"
+
       deleted = for %{"method" => "space.records.delete", "params" => p} <- calls(ctx.log), do: p
       assert Enum.map(deleted, & &1["rkey"]) == ["3kl", "3kr"]
       assert hd(deleted)["space"] == feed
@@ -2173,6 +2260,46 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{message: "uri must be a like record" <> _}} =
                AtMcp.Effects.unlike(ctx.effects, repost)
+    end
+
+    # A like or repost made twice is one record: the second is answered as
+    # the first, unchanged, and takes no write slot.
+    test "a second like or repost of a group post makes no second record", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      assert {:ok, first} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
+      refute first[:unchanged]
+      used = AtMcp.Effects.quota_status(ctx.effects).used
+      assert {:ok, %{unchanged: true}} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
+      assert {:ok, _} = AtMcp.Effects.like(ctx.effects, post, "bafy")
+      assert {:ok, %{unchanged: true}} = AtMcp.Effects.like(ctx.effects, post, "bafy")
+
+      creates = for %{"method" => "space.records.create"} <- calls(ctx.log), do: :ok
+      assert length(creates) == 2
+      assert AtMcp.Effects.quota_status(ctx.effects).used == used
+    end
+
+    # Accepting an invite that isn't there asks nothing of the group: asking
+    # to join is join_group's.
+    test "accept_group_invite with no invite waiting sends nothing", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      state = %{effects: ctx.effects, tools: "full"}
+
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(
+                 "accept_group_invite",
+                 %{"group" => "did:plc:uninvited"},
+                 state
+               )
+
+      [%{text: text}] = refused.content
+      assert text =~ "No invite from"
+      assert text =~ "join_group asks to join"
+      refute_received {:joined, _}
     end
 
     # A removed reply mid-thread keeps its place: the thread above and below
@@ -2227,6 +2354,11 @@ defmodule AtMcp.SpacesSessionTest do
         })
       )
 
+      # From the leaf: its parent (the removed reply) one up, the root two up.
+      assert {:ok, from_leaf} = AtMcp.Effects.get_thread(ctx.effects, leaf)
+      assert from_leaf.parent.ref == AtMcp.Spaces.hidden_ref(mid)
+      assert from_leaf.parent.parent.text =~ "secret 3kr"
+
       for at <- [root, leaf] do
         assert {:ok, thread} = AtMcp.Effects.get_thread(ctx.effects, at)
         text = AtMcp.Reading.thread(Jason.decode!(Jason.encode!(thread)))
@@ -2236,6 +2368,219 @@ defmodule AtMcp.SpacesSessionTest do
         refute text =~ "secret 3km"
         refute Jason.encode!(Map.delete(thread, :context)) =~ mid
       end
+    end
+
+    # A notification's decision is its version's: two rows for one post, one
+    # per version, are decided apart; a row naming no version of a post the
+    # group took a version of down is unknown; and a group post's row with
+    # no space URI is withheld, never passed through.
+    test "a group post's notifications are decided by version, and a malformed one is withheld",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      col = AtMcp.Network.collection(:post)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{col}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed => [
+              space_record_of(post, "bafynew"),
+              %{
+                "repo" => "did:plc:group",
+                "collection" => "com.atproto.label.record",
+                "rkey" => "l1",
+                "valid" => true,
+                "record" => %{"val" => "!takedown", "uri" => post, "cid" => "bafyold"}
+              }
+            ]
+          }
+        })
+      )
+
+      note = fn uri, cid, text ->
+        %{
+          uri: uri,
+          cid: cid,
+          reason: "space-post",
+          isRead: false,
+          indexedAt: "2026-11-29T10:00:00.000Z",
+          author: %{did: "did:plc:friend", handle: "friend.test", viewer: %{}},
+          record: %{text: text, createdAt: "2026-11-29T10:00:00.000Z"}
+        }
+      end
+
+      deleted = "#{feed}/did:plc:friend/#{col}/3kgone"
+
+      reply_to_old =
+        note.("#{feed}/did:plc:friend/#{col}/3kreply", "bafyr", "a reply")
+        |> Map.put(:reason, "space-reply")
+        |> Map.put(:reasonSubject, post)
+        |> Map.put(:record, %{
+          text: "a reply",
+          createdAt: "2026-11-29T10:00:00.000Z",
+          reply: %{root: %{uri: post}, parent: %{uri: post}}
+        })
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(
+          update_in(
+            Jason.decode!(File.read!(ctx.fixture)),
+            ["all", feed],
+            &[space_record_of("#{feed}/did:plc:friend/#{col}/3kreply", "bafyr") | &1]
+          )
+        )
+      )
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [
+        note.(post, "bafyold", "secret old"),
+        note.(post, "bafynew", "secret new"),
+        note.(post, nil, "secret unversioned"),
+        note.("at://did:plc:friend/#{col}/3k9", "bafyx", "secret malformed"),
+        note.(deleted, "bafyd", "secret deleted"),
+        Map.update!(
+          note.(post, "bafynew", "secret no viewer"),
+          :author,
+          &Map.delete(&1, :viewer)
+        ),
+        reply_to_old
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_notifications) end)
+
+      assert {:ok, %{items: [old, new, unversioned, malformed, gone, no_viewer, reply]}} =
+               AtMcp.Effects.get_notifications(ctx.effects)
+
+      # Deleted by its author: the preview never shows.
+      assert {gone.withheld, gone.withheld_why} == {"unknown", "missing"}
+      # No author view: mute and block unknown, withheld.
+      assert {no_viewer.withheld, no_viewer.withheld_why} == {"unknown", "profile"}
+      # A shown reply to a post whose version can't be told (its parent named
+      # at no version, a version of it taken down) names it by reference.
+      assert reply.text == "a reply"
+      assert reply.reply_parent_uri == AtMcp.Spaces.hidden_ref(post)
+      refute Jason.encode!([gone, no_viewer, reply]) =~ ~r/secret|3kgone/
+
+      assert old.removed_by == "G"
+      assert new.text == "secret new"
+      assert unversioned.withheld == "unknown"
+      assert malformed.withheld == "unknown"
+      json = Jason.encode!([old, unversioned, malformed])
+      refute json =~ ~r/secret (old|unversioned|malformed)|did:plc:friend/
+    end
+
+    # Redaction follows the decisions, not what renders: with a removed root
+    # and a removed reply to it, a visible reply below names neither by
+    # URI (their authors' DIDs), in the thread or the feed, structured or
+    # text, though the root itself doesn't render.
+    test "consecutive removed ancestors are named by reference everywhere below them", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+      uri = fn repo, rkey -> "#{feed}/#{repo}/#{col}/#{rkey}" end
+      root = uri.("did:plc:rootauthor", "3kr")
+      child = uri.("did:plc:childauthor", "3kc")
+      grand = uri.("did:plc:friend", "3kg")
+
+      post = fn repo, rkey, parent ->
+        %{
+          "repo" => repo,
+          "collection" => col,
+          "rkey" => rkey,
+          "uri" => uri.(repo, rkey),
+          "cid" => "bafy#{rkey}",
+          "valid" => true,
+          "record" =>
+            Map.merge(
+              %{"text" => "secret #{rkey}", "createdAt" => "2026-11-28T10:00:00.000Z"},
+              if(parent,
+                do: %{"reply" => %{"root" => %{"uri" => root}, "parent" => %{"uri" => parent}}},
+                else: %{}
+              )
+            )
+        }
+      end
+
+      label = fn target ->
+        %{
+          "repo" => "did:plc:group",
+          "collection" => "com.atproto.label.record",
+          "rkey" => "l" <> Integer.to_string(:erlang.phash2(target)),
+          "valid" => true,
+          "record" => %{"val" => "!takedown", "uri" => target}
+        }
+      end
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed => [
+              post.("did:plc:rootauthor", "3kr", nil),
+              post.("did:plc:childauthor", "3kc", root),
+              post.("did:plc:friend", "3kg", child),
+              label.(root),
+              label.(child)
+            ]
+          }
+        })
+      )
+
+      assert {:ok, %{items: items}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+      assert {:ok, thread} = AtMcp.Effects.get_thread(ctx.effects, grand)
+
+      for {what, payload} <- [{:feed, items}, {:thread, Map.delete(thread, :context)}] do
+        json = Jason.encode!(payload)
+        refute json =~ "rootauthor", "#{what}: #{json}"
+        refute json =~ "childauthor", "#{what}: #{json}"
+        refute json =~ ~r/secret 3k[rc]/, "#{what}"
+        assert json =~ "secret 3kg"
+      end
+
+      shown = Map.new(items, &{&1.uri || &1.ref, &1})
+      assert shown[grand].reply_to == AtMcp.Spaces.hidden_ref(child)
+
+      text = AtMcp.Reading.thread(Jason.decode!(Jason.encode!(thread)))
+      refute text =~ ~r/rootauthor|childauthor|secret 3k[rc]/
+      assert text =~ "secret 3kg"
+    end
+
+    # A read checks mute and block (a profile read) only for the posts it
+    # shows and those they name, not for every author in the space.
+    test "a feed page reads only its own authors' profiles", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+
+      posts =
+        for {who, n} <- [{"did:plc:old", 1}, {"did:plc:older", 2}, {"did:plc:friend", 3}] do
+          uri = "#{feed}/#{who}/#{col}/3k#{n}"
+
+          put_in(
+            space_record_of(uri, "bafy#{n}"),
+            ["record", "createdAt"],
+            "2026-11-28T10:00:0#{n}.000Z"
+          )
+        end
+
+      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => posts}}))
+      _ = receive_all()
+
+      assert {:ok, %{items: [only]}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, 1])
+      assert only.author_did == "did:plc:friend"
+
+      asked =
+        for {:request, _, url, _, _} <- receive_all(),
+            String.contains?(url, "getProfiles"),
+            do: URI.decode(url)
+
+      assert Enum.any?(asked, &(&1 =~ "did:plc:friend"))
+      refute Enum.any?(asked, &(&1 =~ ~r/did:plc:old/))
     end
 
     # Every count agrees with the app's: where the AppView serves

@@ -885,6 +885,29 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
+  `accept_group_invite`: joins a group whose invite to this account is
+  waiting. Without one, nothing is asked of the group: asking to join is
+  `join_group`'s, and an accept would file a request the account never made.
+  """
+  def accept_group_invite(session, group) do
+    with {:ok, group} <- group_arg(session, group),
+         {:ok, body} <- group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
+      invited? =
+        Enum.any?(Map.get(body, "invites", []), &(get_in(&1, ["group", "did"]) == group))
+
+      if invited?,
+        do: join_group(session, group),
+        else:
+          {:error,
+           Failure.new(:refused,
+             detail: :no_invite,
+             message:
+               "No invite from #{group_name(session, group)} is waiting for this account, so nothing was sent. join_group asks to join."
+           )}
+    end
+  end
+
+  @doc """
   Joins a group, by its invite or by asking. Once admitted, answers the group
   as `get_my_groups` does: its spaces, and its feeds to post in.
   """
@@ -1188,12 +1211,21 @@ defmodule AtMcp.Spaces do
       case group_host_post(session, "org.atgrp.leaveGroup", %{"group" => group}) do
         {:ok, _} ->
           forget_asked(session, group)
-          {:ok, %{left: true, group: group, confirmation_removed: unconfirmed == :ok}}
+
+          {:ok,
+           %{
+             left: true,
+             group: group,
+             group_name: group_name(session, group),
+             confirmation_removed: unconfirmed == :ok
+           }}
 
         {:error, %Failure{kind: :refused, message: said}} = error when is_binary(said) ->
-          if unconfirmed == :ok, do: confirm_membership(session, group)
+          # Not a member: there is no membership to confirm again.
+          not_member? = said =~ ~r/not a member/i
+          if unconfirmed == :ok and not not_member?, do: confirm_membership(session, group)
 
-          if said =~ ~r/not a member/i,
+          if not_member?,
             do:
               {:error,
                Failure.new(:refused,
@@ -1379,18 +1411,19 @@ defmodule AtMcp.Spaces do
         )
 
       {_, other} ->
-        why =
+        message =
           case other do
-            {:error, f} -> to_failure(f).message
-            _ -> "its version didn't come back"
+            {:error, %Failure{kind: :refused} = f} ->
+              "This account can't read that post (#{to_failure(f).message}), so it can't report it: only the group's members can report to its moderators. Nothing was sent."
+
+            {:error, f} ->
+              "The post couldn't be read just now to check it before reporting (#{to_failure(f).message}), so nothing was sent."
+
+            _ ->
+              "The post's version didn't come back to check it before reporting, so nothing was sent."
           end
 
-        {:error,
-         Failure.new(:refused,
-           detail: :report_unchecked,
-           message:
-             "The post couldn't be read to check it before reporting (#{why}), so nothing was sent. Try again in a while."
-         )}
+        {:error, Failure.new(:refused, detail: :report_unchecked, message: message)}
     end
   end
 
@@ -2943,11 +2976,13 @@ defmodule AtMcp.Spaces do
         :ok
 
       {:ok, _} ->
+        named = group_name(session, group)
+
         {:error,
          Failure.new(:refused,
            detail: :not_a_member,
            message:
-             "This account isn't a member of #{group_name(session, group)}, so there is no membership to confirm, and nothing was written. Join it with join_group, or accept its invite with accept_group_invite."
+             "This account isn't a member of #{named}, so there is no membership to confirm, and nothing was written. Join it with join_group, or accept its invite with accept_group_invite."
          )}
 
       {:error, failure} ->
@@ -3244,6 +3279,39 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @doc """
+  Before a like or repost of a post in a space takes a write slot: this
+  account is a member there, and the post's version. One this account has
+  already made of the post is answered as it is, `{:unchanged, summary}`,
+  and nothing is written, as a public like or repost is.
+  """
+  def prepare_space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
+    with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
+         :ok <- may_post_in(session, space),
+         {:ok, cid} <- subject_cid(session, uri, cid),
+         {:ok, mine} <- own_records(session, space) do
+      collection = AtMcp.Network.collection(kind)
+
+      case Enum.find(
+             mine,
+             &(&1.collection == collection and get_in(&1.value, ["subject", "uri"]) == uri)
+           ) do
+        %{rkey: rkey} ->
+          made = "#{space}/#{Session.did(session)}/#{collection}/#{rkey}"
+
+          {:ok,
+           {:unchanged,
+            %{uri: made, subject_uri: uri, subject_cid: cid, action: kind, unchanged: true}}}
+
+        nil ->
+          {:ok, {kind, uri, cid}}
+      end
+    else
+      :error -> invalid("uri", "must be a post in a space")
+      error -> error
+    end
+  end
+
   @doc "A like or a repost (`kind`) of a post in a space, written in the same space."
   def space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
@@ -3344,13 +3412,20 @@ defmodule AtMcp.Spaces do
   def space_feed(session, space, limit) do
     with {:space, space} <- space_uri(space) || :error,
          {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
-      views = shown(session, space, all)
+      n = limit || AtMcp.Effects.page_limits().default
+
+      # The page: the newest first, decided in full only for what it shows.
+      pick = fn skeleton ->
+        skeleton
+        |> Enum.sort_by(&(&1["indexedAt"] || ""), :desc)
+        |> Enum.take(n)
+        |> Enum.map(&{&1["uri"], nil})
+      end
+
+      {shown, hidden} = shown(session, space, all, pick, nil)
 
       items =
-        views
-        |> Enum.sort_by(&(&1["indexedAt"] || ""), :desc)
-        |> Enum.take(limit || AtMcp.Effects.page_limits().default)
-        |> Enum.map(&(&1 |> redact(views) |> AtMcp.Effects.ProtoRune.post_view()))
+        for {view, _} <- shown, do: view |> redact(hidden) |> AtMcp.Effects.ProtoRune.post_view()
 
       {:ok, %{count: length(items), items: items, cursor: nil}}
     else
@@ -3365,41 +3440,38 @@ defmodule AtMcp.Spaces do
   space's own records.
   """
   def space_thread(session, uri) do
-    with {:record, space, _, _, _} <- space_uri(uri) || :error,
+    with {:record, space, repo, _, _} <- space_uri(uri) || :error,
          {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
-      views = shown(session, space, all)
-      by_uri = Map.new(views, &{&1["uri"], &1})
-
       # The author of a post the group took down reads that it did, where
       # anyone else reads that there is no such post.
-      by_uri =
-        with nil <- by_uri[uri],
-             {:record, _, repo, _, _} <- space_uri(uri),
-             true <- repo == Session.did(session),
-             %{} = own <- Enum.find(space_posts(all["records"] || []), &(&1["uri"] == uri)),
-             :removed <- Map.get(decisions(session, space, all), uri) do
-          Map.put(by_uri, uri, removed_view(own, group_name(session, group_of(space))))
-        else
-          _ -> by_uri
+      keep = if repo == Session.did(session), do: uri
+
+      pick = fn skeleton ->
+        by_uri = Map.new(skeleton, &{&1["uri"], &1})
+
+        case by_uri[uri] do
+          nil ->
+            []
+
+          anchor ->
+            # Root first: the root furthest up, the parent at -1.
+            parents = ancestors(anchor, by_uri, [])
+            children = Enum.group_by(skeleton, &get_in(&1, ["record", "reply", "parent", "uri"]))
+
+            Enum.with_index(parents, fn p, i -> {p["uri"], i - length(parents)} end) ++
+              [{uri, 0}] ++
+              for({v, depth} <- descendants(uri, children, 1), do: {v["uri"], depth})
         end
+      end
 
-      views = Map.values(by_uri)
-
-      case by_uri[uri] do
-        nil ->
+      case shown(session, space, all, pick, keep) do
+        {[], _} ->
           {:error,
            Failure.new(:refused, detail: :not_found, message: "No post at #{uri} in its space.")}
 
-        anchor ->
-          parents = ancestors(anchor, by_uri, [])
-          children = Enum.group_by(views, &get_in(&1, ["record", "reply", "parent", "uri"]))
-
-          flat =
-            Enum.with_index(Enum.reverse(parents), fn p, i -> {p, i - length(parents)} end) ++
-              [{anchor, 0}] ++ descendants(anchor["uri"], children, 1)
-
+        {shown, hidden} ->
           {:ok,
-           %{thread: Enum.map(flat, fn {v, depth} -> item(redact(v, views), depth) end)}
+           %{thread: for({view, depth} <- shown, do: item(redact(view, hidden), depth))}
            |> AtMcp.Effects.ProtoRune.summarize_thread()
            |> Map.put(:context, %{space: space})}
       end
@@ -3412,6 +3484,7 @@ defmodule AtMcp.Spaces do
   defp item(view, depth),
     do: %{"uri" => view["uri"] || view["ref"], "depth" => depth, "value" => %{"post" => view}}
 
+  # Root first.
   defp ancestors(view, by_uri, acc) do
     case by_uri[get_in(view, ["record", "reply", "parent", "uri"])] do
       nil -> acc
@@ -3431,9 +3504,9 @@ defmodule AtMcp.Spaces do
 
   # --- what a group's posts may show ---
   #
-  # Each post in a group's space is decided once, from evidence read whole,
-  # and every read that returns group posts (the feed, a thread, a post's
-  # notification) shows it as decided, as the web app does:
+  # Each post in a group's space is decided from evidence read whole, once
+  # per read, and every read that returns group posts (the feed, a thread, a
+  # post's notification) shows it as decided, as the web app does:
   #
   # - `:removed`: the group's moderators took it down. `!takedown` labels
   #   (`com.atproto.label.record`) from the group's own repository count:
@@ -3442,57 +3515,130 @@ defmodule AtMcp.Spaces do
   #   stays as "Removed by {group}'s moderators" so its replies read as
   #   replies; one without leaves the read.
   # - `{:collapsed, why}`: its author is someone this account mutes or
-  #   blocks, or who blocks it (the town's own mute and block, the web's
-  #   GroupPostModeration, the same for people and agents).
-  # - `:unknown`: the evidence couldn't be read whole: the space's or the
-  #   members space's records failed or were cut off past the read's limit,
-  #   or the author's profile (whose viewer says mute and block) didn't come
-  #   back. It is withheld, never shown as if it passed.
+  #   blocks, or who blocks it, by list too (the town's own mute and block,
+  #   the web's GroupPostModeration, the same for people and agents).
+  # - `{:unknown, why}`: what decides it couldn't be read whole: the space's
+  #   or members space's records failed or were refused ("unreadable"), or
+  #   the space is past one read of @whole_read records ("too_large"); the
+  #   author's profile didn't come back ("profile"); a version of it was
+  #   taken down and the version read is unknown ("unversioned"); or it
+  #   isn't there ("missing": deleted by its author). It is withheld, never
+  #   shown as if it passed.
   # - `:visible`.
   #
+  # Takedowns are decided for the whole space; mute and block (a profile
+  # read) only for the posts a read shows, and those their replies name.
   # Whatever isn't visible is shown from an allowlist (`redact/2`): an
   # opaque reference in place of its URI, whose repository is its author's
-  # DID, and where it sits in its thread; no author, text or embed. A
-  # visible reply to it names its parent by that same reference.
+  # DID, and where it sits in its thread; no author, text or embed. Any
+  # reply naming it, rendered or not, names it by that reference.
 
-  defp shown(session, space, all) do
+  # The views a read shows, in the order `pick` chooses them from the
+  # read's skeleton (each post as it may stand: every post but those
+  # removed without replies, and `keep`), each with what `pick` gave beside
+  # it; and the URIs hidden among those they and their replies name.
+  defp shown(session, space, all, pick, keep) do
     records = all["records"] || []
     posts = space_posts(records)
-    found = evidence(session, space, all)
-    decided = decide(session, posts, found)
-    named = group_name(session, group_of(space))
-    views = post_views(session, Enum.filter(posts, &(decided[&1["uri"]] == :visible)), records)
     by_uri = Map.new(posts, &{&1["uri"], &1})
-
-    # Every post that stays in the read, whatever it shows; and what they
-    # answer, for which removed posts stay as placeholders.
-    staying = Enum.reject(posts, &(decided[&1["uri"]] == :removed))
+    me = Session.did(session)
+    found = evidence(session, space, all)
+    base = Map.new(posts, &{&1["uri"], base_decision(found, &1)})
 
     replied =
-      for p <- staying,
+      for p <- posts,
+          base[p["uri"]] != :removed,
           parent = get_in(p, ["record", "reply", "parent", "uri"]),
           is_binary(parent),
           into: MapSet.new(),
           do: parent
 
-    placeholders =
-      for {uri, decision} <- decided, decision != :visible, p = by_uri[uri] do
-        case decision do
-          :removed -> if MapSet.member?(replied, uri), do: removed_view(p, named)
-          {:collapsed, why} -> Map.put(bare_view(p), "collapsed", why)
-          :unknown -> Map.put(bare_view(p), "withheld", "unknown")
-        end
+    absent =
+      case found do
+        {:ok, labels} ->
+          for {uri, _} <- labels.posts, not Map.has_key?(by_uri, uri), into: MapSet.new(), do: uri
+
+        _ ->
+          MapSet.new()
       end
 
-    # A reply's parent that isn't there at all, which the group took down
-    # (deleted since): a placeholder too, so the reply reads as one. One
-    # the group took down a version of, still there, is decided above.
-    absent =
-      for uri <- removed_absent(found, by_uri),
-          MapSet.member?(replied, uri),
-          do: %{"uri" => uri, "removed_by" => named, "record" => %{}}
+    skeleton =
+      for(
+        p <- posts,
+        base[p["uri"]] != :removed or MapSet.member?(replied, p["uri"]) or p["uri"] == keep,
+        do: bare_view(p)
+      ) ++
+        for uri <- absent, MapSet.member?(replied, uri), do: %{"uri" => uri, "record" => %{}}
 
-    views ++ Enum.reject(placeholders, &is_nil/1) ++ absent
+    chosen = pick.(skeleton)
+    skel = Map.new(skeleton, &{&1["uri"], &1})
+
+    named =
+      for {uri, _} <- chosen,
+          r = get_in(skel, [uri, "record", "reply"]) || %{},
+          ref <- [uri, get_in(r, ["parent", "uri"]), get_in(r, ["root", "uri"])],
+          is_binary(ref),
+          uniq: true,
+          do: ref
+
+    authors =
+      for uri <- named,
+          base[uri] == :check,
+          repo = by_uri[uri]["repo"],
+          repo != me,
+          uniq: true,
+          do: repo
+
+    profiles = author_profiles_whole(session, authors)
+
+    final = fn uri ->
+      case base[uri] do
+        nil ->
+          if MapSet.member?(absent, uri), do: :removed, else: {:unknown, "missing"}
+
+        :check ->
+          repo = by_uri[uri]["repo"]
+
+          cond do
+            repo == me -> :visible
+            profiles == :unknown or not Map.has_key?(profiles, repo) -> {:unknown, "profile"}
+            true -> viewer_decision(profiles[repo]["viewer"] || %{})
+          end
+
+        decided ->
+          decided
+      end
+    end
+
+    decided = Map.new(named, &{&1, final.(&1)})
+    hidden = for {uri, d} <- decided, d != :visible, into: MapSet.new(), do: uri
+
+    group =
+      if Enum.any?(chosen, fn {uri, _} -> decided[uri] == :removed end),
+        do: group_name(session, group_of(space))
+
+    visible = for {uri, _} <- chosen, decided[uri] == :visible, do: by_uri[uri]
+
+    views =
+      post_views(visible, records, if(profiles == :unknown, do: %{}, else: profiles))
+      |> Map.new(&{&1["uri"], &1})
+
+    shown =
+      for {uri, beside} <- chosen do
+        bare = skel[uri] || %{"uri" => uri, "record" => %{}}
+
+        view =
+          case decided[uri] do
+            :visible -> views[uri]
+            :removed -> Map.put(bare, "removed_by", group)
+            {:collapsed, why} -> Map.put(bare, "collapsed", why)
+            {:unknown, why} -> Map.merge(bare, %{"withheld" => "unknown", "withheld_why" => why})
+          end
+
+        {view, beside}
+      end
+
+    {shown, hidden}
   end
 
   defp bare_view(p) do
@@ -3505,32 +3651,15 @@ defmodule AtMcp.Spaces do
     }
   end
 
-  defp removed_view(p, named), do: Map.put(bare_view(p), "removed_by", named)
+  # What a post's takedowns decide, before any profile: removed, unknown
+  # with why, or :check (mute and block still to read).
+  defp base_decision({:unknown, why}, _p), do: {:unknown, why}
 
-  # Each post of `all`, the space's records as read, decided as above.
-  defp decisions(session, space, all),
-    do: decide(session, space_posts(all["records"] || []), evidence(session, space, all))
-
-  defp decide(session, posts, found) do
-    me = Session.did(session)
-
-    case found do
-      :unknown ->
-        Map.new(posts, &{&1["uri"], :unknown})
-
-      {:ok, labels} ->
-        others = posts |> Enum.map(& &1["repo"]) |> Enum.reject(&(&1 == me)) |> Enum.uniq()
-        profiles = author_viewers(session, others)
-
-        Map.new(posts, fn p ->
-          {p["uri"],
-           cond do
-             taken?(labels, p["uri"], p["cid"], p["repo"]) -> :removed
-             p["repo"] == me -> :visible
-             profiles == :unknown or not Map.has_key?(profiles, p["repo"]) -> :unknown
-             true -> viewer_decision(profiles[p["repo"]])
-           end}
-        end)
+  defp base_decision({:ok, labels}, p) do
+    case taken(labels, p["uri"], p["cid"], p["repo"]) do
+      :removed -> :removed
+      :unknown -> {:unknown, "unversioned"}
+      :visible -> :check
     end
   end
 
@@ -3550,41 +3679,46 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp taken?(labels, uri, cid, repo) do
-    MapSet.member?(labels.accounts, repo) or
-      Enum.any?(labels.posts, fn {u, c} -> u == uri and (is_nil(c) or c == cid) end)
+  # A takedown of the post (`:removed`): of its author's account, of the
+  # post, or of the version `cid` is. A version taken down when the version
+  # read is unknown (no cid) can't be told apart: `:unknown`.
+  defp taken(labels, uri, cid, repo) do
+    on_post = for {^uri, c} <- labels.posts, do: c
+
+    cond do
+      MapSet.member?(labels.accounts, repo) -> :removed
+      nil in on_post -> :removed
+      is_binary(cid) and cid in on_post -> :removed
+      on_post != [] and not is_binary(cid) -> :unknown
+      true -> :visible
+    end
   end
 
   # The group's takedowns, from the space's records and its members space,
-  # each read whole; :unknown when either read failed or was cut off.
+  # each read whole: `{:ok, labels}`, or `{:unknown, why}` when a read
+  # failed or was refused ("unreadable") or was cut off ("too_large").
   defp evidence(session, space, all) do
     group = group_of(space)
 
-    with false <- all["more"] == true,
-         {:ok, %{"records" => members} = m} when is_list(members) <-
-           given(session, "space.all", %{space: members_space(group), limit: @whole_read}),
-         false <- m["more"] == true do
-      {:ok, takedowns((all["records"] || []) ++ members, group)}
+    if all["more"] == true do
+      {:unknown, "too_large"}
     else
-      _ -> :unknown
+      case given(session, "space.all", %{space: members_space(group), limit: @whole_read}) do
+        {:ok, %{"records" => members, "more" => true}} when is_list(members) ->
+          {:unknown, "too_large"}
+
+        {:ok, %{"records" => members}} when is_list(members) ->
+          {:ok, takedowns((all["records"] || []) ++ members, group)}
+
+        _ ->
+          {:unknown, "unreadable"}
+      end
     end
   end
 
-  defp removed_absent(found, by_uri) do
-    case found do
-      {:ok, labels} ->
-        for {uri, _cid} <- labels.posts, not Map.has_key?(by_uri, uri), uniq: true, do: uri
-
-      :unknown ->
-        []
-    end
-  end
-
-  # A view shown from the allowlist when it isn't visible, and a visible
-  # one's reply references to such a post given as its reference.
-  defp redact(view, views) do
-    hidden = for v <- views, not visible?(v), into: MapSet.new(), do: v["uri"]
-
+  # A view shown from the allowlist when it isn't visible, and any reply
+  # reference to a hidden post given as its reference.
+  defp redact(view, hidden) do
     ref = fn
       %{"uri" => uri} = r when is_binary(uri) ->
         if MapSet.member?(hidden, uri), do: %{"uri" => hidden_ref(uri)}, else: r
@@ -3610,7 +3744,14 @@ defmodule AtMcp.Spaces do
     if visible?(view) do
       view
     else
-      Map.take(view, ["indexedAt", "record", "removed_by", "collapsed", "withheld"])
+      Map.take(view, [
+        "indexedAt",
+        "record",
+        "removed_by",
+        "collapsed",
+        "withheld",
+        "withheld_why"
+      ])
       |> Map.put("ref", hidden_ref(view["uri"]))
       |> Map.update("record", %{}, &Map.take(&1, ["reply"]))
     end
@@ -3640,12 +3781,15 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  How each of `uris` (group posts' `at:space/` record URIs, with the cid
-  each was seen at, or nil) may show in a notification: `:visible`,
-  `{:removed, group_name}`, or `:unknown` where the group's spaces couldn't
-  be read whole (this account left it, a read was refused or failed, or
-  cut off), or the URI isn't a group post's. Every URI asked is answered.
-  Mute and block are the AppView's to apply to notifications.
+  How each of `asked` (`{uri, cid}`: a group post's `at:space/` record URI
+  and the version its notification names, or nil) may show in a
+  notification, keyed by that same `{uri, cid}`, so two versions of one
+  post are decided apart: `:visible`, `{:removed, group_name}`, or
+  `{:unknown, why}` as the feed decides it ("unreadable", "too_large",
+  "unversioned"), where the post isn't in its space ("missing": its author
+  deleted it), or where the URI isn't a group post's ("malformed"). Mute and
+  block, which the notification's own author view says, are the caller's.
+  Each space is read once. Every pair asked is answered.
   """
   def taken_down(session, uris) do
     by_space =
@@ -3659,25 +3803,39 @@ defmodule AtMcp.Spaces do
     decided =
       Enum.flat_map(by_space, fn
         {nil, asked} ->
-          for {uri, _} <- asked, do: {uri, :unknown}
+          for key <- asked, do: {key, {:unknown, "malformed"}}
 
         {space, asked} ->
-          labels =
+          {found, present} =
             case given(session, "space.all", %{space: space, limit: @whole_read}) do
-              {:ok, %{"records" => r} = all} when is_list(r) -> evidence(session, space, all)
-              _ -> :unknown
+              {:ok, %{"records" => r} = all} when is_list(r) ->
+                {evidence(session, space, all), MapSet.new(space_posts(r), & &1["uri"])}
+
+              _ ->
+                {{:unknown, "unreadable"}, MapSet.new()}
             end
 
-          named = if labels != :unknown, do: group_name(session, group_of(space))
+          named = if match?({:ok, _}, found), do: group_name(session, group_of(space))
 
-          for {uri, cid} <- asked do
+          for {uri, cid} = key <- asked do
             {:record, _, repo, _, _} = space_uri(uri)
 
-            {uri,
-             cond do
-               labels == :unknown -> :unknown
-               taken?(elem(labels, 1), uri, cid, repo) -> {:removed, named}
-               true -> :visible
+            {key,
+             case found do
+               {:unknown, why} ->
+                 {:unknown, why}
+
+               {:ok, labels} ->
+                 case taken(labels, uri, cid, repo) do
+                   :removed ->
+                     {:removed, named}
+
+                   :unknown ->
+                     {:unknown, "unversioned"}
+
+                   :visible ->
+                     if MapSet.member?(present, uri), do: :visible, else: {:unknown, "missing"}
+                 end
              end}
           end
       end)
@@ -3746,8 +3904,7 @@ defmodule AtMcp.Spaces do
   # Posts as an AppView's postView, so the summaries and readings of public
   # posts serve: the author's public profile (one read for every author),
   # the record, and counts from the likes, reposts and replies in the space.
-  defp post_views(session, posts, records) do
-    profiles = author_profiles(session, posts |> Enum.map(& &1["repo"]) |> Enum.uniq())
+  defp post_views(posts, records, profiles) do
     like = AtMcp.Network.collection(:like)
     repost = AtMcp.Network.collection(:repost)
 
@@ -3780,12 +3937,12 @@ defmodule AtMcp.Spaces do
 
   defp present?(value), do: value not in [nil, false, ""]
 
-  # Each author's viewer (this account's mute and block of them), by DID:
-  # :unknown unless every batch came back, and an author missing from a
-  # batch that did is left out, so the post is decided unknown.
-  defp author_viewers(_session, []), do: %{}
+  # Each author's profile, by DID, its viewer being this account's mute and
+  # block of them: :unknown unless every batch came back. An author missing
+  # from a batch that did is left out, so their post is decided unknown.
+  defp author_profiles_whole(_session, []), do: %{}
 
-  defp author_viewers(session, dids) do
+  defp author_profiles_whole(session, dids) do
     got =
       for chunk <- Enum.chunk_every(dids, 25) do
         case AtMcp.ATProto.get_profiles(session, chunk) do
@@ -3802,26 +3959,31 @@ defmodule AtMcp.Spaces do
         |> List.flatten()
         |> Map.new(fn p ->
           p = stringify_keys(p)
-          {p["did"], p["viewer"] || %{}}
+          {p["did"], p}
         end)
   end
 
-  defp author_profiles(_session, []), do: %{}
-
+  # The profiles that came back, by DID, for a read that names authors.
   defp author_profiles(session, dids) do
-    dids
-    |> Enum.chunk_every(25)
-    |> Enum.flat_map(fn chunk ->
-      case AtMcp.ATProto.get_profiles(session, chunk) do
-        {:ok, %{profiles: profiles}} -> profiles
-        {:ok, %{"profiles" => profiles}} -> profiles
-        _ -> []
-      end
-    end)
-    |> Map.new(fn p ->
-      p = stringify_keys(p)
-      {p["did"], p}
-    end)
+    case author_profiles_whole(session, dids) do
+      :unknown ->
+        dids
+        |> Enum.chunk_every(25)
+        |> Enum.flat_map(fn chunk ->
+          case AtMcp.ATProto.get_profiles(session, chunk) do
+            {:ok, %{profiles: profiles}} when is_list(profiles) -> profiles
+            {:ok, %{"profiles" => profiles}} when is_list(profiles) -> profiles
+            _ -> []
+          end
+        end)
+        |> Map.new(fn p ->
+          p = stringify_keys(p)
+          {p["did"], p}
+        end)
+
+      profiles ->
+        profiles
+    end
   end
 
   defp stringify_keys(%{} = m),

@@ -1980,6 +1980,7 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "left" => nullable_boolean(),
         "group" => nullable_string(),
+        "group_name" => nullable_string("The group as people know it: its name, else its handle"),
         "confirmation_removed" =>
           nullable_boolean("Whether this account's membership confirmation was removed first")
       })

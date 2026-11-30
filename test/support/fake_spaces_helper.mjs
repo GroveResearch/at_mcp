@@ -121,7 +121,7 @@ const methods = {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
     const rkey = `3kfake${written.length}`
-    written.push({ rkey, record: p.record })
+    written.push({ rkey, record: p.record, space, collection: p.collection })
     return { uri: `${space}/${did}/${p.collection}/${rkey}`, cid: 'bafyfake' }
   },
   // As the PDS answers: records with their key and CID, and no URI. A space
@@ -134,6 +134,14 @@ const methods = {
     const known = fixture().existing
     if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
       return { records: (fixture().own ?? {})[space] ?? [] }
+    }
+    // A group's feed: this account's own records there, from its own repository.
+    if (space.includes('/town.delve.space.feed/')) {
+      return {
+        records: written
+          .filter((w) => w.space === space)
+          .map(({ rkey, record, collection }) => ({ collection, rkey, cid: 'bafyfake', value: record })),
+      }
     }
     // Its own spaces, and its state space under its principal.
     if (!space.startsWith(`at:space/${did}/`) && !space.endsWith(`/town.delve.space.agent/${did}`)) {

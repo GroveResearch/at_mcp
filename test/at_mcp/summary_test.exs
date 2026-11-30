@@ -385,6 +385,7 @@ defmodule AtMcp.SummaryTest do
             # In a group: a post by someone the account mutes.
             "collapsed" => "muted",
             "withheld" => "unknown",
+            "withheld_why" => "unreadable",
             "ref" => "hidden:abc",
             "embed" => %{
               "$type" => "app.bsky.embed.recordWithMedia#view",

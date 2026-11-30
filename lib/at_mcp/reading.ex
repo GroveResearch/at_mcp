@@ -78,8 +78,13 @@ defmodule AtMcp.Reading do
       cat([
         count(length(items), ~L"post", ~L"posts"),
         # Posts in a space (at:space/ URIs) are read whole with get_thread,
-        # which takes them; get_posts reads public posts only.
-        if(Enum.any?(items, &String.starts_with?(to_string(&1["uri"]), "at:space/")),
+        # which takes them; get_posts reads public posts only. A hidden one
+        # (by its reference) is a group's too.
+        if(
+          Enum.any?(
+            items,
+            &(String.starts_with?(to_string(&1["uri"]), "at:space/") or is_binary(&1["ref"]))
+          ),
           do: ~L", one line each. Pass a uri to get_thread to read the whole post.",
           else: ~L", one line each. Pass a uri to get_posts to read the whole post."
         ),
@@ -1644,7 +1649,13 @@ defmodule AtMcp.Reading do
     ])
   end
 
+  defp written_line("leave_group", %{"group_name" => name} = r) when is_binary(name),
+    do: cat([~L"Left ", shown(name), ~L" (", ident(r["group"]), ~L")."])
+
   defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
+
+  defp written_line(tool, %{"unchanged" => true} = r) when tool in ["unlike", "unrepost"],
+    do: cat([~L"Nothing to undo: there is no record at ", ident(r["uri"]), ~L"."])
 
   # Only where it went: what the group's moderators do with it is theirs,
   # and the group host tells the reporter nothing more.
@@ -2920,11 +2931,7 @@ defmodule AtMcp.Reading do
     do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
 
   defp unavailable(%{"withheld" => "unknown"} = post),
-    do:
-      cat([
-        where(post),
-        ~L": Withheld: at_mcp couldn't check it against the group's moderation and this account's mutes and blocks."
-      ])
+    do: cat([where(post), ~L": Withheld: ", withheld_why(post["withheld_why"])])
 
   defp unavailable(%{"collapsed" => "muted"} = post),
     do: cat([where(post), ~L": Post from someone you muted."])
@@ -2943,6 +2950,23 @@ defmodule AtMcp.Reading do
 
   defp unavailable(%{"unresolved" => true} = post), do: cat([where(post), ~L" was not read."])
   defp unavailable(_post), do: nil
+
+  defp withheld_why("too_large"),
+    do:
+      ~L"this group is too large to check here, so at_mcp shows none of its posts it can't check."
+
+  defp withheld_why("profile"),
+    do:
+      ~L"its author's profile didn't come back, so at_mcp couldn't check this account's mutes and blocks of them."
+
+  defp withheld_why("missing"), do: ~L"it isn't in its group any more (deleted)."
+
+  defp withheld_why("unversioned"),
+    do: ~L"the group took down a version of it, and which version this is isn't known."
+
+  defp withheld_why(_),
+    do:
+      ~L"at_mcp couldn't read the group's spaces to check it (this account may have left the group)."
 
   defp where(%{"uri" => uri}) when is_binary(uri), do: cat([~L"The post ", ident(uri)])
   defp where(%{"ref" => ref}) when is_binary(ref), do: cat([~L"A post (", ident(ref), ~L")"])
@@ -3082,7 +3106,33 @@ defmodule AtMcp.Reading do
             :dot
           )
         ]),
-        ~L"A group post, withheld: at_mcp couldn't read the group's spaces to check it (this account may have left the group).",
+        cat([~L"A group post, withheld: ", withheld_why(item["withheld_why"])]),
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
+      ],
+      :line
+    )
+  end
+
+  defp notification(%{"collapsed" => why} = item, label) when is_binary(why) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        case why do
+          "muted" -> ~L"Post from someone you muted."
+          "blocked" -> ~L"Post from someone you blocked."
+          _ -> ~L"Post from someone who blocked you."
+        end,
         if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
       ],
       :line

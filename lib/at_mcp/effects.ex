@@ -377,14 +377,23 @@ defmodule AtMcp.Effects do
   # post's notification on the page unknown, never visible.
   @group_post_reasons ["space-mention", "space-reply", "space-post"]
   @placeholder_fields [:reason, :indexed_at, :is_read]
+  @reply_refs [:reply_parent_uri, :reply_root_uri, :subject_uri]
 
   defp group_takedowns(%{items: items} = page, backend, session) when is_list(items) do
-    group_post? = fn item ->
-      item[:reason] in @group_post_reasons and is_binary(item[:uri]) and
-        String.starts_with?(item[:uri], "at:space/")
-    end
+    # Classified by reason first: a group post's row with no URI, or one
+    # that isn't a space record, is decided unknown, never passed through.
+    group_post? = fn item -> item[:reason] in @group_post_reasons end
+    space? = fn uri -> is_binary(uri) and String.starts_with?(uri, "at:space/") end
 
-    asked = for item <- items, group_post?.(item), uniq: true, do: {item[:uri], item[:cid]}
+    # Each row's own post at its version, and the group posts it names as
+    # its reply's parent and root (at no version), each decided once.
+    asked =
+      for item <- items,
+          group_post?.(item),
+          key <- [{item[:uri], item[:cid]} | for(f <- @reply_refs, do: {item[f], nil})],
+          space?.(elem(key, 0)),
+          uniq: true,
+          do: key
 
     decided =
       with [_ | _] <- asked,
@@ -394,26 +403,34 @@ defmodule AtMcp.Effects do
         _ -> %{}
       end
 
+    decision = fn uri, cid -> Map.get(decided, {uri, cid}, {:unknown, "unreadable"}) end
+
     %{
       page
       | items:
           Enum.map(items, fn item ->
-            if group_post?.(item) do
-              case Map.get(decided, item[:uri], :unknown) do
-                :visible ->
-                  case collapse(item[:author_viewer]) do
-                    nil -> item
-                    why -> placeholder(item) |> Map.put(:collapsed, why)
-                  end
+            cond do
+              not group_post?.(item) ->
+                item
 
-                {:removed, group} ->
-                  placeholder(item) |> Map.put(:removed_by, group)
+              not space?.(item[:uri]) ->
+                withheld(item, "malformed")
 
-                _ ->
-                  placeholder(item) |> Map.put(:withheld, "unknown")
-              end
-            else
-              item
+              true ->
+                case decision.(item[:uri], item[:cid]) do
+                  :visible ->
+                    case collapse(item[:author_viewer]) do
+                      :visible -> refs(item, decision)
+                      {:unknown, why} -> withheld(item, why)
+                      why -> placeholder(item) |> Map.put(:collapsed, why)
+                    end
+
+                  {:removed, group} ->
+                    placeholder(item) |> Map.put(:removed_by, group)
+
+                  {:unknown, why} ->
+                    withheld(item, why)
+                end
             end
           end)
     }
@@ -423,6 +440,8 @@ defmodule AtMcp.Effects do
 
   # The town's own mute and block of a group post's author, as its feed
   # applies them (`AtMcp.Spaces`): a mute or block, by list too, either way.
+  # No author view: whether this account mutes or blocks the author is
+  # unknown, so the post is withheld.
   defp collapse(%{} = viewer) do
     cond do
       viewer[:blocking] not in [nil, ""] or viewer[:blocking_by_list] not in [nil, %{}, []] ->
@@ -435,15 +454,36 @@ defmodule AtMcp.Effects do
         "muted"
 
       true ->
-        nil
+        :visible
     end
   end
 
-  defp collapse(_viewer), do: nil
+  defp collapse(_viewer), do: {:unknown, "profile"}
+
+  defp withheld(item, why),
+    do: placeholder(item) |> Map.merge(%{withheld: "unknown", withheld_why: why})
+
+  # A shown row's reply references to group posts that aren't visible are
+  # their references, as the feed names them.
+  defp refs(item, decision) do
+    Enum.reduce(@reply_refs, item, fn field, acc ->
+      case acc[field] do
+        "at:space/" <> _ = uri ->
+          if decision.(uri, nil) == :visible,
+            do: acc,
+            else: Map.put(acc, field, AtMcp.Spaces.hidden_ref(uri))
+
+        _ ->
+          acc
+      end
+    end)
+  end
 
   defp placeholder(item),
     do:
-      item |> Map.take(@placeholder_fields) |> Map.put(:ref, AtMcp.Spaces.hidden_ref(item[:uri]))
+      item
+      |> Map.take(@placeholder_fields)
+      |> Map.put(:ref, AtMcp.Spaces.hidden_ref(to_string(item[:uri])))
 
   defp invite_group_did(item) do
     case String.split(item[:uri] || "", "/") do
@@ -1085,7 +1125,8 @@ defmodule AtMcp.Effects do
     :space_feed,
     :get_principals,
     :get_my_group_moderation,
-    :taken_down
+    :taken_down,
+    :prepare_space_subject
   ]
 
   @doc """
@@ -1412,11 +1453,10 @@ defmodule AtMcp.Effects do
   def like(effects, uri, cid \\ nil)
 
   # A like of a post in a space is written in that space.
+  # Checked before a slot is taken (a member there; not already done), as a
+  # public like or repost is.
   def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do:
-      take_and_write(effects, :like, fn backend, session ->
-        backend.spaces(session, :space_subject, [:like, uri, cid])
-      end)
+    do: space_subject(effects, :like, uri, cid)
 
   def like(effects, uri, cid) when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
     with {:ok, _} <-
@@ -1446,10 +1486,7 @@ defmodule AtMcp.Effects do
 
   # A repost of a post in a space is written in that space: its members see it.
   def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do:
-      take_and_write(effects, :repost, fn backend, session ->
-        backend.spaces(session, :space_subject, [:repost, uri, cid])
-      end)
+    do: space_subject(effects, :repost, uri, cid)
 
   def repost(effects, uri, cid)
       when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
@@ -1529,6 +1566,19 @@ defmodule AtMcp.Effects do
       error ->
         error
     end
+  end
+
+  defp space_subject(effects, kind, uri, cid) do
+    take_and_write(
+      effects,
+      kind,
+      fn backend, session ->
+        backend.spaces(session, :prepare_space_subject, [kind, uri, cid])
+      end,
+      fn {kind, uri, cid} ->
+        fn backend, session -> backend.spaces(session, :space_subject, [kind, uri, cid]) end
+      end
+    )
   end
 
   def unrepost(effects, "at:space/" <> _ = repost_uri),

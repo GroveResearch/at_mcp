@@ -3442,12 +3442,7 @@ defmodule AtMcp.MCP.Server do
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(
-          state.effects,
-          :join_group,
-          [Map.fetch!(a, :group)],
-          :accept_group_invite
-        ),
+        AtMcp.Effects.spaces(state.effects, :accept_group_invite, [Map.fetch!(a, :group)]),
         state
       )
     end)
