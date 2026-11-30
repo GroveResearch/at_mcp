@@ -194,6 +194,99 @@ defmodule AtMcp.NotificationsTest do
     refute inspect(woke) =~ "secret"
   end
 
+  # A held notification survives a restart: the hold is committed with the
+  # checkpoint, and the restarted poller reads back to it.
+  test "a held group post survives a restart of the poller and the store", ctx do
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+    unchecked = "#{space}/did:plc:author/town.delve.feed.post/3kunk"
+    Application.put_env(:at_mcp, :mock_taken_down, %{unchecked => {:unknown, "unreadable"}})
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_taken_down) end)
+
+    row =
+      Map.merge(item("secret unchecked", -20), %{
+        reason: "space-mention",
+        uri: unchecked,
+        author_viewer: %{}
+      })
+
+    pages(%{nil => page([item("later", -10), row])})
+    parent = self()
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(parent, {:delivered, event})
+      :ok
+    end)
+
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:delivered, %{text: "later"}}, 2_000
+    :sys.get_state(poller)
+    assert map_size(AtMcp.Inbound.Store.notification_holds(ctx.store, @did)) == 1
+
+    # Both restarted, from what is on disk.
+    stop_supervised!(AtMcp.Notifications)
+    stop_supervised!(AtMcp.Inbound.Store)
+    store = start_supervised!({AtMcp.Inbound.Store, name: nil, state_dir: ctx.dir})
+    assert map_size(AtMcp.Inbound.Store.notification_holds(store, @did)) == 1
+
+    # Ten minutes on, past the overlap: the restarted poller still reads it.
+    Agent.update(Backend, &%{&1 | now: @now + 600_000_000})
+    poller = poller(%{ctx | store: store})
+    send(poller, :poll)
+    assert_receive {:page, nil}, 2_000
+    :sys.get_state(poller)
+    assert map_size(AtMcp.Inbound.Store.notification_holds(store, @did)) == 1
+
+    # An hour on: it wakes the host, without its content, and is let go.
+    Agent.update(Backend, &%{&1 | now: @now + 3_700_000_000})
+    send(poller, :poll)
+    assert_receive {:delivered, %{reason: "space-mention"} = woke}, 2_000
+    refute inspect(woke) =~ "secret"
+    :sys.get_state(poller)
+    assert AtMcp.Inbound.Store.notification_holds(store, @did) == %{}
+  end
+
+  # A shown group post's notification names a parent by someone this
+  # account mutes by its reference, in the wake as in the read.
+  test "a woken group reply names a muted author's parent and a blocked author's root by reference",
+       ctx do
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+    parent_post = "#{space}/did:plc:muted/town.delve.feed.post/3kparent"
+    root_post = "#{space}/did:plc:blocked/town.delve.feed.post/3kroot"
+
+    Application.put_env(:at_mcp, :mock_taken_down, %{
+      parent_post => {:collapsed, "muted"},
+      root_post => {:collapsed, "blocked"}
+    })
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_taken_down) end)
+
+    reply =
+      Map.merge(item("a reply", -20), %{
+        reason: "space-reply",
+        uri: "#{space}/did:plc:author/town.delve.feed.post/3kreply",
+        reply_parent_uri: parent_post,
+        reply_root_uri: root_post,
+        subject_uri: parent_post,
+        author_viewer: %{}
+      })
+
+    pages(%{nil => page([reply])})
+    parent = self()
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(parent, {:delivered, event})
+      :ok
+    end)
+
+    send(poller(ctx), :poll)
+    assert_receive {:delivered, %{reason: "space-reply"} = woke}, 2_000
+    assert woke.reply_parent_uri == AtMcp.Spaces.hidden_ref(parent_post)
+    # Its root, by someone this account blocks: by reference too.
+    assert woke.reply_root_uri == AtMcp.Spaces.hidden_ref(root_post)
+    refute inspect(woke) =~ ~r/did:plc:(muted|blocked)/
+  end
+
   test "first collection takes a recent window rather than waking the entire unread inbox", ctx do
     recent = Map.put(item("recent", -30), :is_read, false)
     ancient = Map.put(item("ancient", -86_400), :is_read, false)

@@ -428,6 +428,9 @@ defmodule AtMcp.Effects do
                   {:removed, group} ->
                     placeholder(item) |> Map.put(:removed_by, group)
 
+                  {:collapsed, why} ->
+                    placeholder(item) |> Map.put(:collapsed, why)
+
                   {:unknown, why} ->
                     withheld(item, why)
                 end

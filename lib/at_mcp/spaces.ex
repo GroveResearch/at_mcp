@@ -3787,9 +3787,10 @@ defmodule AtMcp.Spaces do
   post are decided apart: `:visible`, `{:removed, group_name}`, or
   `{:unknown, why}` as the feed decides it ("unreadable", "too_large",
   "unversioned"), where the post isn't in its space ("missing": its author
-  deleted it), or where the URI isn't a group post's ("malformed"). Mute and
-  block, which the notification's own author view says, are the caller's.
-  Each space is read once. Every pair asked is answered.
+  deleted it), or where the URI isn't a group post's ("malformed"); and
+  `{:collapsed, why}` for one by someone this account mutes or blocks, or
+  who blocks it, as the feed decides it. Each space is read once, and the
+  authors' profiles once. Every pair asked is answered.
   """
   def taken_down(session, uris) do
     by_space =
@@ -3839,6 +3840,34 @@ defmodule AtMcp.Spaces do
              end}
           end
       end)
+
+    # Mute and block of each visible one's author, as the feed decides it:
+    # one profile read for the page, and an author it didn't return is
+    # unknown. The notification's own row also has its author view; a
+    # parent or root it names has only this.
+    me = Session.did(session)
+
+    authors =
+      for {{uri, _}, :visible} <- decided,
+          {:record, _, repo, _, _} = space_uri(uri),
+          repo != me,
+          uniq: true,
+          do: repo
+
+    profiles = author_profiles_whole(session, authors)
+
+    decided =
+      for {{uri, _} = key, d} <- decided do
+        {:record, _, repo, _, _} = space_uri(uri)
+
+        {key,
+         cond do
+           d != :visible -> d
+           repo == me -> :visible
+           profiles == :unknown or not Map.has_key?(profiles, repo) -> {:unknown, "profile"}
+           true -> viewer_decision(profiles[repo]["viewer"] || %{})
+         end}
+      end
 
     {:ok, Map.new(decided)}
   end

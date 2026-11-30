@@ -2170,13 +2170,36 @@ defmodule AtMcp.SpacesSessionTest do
         }
       end
 
+      muted_post = "#{feed}/did:plc:muted/#{col}/3k1"
+
+      # The authors as the AppView's profiles say this account sees them.
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: "did:plc:muted", handle: "muted.test", viewer: %{muted: true}},
+        %{
+          did: "did:plc:blocked",
+          handle: "blocked.test",
+          viewer: %{blocking: "at://did:plc:oauthagent/app.bsky.graph.block/1"}
+        },
+        %{did: "did:plc:blocker", handle: "blocker.test", viewer: %{blockedBy: true}}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profiles) end)
+
+      friend_reply =
+        note.("3k4", "did:plc:friend", %{})
+        |> Map.put(:reasonSubject, muted_post)
+        |> put_in([:record, :reply], %{
+          root: %{uri: "#{feed}/did:plc:blocked/#{col}/3k2"},
+          parent: %{uri: muted_post}
+        })
+
       Application.put_env(:at_mcp, :spaces_session_test_notifications, [
         note.("3k1", "did:plc:muted", %{muted: true}),
         note.("3k2", "did:plc:blocked", %{
           blocking: "at://did:plc:oauthagent/app.bsky.graph.block/1"
         }),
         note.("3k3", "did:plc:blocker", %{blockedBy: true}),
-        note.("3k4", "did:plc:friend", %{})
+        friend_reply
       ])
 
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_notifications) end)
@@ -2192,6 +2215,14 @@ defmodule AtMcp.SpacesSessionTest do
       end
 
       assert friend.text =~ "secret 3k4"
+      # The friend's reply names its parent, by someone this account mutes,
+      # by reference: the muted author's DID is nowhere in it.
+      assert friend.reply_parent_uri == AtMcp.Spaces.hidden_ref(muted_post)
+      # Its root, by someone this account blocks: by reference too.
+      assert friend.reply_root_uri ==
+               AtMcp.Spaces.hidden_ref("#{feed}/did:plc:blocked/#{col}/3k2")
+
+      refute Jason.encode!(friend) =~ ~r/did:plc:(muted|blocked)/
       json = Jason.encode!([muted, blocked, blocker])
       refute json =~ ~r/secret|did:plc:(muted|blocked|blocker)/
 

@@ -82,7 +82,7 @@ defmodule AtMcp.Notifications do
       # Group posts' notifications that couldn't be checked yet, by their
       # reference, with when they were indexed: each sweep reads back to the
       # oldest, for up to an hour, then wakes the host without its content.
-      # Kept while the poller runs, not on disk: a restart drops them.
+      # Committed with the checkpoint (`Store`), so a restart keeps them.
       held: %{}
     }
 
@@ -141,8 +141,9 @@ defmodule AtMcp.Notifications do
       if is_nil(page[:cursor]) or
            (dated != [] and Enum.all?(dated, fn {_, at} -> at < sweep.since end)) do
         with :ok <- accept_sweep(state, sweep),
-             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark) do
-          {:ok, %{state | cursor: nil, sweep: nil, held: still_held(sweep)}}
+             held = still_held(sweep),
+             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark, held) do
+          {:ok, %{state | cursor: nil, sweep: nil, held: held}}
         end
       else
         sweep = %{sweep | cursors: MapSet.put(sweep.cursors, page.cursor)}
@@ -220,7 +221,11 @@ defmodule AtMcp.Notifications do
          watermark: watermark,
          # Back to the oldest notification still held, unchecked, so it is
          # read again.
-         since: Enum.min([watermark - @overlap_us | Map.values(state.held)]),
+         since:
+           Enum.min([
+             watermark - @overlap_us
+             | Map.values(Map.merge(Store.notification_holds(state.store, did), state.held))
+           ]),
          unknown: [],
          started_at: started_at,
          cursors: MapSet.new(),

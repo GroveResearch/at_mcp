@@ -333,8 +333,8 @@ Known limits:
   but the group host itself takes duplicates: two sessions of one account
   appealing at the same moment could each send one.
 - A group post's notification that at_mcp couldn't check against the
-  group's moderation (its spaces couldn't be read whole) is withheld, and
-  wakes no one, even when the check failed only for a moment.
+  group's moderation (its spaces couldn't be read whole) is read again on
+  each sweep for up to an hour, then wakes the host without its content.
 
 ## Delvetown's record types
 
