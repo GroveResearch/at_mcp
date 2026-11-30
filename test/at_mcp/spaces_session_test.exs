@@ -670,8 +670,95 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Spaces.take_notice("did:plc:oauthagent") == nil
       # Said in plain words, with the way to turn it off.
       assert notice =~ "town's AppView is now a listed reader of this account's invite inbox"
-      assert notice =~ "To remove it, take the AppView off the inbox's members"
+      assert notice =~ "at_mcp-accounts inbox NAME --remove-reader"
       assert notice =~ "AT_MCP_TOWN_INBOX_READER=false"
+    end
+
+    test "an answer that says neither is never tried again on its own, and a reader the account removed stays removed",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      session = session_of()
+      inbox = "at:space/did:plc:oauthagent/org.atgrp.inbox/self"
+
+      # Listed, but the answer was lost: the call fails, and is tried again.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_added_unknown: true}))
+      assert {:error, _} = AtMcp.Spaces.ensure_inbox(session)
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      assert {:ok, _space, "registered", _} = AtMcp.Spaces.ensure_inbox(session)
+
+      # The owner takes it off: never added back, by any later sign-in.
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.members.remove", %{
+          did: "did:plc:oauthagent",
+          space: inbox,
+          members: ["did:web:api.delve.town"]
+        })
+
+      for _ <- 1..2, do: assert({:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session))
+
+      assert {:ok, %{"members" => members}} =
+               AtMcp.Spaces.Helper.call("space.members.list", %{
+                 did: "did:plc:oauthagent",
+                 space: inbox
+               })
+
+      refute Enum.any?(members, &(&1["did"] == "did:web:api.delve.town"))
+    end
+
+    test "a mark older than 14 days, or one for an account that took the reader off, adds nothing",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      session = session_of()
+      marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+      on_exit(fn -> File.rm(marks) end)
+
+      write_marks = fn data ->
+        {:ok, :ok} = AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, Jason.encode!(data), :ok} end)
+      end
+
+      # The inbox exists, without the reader.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", _notice} = AtMcp.Spaces.ensure_inbox(session)
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+
+      # Stale: let go, and nothing added.
+      old = System.system_time(:second) - 15 * 86_400
+      write_marks.(%{"version" => 1, "accounts" => %{"did:plc:oauthagent" => old}})
+      assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+      refute File.read!(marks) =~ "did:plc:oauthagent"
+
+      # Marked, but the account took it off since: nothing added.
+      write_marks.(%{
+        "version" => 1,
+        "accounts" => %{"did:plc:oauthagent" => System.system_time(:second)},
+        "removed" => ["did:plc:oauthagent"]
+      })
+
+      assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
+    end
+
+    test "a session established anew lists the reader a sign-in was refused, once", ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+
+      # The first pass makes the inbox; the reader is refused for the scope.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      {%{agent: :tokens}, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+
+      # Within the run, nothing changes.
+      {%{agent: :tokens}, state} = InboxTokens.vouch_all(state, accounts)
+
+      # Signed in anew: the reader is listed, with no restart or reload.
+      state = %{state | renewed: MapSet.put(state.renewed, "did:plc:oauthagent")}
+      {%{agent: :reader}, _state} = InboxTokens.vouch_all(state, accounts)
     end
 
     # A sign-in made before at_mcp asked to update the inbox can make it, but
@@ -698,9 +785,6 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert notice =~ "sign the account in again (at_mcp-accounts login"
       assert notice =~ "get_group_invites"
-
-      # Asked again, it says nothing new until a sign-in can add it.
-      assert {:ok, ^space, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
 
       File.write!(ctx.fixture, Jason.encode!(%{}))
       assert {:ok, ^space, "registered", added} = AtMcp.Spaces.ensure_inbox(session)
@@ -1356,7 +1440,7 @@ defmodule AtMcp.SpacesSessionTest do
       refute Map.has_key?(again, :inbox_note)
     end
 
-    test "an inbox the AppView reads as a listed member is registered at start, on a new session and every 30 minutes, with no tokens",
+    test "an inbox the AppView reads as a listed member is registered at start, on a new session and every 30 minutes, and handed tokens too",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
@@ -1367,39 +1451,43 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The first pass makes the inbox with its reader and registers it (and
       # the account's group's members space: the stand-in group host has one).
+      # (Its token registers too: 2 as a member, 1 with the token.)
       {last, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
       assert last == %{agent: :reader}
-      assert drain.() == 2
-      assert tokens.() == 0
+      assert drain.() == 3
+      # A token too: that the AppView recorded the inbox doesn't show it
+      # reads it.
+      assert tokens.() == 1
 
-      # Passes within the keep-alive send nothing.
+      # Passes within the keep-alive and the token's 8 minutes send nothing.
       {last, state} = InboxTokens.vouch_all(state, accounts)
       assert last == %{agent: :reader}
       assert drain.() == 0
+      assert tokens.() == 1
 
-      # A session established anew registers it again, without a token.
+      # A session established anew registers it again, with a token at once.
       state = %{state | renewed: MapSet.put(state.renewed, "did:plc:oauthagent")}
       {last, state} = InboxTokens.vouch_all(state, accounts)
       assert last == %{agent: "registered"}
-      assert drain.() == 2
+      assert drain.() == 3
 
       # So does the keep-alive, 30 minutes on.
       state = put_in(state.modes.agent.at, state.modes.agent.at - InboxTokens.keepalive_ms())
       {%{agent: "registered"}, state} = InboxTokens.vouch_all(state, accounts)
       assert drain.() == 1
-      assert tokens.() == 0
+      given = tokens.()
 
-      # An AppView that won't read it as a member: a token at once, then at
-      # most every 8 minutes, whatever it answers.
+      # Tokens go on at most every 8 minutes, whatever the AppView answers.
       Application.put_env(:at_mcp, :spaces_session_test_register_status, "disabled")
       state = put_in(state.modes.agent.at, state.modes.agent.at - InboxTokens.keepalive_ms())
+      state = update_in(state.modes.agent.token_at, &(&1 - InboxTokens.token_ms()))
       {_, state} = InboxTokens.vouch_all(state, accounts)
-      assert tokens.() == 1
+      assert tokens.() == given + 1
       {_, state} = InboxTokens.vouch_all(state, accounts)
-      assert tokens.() == 1
+      assert tokens.() == given + 1
       state = update_in(state.modes.agent.token_at, &(&1 - InboxTokens.token_ms()))
       {_, _state} = InboxTokens.vouch_all(state, accounts)
-      assert tokens.() == 2
+      assert tokens.() == given + 2
     end
 
     test "an inbox whose owner removed the AppView gets tokens, and the reader isn't added again",
@@ -1410,6 +1498,8 @@ defmodule AtMcp.SpacesSessionTest do
       tokens = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "space.delegationToken")) end
 
       {%{agent: :reader}, _} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
+      # Tokens go to a listed reader too.
+      given = tokens.()
 
       # The owner takes the AppView off its inbox; at_mcp starts again.
       {:ok, _} =
@@ -1420,9 +1510,9 @@ defmodule AtMcp.SpacesSessionTest do
         })
 
       {%{agent: :tokens}, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
-      assert tokens.() == 1
+      assert tokens.() == given + 1
       {%{agent: :tokens}, _} = InboxTokens.vouch_all(state, accounts)
-      assert tokens.() == 1
+      assert tokens.() == given + 1
 
       # Not added back.
       session =
@@ -1434,7 +1524,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _space, "off", nil} = AtMcp.Spaces.ensure_inbox(session)
     end
 
-    test "a group with the AppView as a member is registered once, with no tokens; one without gets tokens at most every 8 minutes",
+    test "a group with the AppView as a member is registered once, with no group tokens; one without gets tokens at most every 8 minutes",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
@@ -1450,16 +1540,17 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The AppView is a member: the members space is registered at the
       # first pass (beside the inbox), then nothing.
+      # (Plus the inbox's own token, which registers too.)
       {_, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
-      assert receive_all_registers(0) == 2
+      assert receive_all_registers(0) == 3
       assert group_tokens.() == 0
       {_, state} = InboxTokens.vouch_all(state, accounts)
       assert receive_all_registers(0) == 0
 
-      # A new session registers it again.
+      # A new session registers it again (and the inbox's token).
       state = %{state | renewed: MapSet.put(state.renewed, "did:plc:oauthagent")}
       {_, _state} = InboxTokens.vouch_all(state, accounts)
-      assert receive_all_registers(0) == 2
+      assert receive_all_registers(0) == 3
       assert group_tokens.() == 0
 
       # A group without the AppView: a token for its members space and its

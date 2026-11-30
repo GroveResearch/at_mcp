@@ -1,0 +1,65 @@
+defmodule AtMcp.InboxReaderCliTest do
+  use ExUnit.Case, async: false
+
+  # at_mcp-accounts inbox NAME: the invite inbox's members, and the town
+  # AppView taken off them, recorded so at_mcp never adds it back.
+  setup do
+    dir = Path.join(System.tmp_dir!(), "inbox-cli-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    path = Path.join(dir, "accounts.json")
+
+    {:ok, _} =
+      AtMcp.AccountConfig.add(path, %{
+        "id" => "scout",
+        "did" => "did:plc:scoutinbox",
+        "handle" => "scout.example",
+        "password" => "fixture-password",
+        "service" => "https://pds.example"
+      })
+
+    %{path: path}
+  end
+
+  test "lists the inbox's members, and takes the town AppView off them for good", %{path: path} do
+    test = self()
+    reader = AtMcp.Spaces.town_reader()
+    members = :ets.new(:members, [:public])
+    :ets.insert(members, {:dids, [reader, "did:plc:friend"]})
+
+    helper = fn method, params ->
+      send(test, {method, params})
+      [{:dids, dids}] = :ets.lookup(members, :dids)
+
+      dids =
+        if method == "space.members.remove",
+          do: dids -- Enum.map(params.members, & &1.did),
+          else: dids
+
+      :ets.insert(members, {:dids, dids})
+      {:ok, %{"members" => Enum.map(dids, &%{"did" => &1})}}
+    end
+
+    assert {:ok, %{reader_listed: true, next: next, members: [^reader, "did:plc:friend"]}} =
+             AtMcp.AccountSetup.execute(["--file", path, "inbox", "scout"], inbox_helper: helper)
+
+    assert next ==
+             "The town AppView is listed as a read-only member. To take it off: at_mcp-accounts inbox scout --remove-reader"
+
+    assert_received {"space.members.list",
+                     %{space: "at:space/did:plc:scoutinbox/org.atgrp.inbox/self"}}
+
+    assert {:ok, %{reader_listed: false, next: next}} =
+             AtMcp.AccountSetup.execute(["--file", path, "inbox", "scout", "--remove-reader"],
+               inbox_helper: helper
+             )
+
+    assert next =~ "no longer a member of this inbox, and at_mcp doesn't add it back"
+    assert next =~ "A read grant the account approved"
+    assert_received {"space.members.remove", %{members: [%{did: ^reader}]}}
+
+    # Recorded: at_mcp never lists it there again.
+    marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+    assert File.read!(marks) =~ "did:plc:scoutinbox"
+  end
+end

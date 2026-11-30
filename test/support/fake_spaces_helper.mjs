@@ -202,6 +202,15 @@ const methods = {
       if (fixture().inbox_readers_refused) {
         return { space: uri, created, readers: inboxReaders, added: [], listed: [], readersRefused: 'scope does not allow updating this space' }
       }
+      if (fixture().inbox_readers_added_unknown) {
+        // Listed, but the answer was lost.
+        for (const r of missing) inboxMembers.add(r)
+        throw { class: 'indeterminate', code: 'socket_hang_up', message: 'socket hang up' }
+      }
+      if (fixture().inbox_readers_unknown) {
+        // An answer that says neither: thrown, as the helper does.
+        throw { class: 'indeterminate', code: 'socket_hang_up', message: 'socket hang up' }
+      }
       for (const r of missing) inboxMembers.add(r)
       return { space: uri, created, readers: inboxReaders, added: missing, listed: inboxReaders }
     }
@@ -211,8 +220,9 @@ const methods = {
   // The account takes a member off its inbox (the reader, say).
   'space.members.remove': (p) => {
     for (const m of p.members ?? []) inboxMembers.delete(m.did ?? m)
-    return {}
+    return { members: [...inboxMembers].map((d) => ({ did: d })) }
   },
+  'space.members.list': (p) => ({ members: [...inboxMembers].map((d) => ({ did: d })) }),
   'init': (p) => {
     inboxReaders = p.inboxReaders ?? []
     return { protocol: 1, version: 'fake' }

@@ -1026,7 +1026,7 @@ defmodule AtMcp.Reading do
           if(is_binary(result["inbox"]), do: cat([~L"Inbox: ", ident(result["inbox"]), ~L"."])),
           case result["notifications"] do
             "registered" ->
-              ~L"The town AppView raises invites to it in get_notifications, also while at_mcp isn't running."
+              ~L"The town AppView is a listed reader of it and raises invites to it in get_notifications; at_mcp also hands it short-lived tokens while it runs."
 
             "granted" ->
               ~L"The town AppView reads it through the read grant this account approved, and raises invites to it in get_notifications, also while at_mcp isn't running."

@@ -27,7 +27,8 @@ defmodule AtMcp.AccountSetup do
     disable: :boolean,
     limit: :integer,
     window_seconds: :integer,
-    default: :boolean
+    default: :boolean,
+    remove_reader: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -517,6 +518,67 @@ defmodule AtMcp.AccountSetup do
 
   # Makes an account a principal: its public PLC rotation key. The private
   # half is never given here.
+  # The account's invite inbox: its members, and the town AppView taken off
+  # them (`--remove-reader`). Removing it leaves a read grant the account
+  # approved, and the tokens at_mcp hands the AppView while it runs.
+  defp dispatch(["inbox", id], opts, dependencies) do
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, account} <- find(accounts, id),
+         did when is_binary(did) <- account["did"] || {:error, :not_found} do
+      space = "at:space/#{did}/org.atgrp.inbox/self"
+      reader = AtMcp.Spaces.town_reader()
+
+      call =
+        Keyword.get(dependencies, :inbox_helper, fn method, params ->
+          {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
+
+          try do
+            AtMcp.Spaces.Helper.call(method, params, server: helper)
+          after
+            GenServer.stop(helper)
+          end
+        end)
+
+      result =
+        if opts[:remove_reader],
+          do: call.("space.members.remove", %{did: did, space: space, members: [%{did: reader}]}),
+          else: call.("space.members.list", %{did: did, space: space})
+
+      # Recorded, so at_mcp never lists it there again.
+      if opts[:remove_reader] == true and match?({:ok, _}, result),
+        do: AtMcp.Spaces.reader_removed(did)
+
+      case result do
+        {:ok, %{"members" => members}} ->
+          dids = for m <- members, is_map(m), is_binary(m["did"]), do: m["did"]
+          listed? = reader in dids
+
+          {:ok,
+           %{
+             account: public(account),
+             inbox: space,
+             members: dids,
+             town_reader: reader,
+             reader_listed: listed?,
+             next:
+               cond do
+                 opts[:remove_reader] ->
+                   "The town AppView is no longer a member of this inbox, and at_mcp doesn't add it back. A read grant the account approved, and the short-lived tokens at_mcp hands the AppView while it runs, are left as they are."
+
+                 listed? ->
+                   "The town AppView is listed as a read-only member. To take it off: at_mcp-accounts inbox #{id} --remove-reader"
+
+                 true ->
+                   "The town AppView isn't a member of this inbox."
+               end
+           }}
+
+        {:error, reason} ->
+          {:error, {:inbox_unreadable, reason}}
+      end
+    end
+  end
+
   defp dispatch(["rotation-key", id], opts, _dependencies) do
     with key when is_binary(key) <- opts[:did_key] || :usage,
          {:ok, accounts} <- AccountConfig.load(path(opts)),
@@ -1115,6 +1177,7 @@ defmodule AtMcp.AccountSetup do
                       (write and 90 days unless given)
       grants
       revoke GRANT_ID
+      inbox NAME [--remove-reader]   (the invite inbox's members; take the town AppView off)
 
     Running service: status | reload | disconnect NAME | reconnect NAME
     """
@@ -1252,6 +1315,10 @@ defmodule AtMcp.AccountSetup do
     do: "Cannot access the account file. Check --file and its directory permissions."
 
   defp message(:not_found), do: "No account has that name. Use list to see saved accounts."
+
+  defp message({:inbox_unreadable, reason}),
+    do:
+      "Couldn't read this account's invite inbox (#{reason_said(reason)}). It needs the account's sign-in for groups and notes: at_mcp-accounts login NAME, or a login key."
 
   defp message(:release_required),
     do: "Run connection through the built release's at_mcp-accounts command."

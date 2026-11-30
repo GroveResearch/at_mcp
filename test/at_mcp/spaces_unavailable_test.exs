@@ -128,10 +128,9 @@ defmodule AtMcp.SpacesUnavailableTest do
     Application.put_env(:at_mcp, :town_inbox_reader, false)
     refute AtMcp.Spaces.inbox_reader?()
     assert AtMcp.Spaces.inbox_readers() == []
-    assert AtMcp.Spaces.scope_for("did:plc:x") =~ "org.atgrp.inbox?action=read&manage=create"
-
-    refute AtMcp.Spaces.scope_for("did:plc:x") =~
-             "org.atgrp.inbox?action=read&manage=create&manage=update"
+    scope = String.split(AtMcp.Spaces.scope_for("did:plc:x"), " ")
+    assert "space:org.atgrp.inbox?action=read&manage=create" in scope
+    refute "space:org.atgrp.inbox?action=read&manage=create&manage=update" in scope
 
     # The member path on doesn't list the reader.
     Application.put_env(:at_mcp, :spaces_member_path, true)
