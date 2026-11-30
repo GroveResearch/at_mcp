@@ -14,7 +14,15 @@ defmodule AtMcp.Outbound do
     * `*.example`: any host below `example` (`a.example`, `a.b.example`),
       not `example` itself.
 
-  Ports are not part of a pattern. Where the checks are:
+  Ports are not part of a pattern. Hosts and patterns are compared after the
+  same normalization: lower case, no final dot, no brackets, and an IP
+  address in its canonical form. Write an internationalized name in its
+  ASCII `xn--` form: at_mcp refuses a URL whose host isn't ASCII, and the
+  Spaces helper reads such a host as its `xn--` form, as URLs do. Only
+  dotted-quad IPv4 is read as an address here; the helper's URL parser also
+  reads short and hex forms (`127.1`) as one, which at_mcp refuses.
+
+  Where the checks are:
 
     * every Req request, through `AtMcp.Outbound.Adapter`, which `install/0`
       makes Req's default adapter at boot. Each redirect is a new request,
@@ -22,6 +30,10 @@ defmodule AtMcp.Outbound do
       AppView calls (through proto_rune's Req adapter), DID documents, link
       cards, images, wake and delivery posts;
     * the Jetstream WebSocket (`AtMcp.Stream.Jetstream.HTTP1`);
+    * the shared connection `at_mcp-connect` opens to the service
+      (`AtMcp.MCP.SharedStdio`), whose MCP client makes its own requests;
+    * `at_mcp-accounts`, which installs the guard itself, as it doesn't start
+      AtMcp's application;
     * the Spaces helper's `fetch`, OAuth included: `AtMcp.Spaces.Helper`
       passes the list on at `init`, and the helper checks it before every
       request and every redirect it follows.
@@ -29,8 +41,13 @@ defmodule AtMcp.Outbound do
   A refused request fails with `AtMcp.Outbound.Refused`, which names the
   host and this setting.
 
-  Not covered: a handle's DNS TXT record (`_atproto.<handle>`) is a lookup,
-  not a connection, and is not checked here.
+  Not covered:
+
+    * a handle's DNS TXT record (`_atproto.<handle>`) is a lookup, not a
+      connection, and is not checked here;
+    * a wake command (`AT_MCP_WAKE_COMMAND`) is a program of the operator's,
+      which at_mcp starts but whose connections it doesn't see;
+    * unset, at_mcp installs no guard at all.
   """
 
   defmodule Refused do
@@ -94,11 +111,15 @@ defmodule AtMcp.Outbound do
     if allowed?(host, patterns), do: :ok, else: {:error, %Refused{host: host}}
   end
 
-  @doc "Whether `host` matches one of `patterns`."
+  @doc """
+  Whether `host` matches one of `patterns`. A host that isn't ASCII (an
+  internationalized name not in its `xn--` form) matches nothing: patterns
+  are ASCII, and at_mcp has no IDNA mapping to compare it by.
+  """
   def allowed?(host, patterns) when is_binary(host) do
     host = normalize(host)
 
-    host != "" and
+    host != "" and host =~ ~r/\A[\x21-\x7e]+\z/ and
       Enum.any?(patterns, fn
         "*." <> domain -> String.ends_with?(host, "." <> domain)
         exact -> host == exact
@@ -126,13 +147,22 @@ defmodule AtMcp.Outbound do
   defp host(_), do: nil
 
   # Lower case, without an IPv6 literal's brackets or a fully qualified
-  # name's final dot.
+  # name's final dot, and an IP address in its one canonical form
+  # (`0:0:0:0:0:0:0:1` is `::1`). Only strict dotted-quad IPv4 counts as an
+  # address: `127.1` or `0x7f.0.0.1` stays a name, matches no address pattern,
+  # and is refused.
   defp normalize(host) do
-    host
-    |> String.downcase()
-    |> String.trim_leading("[")
-    |> String.trim_trailing("]")
-    |> String.trim_trailing(".")
+    host =
+      host
+      |> String.downcase()
+      |> String.trim_leading("[")
+      |> String.trim_trailing("]")
+      |> String.trim_trailing(".")
+
+    case :inet.parse_strict_address(String.to_charlist(host)) do
+      {:ok, address} -> address |> :inet.ntoa() |> to_string()
+      {:error, _} -> host
+    end
   end
 
   defp valid?("*." <> domain), do: domain != "" and valid?(domain)

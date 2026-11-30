@@ -30,10 +30,18 @@ function check(url: string | URL, patterns: readonly string[]) {
   if (!allowedHost(host, patterns)) throw hostRefused(normalize(host))
 }
 
+// Headers that carry a credential, and so never go to another origin.
+const CREDENTIALS = ['authorization', 'dpop', 'cookie', 'proxy-authorization']
+
 // `base` with every request checked. A redirect `base` would follow on its
 // own is followed here instead, one hop at a time, so each next host is
 // checked before it is reached. `manual` and `error` are left to `base`: a
 // caller that follows a redirect itself fetches it through this again.
+//
+// A hop to another origin is followed only for a request that carries no
+// credential and no body. One that does gets the redirect itself back, as
+// with `manual`, so nothing it carries (Authorization, DPoP, cookies, a
+// signed body) goes anywhere but the origin it was made for.
 export function guardedFetch(
   base: typeof globalThis.fetch,
   patterns: readonly string[],
@@ -54,14 +62,14 @@ export function guardedFetch(
 
       const next = new URL(location, again.url)
       check(next, patterns)
+      const credentialed =
+        CREDENTIALS.some((h) => again.headers.has(h)) || (again.method !== 'GET' && again.method !== 'HEAD')
+      if (next.origin !== new URL(again.url).origin && credentialed) return res
+
       const same = res.status === 307 || res.status === 308
       const asGet = !same && (res.status === 303 || again.method === 'POST')
-      // As fetch itself does: credentials don't follow a redirect to another
-      // origin, and a request turned into a GET drops its body's headers.
       const headers = new Headers(again.headers)
-      if (next.origin !== new URL(again.url).origin) {
-        for (const h of ['authorization', 'cookie', 'proxy-authorization']) headers.delete(h)
-      }
+      // A request turned into a GET drops its body's headers, as fetch does.
       if (asGet) {
         for (const h of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) {
           headers.delete(h)

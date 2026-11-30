@@ -31,6 +31,83 @@ defmodule AtMcp.AccountReleaseTest do
     match(_, do: send_resp(conn, 404, "no fixture for this operation"))
   end
 
+  # at_mcp-accounts runs without AtMcp's application, where the service
+  # installs AT_MCP_ALLOWED_HOSTS, so the command installs it itself: a login
+  # to a host the list doesn't name is refused before it connects. The
+  # fixture PDS answers under both names, so reaching it would succeed.
+  @tag skip: is_nil(System.get_env("TEST_ACCOUNT_RELEASE"))
+  @tag timeout: 120_000
+  test "the release's at_mcp-accounts keeps to AT_MCP_ALLOWED_HOSTS" do
+    release = System.fetch_env!("TEST_ACCOUNT_RELEASE") |> Path.expand()
+
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "at_mcp-account-allowlist-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(root)
+    file = Path.join(root, "accounts.json")
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    start_supervised!(%{
+      id: __MODULE__.Passwords,
+      start: {Agent, :start_link, [fn -> %{} end, [name: __MODULE__.Passwords]]}
+    })
+
+    ref = __MODULE__.AllowlistHTTP
+
+    start_supervised!(
+      {Plug.Cowboy, scheme: :http, plug: PDS, options: [port: 0, ref: ref, ip: {127, 0, 0, 1}]}
+    )
+
+    port = :ranch.get_port(ref)
+    setup = Path.join(release, "bin/at_mcp-accounts")
+    env = [{"AT_MCP_ALLOWED_HOSTS", "127.0.0.1"}]
+
+    add = fn name, host ->
+      command(
+        setup,
+        [
+          "--file",
+          file,
+          "add",
+          name,
+          "--handle",
+          name,
+          "--service",
+          "http://#{host}:#{port}",
+          "--password-stdin"
+        ],
+        "fixture-secret\n",
+        env
+      )
+    end
+
+    # The same fixture by a name the list doesn't give: refused, nothing saved.
+    {output, status} = add.("refused", "localhost")
+    refute status == 0, output
+    assert output =~ "AT_MCP_ALLOWED_HOSTS", output
+    refute File.exists?(file) and File.read!(file) =~ "refused"
+
+    # By the address the list gives: the login goes through.
+    {output, 0} = add.("allowed", "127.0.0.1")
+    assert Jason.decode!(output)["account"]["did"] == "did:plc:allowed"
+
+    # at_mcp-connect reaches the service through ex_mcp's own HTTP client, so
+    # it checks the service's address itself.
+    {output, status} =
+      command(
+        Path.join(release, "bin/at_mcp-connect"),
+        ["--url", "http://localhost:#{port}/mcp", "--did", "did:plc:allowed"],
+        "",
+        env ++ [{"AT_MCP_GRANT", "fixture-grant"}]
+      )
+
+    refute status == 0, output
+    assert output =~ ~s(didn't connect to "localhost"), output
+  end
+
   @tag skip: is_nil(System.get_env("TEST_ACCOUNT_RELEASE"))
   @tag timeout: 180_000
   test "release account commands manage one daemon across live configuration changes" do

@@ -103,7 +103,10 @@ defmodule AtMcp.MCP.SharedStdio do
 
   @doc false
   def connect(url, expected_did, grant) do
+    # ex_mcp's HTTP transport is :httpc, outside Req, so AT_MCP_ALLOWED_HOSTS
+    # is checked here before it connects.
     with :ok <- validate_target(url, expected_did),
+         :ok <- allowed(url),
          :ok <- validate_grant(grant),
          {:ok, client} <-
            ExMCP.Client.start_link(
@@ -135,7 +138,15 @@ defmodule AtMcp.MCP.SharedStdio do
       # problem, and saying "service unavailable" for it sends an operator to
       # restart something that is running.
       {:error, :invalid_connection} -> {:error, :invalid_connection}
+      {:error, {:host_not_allowed, _}} = refused -> refused
       _ -> {:error, :account_unavailable}
+    end
+  end
+
+  defp allowed(url) do
+    case AtMcp.Outbound.check(url) do
+      :ok -> :ok
+      {:error, refused} -> {:error, {:host_not_allowed, refused}}
     end
   end
 

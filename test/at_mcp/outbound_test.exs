@@ -40,6 +40,37 @@ defmodule AtMcp.OutboundTest do
     refute Outbound.allowed?(nil, patterns)
   end
 
+  # The spellings a host can take, compared as the Spaces helper compares
+  # them (spaces_helper/test/hosts.test.ts has the same table): case, a final
+  # dot, brackets and IPv6 zeros don't matter; an internationalized name
+  # matches only in its xn-- form; IPv4 is read only as four decimal numbers.
+  test "a host is compared in one spelling" do
+    patterns =
+      elem(Outbound.parse("localhost,127.0.0.1,0:0:0:0:0:0:0:1,xn--bcher-kva.example"), 1)
+
+    assert patterns == ["localhost", "127.0.0.1", "::1", "xn--bcher-kva.example"]
+
+    for host <- [
+          "LOCALHOST",
+          "localhost.",
+          "127.0.0.1",
+          "::1",
+          "[::1]",
+          "[0:0::1]",
+          "xn--bcher-kva.example"
+        ] do
+      assert Outbound.allowed?(host, patterns), host
+    end
+
+    # at_mcp doesn't map these to an address or an xn-- name, so they match
+    # nothing and are refused.
+    for host <- ["bücher.example", "127.1", "0x7f.0.0.1", "2130706433"] do
+      refute Outbound.allowed?(host, patterns), host
+    end
+
+    assert {:error, _} = Outbound.parse("bücher.example")
+  end
+
   test "unset, Req's defaults are left alone and every host is allowed" do
     Application.delete_env(:at_mcp, :allowed_hosts)
     before = Req.default_options()

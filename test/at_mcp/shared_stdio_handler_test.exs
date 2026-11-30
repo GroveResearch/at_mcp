@@ -88,6 +88,30 @@ defmodule AtMcp.MCP.SharedStdioTest do
     refute_receive {:"$gen_cast", {:notify_resource_update, _}}, 300
   end
 
+  # ex_mcp connects through :httpc, outside Req's guard, so the shared
+  # connection checks AT_MCP_ALLOWED_HOSTS itself: the service under a name
+  # the list doesn't give is refused, and under the one it gives is reached.
+  test "AT_MCP_ALLOWED_HOSTS bounds the shared connection", %{url: url, did: did, grant: grant} do
+    previous = Application.fetch_env(:at_mcp, :allowed_hosts)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:at_mcp, :allowed_hosts, value)
+        :error -> Application.delete_env(:at_mcp, :allowed_hosts)
+      end
+    end)
+
+    host = URI.parse(url).host
+    Application.put_env(:at_mcp, :allowed_hosts, [host])
+    other = String.replace(url, host, if(host == "localhost", do: "127.0.0.1", else: "localhost"))
+
+    assert {:error, {:host_not_allowed, %AtMcp.Outbound.Refused{}}} =
+             SharedStdio.connect(other, did, grant)
+
+    assert {:ok, client} = SharedStdio.connect(url, did, grant)
+    ExMCP.Client.stop(client)
+  end
+
   test "wrong account fails initialization without granting tools", %{url: url, grant: grant} do
     assert {:error, _} = SharedStdio.connect(url, "did:plc:other", grant)
   end
