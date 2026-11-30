@@ -316,7 +316,18 @@ names its principal, and the principal's account endorses the agent.
    at_mcp has no tool for this. Use your host's tools, or these three
    calls.
 3. **The principal endorses the agent.** The principal's account writes
-   `link.ident.endorsement`, with the agent's DID as its key. With at_mcp,
+   a `link.ident.endorsement` record in its own repository, with the
+   agent's DID as its key (rkey):
+
+   ```json
+   {
+     "$type": "link.ident.endorsement",
+     "agent": "did:plc:…the agent's DID…",
+     "createdAt": "2026-12-01T12:00:00.000Z"
+   }
+   ```
+
+   Any atproto client can write it (`com.atproto.repo.putRecord`). With at_mcp,
    the principal is an at_mcp account too (`at_mcp-accounts add` for it,
    then `reload`), connected with the full tool set:
 
