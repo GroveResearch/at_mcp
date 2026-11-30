@@ -4092,6 +4092,15 @@ defmodule AtMcp.Spaces do
   # of. There is no way to delete without that.
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
+      # Not an agent of this account's at all: said so, owning nothing.
+      %{checked: false, detail: :not_own_agent} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :not_own_agent,
+           message:
+             "Nothing was deleted: that DID isn't one of this account's agents, or of its agents' (get_my_agents lists them)."
+         )}
+
       # An agent's own agent: only its direct principal signs in as it.
       %{checked: false, detail: :not_direct_agent} ->
         {:error,
@@ -4161,7 +4170,8 @@ defmodule AtMcp.Spaces do
          {:ok, groups} <- sole_admin_groups(as_agent) do
       made =
         if make? and groups != [] do
-          for g <- groups, do: add_admin(as_agent, g.did, Session.did(session))
+          # Confirmed as this account sees the group too: its own actions.
+          for g <- groups, do: add_admin(as_agent, g.did, Session.did(session), session)
         else
           []
         end
@@ -4439,7 +4449,9 @@ defmodule AtMcp.Spaces do
          {:ok, member} <- account_arg(session, member),
          {:ok, actor} <-
            if(is_nil(as_agent), do: {:ok, session}, else: own_agent_login(session, as_agent)) do
-      case add_admin(actor, group, member) do
+      viewer = if member == Session.did(session), do: session
+
+      case add_admin(actor, group, member, viewer) do
         {:ok, added} -> {:ok, Map.put(added, :as, Session.did(actor))}
         error -> error
       end
@@ -4471,8 +4483,13 @@ defmodule AtMcp.Spaces do
             "must be one of this account's direct agents: #{agent} is an agent of one of them, which signs in as it"
           )
 
+        # Not among this account's agents at all: its own detail.
         nil ->
-          not_direct(field, "must be one of this account's direct agents")
+          {:error,
+           Failure.new(:refused,
+             detail: :not_own_agent,
+             message: "#{field} must be one of this account's direct agents"
+           )}
       end
     end
   end
@@ -4480,12 +4497,14 @@ defmodule AtMcp.Spaces do
   defp not_direct(field, why),
     do: {:error, Failure.new(:refused, detail: :not_direct_agent, message: "#{field} #{why}")}
 
-  defp add_admin(actor, group, member) do
+  # `viewer`, when given, is the member's own session: the promotion is
+  # confirmed by its own actions in the group as well.
+  defp add_admin(actor, group, member, viewer) do
     members = members_space(group)
 
     with {:ok, bindings} <- group_bindings(actor, group),
          {:ok, existing} <- membership_of(actor, group, member, members),
-         do: add_admin(actor, group, member, members, existing, bindings)
+         do: add_admin(actor, group, member, members, existing, bindings, viewer)
   end
 
   # A membership that couldn't be read isn't a missing one: no invite is
@@ -4543,16 +4562,54 @@ defmodule AtMcp.Spaces do
           "Nothing was changed: #{group}'s roles don't let at_mcp pick one that makes an admin (#{why}). One of its admins gives the role in the group host's console."
       )
 
-  # Written, then read back: the member must hold a role that can configure
-  # the group, or it isn't said to be an admin.
-  defp confirm_admin(actor, group, member, members, bindings) do
-    admin_roles = configure_roles(bindings)
+  # Written, then read back, bindings and membership both, after the write:
+  # the member must hold a role that can configure the group as the host
+  # says now, and, given its own session, have group.configure among its
+  # own actions there (getGroup viewer.actions), or it isn't said to be an
+  # admin.
+  defp confirm_admin(actor, group, member, members, viewer) do
+    with {:ok, bindings} <- reread_bindings(actor, group),
+         :ok <- holds_configure(actor, group, member, members, configure_roles(bindings)),
+         do: viewer_configures(viewer, group)
+  end
 
+  defp reread_bindings(actor, group) do
+    case group_bindings(actor, group) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, f} ->
+        {:error, not_confirmed(group, "its roles couldn't be read again: #{failure_text(f)}")}
+    end
+  end
+
+  defp viewer_configures(nil, _group), do: :ok
+
+  defp viewer_configures(viewer, group) do
+    case group_host_get(viewer, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"group" => %{"viewer" => %{"actions" => actions}}}} when is_list(actions) ->
+        if "group.configure" in actions,
+          do: :ok,
+          else:
+            {:error, not_confirmed(group, "its own actions there don't include group.configure")}
+
+      {:ok, _} ->
+        {:error, not_confirmed(group, "the group host didn't say what it may do there")}
+
+      {:error, f} ->
+        {:error,
+         not_confirmed(group, "what it may do there couldn't be read: #{failure_text(f)}")}
+    end
+  end
+
+  defp holds_configure(actor, group, member, members, admin_roles) do
     case membership_of(actor, group, member, members) do
       {:ok, %{} = now} ->
         if Enum.any?(role_names(now["roles"]), &(&1 in admin_roles)),
           do: :ok,
-          else: {:error, not_confirmed(group, "the membership read back holds no such role")}
+          else:
+            {:error,
+             not_confirmed(group, "the membership read back holds no role that configures it now")}
 
       {:ok, nil} ->
         {:error, not_confirmed(group, "the membership read back isn't there")}
@@ -4569,64 +4626,72 @@ defmodule AtMcp.Spaces do
         message: "Whether this account can now configure #{group} couldn't be confirmed (#{why})."
       )
 
-  defp add_admin(actor, group, member, members, existing, bindings) do
+  defp add_admin(actor, group, member, members, existing, bindings, viewer) do
     roles = role_names((existing || %{})["roles"])
     admin_roles = configure_roles(bindings)
 
     cond do
-      # The group host gives a role only to a member, and a principal who
-      # isn't one becomes one by accepting an invite themselves: at_mcp sends
-      # it and never accepts it for them.
-      is_nil(existing) ->
-        case invite_to_group(
-               actor,
-               group,
-               member,
-               "An invite to run this group: accept it, and you can be made an admin."
-             ) do
-          {:ok, invited} ->
-            {:ok,
-             %{
-               group: group,
-               member: member,
-               admin: false,
-               invited: true,
-               invite: invited[:invite]
-             }}
-
-          error ->
-            error
-        end
-
       # Already holds a role whose binding carries group.configure.
       Enum.any?(roles, &(&1 in admin_roles)) ->
         {:ok, %{group: group, member: member, admin: true, already: true}}
 
       true ->
-        now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
-
-        with {:ok, role} <- admin_role(bindings, group),
-             record =
-               (existing || %{})
-               |> Map.merge(%{
-                 "$type" => "org.atgrp.membership",
-                 "roles" => Enum.uniq(["member" | roles] ++ [role])
-               })
-               |> Map.put_new("createdAt", now),
-             {:ok, _} <-
-               as_group(actor, group, members, [
-                 {"com.atproto.space.putRecord",
-                  %{
-                    "repo" => group,
-                    "space" => members,
-                    "collection" => "org.atgrp.membership",
-                    "rkey" => member,
-                    "record" => record
-                  }}
-               ]),
-             :ok <- confirm_admin(actor, group, member, members, bindings),
-             do: {:ok, %{group: group, member: member, admin: true, already: false, role: role}}
+        # The role first, before an invite or a write: no safe role, no
+        # invite on its promise either.
+        with {:ok, role} <- admin_role(bindings, group) do
+          promote(actor, group, member, members, existing, roles, role, viewer)
+        end
     end
+  end
+
+  defp promote(actor, group, member, _members, nil, _roles, _role, _viewer) do
+    # The group host gives a role only to a member, and a principal who
+    # isn't one becomes one by accepting an invite themselves: at_mcp sends
+    # it and never accepts it for them.
+    case invite_to_group(
+           actor,
+           group,
+           member,
+           "An invite to run this group: accept it, and you can be made an admin."
+         ) do
+      {:ok, invited} ->
+        {:ok,
+         %{
+           group: group,
+           member: member,
+           admin: false,
+           invited: true,
+           invite: invited[:invite]
+         }}
+
+      error ->
+        error
+    end
+  end
+
+  defp promote(actor, group, member, members, existing, roles, role, viewer) do
+    now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+    with record =
+           (existing || %{})
+           |> Map.merge(%{
+             "$type" => "org.atgrp.membership",
+             "roles" => Enum.uniq(["member" | roles] ++ [role])
+           })
+           |> Map.put_new("createdAt", now),
+         {:ok, _} <-
+           as_group(actor, group, members, [
+             {"com.atproto.space.putRecord",
+              %{
+                "repo" => group,
+                "space" => members,
+                "collection" => "org.atgrp.membership",
+                "rkey" => member,
+                "record" => record
+              }}
+           ]),
+         :ok <- confirm_admin(actor, group, member, members, viewer),
+         do: {:ok, %{group: group, member: member, admin: true, already: false, role: role}}
   end
 
   # --- handing an agent to another principal ---
