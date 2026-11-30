@@ -195,8 +195,9 @@ defmodule AtMcp.NotificationsTest do
   end
 
   # A held notification survives a restart: the hold is committed with the
-  # checkpoint, and the restarted poller reads back to it.
-  test "a held group post survives a restart of the poller and the store", ctx do
+  # checkpoint, and is what carries the restarted poller back to it once
+  # the watermark has moved on past the sweep's usual overlap.
+  test "a held group post survives restarts, carried by its saved hold past the overlap", ctx do
     space = "at:space/did:plc:group/town.delve.space.feed/general"
     unchecked = "#{space}/did:plc:author/town.delve.feed.post/3kunk"
     Application.put_env(:at_mcp, :mock_taken_down, %{unchecked => {:unknown, "unreadable"}})
@@ -209,41 +210,78 @@ defmodule AtMcp.NotificationsTest do
         author_viewer: %{}
       })
 
-    pages(%{nil => page([item("later", -10), row])})
     parent = self()
 
-    AtMcp.Deliver.set_callback(@did, fn event ->
-      send(parent, {:delivered, event})
-      :ok
-    end)
+    deliver = fn ->
+      AtMcp.Deliver.set_callback(@did, fn event ->
+        send(parent, {:delivered, event})
+        :ok
+      end)
+    end
 
+    restart = fn store ->
+      stop_supervised!(AtMcp.Notifications)
+      stop_supervised!(AtMcp.Inbound.Store)
+      _ = store
+      store = start_supervised!({AtMcp.Inbound.Store, name: nil, state_dir: ctx.dir})
+      {store, poller(%{ctx | store: store})}
+    end
+
+    held = fn store -> map_size(AtMcp.Inbound.Store.notification_holds(store, @did)) end
+
+    # A sweep run to its end: its pages one after another, then nothing left.
+    sweep = fn poller ->
+      send(poller, :poll)
+
+      Stream.repeatedly(fn -> :sys.get_state(poller) end)
+      |> Enum.find(&is_nil(&1.sweep))
+    end
+
+    flush = fn ->
+      Stream.repeatedly(fn -> receive do: (m -> m), after: (0 -> nil) end) |> Enum.find(&is_nil/1)
+    end
+
+    # The first sweep: the row is held.
+    pages(%{nil => page([item("later", -10), row])})
+    deliver.()
     poller = poller(ctx)
     send(poller, :poll)
     assert_receive {:delivered, %{text: "later"}}, 2_000
     :sys.get_state(poller)
-    assert map_size(AtMcp.Inbound.Store.notification_holds(ctx.store, @did)) == 1
+    assert held.(ctx.store) == 1
 
-    # Both restarted, from what is on disk.
-    stop_supervised!(AtMcp.Notifications)
-    stop_supervised!(AtMcp.Inbound.Store)
-    store = start_supervised!({AtMcp.Inbound.Store, name: nil, state_dir: ctx.dir})
-    assert map_size(AtMcp.Inbound.Store.notification_holds(store, @did)) == 1
-
-    # Ten minutes on, past the overlap: the restarted poller still reads it.
+    # Restarted, ten minutes on: a newer notification moves the watermark
+    # to nine minutes past, so the usual overlap no longer reaches the row.
+    {store, poller} = restart.(ctx.store)
     Agent.update(Backend, &%{&1 | now: @now + 600_000_000})
-    poller = poller(%{ctx | store: store})
-    send(poller, :poll)
-    assert_receive {:page, nil}, 2_000
-    :sys.get_state(poller)
-    assert map_size(AtMcp.Inbound.Store.notification_holds(store, @did)) == 1
+
+    pages(%{
+      nil => page([item("newer", 540)], "older"),
+      "older" => page([item("later", -10), row])
+    })
+
+    sweep.(poller)
+    assert_receive {:delivered, %{text: "newer"}}, 2_000
+    assert AtMcp.Inbound.Store.notification_checkpoint(store, @did) >= @now + 540_000_000
+    assert held.(store) == 1
+
+    # Restarted again, twenty minutes on: only the saved hold carries the
+    # sweep back to the row; it is read again and still held.
+    {store, poller} = restart.(store)
+    flush.()
+    Agent.update(Backend, &%{&1 | now: @now + 1_200_000_000})
+    sweep.(poller)
+    assert_received {:page, "older"}
+    assert held.(store) == 1
+    refute_received {:delivered, %{reason: "space-mention"}}
 
     # An hour on: it wakes the host, without its content, and is let go.
     Agent.update(Backend, &%{&1 | now: @now + 3_700_000_000})
-    send(poller, :poll)
+    sweep.(poller)
     assert_receive {:delivered, %{reason: "space-mention"} = woke}, 2_000
     refute inspect(woke) =~ "secret"
     :sys.get_state(poller)
-    assert AtMcp.Inbound.Store.notification_holds(store, @did) == %{}
+    assert held.(store) == 0
   end
 
   # A shown group post's notification names a parent by someone this

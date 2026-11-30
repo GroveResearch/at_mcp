@@ -3600,9 +3600,18 @@ defmodule AtMcp.Spaces do
           repo = by_uri[uri]["repo"]
 
           cond do
-            repo == me -> :visible
-            profiles == :unknown or not Map.has_key?(profiles, repo) -> {:unknown, "profile"}
-            true -> viewer_decision(profiles[repo]["viewer"] || %{})
+            repo == me ->
+              :visible
+
+            profiles == :unknown ->
+              {:unknown, "profile"}
+
+            true ->
+              case profiles[repo] do
+                %{"viewer" => %{} = viewer} -> viewer_decision(viewer)
+                # No profile, or one without this account's view of them.
+                _ -> {:unknown, "profile"}
+              end
           end
 
         decided ->
@@ -3849,28 +3858,36 @@ defmodule AtMcp.Spaces do
 
     authors =
       for {{uri, _}, :visible} <- decided,
-          {:record, _, repo, _, _} = space_uri(uri),
+          {:record, _, repo, _, _} <- [space_uri(uri)],
           repo != me,
           uniq: true,
           do: repo
 
     profiles = author_profiles_whole(session, authors)
 
+    # Only a visible one is parsed for its author: anything else, a
+    # malformed URI among them, stays as decided.
     decided =
       for {{uri, _} = key, d} <- decided do
-        {:record, _, repo, _, _} = space_uri(uri)
-
-        {key,
-         cond do
-           d != :visible -> d
-           repo == me -> :visible
-           profiles == :unknown or not Map.has_key?(profiles, repo) -> {:unknown, "profile"}
-           true -> viewer_decision(profiles[repo]["viewer"] || %{})
-         end}
+        {key, if(d == :visible, do: by_viewer(space_uri(uri), me, profiles), else: d)}
       end
 
     {:ok, Map.new(decided)}
   end
+
+  # A visible post's decision by its author's viewer, as the feed's: its
+  # own author's is visible; another's needs a profile with a viewer, and
+  # one without either is unknown.
+  defp by_viewer({:record, _, me, _, _}, me, _profiles), do: :visible
+
+  defp by_viewer({:record, _, repo, _, _}, _me, %{} = profiles) do
+    case profiles[repo] do
+      %{"viewer" => %{} = viewer} -> viewer_decision(viewer)
+      _ -> {:unknown, "profile"}
+    end
+  end
+
+  defp by_viewer(_parsed, _me, _profiles), do: {:unknown, "profile"}
 
   defp takedowns(records, group) do
     now = DateTime.utc_now()

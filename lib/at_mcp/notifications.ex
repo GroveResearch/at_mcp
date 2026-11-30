@@ -243,9 +243,12 @@ defmodule AtMcp.Notifications do
   # is let go.
   defp still_held(sweep), do: Map.new(sweep.unknown)
 
+  # Held only within this sweep's window, which the holds already widen: one
+  # the window no longer reaches is let go.
   defp unchecked(dated, sweep) do
     for {item, at} <- dated,
         unknown?(item),
+        at >= sweep.since,
         at > sweep.started_at - @hold_unknown_us,
         do: {item[:ref], at}
   end

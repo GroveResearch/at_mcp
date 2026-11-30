@@ -124,7 +124,16 @@ defmodule AtMcp.SpacesSessionTest do
                 %{
                   profiles:
                     Application.get_env(:at_mcp, :spaces_session_test_profiles, []) ++
-                      [%{did: "did:plc:friend", handle: "friend.test", displayName: "A Friend"}]
+                      [
+                        # As the AppView answers an account signed in: with its
+                        # view of them.
+                        %{
+                          did: "did:plc:friend",
+                          handle: "friend.test",
+                          displayName: "A Friend",
+                          viewer: %{}
+                        }
+                      ]
                 }
 
               true ->
@@ -1996,7 +2005,19 @@ defmodule AtMcp.SpacesSessionTest do
         }
       end
 
-      posts = [post.("3k1", "did:plc:friend"), post.("3k2", "did:plc:stranger")]
+      posts = [
+        post.("3k1", "did:plc:friend"),
+        post.("3k2", "did:plc:stranger"),
+        post.("3k3", "did:plc:noviewer")
+      ]
+
+      # The no-viewer author's profile comes back, without this account's
+      # view of them; the stranger's doesn't come back at all.
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: "did:plc:noviewer", handle: "noviewer.test"}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profiles) end)
 
       read = fn fixture ->
         File.write!(ctx.fixture, Jason.encode!(Map.merge(%{all: %{feed => posts}}, fixture)))
@@ -2021,8 +2042,8 @@ defmodule AtMcp.SpacesSessionTest do
           do: assert(text =~ "this group is too large to check here")
 
         assert Enum.all?(items, &(&1.withheld == "unknown")), inspect(fixture)
-        assert length(items) == 2
-        refute Jason.encode!(items) =~ ~r/did:plc:(friend|stranger)|secret/
+        assert length(items) == 3
+        refute Jason.encode!(items) =~ ~r/did:plc:(friend|stranger|noviewer)|secret/
         assert text =~ "Withheld: "
         refute text =~ "secret"
       end
@@ -2036,8 +2057,12 @@ defmodule AtMcp.SpacesSessionTest do
       assert by[AtMcp.Spaces.hidden_ref(uri.("did:plc:stranger", "3k2"))].withheld_why ==
                "profile"
 
-      refute Jason.encode!(items) =~ "stranger"
-      refute text =~ "secret 3k2"
+      # A profile without a viewer decides nothing either.
+      assert by[AtMcp.Spaces.hidden_ref(uri.("did:plc:noviewer", "3k3"))].withheld_why ==
+               "profile"
+
+      refute Jason.encode!(items) =~ ~r/stranger|noviewer/
+      refute text =~ ~r/secret 3k[23]/
     end
 
     # A notification's preview of a group post is shown only when that
@@ -2466,8 +2491,34 @@ defmodule AtMcp.SpacesSessionTest do
         )
       )
 
+      # An at:space/ URI that names no record, and a good reply naming one
+      # as its parent: decided unknown, never parsed as a post.
+      bad_space = "at:space/did:plc:group/town.delve.space.feed"
+
+      bad_ref =
+        note.("#{feed}/did:plc:friend/#{col}/3kbadref", "bafyb", "names a malformed parent")
+        |> Map.put(:reason, "space-reply")
+        |> Map.put(:record, %{
+          text: "names a malformed parent",
+          createdAt: "2026-11-29T10:00:00.000Z",
+          reply: %{root: %{uri: bad_space}, parent: %{uri: bad_space}}
+        })
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(
+          update_in(
+            Jason.decode!(File.read!(ctx.fixture)),
+            ["all", feed],
+            &[space_record_of("#{feed}/did:plc:friend/#{col}/3kbadref", "bafyb") | &1]
+          )
+        )
+      )
+
       Application.put_env(:at_mcp, :spaces_session_test_notifications, [
         note.(post, "bafyold", "secret old"),
+        note.(bad_space, "bafyq", "secret bad space"),
+        bad_ref,
         note.(post, "bafynew", "secret new"),
         note.(post, nil, "secret unversioned"),
         note.("at://did:plc:friend/#{col}/3k9", "bafyx", "secret malformed"),
@@ -2482,8 +2533,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_notifications) end)
 
-      assert {:ok, %{items: [old, new, unversioned, malformed, gone, no_viewer, reply]}} =
+      assert {:ok,
+              %{items: [old, bad, badref, new, unversioned, malformed, gone, no_viewer, reply]}} =
                AtMcp.Effects.get_notifications(ctx.effects)
+
+      # The malformed row is withheld and the page still reads; the good
+      # reply names its malformed parent by reference.
+      assert {bad.withheld, bad.withheld_why} == {"unknown", "malformed"}
+      assert badref.text == "names a malformed parent"
+      assert badref.reply_parent_uri == AtMcp.Spaces.hidden_ref(bad_space)
+      refute Jason.encode!(bad) =~ "secret"
 
       # Deleted by its author: the preview never shows.
       assert {gone.withheld, gone.withheld_why} == {"unknown", "missing"}
