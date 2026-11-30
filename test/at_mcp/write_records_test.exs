@@ -107,6 +107,34 @@ defmodule AtMcp.WriteRecordsTest do
         value: %{}
       }
 
+    # A like of a post, and the record the AppView names as this account's
+    # like of it: a repost, the wrong kind.
+    defp response("com.atproto.repo.getRecord", %{query_params: %{"rkey" => rkey} = q})
+         when rkey in ["3klikeofpost", "3kwrongkind1"] do
+      %{
+        uri: "at://#{q["repo"]}/#{q["collection"]}/#{rkey}",
+        cid: "bafyreilike",
+        value: %{
+          subject: %{uri: "at://did:plc:other/town.delve.feed.post/3kpost", cid: "bafyreipost"}
+        }
+      }
+    end
+
+    defp response(method, %{
+           query_params: %{"uris" => "at://did:plc:other/town.delve.feed.post/3kpost"}
+         })
+         when method in ["town.delve.feed.getPosts", "app.bsky.feed.getPosts"] do
+      %{
+        posts: [
+          %{
+            uri: "at://did:plc:other/town.delve.feed.post/3kpost",
+            cid: "bafyreipost",
+            viewer: %{like: "at://did:plc:self/town.delve.feed.repost/3kwrongkind1"}
+          }
+        ]
+      }
+    end
+
     defp response("com.atproto.repo.getRecord", conn) do
       %{
         uri:
@@ -236,9 +264,16 @@ defmodule AtMcp.WriteRecordsTest do
            )
   end
 
-  defp assert_deleted(calls, _action, collection, repo) do
+  # Named by DID or by handle, the record is deleted from the session's own
+  # repository, by its DID.
+  defp assert_deleted(calls, _action, collection, _repo) do
     deleted = calls |> sent("com.atproto.repo.deleteRecord") |> List.last()
-    assert deleted.body == %{"collection" => collection, "repo" => repo, "rkey" => "abc"}
+
+    assert deleted.body == %{
+             "collection" => collection,
+             "repo" => "did:plc:self",
+             "rkey" => "abc"
+           }
   end
 
   describe "the collection and the $type" do
@@ -410,6 +445,82 @@ defmodule AtMcp.WriteRecordsTest do
 
         assert Agent.get(ctx.calls, & &1) == []
       end
+    end
+
+    # A write grant reaches these tools because they take back this account's
+    # own action (at_mcp/undoesOwn), so another account's record is refused
+    # before anything is sent, on every path.
+    for action <- [:delete_post, :unlike, :unrepost] do
+      test "#{action} refuses another account's record before HTTP, including through MCP", ctx do
+        action = unquote(action)
+        suffix = Keyword.fetch!(@deletions, action)
+        uri = "at://did:plc:other/town.delve.#{suffix}/abc"
+        state = %{effects: post_effects(ctx.session)}
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: message}} =
+                 delete_by(action, ctx.session, uri)
+
+        assert message =~ "only this account's own records"
+        assert message =~ "nothing was sent"
+
+        assert {:ok, result, ^state} =
+                 AtMcp.MCP.Server.handle_call_tool(Atom.to_string(action), %{"uri" => uri}, state)
+
+        assert result[:isError]
+        assert Agent.get(ctx.calls, & &1) == []
+      end
+    end
+
+    test "a prepared undo carrying another account's record, or another kind, writes nothing",
+         ctx do
+      own = "at://did:plc:self/town.delve.feed.like/abc"
+
+      for deleted <- [
+            [own, "at://did:plc:other/town.delve.feed.like/xyz"],
+            [own, "at://did:plc:self/town.delve.feed.repost/xyz"],
+            ["at://did:plc:other/town.delve.feed.like/xyz"],
+            ["at://did:plc:self/town.delve.feed.post/xyz"]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused}} =
+                 AtMcp.Effects.ProtoRune.undo(ctx.session, %{
+                   action: :unlike,
+                   uri: own,
+                   deleted: deleted
+                 })
+      end
+
+      # The relationship path, pinned to this account's commit, checks its
+      # records too.
+      for deleted <- [
+            [
+              "at://did:plc:self/app.bsky.graph.follow/abc",
+              "at://did:plc:other/app.bsky.graph.follow/x"
+            ],
+            [
+              "at://did:plc:self/app.bsky.graph.follow/abc",
+              "at://did:plc:self/app.bsky.graph.block/x"
+            ]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused}} =
+                 AtMcp.Effects.ProtoRune.undo(ctx.session, %{
+                   action: :unfollow,
+                   uri: hd(deleted),
+                   repo: "did:plc:self",
+                   commit: "root",
+                   deleted: deleted
+                 })
+      end
+
+      assert Agent.get(ctx.calls, & &1) == []
+    end
+
+    # The AppView's viewer state names this account's like of a post; one it
+    # names that is another kind of record (a repost) is not taken for a like.
+    test "unlike leaves alone a record of another kind the AppView names", ctx do
+      uri = "at://did:plc:self/town.delve.feed.like/3klikeofpost"
+
+      assert {:ok, %{deleted: [^uri]}} =
+               AtMcp.Effects.ProtoRune.prepare_undo(ctx.session, :unlike, uri)
     end
 
     test "a malformed AT URI is refused before anything is sent", %{

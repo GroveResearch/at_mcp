@@ -92,8 +92,12 @@ Scopes come from the annotations each tool declares, so a new tool falls into
 the right scope with no separate list to update:
 
 - `read` covers every tool with `readOnlyHint` set.
-- `write` adds the writes without `destructiveHint`.
-- `manage` adds the tools with `destructiveHint`.
+- `write` adds the writes without `destructiveHint`, and the destructive tools
+  that only take back the account's own action, marked `at_mcp/undoesOwn`
+  (`unfollow`, `unlike`, `unrepost`, `delete_post`). Those remove only the
+  account's own records, of the kind they undo, and refuse any other before
+  anything is sent.
+- `manage` adds the other tools with `destructiveHint`.
 
 Grants cover only the tools declared in `AtMcp.MCP.Server`. A tool renamed
 without a matching declaration is refused under every scope.
@@ -202,7 +206,9 @@ result. at_mcp includes a viewer state only when the network reports it.
 
 ### Annotations
 
-Each tool's `readOnlyHint` and `destructiveHint` decide its scope. Each write
+Each tool's `readOnlyHint` and `destructiveHint` decide its scope, with
+`at_mcp/undoesOwn` putting a destructive tool that only undoes the account's
+own action in `write`. Each write
 tool also carries `at_mcp/publicWrite`, set to true for `post`, `reply` and
 `repost`, the writes counted against the write quota. Its description ends
 with a matching sentence. Both come from `AtMcp.Effects.publishing/0`, the

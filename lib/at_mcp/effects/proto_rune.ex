@@ -2074,7 +2074,7 @@ defmodule AtMcp.Effects.ProtoRune do
 
     with {:ok, uri} <-
            viewer_field(read, nil, if(action == :follow, do: :following, else: :blocking)),
-         do: confirmed(session, uri, did)
+         do: confirmed(session, uri, did, action)
   end
 
   # The one read before a like or repost: the subject's view, which names this
@@ -2097,7 +2097,7 @@ defmodule AtMcp.Effects.ProtoRune do
           end
 
         with {:ok, uri} <- viewer_field(read, key, action),
-             {:ok, record} <- confirmed(session, uri, subject) do
+             {:ok, record} <- confirmed(session, uri, subject, action) do
           {:ok, %{record: record, cid: view_cid(read, key)}}
         end
 
@@ -2145,11 +2145,14 @@ defmodule AtMcp.Effects.ProtoRune do
   # The AppView's viewer state can be behind the repository: a record deleted
   # moments ago can still be named. So a record it names counts only once this
   # account's PDS still holds it, with this subject.
-  defp confirmed(_session, nil, _subject), do: {:ok, nil}
+  # Only a record of the kind asked about counts: the AppView names it, so
+  # neither its repository nor its collection is taken on trust.
+  defp confirmed(_session, nil, _subject, _kind), do: {:ok, nil}
 
-  defp confirmed(session, uri, subject) do
+  defp confirmed(session, uri, subject, kind) do
     with {:ok, {repo, collection, rkey}} <- AtMcp.ATProto.parse_uri(uri),
-         true <- AtMcp.Interactions.own_repo?(session, repo) do
+         true <- AtMcp.Interactions.own_repo?(session, repo),
+         true <- AtMcp.Network.collection?(collection, kind) do
       case AtMcp.ATProto.get_record(session, %{repo: repo, collection: collection, rkey: rkey}) do
         {:ok, response} ->
           if undo_subject(field(response, :value)) == subject, do: {:ok, uri}, else: {:ok, nil}
@@ -2224,6 +2227,7 @@ defmodule AtMcp.Effects.ProtoRune do
 
     with {:ok, {repo, collection, rkey}} <- AtMcp.ATProto.parse_uri(uri),
          :ok <- require_record_kind(collection, kind, action),
+         :ok <- require_own_repo(session, repo, action),
          {:ok, deleted} <- undo_records(session, kind, repo, collection, rkey, uri) do
       prepared = %{action: action, uri: uri, deleted: deleted}
 
@@ -2328,15 +2332,15 @@ defmodule AtMcp.Effects.ProtoRune do
   # viewer state names for that subject when it is another one, confirmed as
   # `viewer_record/3` confirms it. That second one is what a retried like,
   # repost, follow or block leaves behind. A record that is not there has
-  # nothing to delete; one in another repository is deleted alone, for its
-  # service to refuse.
+  # nothing to delete. The record is this account's: prepare_undo/3 refused
+  # any other repository before this read.
   defp undo_records(session, kind, repo, collection, rkey, uri) do
     case AtMcp.ATProto.get_record(session, %{repo: repo, collection: collection, rkey: rkey}) do
       {:ok, response} ->
         subject = undo_subject(field(response, :value))
         own = "at://#{session.did}/#{collection}/#{rkey}"
 
-        if is_binary(subject) and AtMcp.Interactions.own_repo?(session, repo) do
+        if is_binary(subject) do
           case viewer_record(session, kind, subject) do
             {:ok, other} when is_binary(other) and other != own -> {:ok, [uri, other]}
             {:ok, _} -> {:ok, [uri]}
@@ -2377,19 +2381,8 @@ defmodule AtMcp.Effects.ProtoRune do
          message: "The prepared removal belongs to another account."
        )}
     else
-      case AtMcp.ATProto.apply_writes(session, repo, Enum.map(deleted, &removal/1),
-             swap_commit: commit
-           ) do
-        {:ok, _} ->
-          {:ok, undo_summary(prepared)}
-
-        {:error, %ProtoRune.XRPC.Error{reason: reason}}
-        when reason in [:invalid_swap, "invalid_swap"] ->
-          {:error, changed_meanwhile("The relationships")}
-
-        {:error, reason} ->
-          {:error, failure(reason)}
-      end
+      with :ok <- require_own_records(session, deleted, prepared.action),
+           do: apply_undo(session, repo, commit, deleted, prepared)
     end
   end
 
@@ -2399,6 +2392,45 @@ defmodule AtMcp.Effects.ProtoRune do
   end
 
   def undo(session, %{deleted: deleted} = prepared) do
+    with :ok <- require_own_records(session, deleted, prepared.action),
+         do: apply_undo(session, deleted, prepared)
+  end
+
+  defp apply_undo(session, repo, commit, deleted, prepared) do
+    case AtMcp.ATProto.apply_writes(session, repo, Enum.map(deleted, &removal/1),
+           swap_commit: commit
+         ) do
+      {:ok, _} ->
+        {:ok, undo_summary(prepared)}
+
+      {:error, %ProtoRune.XRPC.Error{reason: reason}}
+      when reason in [:invalid_swap, "invalid_swap"] ->
+        {:error, changed_meanwhile("The relationships")}
+
+      {:error, reason} ->
+        {:error, failure(reason)}
+    end
+  end
+
+  # Every record an undo removes is this account's, of the kind the action
+  # undoes; anything else is refused before the write. A write grant reaches
+  # these tools only because they take back the account's own action
+  # (`at_mcp/undoesOwn`), so the records are checked, not assumed.
+  defp require_own_records(session, deleted, action) do
+    kind = @undo_kinds[action]
+
+    Enum.reduce_while(deleted, :ok, fn uri, :ok ->
+      with {:ok, {repo, collection, _rkey}} <- AtMcp.ATProto.parse_uri(uri),
+           :ok <- require_record_kind(collection, kind, action),
+           :ok <- require_own_repo(session, repo, action) do
+        {:cont, :ok}
+      else
+        {:error, reason} -> {:halt, {:error, failure(reason)}}
+      end
+    end)
+  end
+
+  defp apply_undo(session, deleted, prepared) do
     case AtMcp.ATProto.apply_writes(session, session.did, Enum.map(deleted, &removal/1)) do
       {:ok, _} ->
         {:ok, undo_summary(prepared)}
@@ -5442,18 +5474,36 @@ defmodule AtMcp.Effects.ProtoRune do
   # account may delete records from either supported network after reconfiguring;
   # undoing a repost must never delete the original post instead. Repository
   # ownership (including handle references) is still enforced by the home PDS.
+  # Deletes one of this account's own records: one in another repository is
+  # refused before anything is sent, and the delete names the session's DID
+  # as the repository, never the one the URI gives.
   defp delete(session, uri, action, kind) do
     with {:ok, {repo, collection, rkey}} <- AtMcp.ATProto.parse_uri(uri),
          :ok <- require_record_kind(collection, kind, action),
+         :ok <- require_own_repo(session, repo, action),
          {:ok, _} <-
            AtMcp.ATProto.delete_record(session, %{
-             repo: repo,
+             repo: session.did,
              collection: collection,
              rkey: rkey
            }) do
       {:ok, %{ok: true, uri: uri, action: action}}
     else
       {:error, reason} -> {:error, failure(reason)}
+    end
+  end
+
+  # The repository a URI names is this account's: its DID, or its handle.
+  defp require_own_repo(session, repo, action) do
+    if AtMcp.Interactions.own_repo?(session, repo) do
+      :ok
+    else
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         message:
+           "#{action} removes only this account's own records, and #{repo} is another account's; nothing was sent",
+         detail: {:not_own_record, repo}
+       )}
     end
   end
 
