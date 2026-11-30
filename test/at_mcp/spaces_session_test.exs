@@ -675,6 +675,20 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
+  # The town AppView's request for read alone, for the group a test names.
+  defp town_read(:group) do
+    read = [
+      %{scope: "atproto"},
+      %{scope: "space:org.atgrp.members?authority=self&action=read"}
+    ]
+
+    %{
+      client: %{clientId: AtMcp.Spaces.appview_client_id()},
+      requested: read,
+      groups: [%{did: "did:plc:group", handle: "g.groups.test", granted: read, withheld: []}]
+    }
+  end
+
   defp delve(_ctx) do
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
@@ -1033,6 +1047,20 @@ defmodule AtMcp.SpacesSessionTest do
       })
     end
 
+    # The town AppView's client metadata, as its client id names it: its
+    # callbacks are the ones a test gives, or this host's /callback.
+    get "/oauth/client-metadata.json" do
+      host = Application.get_env(:at_mcp, :group_host)
+
+      json(conn, %{
+        client_id: host <> "/oauth/client-metadata.json",
+        redirect_uris:
+          Application.get_env(:at_mcp, :spaces_session_test_appview_callbacks, [
+            host <> "/callback"
+          ])
+      })
+    end
+
     # An app's callback, which an approval's redirect is delivered to.
     get "/callback" do
       send(
@@ -1278,9 +1306,21 @@ defmodule AtMcp.SpacesSessionTest do
         "http://localhost:#{:ranch.get_port(:inbox_group_host)}"
       )
 
+      # The town AppView's client metadata is the stand-in host's, on
+      # loopback http, as a local test network is.
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+
+      Application.put_env(
+        :at_mcp,
+        :appview_client_id,
+        "http://localhost:#{:ranch.get_port(:inbox_group_host)}/oauth/client-metadata.json"
+      )
+
       on_exit(fn ->
         Plug.Cowboy.shutdown(:inbox_group_host)
         Application.delete_env(:at_mcp, :group_host)
+        Application.delete_env(:at_mcp, :appview_client_id)
+        Application.delete_env(:at_mcp, :spaces_allow_http)
 
         if previous,
           do: Application.put_env(:at_mcp, :network, previous),
@@ -1512,10 +1552,11 @@ defmodule AtMcp.SpacesSessionTest do
       assert receive_all_registers(0) == 2
 
       [approve] = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.approveFor"))
+      appview = AtMcp.Spaces.appview_client_id()
 
       assert %{
                "account" => "did:plc:oauthagent",
-               "clientId" => "https://api.delve.town/oauth/client-metadata.json",
+               "clientId" => ^appview,
                "scope" => "atproto space:org.atgrp.inbox?authority=self&action=read",
                "authorizationUrl" =>
                  "https://pds.invalid/oauth/authorize?client_id=x&request_uri=urn:req:inbox"
@@ -2242,6 +2283,20 @@ defmodule AtMcp.SpacesSessionTest do
       port = :ranch.get_port(:spaces_group_host)
       Application.put_env(:at_mcp, :group_host, "http://localhost:#{port}")
 
+      Application.put_env(
+        :at_mcp,
+        :appview_client_id,
+        "http://localhost:#{port}/oauth/client-metadata.json"
+      )
+
+      # On loopback http, as a local test network is.
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :appview_client_id)
+        Application.delete_env(:at_mcp, :spaces_allow_http)
+      end)
+
       on_exit(fn ->
         Plug.Cowboy.shutdown(:spaces_group_host)
         Application.delete_env(:at_mcp, :group_host)
@@ -2896,23 +2951,9 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert conflict.code == "group_host_refused"
       assert text =~ ~s(The group host said: "someone else is approving it")
-
-      # A request the host no longer takes.
-      Application.put_env(
-        :at_mcp,
-        :spaces_session_test_authorization,
-        {400, "InvalidRequest", "This request has expired: go back to the app"}
-      )
-
-      {expired, text} =
-        said.(AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]))
-
-      assert expired.code == "request_expired"
-      refute text =~ "go back to the app"
-      assert text =~ "ask the app for a fresh one"
     end
 
-    test "get_my_groups offers the AppView's request only while it can be approved, and not once approved here",
+    test "get_my_groups offers the AppView's request only while it can be approved, and never says a used one is done",
          ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -2936,7 +2977,8 @@ defmodule AtMcp.SpacesSessionTest do
         {g, AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))}
       end
 
-      # Expired at the group host: not offered, and nothing to approve.
+      # The group host turns down a check of it: not offered, and not
+      # called expired, since nothing says it is.
       Application.put_env(
         :at_mcp,
         :spaces_session_test_authorization,
@@ -2944,47 +2986,247 @@ defmodule AtMcp.SpacesSessionTest do
       )
 
       {g, text} = groups.()
-      assert g.appview_lost and g.appview_request_expired
+      assert g.appview_lost and g.appview_request_unavailable
+      refute Map.has_key?(g, :appview_request)
+      refute Map.has_key?(g, :appview_request_expired)
+      refute text =~ "urn:req:stale"
+      refute text =~ "expired"
+      assert text =~ "turned down a check of its last request"
+
+      # It says the request is gone: expired, and nothing to approve.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {404, "NotFound", "no such request"}
+      )
+
+      {g, text} = groups.()
+      assert g.appview_request_expired
       refute Map.has_key?(g, :appview_request)
       refute text =~ "urn:req:stale"
-      assert text =~ "nothing to approve now"
+      assert text =~ "no longer has its last request"
 
-      # The AppView's request, still open: offered, approved, and delivered.
-      read = [
-        %{scope: "atproto"},
-        %{scope: "space:org.atgrp.members?authority=self&action=read"}
-      ]
+      {:ok, %{structuredContent: %{code: "request_expired"}, content: [%{text: said}]}, _} =
+        AtMcp.MCP.Tools.respond(
+          AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:stale", nil]),
+          %{}
+        )
 
-      Application.put_env(:at_mcp, :spaces_session_test_authorization, %{
-        client: %{clientId: AtMcp.Spaces.appview_client_id()},
-        requested: read,
-        groups: [%{did: "did:plc:group", handle: "g.groups.test", granted: read, withheld: []}]
-      })
+      refute said =~ "The group host said"
 
+      # The AppView's request, still open: offered.
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
       Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
 
       {g, text} = groups.()
       assert g.appview_request == "urn:req:stale"
       assert text =~ "approve_group_app request_uri: urn:req:stale"
 
+      # Approved and delivered, but the AppView still asks: used, delivered,
+      # not reading, so not approved and not done.
       assert {:ok, _} =
                AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:stale", nil])
 
-      assert {:ok, approved} =
+      assert {:ok, used} =
                AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:stale", nil, true])
 
+      assert_received {:approved, %{"requestUri" => "urn:req:stale"}}
       assert_received {:callback, "code=c"}
-      assert approved.delivered == true and approved.note =~ "Nothing else to do"
-      refute Map.has_key?(approved, :redirect_url)
 
-      # The AppView still answers with the request it was given: not offered
-      # again, and said as done.
+      assert %{consumed: true, delivered: "yes", reading: false, approved: false} = used
+      refute used.note =~ "Done"
+      refute Map.has_key?(used, :redirect_url)
+      refute AtMcp.Reading.group_app(Jason.decode!(Jason.encode!(used))) =~ "Approved."
+
       {g, text} = groups.()
-      assert g.appview_approved
+      assert g.appview_request_used and g.appview_delivery == "yes"
       refute Map.has_key?(g, :appview_request)
       refute text =~ "urn:req:stale"
-      refute text =~ "isn't hearing"
-      assert text =~ "approved here"
+      assert text =~ "approved here and delivered to it"
+      assert text =~ "nothing to approve on it"
+
+      # Once the AppView says it reads the group, the approval is done.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:fresh", nil])
+
+      assert {:ok, done} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:fresh", nil, true])
+
+      assert %{consumed: true, delivered: "yes", reading: true, approved: true} = done
+      assert done.note =~ "Done"
+    end
+
+    test "the town AppView's approval is delivered only to its own callback, and nowhere else",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      host = Application.get_env(:at_mcp, :group_host)
+      port = URI.parse(host).port
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_authorization,
+              :spaces_session_test_redirect,
+              :spaces_session_test_appview_callbacks
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, host <> "/callback?code=c")
+
+      # Another path on the same host, then the same path at another origin
+      # (the same server, by its address): each refused before any request
+      # is made to it.
+      for callbacks <- [
+            [host <> "/oauth/callback"],
+            ["http://127.0.0.1:#{port}/callback"]
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_appview_callbacks, callbacks)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :redirect_refused}} =
+                 AtMcp.Spaces.deliver_to_appview(host <> "/callback?code=c")
+
+        assert {:ok, _} =
+                 AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:pin", nil])
+
+        assert {:ok, %{consumed: true, delivered: "no", approved: false} = r} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:pin", nil, true])
+
+        assert r.note =~ "isn't the town AppView's callback"
+        refute_received {:callback, _}
+      end
+
+      # Another host altogether: refused before it is looked up, so the
+      # answer is the pin's, not a name that doesn't resolve.
+      Application.delete_env(:at_mcp, :spaces_session_test_appview_callbacks)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :redirect_refused}} =
+               AtMcp.Spaces.deliver_to_appview("https://elsewhere.invalid/callback?code=c")
+
+      # Its own callback: delivered.
+      assert {:ok, _} = AtMcp.Spaces.deliver_to_appview(host <> "/callback?code=c")
+      assert_received {:callback, "code=c"}
+
+      # Outside a local test network, http and loopback are refused, with
+      # nothing fetched: not its metadata, not its callback.
+      Application.delete_env(:at_mcp, :spaces_allow_http)
+
+      for redirect <- [host <> "/callback?code=c", "https://127.0.0.1:#{port}/callback?code=c"] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :redirect_refused, message: m}} =
+                 AtMcp.Spaces.deliver_to_appview(redirect)
+
+        assert m =~ "isn't an https address off this machine"
+      end
+
+      refute_received {:callback, _}
+    end
+
+    test "a town AppView request approved by hand is held to read alone and to what was previewed",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_authorization) end)
+
+      # The town AppView asking for more than read: refused before approving.
+      more = [%{scope: "atproto"}, %{scope: "include:org.atgrp.authManageAdmin"}]
+
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, %{
+        client: %{clientId: AtMcp.Spaces.appview_client_id()},
+        requested: more,
+        groups: [%{did: "did:plc:group", handle: "g.groups.test", granted: more, withheld: []}]
+      })
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:more", nil])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :more_than_read}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:more", nil, true])
+
+      refute_received {:approved, _}
+
+      # Previewed as read alone, then the host would grant more: refused.
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:grew", nil])
+
+      grown = town_read(:group)
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        put_in(grown, [:groups, Access.at(0), :granted], [
+          %{scope: "atproto"},
+          %{scope: "space:org.atgrp.members?authority=self&action=read"},
+          %{scope: "space:town.delve.space.feed?authority=self&action=read"}
+        ])
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_previewed, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:grew", nil, true])
+
+      assert message =~ "other than its preview showed"
+      refute_received {:approved, _}
+    end
+
+    test "a delivery that times out is unknown, never delivered", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      host = Application.get_env(:at_mcp, :group_host)
+
+      # A callback that takes the connection and never answers.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listen)
+
+      holder =
+        spawn(fn ->
+          {:ok, socket} = :gen_tcp.accept(listen)
+          Process.sleep(:infinity) && socket
+        end)
+
+      callback = "http://127.0.0.1:#{port}/callback"
+
+      on_exit(fn ->
+        Process.exit(holder, :kill)
+        :gen_tcp.close(listen)
+
+        for k <- [
+              :spaces_session_test_authorization,
+              :spaces_session_test_redirect,
+              :spaces_session_test_appview_callbacks,
+              :spaces_session_test_register_status,
+              :callback_timeout_ms
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      Application.put_env(:at_mcp, :callback_timeout_ms, 300)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:slow"}
+      ])
+
+      Application.put_env(:at_mcp, :spaces_session_test_appview_callbacks, [callback])
+      Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
+      Application.put_env(:at_mcp, :spaces_session_test_redirect, callback <> "?code=c")
+      _ = host
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req:slow", nil])
+
+      assert {:ok, %{consumed: true, delivered: "unknown", approved: false} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:slow", nil, true])
+
+      assert r.note =~ "whether it reached the town AppView is unknown"
+
+      # Not known to be delivered, so not recorded as used: still offered.
+      {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      assert g.appview_request == "urn:req:slow"
+      refute Map.has_key?(g, :appview_request_used)
     end
 
     test "an approval whose app can't be reached securely says so in plain words, as text and result",
@@ -3039,7 +3281,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       redirect = "https://127.0.0.1:#{port}/callback?code=c"
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :callback_failed, message: message}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :callback_unreached, message: message}} =
                AtMcp.Spaces.deliver_redirect(redirect)
 
       assert message ==
@@ -3062,6 +3304,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       Application.put_env(:at_mcp, :spaces_session_test_redirect, redirect)
 
+      Application.put_env(:at_mcp, :spaces_session_test_appview_callbacks, [
+        "https://127.0.0.1:#{port}/callback"
+      ])
+
       Application.put_env(:at_mcp, :spaces_session_test_register_status, [
         %{status: "grantNeeded", requestUri: "urn:req:tls"},
         %{status: "registered"}
@@ -3071,7 +3317,8 @@ defmodule AtMcp.SpacesSessionTest do
         for k <- [
               :spaces_session_test_authorization,
               :spaces_session_test_redirect,
-              :spaces_session_test_register_status
+              :spaces_session_test_register_status,
+              :spaces_session_test_appview_callbacks
             ],
             do: Application.delete_env(:at_mcp, k)
       end)

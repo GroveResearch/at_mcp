@@ -1764,13 +1764,21 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "The AppView's request_uri to approve, with preview_group_app first; given only while the group host still takes it"
           ),
-        "appview_approved" =>
+        "appview_request_used" =>
           nullable_boolean(
-            "True when the AppView's request was approved here and it hasn't picked the approval up yet: nothing to approve"
+            "True when the AppView still asks with a request approved here, so it doesn't read the group yet: nothing to approve on it"
+          ),
+        "appview_delivery" =>
+          nullable_string(
+            "For a request used here: yes, its approval reached the AppView (a request is recorded as used only then)"
           ),
         "appview_request_expired" =>
           nullable_boolean(
-            "True when the AppView's last request has expired or was used: nothing to approve until it asks again"
+            "True when the group host says the AppView's last request is gone (expired, or used): nothing to approve until it asks again"
+          ),
+        "appview_request_unavailable" =>
+          nullable_boolean(
+            "True when the group host turned down a check of the AppView's request, so it isn't offered: nothing to approve until it asks again"
           ),
         "added_by_group" =>
           nullable_boolean(
@@ -2081,11 +2089,20 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
           ),
-        "delivered" =>
+        "consumed" =>
           nullable_boolean(
-            "For the town AppView: whether at_mcp delivered the approval to it (there is no redirect_url to hand on)"
+            "For the town AppView: the group host took the approval, so the request is used and can't be approved again"
           ),
-        "note" => nullable_string("What follows the approval, for the town AppView"),
+        "delivered" =>
+          nullable_string(
+            "For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on"
+          ),
+        "reading" =>
+          nullable_boolean(
+            "For the town AppView: whether it says it reads the group after the approval (approved is true only then)"
+          ),
+        "note" =>
+          nullable_string("What became of the approval, and what follows, for the town AppView"),
         "request" => any_object()
       })
 

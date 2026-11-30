@@ -697,10 +697,9 @@ defmodule AtMcp.MCP.Tools do
   # a plain sentence and what to do next, with the host's words after them
   # only where they name none of its methods or scopes. Never said as the
   # account's service's answer.
-  def respond(
-        {:error, %AtMcp.Effects.Failure{kind: :refused, service: :group_host} = refusal},
-        state
-      ) do
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused} = refusal}, state)
+      when refusal.service == :group_host or refusal.detail == :request_expired or
+             (is_tuple(refusal.detail) and elem(refusal.detail, 0) == :founding) do
     {code, plain, advice} = group_host_refusal(refusal)
 
     host_code =
@@ -1687,7 +1686,7 @@ defmodule AtMcp.MCP.Tools do
     do:
       {"request_expired", composed_words(f),
        stop(
-         ~L"This request can't be approved any more: ask the app for a fresh one. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting."
+         ~L"Ask the app for a fresh request. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting for a member."
        )}
 
   defp group_host_refusal(%{detail: detail, status: status}) do
