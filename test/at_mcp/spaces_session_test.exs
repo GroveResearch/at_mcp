@@ -1194,6 +1194,25 @@ defmodule AtMcp.SpacesSessionTest do
     assert text =~ "#{tombed} has been deactivated at its directory."
     refute text =~ "is registered"
 
+    # A did:web whose site answers 410: it no longer serves the document,
+    # which isn't a deactivation (that is a PLC tombstone's).
+    previous = Req.default_options()
+
+    Req.default_options(
+      Keyword.put(previous, :adapter, fn req ->
+        if req.url.host == "retired-site.test",
+          do: {req, Req.Response.new(status: 410, body: "")},
+          else: Req.Finch.run(req)
+      end)
+    )
+
+    assert {"account_not_found", text} =
+             said.(AtMcp.Spaces.get_principals(s, "did:web:retired-site.test"))
+
+    assert text =~ "did:web:retired-site.test's website no longer serves its DID document."
+    refute text =~ "deactivated"
+    Req.default_options(previous)
+
     # A did:plc whose directory's own name doesn't resolve: couldn't check,
     # not a DID that isn't registered (that is a did:web's host alone).
     previous = Req.default_options()

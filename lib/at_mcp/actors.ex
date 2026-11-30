@@ -11,7 +11,8 @@ defmodule AtMcp.Actors do
 
   Only the resolver saying so makes an account missing: the directory
   answering 404 for a DID (or DNS having no name for a did:web's host; a
-  410 is a DID deactivated there), or the PDS answering 400 `HandleNotFound`
+  410 is a did:plc deactivated there, or a did:web whose site no longer
+  serves its document), or the PDS answering 400 `HandleNotFound`
   for a handle, which is said as not resolving now: the PDS answers so too
   when the handle's own DNS or HTTPS fails. Anything else (a timeout, a 5xx, no
   answer) is "couldn't check", never "doesn't exist". A DID of another
@@ -101,7 +102,8 @@ defmodule AtMcp.Actors do
 
   @doc """
   A well-formed DID's document, from its directory, or why not: none is
-  registered (404 or 410), or it couldn't be read.
+  registered (404), a did:plc is deactivated (410) or a did:web's site no
+  longer serves it (410), or it couldn't be read.
   """
   def did_document(did) do
     case directory_url(did) do
@@ -122,13 +124,23 @@ defmodule AtMcp.Actors do
           {:ok, %{status: 404}} ->
             {:error, no_such_did(did)}
 
-          # A tombstone: the DID was registered, and is deactivated.
+          # A PLC tombstone: the DID was registered, and is deactivated. A
+          # did:web's site answering 410 says only that it no longer serves
+          # the document.
           {:ok, %{status: 410}} ->
-            {:error,
-             Failure.new(:refused,
-               detail: :did_deactivated,
-               message: "#{did} has been deactivated at its directory."
-             )}
+            if String.starts_with?(did, "did:plc:"),
+              do:
+                {:error,
+                 Failure.new(:refused,
+                   detail: :did_deactivated,
+                   message: "#{did} has been deactivated at its directory."
+                 )},
+              else:
+                {:error,
+                 Failure.new(:refused,
+                   detail: :no_such_did,
+                   message: "#{did}'s website no longer serves its DID document."
+                 )}
 
           {:ok, %{status: status}} ->
             {:error, unchecked(did, answered(status))}
