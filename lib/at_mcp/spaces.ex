@@ -1056,7 +1056,7 @@ defmodule AtMcp.Spaces do
   # host's). Any other refusal is passed on as the host's.
   defp authorization(session, uri) do
     case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
-      {:error, %Failure{kind: :refused, detail: "ExpiredRequest"} = f} ->
+      {:error, %Failure{kind: :refused, status: 400, detail: "ExpiredRequest"} = f} ->
         {:error,
          %{
            f
@@ -3741,7 +3741,7 @@ defmodule AtMcp.Spaces do
           "Approved at the group host, but whether it reached the town AppView is unknown (#{why}). get_my_groups shows whether the AppView reads the group, and any request it still makes; at_mcp approves its next one at its next sync."
 
         true ->
-          "Approved at the group host, but not delivered to the town AppView (#{why}), so it doesn't read the group. get_my_groups shows any request it still makes; at_mcp approves its next one at its next sync."
+          "Approved at the group host, but the approval wasn't delivered to the town AppView (#{why}), so whether it reads the group wasn't checked. get_my_groups shows whether it does, and any request it still makes; at_mcp approves its next one at its next sync."
       end
 
     %{

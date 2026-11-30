@@ -3026,6 +3026,19 @@ defmodule AtMcp.SpacesSessionTest do
       assert g.appview_request_unavailable
       refute Map.has_key?(g, :appview_request_expired)
 
+      # The same error name with another status isn't group-host's answer
+      # for an expired request: not expired.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_authorization,
+        {404, "ExpiredRequest",
+         "this sign-in request has expired; go back to the app and try again"}
+      )
+
+      {g, _text} = groups.()
+      assert g.appview_request_unavailable
+      refute Map.has_key?(g, :appview_request_expired)
+
       # group-host 0.6.1's answer for a request that expired or was used:
       # 400 ExpiredRequest. Expired, and nothing to approve.
       Application.put_env(
@@ -3148,6 +3161,10 @@ defmodule AtMcp.SpacesSessionTest do
                  AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req:pin", nil, true])
 
         assert r.note =~ "isn't the town AppView's callback"
+        # Not delivered, so reading wasn't checked, and isn't said either way.
+        assert r.reading == nil
+        assert r.note =~ "whether it reads the group wasn't checked"
+        refute r.note =~ "doesn't read the group"
         refute_received {:callback, _}
       end
 
