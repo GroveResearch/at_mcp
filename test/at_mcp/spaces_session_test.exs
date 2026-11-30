@@ -4109,6 +4109,15 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:sub", nil])
 
       assert why =~ "direct agents"
+
+      # Deleting it waits for its direct principal, and says so.
+      for make <- [nil, true, false] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, ["did:plc:sub", true, make])
+
+        assert message =~
+                 "only its direct principal can check its groups; ask them, or give the group another admin first."
+      end
     end
 
     # Not read, or not made an admin, is not a no: a deletion can't be

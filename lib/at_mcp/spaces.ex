@@ -4092,6 +4092,15 @@ defmodule AtMcp.Spaces do
   # of. There is no way to delete without that.
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
+      # An agent's own agent: only its direct principal signs in as it.
+      %{checked: false, why: why} when is_binary(why) and why =~ "direct agents" ->
+        {:error,
+         Failure.new(:refused,
+           detail: :last_admin_unchecked,
+           message:
+             "Nothing was deleted: this is an agent of one of this account's agents, and only its direct principal can check its groups; ask them, or give the group another admin first."
+         )}
+
       # Not read is not a no.
       %{checked: false, why: why} ->
         {:error,
