@@ -417,14 +417,24 @@ defmodule AtMcp.AccountSetup do
            |> unsettled(id),
          key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
          :ok <- move_key(pending["key_file"], key_file),
-         :ok <- AtMcp.Pairing.Pending.finish(id),
-         {:ok, saved} <- save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) do
+         # Saved before the pairing is forgotten, as setup does: if the save
+         # fails, the key goes back to the pending pairing, and the same
+         # command resumes.
+         {:ok, saved} <-
+           save_repaired(
+             path(opts),
+             Map.put(current, "key_file", key_file),
+             new?,
+             pending["key_file"]
+           ),
+         :ok <- AtMcp.Pairing.Pending.finish(id) do
       {:ok,
        %{
          account: public(saved),
          key_file: key_file,
          fingerprint: paired.fingerprint,
-         next: reload_message() <> " The agent signs in with its new key from then on."
+         next:
+           "Done; this command exits now. The agent signs in with its new key when the service runs it: run `at_mcp-accounts reload` (or start the service)."
        }}
     else
       :cancel -> cancel_pairing(id)
@@ -884,11 +894,20 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp save_repaired(file, account, true) do
-    with :ok <- AccountConfig.validate(account), do: AccountConfig.add(file, account)
+  # An agent with no entry on this machine (--did) is saved as a new
+  # account; one already saved keeps its entry and gets the new key in place.
+  defp save_repaired(file, account, true, pending_key) do
+    with :ok <- AccountConfig.validate(account),
+         {:ok, _} = saved <- AccountConfig.add(file, account) do
+      saved
+    else
+      {:error, reason} ->
+        _ = move_key(account["key_file"], pending_key)
+        {:error, {:not_saved_repair, reason}}
+    end
   end
 
-  defp save_repaired(_file, account, false), do: {:ok, account}
+  defp save_repaired(_file, account, false, _pending_key), do: {:ok, account}
 
   defp move_key(from, to) do
     with :ok <- File.rename(from, to), :ok <- File.chmod(to, 0o600), do: :ok
@@ -1129,6 +1148,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:pairing_unsettled),
     do:
       "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to discard it."
+
+  defp message({:not_saved_repair, reason}),
+    do:
+      "#{message(reason)} The agent's new key signs in, but the account wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same repair command again; it signs in with the same key and saves the account."
 
   defp message({:not_saved, reason}),
     do:

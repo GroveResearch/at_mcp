@@ -328,6 +328,59 @@ defmodule AtMcp.PairingTest do
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
   end
 
+  test "a repair whose account can't be saved keeps the pending pairing; the same command saves it",
+       %{path: path} do
+    args = ["--file", path, "repair", "scout", "--did", @agent]
+    base = fakes(known_after: 0)
+
+    # The agent's DID gets saved under another name while repair looks up
+    # its host: the save at the end fails.
+    {:ok, once} = Agent.start_link(fn -> true end)
+
+    get_json = fn
+      @plc <> "/" <> @agent ->
+        if Agent.get_and_update(once, &{&1, false}) do
+          {:ok, _} =
+            AtMcp.AccountConfig.add(path, %{
+              "id" => "other",
+              "did" => @agent,
+              "handle" => "other.example",
+              "password" => "fixture-password",
+              "service" => @service
+            })
+        end
+
+        {:ok,
+         %{
+           "alsoKnownAs" => ["at://scout.example", "https://ident.link/agent-of/" <> @principal],
+           "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => @service}]
+         }}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:error, {:not_saved_repair, :duplicate_did}} =
+             AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
+
+    assert [_pending_key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*"))
+    refute File.exists?(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "other")
+
+    assert {:ok, %{account: %{"did" => @agent}, key_file: key_file, next: next}} =
+             AtMcp.AccountSetup.execute(args, pairing: %{base | get_json: get_json})
+
+    assert next =~ "Done; this command exits now."
+    assert next =~ "at_mcp-accounts reload"
+    assert File.exists?(key_file)
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == key_file
+  end
+
   test "a pending pairing for other details is refused, and --cancel discards it", %{path: path} do
     args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
 
