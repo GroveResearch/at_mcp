@@ -1133,8 +1133,7 @@ defmodule AtMcp.AccountSetup do
         end
 
       _ = File.rm(staged)
-      # Only once the account is saved with its key in place.
-      with {:ok, _} <- result, do: File.rm(pending_key)
+      # The pending key itself goes in Pending.commit/3, after the record.
       result
     end)
   end

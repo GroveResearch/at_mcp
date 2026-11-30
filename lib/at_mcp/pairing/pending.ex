@@ -188,7 +188,10 @@ defmodule AtMcp.Pairing.Pending do
     locked(name, fn ->
       with {:ok, _pending} <- pending_now(name, key_file),
            {:ok, _} = saved <- save.() do
+        # The record first, then its key: a stop in between leaves a key
+        # file nothing points to, never a record whose key is missing.
         _ = File.rm(path(name))
+        _ = File.rm(key_file)
         saved
       end
     end)

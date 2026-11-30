@@ -513,6 +513,8 @@ defmodule AtMcp.PairingTest do
     assert {:error, :pairing_cancelled} =
              AtMcp.Pairing.Pending.commit("scout", a_key, fn -> {:ok, :saved} end)
 
+    assert File.exists?(a_key)
+
     assert AtMcp.Pairing.Pending.cancelled?("scout", a_key)
     refute AtMcp.Pairing.Pending.cancelled?("scout", b["key_file"])
   end
@@ -543,8 +545,31 @@ defmodule AtMcp.PairingTest do
              end)
 
     assert File.read!(target) == ~s({"kty":"EC","d":"same"})
-    refute File.exists?(pending)
+    # The pending key is the pairing's to remove, after its record.
+    assert File.exists?(pending)
     assert Path.wildcard(target <> ".new-*") == []
+  end
+
+  # The record goes before its key: never a record whose key is missing.
+  test "a committed pairing's record goes before its key" do
+    {:ok, pending} =
+      AtMcp.Pairing.Pending.start("scout", %{"kind" => "setup", "service" => @service})
+
+    File.write!(pending["key_file"], ~s({"kty":"EC"}))
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    assert {:ok, :saved} =
+             AtMcp.Pairing.Pending.commit("scout", pending["key_file"], fn ->
+               {:ok, :saved}
+             end)
+
+    refute File.exists?(record)
+    refute File.exists?(pending["key_file"])
+
+    # A stop between the two leaves a key nothing points to, which reads as
+    # no pairing, not an unreadable one.
+    File.write!(pending["key_file"], ~s({"kty":"EC"}))
+    assert AtMcp.Pairing.Pending.load("scout") == :none
   end
 
   # The staged copy is private from its first byte.
