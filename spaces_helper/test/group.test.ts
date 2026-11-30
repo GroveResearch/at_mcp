@@ -91,6 +91,34 @@ test("a group host whose name stops resolving is said as that, after its metadat
   }
 })
 
+// A lookup that failed for now (EAI_AGAIN) is not a name that doesn't exist.
+test("a group host's address that can't be looked up just now is said as that, not as a name that doesn't resolve", async () => {
+  const h = await host()
+  let reads = 0
+  const later: typeof fetch = async (input, init) => {
+    if (reads++ === 0) return fetch(input, init)
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN groups.example'), { code: 'EAI_AGAIN' }) })
+  }
+  try {
+    await assert.rejects(
+      asGroup(later, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:p/org.atgrp.inbox/self',
+        calls: [{ method: 'com.atproto.space.createRecord', body: {} }],
+      }),
+      (err: { failureClass: string; code: string; message: string }) =>
+        err.failureClass === 'refused' &&
+        err.code === 'dns_unavailable' &&
+        /couldn't be looked up just now/.test(err.message) &&
+        !/doesn't resolve/.test(err.message),
+    )
+  } finally {
+    h.close()
+  }
+})
+
 // A batch whose first write goes through and whose second meets a name
 // that stopped resolving: refused, saying how many went through.
 test('a batch that fails after some of its calls went through says how many did', async () => {

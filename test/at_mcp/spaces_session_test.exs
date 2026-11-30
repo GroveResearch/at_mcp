@@ -3026,6 +3026,23 @@ defmodule AtMcp.SpacesSessionTest do
       refute text =~ "Change the request"
       refute text =~ "group-host.invalid"
 
+      # A lookup that failed for now (EAI_AGAIN, as the helper says it): not
+      # a name that doesn't resolve.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "dns_unavailable",
+          group_refuse_status: nil,
+          group_refuse_message: "groups.test's address couldn't be looked up just now"
+        })
+      )
+
+      {later, text} = said.(invite.())
+      assert later.code == "group_host_unavailable"
+      assert later.retry == "after"
+      assert text =~ "its address couldn't be looked up just now"
+      refute text =~ "doesn't resolve"
+
       # The cold path: a group host whose name doesn't resolve couldn't be
       # reached (its describeServer, the first call): not a request it
       # turned down, and nothing to change but to wait.

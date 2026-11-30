@@ -1723,6 +1723,14 @@ defmodule AtMcp.MCP.Tools do
        ~L"The group host couldn't be reached (its address doesn't resolve). Nothing was changed.",
        wait(30)}
 
+  # A lookup of its name that failed for now (EAI_AGAIN): not a name that
+  # doesn't exist.
+  defp group_host_refusal(%{detail: :dns_unavailable}),
+    do:
+      {"group_host_unavailable",
+       ~L"The group host couldn't be reached (its address couldn't be looked up just now). Nothing was changed.",
+       wait(30)}
+
   defp group_host_refusal(%{detail: :request_not_offered} = f),
     do:
       {"request_not_offered", composed_words(f),
@@ -1789,6 +1797,7 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
   defp group_host_said(%{detail: :request_not_offered}), do: ~L""
   defp group_host_said(%{detail: :no_such_host}), do: ~L""
+  defp group_host_said(%{detail: :dns_unavailable}), do: ~L""
   defp group_host_said(%{detail: {:partially_done, _, _}}), do: ~L""
   defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
   defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""

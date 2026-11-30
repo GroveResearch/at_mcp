@@ -1077,7 +1077,8 @@ defmodule AtMcp.Spaces do
       when is_integer(status) and status >= 500 ->
         {:error, unavailable(f)}
 
-      {:error, %Failure{service: :group_host, detail: :no_such_host} = f} ->
+      {:error, %Failure{service: :group_host, detail: detail} = f}
+      when detail in [:no_such_host, :dns_unavailable] ->
         {:error, unavailable(f)}
 
       {:error, %Failure{kind: :refused, service: :group_host} = f} ->
@@ -1119,6 +1120,7 @@ defmodule AtMcp.Spaces do
       cond do
         is_integer(f.status) -> "it answered #{f.status}"
         f.detail == :no_such_host -> "its address doesn't resolve"
+        f.detail == :dns_unavailable -> "its address couldn't be looked up just now"
         true -> "it didn't answer"
       end
 
@@ -3939,6 +3941,10 @@ defmodule AtMcp.Spaces do
   defp from_group_host({:error, %Failure{detail: "no_such_host"} = f}),
     do: {:error, %{f | detail: :no_such_host, service: :group_host}}
 
+  # A lookup of its name that failed for now (EAI_AGAIN).
+  defp from_group_host({:error, %Failure{detail: "dns_unavailable"} = f}),
+    do: {:error, %{f | detail: :dns_unavailable, service: :group_host}}
+
   defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
     do: {:error, %{f | service: :group_host}}
 
@@ -3990,12 +3996,20 @@ defmodule AtMcp.Spaces do
   # (no answer), never as nothing changed.
   defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls) do
     {done, [failed | _]} = Enum.split(calls, n)
-    inner = if code == "no_such_host", do: :no_such_host, else: code
+
+    inner =
+      case code do
+        "no_such_host" -> :no_such_host
+        "dns_unavailable" -> :dns_unavailable
+        other -> other
+      end
+
     did = Enum.map_join(done, " and ", &step/1)
 
     why =
       cond do
         inner == :no_such_host -> "the group host's address stopped resolving"
+        inner == :dns_unavailable -> "the group host's address couldn't be looked up just now"
         f.kind == :refused and is_integer(f.status) -> "the group host refused it (#{f.status})"
         f.kind == :refused -> "the group host refused it"
         true -> "the group host didn't answer"

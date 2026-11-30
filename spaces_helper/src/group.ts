@@ -32,8 +32,12 @@ export async function asGroup(
       return await fetch(url, init)
     } catch (err) {
       const code = String((err as { cause?: { code?: unknown } })?.cause?.code ?? '')
-      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      if (code === 'ENOTFOUND') {
         throw refused('no_such_host', `${new URL(url).host} doesn't resolve: DNS has no answer for it`)
+      }
+      // A lookup that failed for now (EAI_AGAIN): not a name that doesn't exist.
+      if (code === 'EAI_AGAIN') {
+        throw refused('dns_unavailable', `${new URL(url).host}'s address couldn't be looked up just now`)
       }
       throw err
     }
