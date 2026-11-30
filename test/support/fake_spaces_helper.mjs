@@ -167,6 +167,10 @@ const methods = {
   // fixture's group_refuse, names an error the host gives instead.
   'group.act': (p) => {
     const refuse = process.env.FAKE_GROUP_REFUSE ?? fixture().group_refuse
+    // A refusal after the first `group_refuse_after` calls went through.
+    if (refuse && fixture().group_refuse_after > 0 && p.calls.length > fixture().group_refuse_after) {
+      throw { class: 'refused', code: refuse, message: fixture().group_refuse_message ?? 'refused', completed: fixture().group_refuse_after }
+    }
     if (refuse) {
       // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".
       const f = fixture()
@@ -239,7 +243,7 @@ rl.on('line', async (line) => {
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }
   } catch (e) {
-    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status } } }
+    out = { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e.message, data: { class: e.class, code: e.code, status: e.status, completed: e.completed } } }
   }
   process.stdout.write(JSON.stringify(out) + '\n')
 })

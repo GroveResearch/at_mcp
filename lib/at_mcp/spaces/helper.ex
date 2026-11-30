@@ -459,7 +459,13 @@ defmodule AtMcp.Spaces.Helper do
   def failure(%{"data" => %{"class" => class} = data} = error)
       when class in ["refused", "auth_refused", "indeterminate"] do
     Failure.new(String.to_existing_atom(class),
-      detail: data["code"],
+      # A batch that failed after some of its calls went through
+      # (`group.act`): how many did, with the failure's own code.
+      detail:
+        case data["completed"] do
+          n when is_integer(n) and n > 0 -> {:after_completed, data["code"], n}
+          _ -> data["code"]
+        end,
       status: data["status"],
       message: error["message"]
     )

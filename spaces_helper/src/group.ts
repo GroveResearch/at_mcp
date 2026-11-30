@@ -9,7 +9,7 @@
 // (`/.well-known/oauth-protected-resource`'s `resource`), and a call the
 // host answers with `use_dpop_nonce` is sent once more with its nonce.
 import { exportJWK, generateKeyPair } from 'jose'
-import { refused, indeterminate } from './errors.ts'
+import { HelperError, refused, indeterminate } from './errors.ts'
 import { dpopProof, type LoginKey } from './keys.ts'
 
 export type GroupCall = { method: string; body: Record<string, unknown> }
@@ -67,7 +67,17 @@ export async function asGroup(
   if (!auth.accessJwt) throw refused('GroupAuthRefused', 'the group host gave no group token')
   const token = auth.accessJwt
   const results: unknown[] = []
-  for (const call of calls) results.push(await post(call.method, `DPoP ${token}`, token, call.body))
+  // The calls go one after another: one that fails after others went
+  // through says how many did (`completed`), so what was done is known.
+  for (const call of calls) {
+    try {
+      results.push(await post(call.method, `DPoP ${token}`, token, call.body))
+    } catch (err) {
+      if (results.length === 0) throw err
+      const e = err instanceof HelperError ? err : indeterminate('transport', `${new URL(base).host} didn't answer`)
+      throw new HelperError(e.failureClass, e.code, e.message, { ...(e.details ?? {}), completed: results.length })
+    }
+  }
   return { results }
 }
 

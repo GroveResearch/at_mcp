@@ -3980,9 +3980,44 @@ defmodule AtMcp.Spaces do
         space: space,
         calls: for({method, body} <- calls, do: %{method: method, body: body})
       })
+      |> partly_done(calls)
       |> from_group_host()
     end
   end
+
+  # A batch that failed after some of its writes went through: said as what
+  # was done and what wasn't (refused: surely not done) or may have been
+  # (no answer), never as nothing changed.
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls) do
+    {done, [failed | _]} = Enum.split(calls, n)
+    inner = if code == "no_such_host", do: :no_such_host, else: code
+    did = Enum.map_join(done, " and ", &step/1)
+
+    why =
+      cond do
+        inner == :no_such_host -> "the group host's address stopped resolving"
+        f.kind == :refused and is_integer(f.status) -> "the group host refused it (#{f.status})"
+        f.kind == :refused -> "the group host refused it"
+        true -> "the group host didn't answer"
+      end
+
+    message =
+      if f.kind == :refused,
+        do:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; #{step(failed)} wasn't, because #{why}. Nothing after it was sent.",
+        else:
+          "#{String.capitalize(did)} #{if n > 1, do: "were", else: "was"} written; whether #{step(failed)} was is unknown, because #{why}. Nothing after it was sent."
+
+    {:error, %{f | detail: {:partially_done, n, inner}, message: message, service: :group_host}}
+  end
+
+  defp partly_done(result, _calls), do: result
+
+  # A write as the group, named by what it writes.
+  defp step({_method, %{"collection" => collection}}) when is_binary(collection),
+    do: "the group's #{collection |> String.split(".") |> List.last()} record"
+
+  defp step({method, _body}), do: "the call #{method |> String.split(".") |> List.last()}"
 
   defp group_host_post(session, method, body) do
     with {:ok, {url, did}} <- group_host(),

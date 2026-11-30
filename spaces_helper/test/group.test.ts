@@ -91,6 +91,38 @@ test("a group host whose name stops resolving is said as that, after its metadat
   }
 })
 
+// A batch whose first write goes through and whose second meets a name
+// that stopped resolving: refused, saying how many went through.
+test('a batch that fails after some of its calls went through says how many did', async () => {
+  const h = await host()
+  let writes = 0
+  const partway: typeof fetch = async (input, init) => {
+    if (String(input).endsWith('/xrpc/com.atproto.space.createRecord') && writes++ === 1) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND groups.example'), { code: 'ENOTFOUND' }) })
+    }
+    return fetch(input, init)
+  }
+  try {
+    await assert.rejects(
+      asGroup(partway, {
+        hostUrl: h.url,
+        serviceToken: 'svc',
+        group: 'did:plc:g',
+        space: 'at:space/did:plc:g/org.atgrp.members/self',
+        calls: [
+          { method: 'com.atproto.space.createRecord', body: { collection: 'org.atgrp.role' } },
+          { method: 'com.atproto.space.createRecord', body: { collection: 'org.atgrp.membership' } },
+        ],
+      }),
+      (err: { failureClass: string; code: string; details?: { completed?: number } }) =>
+        err.failureClass === 'refused' && err.code === 'no_such_host' && err.details?.completed === 1,
+    )
+    assert.deepEqual(h.seen.map((s) => s.method), ['org.atgrp.internal.getGroupAuth', 'com.atproto.space.createRecord'])
+  } finally {
+    h.close()
+  }
+})
+
 test("a group host's refusal is the helper's refusal, naming the host's error", async () => {
   const h = await host()
   try {

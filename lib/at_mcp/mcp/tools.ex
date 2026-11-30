@@ -1706,6 +1706,15 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_refusal(%{detail: :group_host_unavailable} = f),
     do: {"group_host_unavailable", composed_words(f), wait(30)}
 
+  # A batch as the group that failed after some of its writes went through:
+  # what was done and what wasn't, never "nothing was changed".
+  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}} = f),
+    do:
+      {"group_partially_done", composed_words(f),
+       stop(
+         ~L"Check the group before trying again: what was written stays written, and the whole call would write it again."
+       )}
+
   # A group host whose name DNS has no answer for, on any group call: it
   # couldn't be reached, not a request it turned down.
   defp group_host_refusal(%{detail: :no_such_host}),
@@ -1780,6 +1789,7 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
   defp group_host_said(%{detail: :request_not_offered}), do: ~L""
   defp group_host_said(%{detail: :no_such_host}), do: ~L""
+  defp group_host_said(%{detail: {:partially_done, _, _}}), do: ~L""
   defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
   defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""
 

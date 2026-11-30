@@ -3043,6 +3043,52 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :group_host, host)
     end
 
+    # A batch as the group (the AppView's bot role, then its membership)
+    # whose first write went through before the group host's name stopped
+    # resolving: said as what was written and what wasn't.
+    test "a batch as the group that fails part way says what was written and what wasn't", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> File.write!(ctx.fixture, Jason.encode!(%{})) end)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "no_such_host",
+          group_refuse_after: 1,
+          group_refuse_message: "groups.test doesn't resolve: DNS has no answer for it"
+        })
+      )
+
+      result = AtMcp.Spaces.add_notifications_member(session_of(), "did:plc:group")
+
+      assert {:error, %AtMcp.Effects.Failure{detail: {:partially_done, 1, :no_such_host}}} =
+               result
+
+      {:ok, %{structuredContent: structured, content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond(result, %{})
+
+      assert structured.code == "group_partially_done"
+      assert text =~ "The group's role record was written; the group's membership record wasn't"
+      assert text =~ "the group host's address stopped resolving"
+      refute text =~ "Nothing was changed"
+
+      # The same failure before any write: nothing was changed.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{group_refuse: "no_such_host", group_refuse_status: nil})
+      )
+
+      {:ok, %{structuredContent: %{code: "group_host_unavailable"}, content: [%{text: before}]},
+       _} =
+        AtMcp.MCP.Tools.respond(
+          AtMcp.Spaces.add_notifications_member(session_of(), "did:plc:group"),
+          %{}
+        )
+
+      assert before =~ "Nothing was changed"
+    end
+
     # A refusal of an app's request, of any kind but ExpiredRequest, is
     # at_mcp's own sentence: the host's words (which tell a person to go
     # back to the app) are never passed on.
