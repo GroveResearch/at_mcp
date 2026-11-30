@@ -171,6 +171,8 @@ const methods = {
     return { uri, cid: 'bafykeyed', value: record }
   },
   'space.records.delete': (p) => {
+    // Deleted elsewhere between a listing and this delete, where a test says so.
+    if (fixture().delete_missing) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
     // An old space's host that is down, where a test says so.
     if (fixture().refuse_delete) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     keyed.delete(`${p.space} ${p.collection} ${p.rkey}`)

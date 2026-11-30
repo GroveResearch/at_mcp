@@ -2299,7 +2299,14 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       feed = "at:space/did:plc:group/town.delve.space.feed/general"
       post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
-      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => [space_record_of(post, "bafy")]}}))
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, "bafy")]},
+          records: %{post => %{cid: "bafy", value: %{text: "a post"}}}
+        })
+      )
 
       assert {:ok, %{uri: like}} = AtMcp.Effects.like(ctx.effects, post, "bafy")
       assert {:ok, %{uri: repost}} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
@@ -2339,6 +2346,62 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{message: "uri is another account's post" <> _}} =
                AtMcp.Effects.delete_post(ctx.effects, post)
+    end
+
+    # A like or repost names the post's version now: a cid given must be
+    # it. A stale one, while the version now is taken down, is refused, and
+    # so is a post that can't be read.
+    test "a like or repost checks the post's version now, never a cid it was given", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{
+            feed => [
+              space_record_of(post, "bafynow"),
+              %{
+                "repo" => "did:plc:group",
+                "collection" => "com.atproto.label.record",
+                "rkey" => "l1",
+                "valid" => true,
+                "record" => %{"val" => "!takedown", "uri" => post, "cid" => "bafynow"}
+              }
+            ]
+          },
+          records: %{post => %{cid: "bafynow", value: %{text: "edited, then taken down"}}}
+        })
+      )
+
+      # The older version named: refused, as not the version now.
+      assert {:error, %AtMcp.Effects.Failure{message: "cid isn't this post's version now" <> _}} =
+               AtMcp.Effects.like(ctx.effects, post, "bafyold")
+
+      # No cid: the version now, which is taken down.
+      assert {:error, %AtMcp.Effects.Failure{detail: :removed_post}} =
+               AtMcp.Effects.repost(ctx.effects, post, nil)
+
+      # A post that can't be read: refused, nothing sent.
+      unread = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k9"
+
+      assert {:error, %AtMcp.Effects.Failure{}} = AtMcp.Effects.like(ctx.effects, unread, "bafy")
+
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+      refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    # Listed, then gone before the delete: nothing to undo, not an error.
+    test "a group record deleted between its listing and the delete is nothing to undo", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      assert {:ok, %{uri: mine}} = AtMcp.Effects.post(ctx.effects, "my own", space: feed)
+      File.write!(ctx.fixture, Jason.encode!(%{delete_missing: true}))
+
+      assert {:ok, %{deleted: [], unchanged: true}} = AtMcp.Effects.delete_post(ctx.effects, mine)
     end
 
     # This account's own posts are named by its handle, as everyone else's.
@@ -2406,7 +2469,14 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       feed = "at:space/did:plc:group/town.delve.space.feed/general"
       post = "#{feed}/did:plc:friend/#{AtMcp.Network.collection(:post)}/3k1"
-      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => [space_record_of(post, "bafy")]}}))
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => [space_record_of(post, "bafy")]},
+          records: %{post => %{cid: "bafy", value: %{text: "a post"}}}
+        })
+      )
 
       assert {:ok, first} = AtMcp.Effects.repost(ctx.effects, post, "bafy")
       refute first[:unchanged]

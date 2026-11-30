@@ -3285,12 +3285,43 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # A like, repost or reply goes only to a post the group's feed would show:
-  # one its moderators took down, or that can't be checked now, is refused
-  # before a write slot. One by someone this account mutes or blocks is its
-  # own to answer, as in the app.
+  # The version of a post a like or repost names: always the one there now,
+  # read from its space; a `cid` given must be that one. One that couldn't
+  # be read is refused, nothing sent.
+  defp current_version(session, uri, cid) do
+    case space_record(session, uri) do
+      {:ok, %{"cid" => now}}
+      when is_binary(now) and is_binary(cid) and cid != "" and cid != now ->
+        invalid("cid", "isn't this post's version now (#{now}); like or repost it as it is")
+
+      {:ok, %{"cid" => now}} when is_binary(now) ->
+        {:ok, now}
+
+      {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+        invalid("uri", "is no post: nothing is at #{uri} in its space (deleted, or never there)")
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :post_unchecked,
+           message: "That post couldn't be read just now to check it, so nothing was sent."
+         )}
+    end
+  end
+
+  # A like, repost or reply goes only to a post the group's feed would show,
+  # by an explicit decision on its version now: visible, or collapsed (by
+  # someone this account mutes or blocks, its own to answer, as in the
+  # app). Taken down, unknown, or any answer but those is refused before a
+  # write slot.
   defp may_act_on(session, uri, cid) do
     case taken_down(session, [{uri, cid}]) do
+      {:ok, %{{^uri, ^cid} => :visible}} ->
+        :ok
+
+      {:ok, %{{^uri, ^cid} => {:collapsed, _}}} ->
+        :ok
+
       {:ok, %{{^uri, ^cid} => {:removed, group}}} ->
         {:error,
          Failure.new(:refused,
@@ -3299,16 +3330,13 @@ defmodule AtMcp.Spaces do
              "#{group}'s moderators took that post down, so it can't be liked, reposted or replied to. Nothing was sent."
          )}
 
-      {:ok, %{{^uri, ^cid} => {:unknown, _why}}} ->
+      _ ->
         {:error,
          Failure.new(:refused,
            detail: :post_unchecked,
            message:
              "That post couldn't be checked against its group's moderation just now, so nothing was sent."
          )}
-
-      _ ->
-        :ok
     end
   end
 
@@ -3339,7 +3367,7 @@ defmodule AtMcp.Spaces do
   def prepare_space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
          :ok <- may_post_in(session, space),
-         {:ok, cid} <- subject_cid(session, uri, cid),
+         {:ok, cid} <- current_version(session, uri, cid),
          :ok <- may_act_on(session, uri, cid),
          {:ok, mine} <- own_records(session, space) do
       collection = AtMcp.Network.collection(kind)
@@ -3426,15 +3454,7 @@ defmodule AtMcp.Spaces do
   # nothing deleted.
   defp own_delete(session, space, collection, rkey, uri, action) do
     with {:ok, mine} <- own_records(session, space) do
-      if Enum.any?(mine, &(&1.collection == collection and &1.rkey == rkey)) do
-        with {:ok, _} <-
-               helper(session, "space.records.delete", %{
-                 space: space,
-                 collection: collection,
-                 rkey: rkey
-               }),
-             do: {:ok, %{ok: true, uri: uri, action: action, deleted: [uri]}}
-      else
+      nothing = fn ->
         {:ok,
          %{
            ok: true,
@@ -3444,6 +3464,26 @@ defmodule AtMcp.Spaces do
            unchanged: true,
            note: "There is no record at #{uri}, so nothing was deleted."
          }}
+      end
+
+      if Enum.any?(mine, &(&1.collection == collection and &1.rkey == rkey)) do
+        case helper(session, "space.records.delete", %{
+               space: space,
+               collection: collection,
+               rkey: rkey
+             }) do
+          {:ok, _} ->
+            {:ok, %{ok: true, uri: uri, action: action, deleted: [uri]}}
+
+          # Gone between the listing and the delete: nothing to undo.
+          {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+            nothing.()
+
+          error ->
+            error
+        end
+      else
+        nothing.()
       end
     end
   end
