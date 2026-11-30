@@ -4279,52 +4279,131 @@ defmodule AtMcp.Spaces do
         message: "The group host's list of this agent's groups couldn't be read whole (#{why})."
       )
 
-  # Every admin of `group`, over the host's member list, at most
-  # @admin_pages pages of 100; more than that is "couldn't tell".
+  # The actions a group-host 0.6.1 role binding can hold (org.atgrp
+  # internal defs#action): any other is "couldn't tell".
+  @group_actions ~w(mod.read mod.resolve label invite admit eject role.assign space.create space.configure space.delete group.configure)
+
+  # Every admin of `group`: a member holding a role whose binding (getGroup
+  # bindings) carries group.configure, over the host's member list, page by
+  # page to the end, at most @admin_pages pages of 100. Anything that leaves
+  # the count unsure (an unknown action, bindings missing, a member without
+  # roles or with a role that has no binding, a repeated cursor, a failed
+  # page) is "couldn't tell", never "not the only admin".
   @admin_pages 20
 
-  defp group_admin_dids(session, group, cursor \\ nil, acc \\ [], page \\ 0)
+  defp group_admin_dids(session, group) do
+    with {:ok, bindings} <- group_bindings(session, group) do
+      admin_roles =
+        for {role, actions} <- bindings,
+            "group.configure" in actions,
+            into: MapSet.new(),
+            do: role
 
-  defp group_admin_dids(_session, group, _cursor, _acc, @admin_pages),
-    do:
-      {:error,
-       Failure.new(:indeterminate,
-         detail: :too_many_members,
-         message: "#{group} has more members than at_mcp reads to find its admins."
-       )}
+      member_admins(
+        session,
+        group,
+        Map.keys(bindings) |> MapSet.new(),
+        admin_roles,
+        nil,
+        [],
+        MapSet.new(),
+        0
+      )
+    end
+  end
 
-  defp group_admin_dids(session, group, cursor, acc, page) do
-    params = %{"group" => group, "limit" => 100}
-    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+  defp group_bindings(session, group) do
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      {:ok, %{"bindings" => bindings}} when is_list(bindings) ->
+        Enum.reduce_while(bindings, {:ok, %{}}, fn
+          %{"role" => role, "actions" => actions}, {:ok, acc}
+          when is_binary(role) and is_list(actions) ->
+            if Enum.all?(actions, &(&1 in @group_actions)),
+              do: {:cont, {:ok, Map.put(acc, role, actions)}},
+              else:
+                {:halt,
+                 {:error, admins_unknown(group, "a role with an action at_mcp doesn't know")}}
 
-    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
-      {:ok, %{"members" => found} = body} when is_list(found) ->
-        admins =
-          for m <- found,
-              "admin" in role_names(m["roles"]),
-              did = get_in(m, ["actor", "did"]),
-              is_binary(did),
-              do: did
+          _, _ ->
+            {:halt, {:error, admins_unknown(group, "a role binding it couldn't read")}}
+        end)
 
-        case body["cursor"] do
-          next when is_binary(next) and next != "" and found != [] ->
-            group_admin_dids(session, group, next, acc ++ admins, page + 1)
-
-          _ ->
-            {:ok, Enum.uniq(acc ++ admins)}
-        end
+      {:ok, _} ->
+        {:error, admins_unknown(group, "no role bindings in its answer")}
 
       {:error, _} = error ->
         error
-
-      _ ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :roles_unknown,
-           message: "The group host didn't list #{group}'s members."
-         )}
     end
   end
+
+  defp member_admins(_session, group, _roles, _admin_roles, _cursor, _acc, _seen, @admin_pages),
+    do: {:error, admins_unknown(group, "more members than at_mcp reads")}
+
+  defp member_admins(session, group, roles, admin_roles, cursor, acc, seen, page) do
+    params = %{"group" => group, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    with {:ok, %{"members" => found} = body} when is_list(found) <-
+           group_host_get(session, "org.atgrp.internal.listMembers", params),
+         {:ok, admins} <- page_admins(found, group, roles, admin_roles) do
+      acc = acc ++ admins
+
+      case Map.get(body, "cursor") do
+        nil ->
+          {:ok, Enum.uniq(acc)}
+
+        next when is_binary(next) and next != "" ->
+          if MapSet.member?(seen, next),
+            do: {:error, admins_unknown(group, "a page cursor that repeats")},
+            else:
+              member_admins(
+                session,
+                group,
+                roles,
+                admin_roles,
+                next,
+                acc,
+                MapSet.put(seen, next),
+                page + 1
+              )
+
+        _ ->
+          {:error, admins_unknown(group, "a page cursor that isn't one")}
+      end
+    else
+      {:error, %Failure{}} = error -> error
+      {:error, _} = error -> error
+      _ -> {:error, admins_unknown(group, "a member list it couldn't read")}
+    end
+  end
+
+  defp page_admins(found, group, roles, admin_roles) do
+    Enum.reduce_while(found, {:ok, []}, fn m, {:ok, acc} ->
+      did = get_in(m, ["actor", "did"])
+      held = for r <- List.wrap(m["roles"]), is_map(r), do: r["role"]
+
+      cond do
+        not is_binary(did) or held == [] or Enum.any?(held, &(not is_binary(&1))) ->
+          {:halt, {:error, admins_unknown(group, "a member without roles")}}
+
+        Enum.any?(held, &(not MapSet.member?(roles, &1))) ->
+          {:halt, {:error, admins_unknown(group, "a member with a role that has no binding")}}
+
+        Enum.any?(held, &MapSet.member?(admin_roles, &1)) ->
+          {:cont, {:ok, [did | acc]}}
+
+        true ->
+          {:cont, {:ok, acc}}
+      end
+    end)
+  end
+
+  defp admins_unknown(group, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :roles_unknown,
+        message: "The group host didn't say clearly who can configure #{group} (#{why})."
+      )
 
   @doc """
   Makes `member` an admin of `group`, as the group in its members space:

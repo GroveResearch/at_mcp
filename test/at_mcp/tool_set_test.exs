@@ -58,7 +58,9 @@ defmodule AtMcp.ToolSetTest do
   # link another machine printed (story 1); full set only.
   # +300 for the hand-off tools' banner (hand-offs off on Delvetown at
   # launch).
-  @full_bound 134_900
+  # 2026-11-30: +200 for delete_agent saying it waits while the agent is a
+  # group's only admin, checked just before; full set only.
+  @full_bound 135_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

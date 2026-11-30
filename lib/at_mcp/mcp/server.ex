@@ -4242,7 +4242,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. Only on delve.town."
+         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. It is refused while the agent is the only admin of a group, checked just before the deletion: a change to a group's admins in that moment isn't caught. Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
