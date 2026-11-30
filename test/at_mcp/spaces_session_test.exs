@@ -173,7 +173,10 @@ defmodule AtMcp.SpacesSessionTest do
                 %{uri: "at://#{body["repo"]}/#{body["collection"]}/self", cid: "bafyprofile"}
 
               String.contains?(url, "notification.listNotifications") ->
-                %{notifications: []}
+                %{
+                  notifications:
+                    Application.get_env(:at_mcp, :spaces_session_test_notifications, [])
+                }
 
               String.contains?(url, "identity.resolveHandle") ->
                 handle = URI.decode_query(URI.parse(url).query || "")["handle"]
@@ -2450,6 +2453,8 @@ defmodule AtMcp.SpacesSessionTest do
                  set.("did:plc:group", "all")
       end
 
+      Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages)
+
       # Whether the AppView serves the levels is learned from their own
       # reads, never probed for on the notifications path. An InvalidRequest
       # that only says "not found" isn't the levels being missing.
@@ -2472,6 +2477,107 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_group_levels, [])
       {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
       refute AtMcp.Spaces.levels_not_served?(session_of())
+    end
+
+    test "joining waits when the account's groups can't be read whole, and get_my_groups reads every page",
+         ctx do
+      delve(ctx)
+      start_group_host(:paged_join_host)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_group_pages) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      pages = fn second ->
+        Application.put_env(:at_mcp, :spaces_session_test_actor_group_pages, %{
+          nil => %{groups: [%{did: "did:plc:first", handle: "first.groups.test"}], cursor: "p2"},
+          "p2" => second
+        })
+      end
+
+      # A page that isn't one, or a row without a DID: couldn't tell, so
+      # nothing is sent.
+      for bad <- [%{cursor: "p3"}, %{groups: [%{handle: "no-did.groups.test"}]}] do
+        pages.(bad)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :membership_unknown}} =
+                 AtMcp.Effects.spaces(ctx.effects, :join_group, ["did:plc:group", nil, nil])
+
+        refute_received {:joined, _}
+      end
+
+      # Every page read: the group on page 2 is one this account is in.
+      pages.(%{groups: [%{did: "did:plc:group", handle: "g.groups.test", displayName: "G"}]})
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      assert Enum.map(groups, & &1.did) == ["did:plc:first", "did:plc:group"]
+    end
+
+    test "the notifications path asks whether the levels are served once per service, an hour, through the real read",
+         ctx do
+      delve(ctx)
+
+      for {k, _} <- :persistent_term.get(),
+          match?({AtMcp.Spaces, :levels, _}, k),
+          do: :persistent_term.erase(k)
+
+      on_exit(fn ->
+        for {k, _} <- :persistent_term.get(),
+            match?({AtMcp.Spaces, :levels, _}, k),
+            do: :persistent_term.erase(k)
+
+        for k <- [:spaces_session_test_notifications, :spaces_session_test_group_levels],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      post = %{
+        uri:
+          "at:space/did:plc:group/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/3kpost",
+        cid: "bafypost",
+        author: %{did: "did:plc:a", handle: "a.test"},
+        reason: "space-post",
+        record: %{
+          "$type" => "town.delve.feed.post",
+          "text" => "hi",
+          "createdAt" => "2026-11-30T00:00:00.000Z"
+        },
+        isRead: false,
+        indexedAt: "2026-11-30T00:00:00.000Z"
+      }
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [post])
+      _ = receive_urls()
+
+      asked = fn ->
+        receive_urls() |> Enum.count(&(&1 =~ "getGroupNotificationPrefs"))
+      end
+
+      # Served: the post passes, and the first page asks once; the next don't.
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, [])
+
+      read = fn ->
+        {:ok, page} = AtMcp.Effects.list_notifications(ctx.effects, [])
+        AtMcp.MCP.Tools.without_group_posts({:ok, page}, %{})
+      end
+
+      for _ <- 1..3 do
+        assert {:ok, %{items: [%{reason: "space-post"}]}} = read.()
+      end
+
+      assert asked.() == 1
+
+      # Not served, learned once: a busy group's posts are left out here, and
+      # the next pages don't ask again.
+      for {k, _} <- :persistent_term.get(),
+          match?({AtMcp.Spaces, :levels, _}, k),
+          do: :persistent_term.erase(k)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_levels, :missing)
+
+      for _ <- 1..3 do
+        assert {:ok, %{items: [], group_posts_hidden: 1}} = read.()
+      end
+
+      assert asked.() == 1
     end
 
     test "a group is reached by its handle, and joining it answers its feeds; get_my_groups lists them",

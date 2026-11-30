@@ -1038,7 +1038,8 @@ defmodule AtMcp.Effects do
   # said as retryable with nothing sent, never as an unknown outcome.
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
-    set_group_notifications: {:group_level_check, :write_group_level}
+    set_group_notifications: {:group_level_check, :write_group_level},
+    join_group: {:join_check, :write_join}
   }
 
   defp spaces_call(effects, op, args, verb) do

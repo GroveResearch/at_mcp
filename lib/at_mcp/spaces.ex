@@ -888,9 +888,36 @@ defmodule AtMcp.Spaces do
   as `get_my_groups` does: its spaces, and its feeds to post in.
   """
   def join_group(session, group, invite \\ nil, message \\ nil) do
+    with {:ok, checked} <- join_check(session, group, invite, message),
+         do: write_join(session, checked)
+  end
+
+  @doc """
+  What `join_group/4` checks before it sends anything: the group, that the
+  account can confirm a membership, and whether it is a member already. A
+  check that can't be read sends nothing, and says trying again is safe.
+  """
+  def join_check(session, group, invite \\ nil, message \\ nil) do
     with {:ok, group} <- group_arg(session, group),
-         :ok <- can_confirm(session),
-         :not_member <- already_member(session, group) do
+         :ok <- can_confirm(session) do
+      case already_member(session, group) do
+        :not_member -> {:ok, %{group: group, invite: invite, message: message}}
+        {:member, group} -> {:ok, %{already: group}}
+        other -> other
+      end
+    end
+  end
+
+  @doc "The join `join_group/4` sends, once checked."
+  def write_join(session, %{already: group}),
+    do: {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
+
+  def write_join(session, %{group: group, invite: invite, message: message}) do
+    begin_join(session, group, invite, message)
+  end
+
+  defp begin_join(session, group, invite, message) do
+    with true <- true do
       body =
         %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
@@ -913,18 +940,13 @@ defmodule AtMcp.Spaces do
             {:ok, joined}
         end
       end
-    else
-      {:member, group} ->
-        {:ok, %{"status" => "already_member", "group" => group_view(session, group)}}
-
-      other ->
-        other
     end
   end
 
   # A member already, as the group host lists the account's groups: nothing
   # to join, and not said as joining again. A host that can't be read now
   # isn't taken for a yes.
+  # Unknown isn't taken for "not a member": the join waits, nothing sent.
   defp already_member(session, group) do
     case member_groups(session, Session.did(session)) do
       {:ok, groups} ->
@@ -932,8 +954,16 @@ defmodule AtMcp.Spaces do
           do: {:member, group},
           else: :not_member
 
+      {:error, %Failure{detail: :no_group_host}} = error ->
+        error
+
       _ ->
-        :not_member
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :membership_unknown,
+           message:
+             "Whether this account is already in #{group} couldn't be read from the group host now, so nothing was sent. Trying again is safe."
+         )}
     end
   end
 
@@ -942,11 +972,9 @@ defmodule AtMcp.Spaces do
   handle, name, description, its spaces and the feeds among them.
   """
   def get_my_groups(session, check_appview \\ false) do
-    with {:ok, body} <-
-           group_host_get(session, "org.atgrp.internal.getActorGroups", %{
-             "actor" => Session.did(session),
-             "limit" => 50
-           }) do
+    with {:ok, all} <- my_group_rows(session) do
+      body = %{"groups" => all}
+
       # The app's own count of unopened group posts, where the AppView has
       # it, so every count agrees with the app; else at_mcp's own.
       unread = group_unread(session)
@@ -1014,36 +1042,71 @@ defmodule AtMcp.Spaces do
   @doc false
   # Whether the AppView lacks the levels' methods (not served): only then
   # does at_mcp leave a busy group's posts out itself.
-  # Learned from the levels' own reads and writes (a 501, or
-  # MethodNotImplemented), remembered for an hour, never probed for: the
-  # notifications path reads only what was learned.
-  @not_served_ms 3_600_000
+  # Whether the AppView that answers this account's levels serves them:
+  # learned from a levels read only, per the service that answered, kept for
+  # an hour. On the notifications path it is read once per service (its
+  # first page with a group post) and then only remembered.
+  @levels_cache_ms 3_600_000
 
-  def levels_not_served?(_session \\ nil) do
-    case :persistent_term.get({__MODULE__, :levels_not_served}, nil) do
-      at when is_integer(at) -> System.monotonic_time(:millisecond) - at < @not_served_ms
-      _ -> false
+  def levels_not_served?(session) do
+    key = levels_route(session)
+
+    case :persistent_term.get({__MODULE__, :levels, key}, nil) do
+      {served?, at} when is_boolean(served?) ->
+        if System.monotonic_time(:millisecond) - at < @levels_cache_ms,
+          do: not served?,
+          else: probe_levels(session, key)
+
+      _ ->
+        probe_levels(session, key)
+    end
+  rescue
+    _ -> false
+  end
+
+  defp probe_levels(session, key) do
+    case AtMcp.ATProto.get_group_notification_prefs(session) do
+      {:ok, %{}} ->
+        remember_levels(key, true)
+        false
+
+      {:error, reason} ->
+        if levels_missing?(to_failure(reason)) do
+          remember_levels(key, false)
+          true
+        else
+          # Neither: nothing learned, and nothing left out.
+          false
+        end
+
+      _ ->
+        false
     end
   end
 
-  defp learn_levels(%Failure{} = failure) do
-    if levels_missing?(failure),
-      do:
-        :persistent_term.put(
-          {__MODULE__, :levels_not_served},
-          System.monotonic_time(:millisecond)
-        ),
-      else: :ok
+  defp remember_levels(key, served?),
+    do:
+      :persistent_term.put(
+        {__MODULE__, :levels, key},
+        {served?, System.monotonic_time(:millisecond)}
+      )
+
+  # The service a levels read goes to: the AppView itself on direct reads,
+  # else the account's own PDS, which forwards it.
+  defp levels_route(session) do
+    method = AtMcp.Network.nsid("notification.getGroupNotificationPrefs")
+
+    if AtMcp.Network.direct_read?(method, session),
+      do: :appview,
+      else: Session.service_url(session) || :default
   end
 
-  defp learn_levels(_), do: :ok
+  defp learn_levels(session, {:error, reason}) do
+    if levels_missing?(to_failure(reason)), do: remember_levels(levels_route(session), false)
+  end
 
-  defp levels_served_now,
-    do:
-      if(:persistent_term.get({__MODULE__, :levels_not_served}, nil),
-        do: :persistent_term.erase({__MODULE__, :levels_not_served}),
-        else: :ok
-      )
+  defp learn_levels(session, {:ok, %{}}), do: remember_levels(levels_route(session), true)
+  defp learn_levels(_session, _answer), do: :ok
 
   @doc "The levels a group can be set to, and the one a group without a choice has."
   def group_levels, do: {@group_levels, @default_group_level}
@@ -1085,8 +1148,6 @@ defmodule AtMcp.Spaces do
   def write_group_level(session, %{group: group, handle: handle, level: level}) do
     case AtMcp.ATProto.put_group_notification_pref(session, %{group: group, level: level}) do
       {:ok, _} ->
-        levels_served_now()
-
         {:ok,
          %{
            group: Map.reject(%{did: group, handle: handle}, fn {_, v} -> is_nil(v) end),
@@ -1095,7 +1156,6 @@ defmodule AtMcp.Spaces do
 
       {:error, reason} ->
         failure = to_failure(reason)
-        learn_levels(failure)
 
         if levels_missing?(failure),
           do: {:error, levels_unavailable()},
@@ -1132,6 +1192,24 @@ defmodule AtMcp.Spaces do
   # pages than at_mcp reads, is "couldn't tell", never fewer groups.
   @member_group_pages 50
 
+  defp my_group_rows(session) do
+    case member_groups(session, Session.did(session)) do
+      {:ok, groups} ->
+        {:ok, groups}
+
+      {:error, _} = error ->
+        error
+
+      :unknown ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :groups_unknown,
+           message:
+             "The group host's list of this account's groups couldn't be read whole; nothing was changed. Trying again is safe."
+         )}
+    end
+  end
+
   defp member_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
 
   defp member_groups(_session, _me, _cursor, _acc, _seen, @member_group_pages), do: :unknown
@@ -1142,7 +1220,16 @@ defmodule AtMcp.Spaces do
 
     case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
       {:ok, %{"groups" => groups} = body} when is_list(groups) ->
+        rows_ok? =
+          Enum.all?(
+            groups,
+            &(is_map(&1) and is_binary(&1["did"]) and String.starts_with?(&1["did"], "did:"))
+          )
+
         case Map.get(body, "cursor") do
+          _ when not rows_ok? ->
+            :unknown
+
           nil ->
             {:ok, acc ++ groups}
 
@@ -1171,13 +1258,14 @@ defmodule AtMcp.Spaces do
   read now.
   """
   def group_level_map(session) do
-    case AtMcp.ATProto.get_group_notification_prefs(session) do
+    answer = AtMcp.ATProto.get_group_notification_prefs(session)
+    learn_levels(session, answer)
+
+    case answer do
       {:ok, %{} = body} ->
-        levels_served_now()
         level_settings(Map.get(body, "settings", Map.get(body, :settings)))
 
-      {:error, reason} ->
-        learn_levels(to_failure(reason))
+      {:error, _reason} ->
         :unavailable
 
       _ ->
