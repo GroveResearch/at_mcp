@@ -1768,6 +1768,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Deprecated: always null. The AppView's request is no longer offered, as it may have lapsed; appview_checked_at says when at_mcp last found it not reading the group"
           ),
+        "appview_check_stale" =>
+          nullable_boolean(
+            "True when that check is more than an hour old: not checked since appview_checked_at"
+          ),
         "appview_checked_at" =>
           nullable_string(
             "When at_mcp last found the town AppView not reading the group, at its sync"

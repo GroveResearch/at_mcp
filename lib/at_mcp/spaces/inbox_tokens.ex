@@ -196,6 +196,8 @@ defmodule AtMcp.Spaces.InboxTokens do
         true -> entry
       end
 
+    entry = entry && recheck_appview(effects, entry, now, state)
+
     case entry do
       nil ->
         state
@@ -236,11 +238,19 @@ defmodule AtMcp.Spaces.InboxTokens do
 
         groups =
           Map.new(found, fn %{group: g} = info ->
+            registered? =
+              case register do
+                {:except, skip} -> g not in skip
+                register -> register == true
+              end
+
             {g,
              %{
                member?: info.member?,
                spaces: info.spaces,
-               token_at: get_in(known, [g, :token_at])
+               token_at: get_in(known, [g, :token_at]),
+               # When the town AppView's reading of it was last checked.
+               hearing_at: if(registered?, do: now, else: get_in(known, [g, :hearing_at]) || now)
              }}
           end)
 
@@ -253,6 +263,40 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   catch
     :exit, _ -> previous
+  end
+
+  # Every known group's registration is checked again within the keepalive,
+  # a few a pass, the longest unchecked first, so a grant that lapses after
+  # start is found within it without asking for every group at once.
+  defp recheck_appview(effects, entry, now, state) do
+    n = map_size(entry.groups)
+    batch = max(1, ceil(n * state.every / max(state.keepalive, 1)))
+
+    due =
+      entry.groups
+      |> Enum.filter(fn {_g, info} -> now - (info[:hearing_at] || 0) >= state.keepalive end)
+      |> Enum.sort_by(fn {_g, info} -> info[:hearing_at] || 0 end)
+      |> Enum.take(batch)
+
+    Enum.reduce(due, entry, fn {g, info}, entry ->
+      case info.spaces do
+        [members | _] when is_binary(members) ->
+          case AtMcp.Effects.spaces(effects, :recheck_appview, [g, members]) do
+            {:ok, _} ->
+              :ok
+
+            {:error, reason} ->
+              Logger.info("checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}")
+          end
+
+        _ ->
+          :ok
+      end
+
+      put_in(entry, [:groups, g, :hearing_at], now)
+    end)
+  catch
+    :exit, _ -> entry
   end
 
   defp vouch_space(effects, space) do

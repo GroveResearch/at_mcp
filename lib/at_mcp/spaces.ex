@@ -1399,9 +1399,12 @@ defmodule AtMcp.Spaces do
   defp appview_hearing(session, %{did: did}) do
     # Only what was found and when: never the AppView's request then, which
     # may be stale by now.
-    case :persistent_term.get({__MODULE__, :appview_hearing, Session.did(session)}, %{})[did] do
-      %{lost: true, at: at} -> %{appview_lost: true, appview_checked_at: at}
-      _ -> %{}
+    case AtMcp.Spaces.Hearing.get(Session.did(session), did) do
+      %{lost: true, at: at} ->
+        %{appview_lost: true, appview_checked_at: at, appview_check_stale: stale_check?(at)}
+
+      _ ->
+        %{}
     end
   end
 
@@ -1417,18 +1420,38 @@ defmodule AtMcp.Spaces do
           %{lost: true, at: now_iso()}
 
         {:ok, %{} = answer} ->
-          if grant_needed(answer), do: %{lost: true, at: now_iso()}, else: %{lost: false}
+          if grant_needed(answer),
+            do: %{lost: true, at: now_iso()},
+            else: %{lost: false, at: now_iso()}
 
         _ ->
           nil
       end
 
-    if found do
-      key = {__MODULE__, :appview_hearing, Session.did(session)}
-      :persistent_term.put(key, Map.put(:persistent_term.get(key, %{}), group, found))
-    end
-
+    if found, do: AtMcp.Spaces.Hearing.put(Session.did(session), group, found)
     result
+  end
+
+  # A check older than this is said as that: not checked since then.
+  @hearing_stale_s 3600
+
+  defp stale_check?(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, t, _} -> DateTime.diff(DateTime.utc_now(), t) > @hearing_stale_s
+      _ -> true
+    end
+  end
+
+  @doc """
+  Registers `group`'s members space with the town AppView again, approving
+  a grant it asks for, as the sync's keepalive does a few groups a pass;
+  what it finds is recorded for `get_my_groups`.
+  """
+  def recheck_appview(session, group, members) when is_binary(group) and is_binary(members) do
+    case hearing(session, group, register_space(session, %{space: members})) do
+      {:ok, _} -> {:ok, AtMcp.Spaces.Hearing.get(Session.did(session), group)}
+      error -> error
+    end
   end
 
   # A group as the host shows it to this account (getGroup): who it is,

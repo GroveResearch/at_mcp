@@ -1013,6 +1013,7 @@ defmodule AtMcp.Effects do
     :get_join_requests,
     :ensure_confirmed,
     :group_spaces,
+    :recheck_appview,
     :vouch_space,
     :register_inbox_now,
     :invite_groups,

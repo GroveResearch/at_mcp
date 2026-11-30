@@ -70,7 +70,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -372,7 +372,7 @@ Structured content:
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
 - `feeds` (array): The group's feed, an at:space/ URI: post there with post's space
-- `group` (object) Fields: `added_by_group`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `join_policy` (string): The join policy the group host has for the group
 - `join_policy_confirmed` (boolean): Whether the group host's policy, read back, is the one asked for
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
@@ -1362,7 +1362,7 @@ Arguments:
 Structured content:
 
 - `cursor` (string)
-- `groups` (array) Fields: `added_by_group`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `total` (integer)
 
 ## `get_note`
@@ -2083,7 +2083,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides

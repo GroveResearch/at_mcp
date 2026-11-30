@@ -1909,8 +1909,56 @@ defmodule AtMcp.SpacesSessionTest do
 
     # The AppView's session in a group can lapse (its approving member left,
     # say): members then hear nothing, so get_my_groups says so.
+    test "a grant that lapses after start is found by the next keepalive, and an old check is said as old",
+         ctx do
+      delve(ctx)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      accounts = [{:agent, ctx.effects}]
+
+      lost? = fn ->
+        {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+        g[:appview_lost] == true
+      end
+
+      # At start the grant is held.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, "registered")
+      state = InboxTokens.initial(keepalive_ms: 1)
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+      refute lost?.()
+
+      # It lapses later: the next keepalive checks the known group again.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:later"}
+      ])
+
+      Process.sleep(5)
+      _ = receive_all_registers(0)
+      {_, _state} = InboxTokens.vouch_all(state, accounts)
+      assert receive_all_registers(0) >= 1
+      assert lost?.()
+
+      # A check over an hour old is said as not checked since then.
+      old = DateTime.utc_now() |> DateTime.add(-7200) |> DateTime.truncate(:second)
+
+      AtMcp.Spaces.Hearing.put("did:plc:oauthagent", "did:plc:group", %{
+        lost: true,
+        at: DateTime.to_iso8601(old)
+      })
+
+      {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
+      assert g.appview_check_stale == true
+      text = AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]})))
+      assert text =~ "not checked since #{DateTime.to_iso8601(old)}"
+    end
+
     test "get_my_groups flags a group the AppView no longer reads", ctx do
       delve(ctx)
+      AtMcp.Spaces.Hearing.clear()
+      on_exit(&AtMcp.Spaces.Hearing.clear/0)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       Application.put_env(:at_mcp, :spaces_session_test_register_status, [
