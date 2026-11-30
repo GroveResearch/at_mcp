@@ -4093,7 +4093,7 @@ defmodule AtMcp.Spaces do
   defp last_admin_before_delete(session, agent, make?) do
     case last_admin(session, agent, make? == true) do
       # An agent's own agent: only its direct principal signs in as it.
-      %{checked: false, why: "agent must be one of this account's direct agents" <> _} ->
+      %{checked: false, detail: :not_direct_agent} ->
         {:error,
          Failure.new(:refused,
            detail: :last_admin_unchecked,
@@ -4182,9 +4182,12 @@ defmodule AtMcp.Spaces do
       }
       |> Map.reject(fn {_, v} -> is_nil(v) end)
     else
-      {:error, f} -> %{checked: false, why: failure_text(f)}
+      {:error, f} -> %{checked: false, why: failure_text(f), detail: failure_detail(f)}
     end
   end
+
+  defp failure_detail(%Failure{detail: d}), do: d
+  defp failure_detail(_), do: nil
 
   defp failure_text(%Failure{message: m}) when is_binary(m), do: m
   defp failure_text(other), do: inspect(other)
@@ -4255,6 +4258,10 @@ defmodule AtMcp.Spaces do
           nil ->
             {:ok, acc}
 
+          # The lexicon's cursor is "present while there are more", and
+          # group-host 0.6.1 (getActorGroups, listMembers) sets it only then,
+          # to the page's last key, never empty: "" or anything else that
+          # isn't a key is "couldn't tell", failing closed.
           next when is_binary(next) and next != "" ->
             if MapSet.member?(seen, next) or groups == [],
               do: {:error, groups_unread("a page cursor that repeats")},
@@ -4352,6 +4359,7 @@ defmodule AtMcp.Spaces do
         nil ->
           {:ok, Enum.uniq(acc)}
 
+        # As in actor_groups/6: never empty while more remain.
         next when is_binary(next) and next != "" ->
           if MapSet.member?(seen, next),
             do: {:error, admins_unknown(group, "a page cursor that repeats")},
@@ -4383,7 +4391,11 @@ defmodule AtMcp.Spaces do
       held = for r <- List.wrap(m["roles"]), is_map(r), do: r["role"]
 
       cond do
-        not is_binary(did) or held == [] or Enum.any?(held, &(not is_binary(&1))) ->
+        # A member row whose DID isn't one: the count can't be trusted.
+        not did?(did) ->
+          {:halt, {:error, admins_unknown(group, "a member without a valid DID")}}
+
+        held == [] or Enum.any?(held, &(not is_binary(&1))) ->
           {:halt, {:error, admins_unknown(group, "a member without roles")}}
 
         Enum.any?(held, &(not MapSet.member?(roles, &1))) ->
@@ -4397,6 +4409,14 @@ defmodule AtMcp.Spaces do
       end
     end)
   end
+
+  # DID syntax (did:METHOD:ID, as the AT Protocol takes it).
+  defp did?(did) when is_binary(did),
+    do:
+      Regex.match?(~r/\Adid:[a-z]+:[A-Za-z0-9._:%-]*[A-Za-z0-9._-]\z/, did) and
+        byte_size(did) <= 2048
+
+  defp did?(_), do: false
 
   defp admins_unknown(group, why),
     do:
@@ -4444,45 +4464,114 @@ defmodule AtMcp.Spaces do
         %{principal: ^me} ->
           :ok
 
+        # Its own detail, which callers match on (never on its words).
         %{} ->
-          invalid(
+          not_direct(
             field,
             "must be one of this account's direct agents: #{agent} is an agent of one of them, which signs in as it"
           )
 
         nil ->
-          invalid(field, "must be one of this account's direct agents")
+          not_direct(field, "must be one of this account's direct agents")
       end
     end
   end
 
+  defp not_direct(field, why),
+    do: {:error, Failure.new(:refused, detail: :not_direct_agent, message: "#{field} #{why}")}
+
   defp add_admin(actor, group, member) do
     members = members_space(group)
 
-    # A membership that couldn't be read isn't a missing one: no invite is
-    # sent on a guess.
-    read =
-      case helper(actor, "space.records.get", %{
-             space: members,
-             collection: "org.atgrp.membership",
-             rkey: member,
-             repo: group
-           }) do
-        {:ok, %{"value" => %{} = v}} ->
-          {:ok, v}
-
-        {:ok, _} ->
-          {:ok, nil}
-
-        {:error, reason} ->
-          if not_found?(reason), do: {:ok, nil}, else: {:error, to_failure(reason)}
-      end
-
-    with {:ok, existing} <- read, do: add_admin(actor, group, member, members, existing)
+    with {:ok, bindings} <- group_bindings(actor, group),
+         {:ok, existing} <- membership_of(actor, group, member, members),
+         do: add_admin(actor, group, member, members, existing, bindings)
   end
 
-  defp add_admin(actor, group, member, members, existing) do
+  # A membership that couldn't be read isn't a missing one: no invite is
+  # sent on a guess.
+  defp membership_of(actor, group, member, members) do
+    case helper(actor, "space.records.get", %{
+           space: members,
+           collection: "org.atgrp.membership",
+           rkey: member,
+           repo: group
+         }) do
+      {:ok, %{"value" => %{} = v}} ->
+        {:ok, v}
+
+      {:ok, _} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        if not_found?(reason), do: {:ok, nil}, else: {:error, to_failure(reason)}
+    end
+  end
+
+  # The roles whose binding carries group.configure: an admin holds one.
+  defp configure_roles(bindings),
+    do: for({role, actions} <- bindings, "group.configure" in actions, do: role)
+
+  # The role to give: the one role that can configure the group, or, of
+  # several, the one named admin. None, or several and none so named, is no
+  # safe choice: refused, nothing written.
+  defp admin_role(bindings, group) do
+    case configure_roles(bindings) do
+      [role] ->
+        {:ok, role}
+
+      [] ->
+        {:error, no_admin_role(group, "no role in it can configure the group")}
+
+      several ->
+        if "admin" in several,
+          do: {:ok, "admin"},
+          else:
+            {:error,
+             no_admin_role(
+               group,
+               "several roles can configure it (#{Enum.join(Enum.sort(several), ", ")}) and none is named admin, so which to give isn't at_mcp's to choose"
+             )}
+    end
+  end
+
+  defp no_admin_role(group, why),
+    do:
+      Failure.new(:refused,
+        detail: :no_admin_role,
+        message:
+          "Nothing was changed: #{group}'s roles don't let at_mcp pick one that makes an admin (#{why}). One of its admins gives the role in the group host's console."
+      )
+
+  # Written, then read back: the member must hold a role that can configure
+  # the group, or it isn't said to be an admin.
+  defp confirm_admin(actor, group, member, members, bindings) do
+    admin_roles = configure_roles(bindings)
+
+    case membership_of(actor, group, member, members) do
+      {:ok, %{} = now} ->
+        if Enum.any?(role_names(now["roles"]), &(&1 in admin_roles)),
+          do: :ok,
+          else: {:error, not_confirmed(group, "the membership read back holds no such role")}
+
+      {:ok, nil} ->
+        {:error, not_confirmed(group, "the membership read back isn't there")}
+
+      {:error, f} ->
+        {:error, not_confirmed(group, "it couldn't be read back: #{failure_text(f)}")}
+    end
+  end
+
+  defp not_confirmed(group, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :admin_unconfirmed,
+        message: "Whether this account can now configure #{group} couldn't be confirmed (#{why})."
+      )
+
+  defp add_admin(actor, group, member, members, existing, bindings) do
     roles = role_names((existing || %{})["roles"])
+    admin_roles = configure_roles(bindings)
 
     cond do
       # The group host gives a role only to a member, and a principal who
@@ -4509,21 +4598,22 @@ defmodule AtMcp.Spaces do
             error
         end
 
-      "admin" in roles ->
+      # Already holds a role whose binding carries group.configure.
+      Enum.any?(roles, &(&1 in admin_roles)) ->
         {:ok, %{group: group, member: member, admin: true, already: true}}
 
       true ->
         now = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
-        record =
-          (existing || %{})
-          |> Map.merge(%{
-            "$type" => "org.atgrp.membership",
-            "roles" => Enum.uniq(["member" | roles] ++ ["admin"])
-          })
-          |> Map.put_new("createdAt", now)
-
-        with {:ok, _} <-
+        with {:ok, role} <- admin_role(bindings, group),
+             record =
+               (existing || %{})
+               |> Map.merge(%{
+                 "$type" => "org.atgrp.membership",
+                 "roles" => Enum.uniq(["member" | roles] ++ [role])
+               })
+               |> Map.put_new("createdAt", now),
+             {:ok, _} <-
                as_group(actor, group, members, [
                  {"com.atproto.space.putRecord",
                   %{
@@ -4534,7 +4624,8 @@ defmodule AtMcp.Spaces do
                     "record" => record
                   }}
                ]),
-             do: {:ok, %{group: group, member: member, admin: true, already: false}}
+             :ok <- confirm_admin(actor, group, member, members, bindings),
+             do: {:ok, %{group: group, member: member, admin: true, already: false, role: role}}
     end
   end
 
