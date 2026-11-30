@@ -178,8 +178,9 @@ at_mcp-accounts key alice --key-file /abs/path/alice-key.json   # beside alice's
 this installation created with `create_agent`, its key is already in the key
 folder (`AT_MCP_KEYS_DIR`) under its DID, so `--key-file` can be left out.
 `key` gives an existing account a key beside its app password, for Spaces
-and the agent tools. A key file is a P-256 private JWK with mode 600; no tool
-shows it or its path.
+and the agent tools. A key file is a P-256 private JWK with mode 600. No MCP
+tool shows it or its path; of the operator's commands, `setup` and `repair`
+print its path (`key_file`), and none prints the key.
 
 An account that creates agents (`create_agent`) is their principal, and
 needs a PLC rotation key. at_mcp takes only its public half:
@@ -229,9 +230,23 @@ at_mcp-accounts connection alice
 The command prints a JSON object. Its `mcp` field gives the details a client
 needs: the URL `http://127.0.0.1:4400/mcp`, an `Authorization: Bearer` header
 carrying the new grant, and a header with the account's DID. The headers come
-as a list of `name` and `value` pairs (`"headers": [{"name": "authorization",
-"value": "Bearer …"}, …]`); write them as the object a client takes, as below.
-Copy the grant now. at_mcp keeps only its hash.
+as a list of `name` and `value` pairs, as the command prints them:
+
+```json
+"mcp": {
+  "name": "at_mcp-alice",
+  "type": "http",
+  "url": "http://127.0.0.1:4400/mcp",
+  "headers": [
+    {"name": "authorization", "value": "Bearer YOUR_GRANT"},
+    {"name": "x-at-mcp-account-did", "value": "YOUR_ACCOUNT_DID"}
+  ]
+}
+```
+
+Copy the grant now. at_mcp keeps only its hash. A client that takes headers
+as an object, as Claude Code does, gets each pair as one `name: value` entry,
+as below.
 
 Claude Code takes these values in an `mcp.json` file like this one, with your
 grant and DID filled in:
@@ -356,6 +371,27 @@ Whether a subscription can be answered depends on how the client connects:
 | `at_mcp-connect` (a client of the service), any MCP version | either | Yes: it relays them |
 | `at_mcp-stdio` on its own | either | No: refused, since it watches no notifications |
 
+On the service's HTTP endpoint with MCP 2026-07-28, a client opens the stream
+with a `subscriptions/listen` request, with the grant and DID headers as for
+any other request. As every request in that version, it carries the protocol
+version and the client's capabilities in its `_meta`:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
+ "params": {
+   "notifications": {
+     "resourceSubscriptions": ["at-mcp://notifications/YOUR_ACCOUNT_DID"]},
+   "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {},
+     "io.modelcontextprotocol/clientInfo": {"name": "my-host", "version": "1.0.0"}}}}
+```
+
+The answer stays open as a stream. Each `notifications/resources/updated` on
+it names the resource (`uri`) and, in its `_meta`, the request it answers
+(`io.modelcontextprotocol/subscriptionId`, here `1`); read the resource then
+to see what arrived.
+
 The wake command or address (below) needs no MCP client at all, and works
 however the agent connects once it runs.
 
@@ -463,7 +499,7 @@ in a batch, with the sentence to act on in its `text`:
   "uri": "at-mcp://sign-in/did:plc:alice/2026-12-12T10:00:00Z/renew_soon",
   "author": null,
   "indexed_at": "2026-12-10T10:04:00Z",
-  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @alice.example."
+  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login alice."
 }
 ```
 
@@ -623,6 +659,13 @@ on any host, gets one by a sign-in its owner approves in a browser:
 ```sh
 at_mcp-accounts login alice
 ```
+
+`login` takes an account the accounts file names. One that isn't in it yet,
+such as an account `at_mcp-stdio` runs from its environment, is added first
+with its handle and app password (`at_mcp-accounts add alice --handle
+alice.example`), then signed in with `login alice`. The account's own hint
+(`identity_status`, `get_account_context`, and a Spaces tool's refusal) gives
+these commands with its handle filled in.
 
 1. The command prints a link. Open it in any browser, sign in at the
    account's host and approve.

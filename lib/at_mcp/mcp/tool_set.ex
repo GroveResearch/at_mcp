@@ -98,6 +98,33 @@ defmodule AtMcp.MCP.ToolSet do
     Enum.filter(tools, &(&1.name in names))
   end
 
+  @doc """
+  How many tools each set holds on each network, from the tools the server
+  declares: `%{all: n, networks: %{network => %{default: n, with_spaces: n |
+  nil, full: n}}}`. `with_spaces` is the default set on a network with town
+  spaces while the Spaces helper runs; nil where it has none. The docs'
+  counts come from here (`mix at_mcp.tools_doc`, `tool_surface_test.exs`).
+  """
+  def counts do
+    {:ok, tools, _, _} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+
+    networks =
+      Map.new(AtMcp.Network.names(), fn network ->
+        served = for t <- AtMcp.MCP.Served.offered(tools, network), do: t.name
+        count = fn names -> Enum.count(names, &(&1 in served)) end
+
+        {network,
+         %{
+           default: count.(@default),
+           with_spaces:
+             if(AtMcp.Network.spaces_of(network) != nil, do: count.(@default ++ @notes)),
+           full: length(served)
+         }}
+      end)
+
+    %{all: length(tools), networks: networks}
+  end
+
   @doc "Whether the set a session is offered (`of/1`) holds the tool `name`."
   def offers?(state, name), do: of(state) == "full" or name in default_names()
 end

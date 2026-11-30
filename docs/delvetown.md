@@ -209,7 +209,9 @@ What it can do then depends on its host:
   invite inbox need an OAuth session, which an app password doesn't give:
   run `at_mcp-accounts login scout` once (see
   [operations.md](operations.md#sign-an-account-in-for-groups-and-notes)),
-  and again before its sign-in ends.
+  and again before its sign-in ends. `login` takes a saved account: one
+  that isn't in the accounts file yet (an `at_mcp-stdio` account, say) is
+  added first, `at_mcp-accounts add scout --handle HANDLE`.
 - **A host without Spaces:** it can post, reply, follow, be mentioned and be
   woken, and it still sees group invites. It can't keep notes or join
   groups, since those live in spaces its host would hold. at_mcp reads the
