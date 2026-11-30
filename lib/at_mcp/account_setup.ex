@@ -326,7 +326,7 @@ defmodule AtMcp.AccountSetup do
            "handle" => opts[:handle],
            "service" => service
          },
-         {:ok, pending, resume} <- pending_pairing(id, wanted),
+         {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
          {:ok, paired} <-
            pairing(dependencies, fn deps ->
              AtMcp.Pairing.setup(
@@ -413,7 +413,7 @@ defmodule AtMcp.AccountSetup do
          {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
          service = current["service"],
          wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
-         {:ok, pending, resume} <- pending_pairing(id, wanted),
+         {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
          {:ok, paired} <-
            pairing(dependencies, fn deps ->
              AtMcp.Pairing.repair(
@@ -776,8 +776,20 @@ defmodule AtMcp.AccountSetup do
   # The pending pairing for NAME: resumed (same key) when it was for the
   # same thing, started otherwise. One for something else is refused, so a
   # typo can't silently drop a key whose agent may exist.
-  defp pending_pairing(id, wanted) do
+  defp pending_pairing(id, wanted, dependencies) do
     case AtMcp.Pairing.Pending.load(id) do
+      # An earlier setup stopped before its key was made: nothing can exist
+      # for it, so it is forgotten, said, and this one starts over.
+      {:unfinished, %{"key_file" => key_file}} ->
+        with :ok <- AtMcp.Pairing.Pending.forget_unfinished(id, key_file) do
+          say(
+            dependencies,
+            "The earlier setup for this name never finished (it stopped before making a key, and printed no link); starting over."
+          )
+
+          pending_pairing(id, wanted, dependencies)
+        end
+
       {:ok, pending} ->
         cond do
           # Cancelled, its key kept, and asked for with other details: the
@@ -805,6 +817,14 @@ defmodule AtMcp.AccountSetup do
 
       error ->
         error
+    end
+  end
+
+  # A line for the operator, where the pairing's own lines go.
+  defp say(dependencies, line) do
+    case dependencies[:pairing] do
+      %{say: say} when is_function(say, 1) -> say.(line)
+      _ -> IO.puts(:stderr, line)
     end
   end
 
@@ -916,6 +936,15 @@ defmodule AtMcp.AccountSetup do
         "Cancelled. " <>
           links <>
           " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it needs repair to get a key."
+    }
+  end
+
+  defp cancelled(id, {:key_gone, key_file}) do
+    %{
+      cancelled: id,
+      key_discarded: true,
+      next:
+        "Cancelled. Its key file (#{key_file}) was already missing, so nothing is kept; an agent made from a link it printed has no key here and needs repair."
     }
   end
 
@@ -1523,7 +1552,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_state_unwritable),
     do:
-      "The pending pairing's record in the key folder couldn't be written, so no link was shown. Check the folder's permissions and free space, then run the same command again."
+      "The pending pairing's record in the key folder couldn't be written, so no link was shown. Check that the disk has free space, then run the same command again."
 
   defp message({:cancelled_kept, until, key_file}),
     do:
@@ -1577,9 +1606,21 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 
+  defp message({:pairing_key_missing, key_file}),
+    do:
+      "The earlier pairing for this name printed a link, but its key file (#{key_file}) is missing, so an agent made from that link couldn't sign in from here. Put the file back if you have it (from a backup of the key folder), then run the same command again; if no agent was created from the link, cancel it with --cancel, then run setup again."
+
+  defp message({:pairing_state_denied, path}),
+    do:
+      "The pending pairing's file #{path} can't be read or written: permission denied. Check that the key folder and its files belong to the user running at_mcp-accounts."
+
+  defp message({:pairing_state_corrupt, path}),
+    do:
+      "The pending pairing's record #{path} isn't one at_mcp can read. Move it aside (keep it: it names the pairing's key file), then run the same command again."
+
   defp message(:pairing_state_unreadable),
     do:
-      "The pending pairing's record in the key folder can't be read. Check the folder's permissions."
+      "The pending pairing's record in the key folder couldn't be used just now. Run the same command again."
 
   defp message({:did_unreadable, where, reason}),
     do:

@@ -64,11 +64,14 @@ defmodule AtMcp.Pairing do
     deps = defaults(deps)
     deps.say.("Contacting #{opts.service}, the server the agent's account is made on.")
 
-    with {:ok, server} <- describe(opts.service, deps),
-         {:ok, handle} <- agent_handle(opts, server),
+    # Anything refused before the key is made, on a new pairing, is
+    # `before_link`: nothing was made or shown, and the caller removes the
+    # record it just wrote. A resumed one keeps its record and key.
+    with {:ok, server} <- describe(opts.service, deps) |> pre_key(opts),
+         {:ok, handle} <- agent_handle(opts, server) |> pre_key(opts),
          :ok <- handle_allowed(handle, server, opts, deps),
-         {:ok, principal} <- resolve(opts.principal, opts.service, deps),
-         {:ok, key} <- key(opts, deps) do
+         {:ok, principal} <- resolve(opts.principal, opts.service, deps) |> pre_key(opts),
+         {:ok, key} <- key(opts, deps) |> pre_key(opts) do
       proof = %{iss: principal, sub: handle, aud: server["did"], lxm: @create}
 
       link = fn proof_jwt ->
@@ -115,9 +118,9 @@ defmodule AtMcp.Pairing do
   def repair(opts, deps) do
     deps = defaults(deps)
 
-    with {:ok, server} <- describe(opts.service, deps),
-         {:ok, principal} <- repair_principal(opts, deps),
-         {:ok, key} <- key(opts, deps) do
+    with {:ok, server} <- describe(opts.service, deps) |> pre_key(opts),
+         {:ok, principal} <- repair_principal(opts, deps) |> pre_key(opts),
+         {:ok, key} <- key(opts, deps) |> pre_key(opts) do
       proof = %{iss: principal, sub: opts.did, aud: server["did"], lxm: @enroll}
 
       link = fn proof_jwt ->
@@ -553,6 +556,14 @@ defmodule AtMcp.Pairing do
   defp unchecked({:error, reason}) when is_atom(reason), do: to_string(reason)
   defp unchecked({:ok, _}), do: "its answer named no account"
   defp unchecked(_), do: "no answer"
+
+  defp pre_key({:error, {:before_link, _}} = refused, _opts), do: refused
+
+  defp pre_key({:error, reason}, opts) do
+    if Map.get(opts, :resume), do: {:error, reason}, else: {:error, {:before_link, reason}}
+  end
+
+  defp pre_key(result, _opts), do: result
 
   defp describe(service, deps) do
     base = service |> String.trim_trailing("/")

@@ -31,14 +31,23 @@ defmodule AtMcp.Pairing.Pending do
 
   defp path(name), do: Path.join(AtMcp.Spaces.keys_dir(), "pairing-#{name}.json")
 
-  @doc "The pending pairing for `name`, or `:none`. An expired one is discarded."
+  @doc """
+  The pending pairing for `name`, or `:none`. An expired one is discarded.
+  A record whose key file is missing is one of two things:
+  `{:unfinished, pending}` when it shows no link was ever printed (a setup
+  that stopped before its key was made: nothing can exist for it), and
+  `{:error, {:pairing_key_missing, key_file}}` when a link was printed (an
+  agent may exist with that key). Only a refusal to read is said as one
+  (`{:pairing_state_denied, path}`); a record that isn't one is
+  `{:pairing_state_corrupt, path}`.
+  """
   def load(name), do: locked(name, fn -> do_load(name) end)
 
   defp do_load(name) do
-    with {:ok, body} <- File.read(path(name)),
-         {:ok, %{"key_file" => key_file, "started_at" => _} = pending} <-
-           Jason.decode(body),
-         true <- File.regular?(key_file) do
+    file = path(name)
+
+    with {:ok, body} <- File.read(file),
+         {:ok, %{"key_file" => key_file, "started_at" => _} = pending} <- Jason.decode(body) do
       now = System.os_time(:second)
 
       cond do
@@ -49,12 +58,48 @@ defmodule AtMcp.Pairing.Pending do
           do_discard(name)
 
         true ->
-          {:ok, pending}
+          case File.stat(key_file) do
+            {:ok, %{type: :regular}} ->
+              {:ok, pending}
+
+            {:error, :eacces} ->
+              {:error, {:pairing_state_denied, key_file}}
+
+            # No key file. With link_at there and nil, no link was ever
+            # printed: a setup that never finished. Otherwise one was (or a
+            # record from before links were recorded): an agent may exist.
+            _ ->
+              if Map.has_key?(pending, "link_at") and is_nil(pending["link_at"]),
+                do: {:unfinished, pending},
+                else: {:error, {:pairing_key_missing, key_file}}
+          end
       end
     else
       {:error, :enoent} -> :none
-      _ -> {:error, :pairing_state_unreadable}
+      {:error, :eacces} -> {:error, {:pairing_state_denied, file}}
+      _ -> {:error, {:pairing_state_corrupt, file}}
     end
+  end
+
+  @doc """
+  Removes a record that never finished (`load/1`'s `{:unfinished, _}`): only
+  if, under its lock, it is still that record, its key still missing and no
+  link printed. Answers :ok when it is gone.
+  """
+  def forget_unfinished(name, key_file) do
+    locked(name, fn ->
+      case do_load(name) do
+        {:unfinished, %{"key_file" => ^key_file}} ->
+          _ = File.rm(path(name))
+          :ok
+
+        :none ->
+          :ok
+
+        _ ->
+          {:error, :pairing_pending}
+      end
+    end)
   end
 
   @doc "Records a new pairing for `name`; answers it, with the path its key goes to."
@@ -79,7 +124,8 @@ defmodule AtMcp.Pairing.Pending do
       {:ok, pending}
     else
       {:error, :eexist} -> {:error, :pairing_pending}
-      {:error, _} -> {:error, :pairing_state_unreadable}
+      {:error, :eacces} -> {:error, {:pairing_state_denied, file}}
+      {:error, _} -> {:error, :pairing_state_unwritable}
     end
   end
 
@@ -111,6 +157,17 @@ defmodule AtMcp.Pairing.Pending do
         {:ok, %{"link_at" => nil}} ->
           do_discard(name)
           {:ok, {:discarded, nil}}
+
+        # Never finished: no key was made, no link shown.
+        {:unfinished, _} ->
+          _ = File.rm(path(name))
+          {:ok, {:discarded, nil}}
+
+        # A link was shown, and its key file is already gone: nothing is
+        # left to keep; said so, with the path.
+        {:error, {:pairing_key_missing, key_file}} ->
+          _ = File.rm(path(name))
+          {:ok, {:key_gone, key_file}}
 
         # A link was shown. Its PDS refuses the key alike when no agent has
         # it and when one made with it was stopped, so nothing here can
@@ -340,6 +397,11 @@ defmodule AtMcp.Pairing.Pending do
          :ok <- File.rename(tmp, file) do
       :ok
     else
+      # Said as permissions only when it is that.
+      {:error, :eacces} ->
+        _ = File.rm(tmp)
+        {:error, {:pairing_state_denied, file}}
+
       _ ->
         _ = File.rm(tmp)
         {:error, :pairing_state_unwritable}

@@ -1411,6 +1411,116 @@ defmodule AtMcp.PairingTest do
     assert AtMcp.AccountSetup.said(reason) =~ "--force goes with --cancel"
   end
 
+  # A setup run while the PDS can't be reached stops before making a key:
+  # the record it just wrote goes with it, so the next run, the PDS back,
+  # starts cleanly. An older pairing under the name stays untouched.
+  test "a setup refused before its key is made leaves no record; the rerun starts cleanly", %{
+    path: path
+  } do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+    keys = AtMcp.Spaces.keys_dir()
+    base = fakes()
+
+    unreachable = %{
+      base
+      | get_json: fn
+          @service <> "/xrpc/com.atproto.server.describeServer" -> {:error, :econnrefused}
+          url -> base.get_json.(url)
+        end
+    }
+
+    assert {:error, :unreadable_server} = AtMcp.AccountSetup.execute(args, pairing: unreachable)
+    assert Path.wildcard(Path.join(keys, "pairing-*")) == []
+    assert Path.wildcard(Path.join(keys, "login-pending-*")) == []
+
+    # The PDS back: the same command runs through, with no word of a record.
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes())
+
+    # An older pairing, resumed while the PDS can't be reached: kept whole.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    [record] = Path.wildcard(Path.join(keys, "pairing-*"))
+    [key] = Path.wildcard(Path.join(keys, "login-pending-*"))
+    before = File.read!(record)
+
+    assert {:error, :unreadable_server} = AtMcp.AccountSetup.execute(args, pairing: unreachable)
+    assert File.read!(record) == before
+    assert File.exists?(key)
+  end
+
+  # A record left by a setup that stopped before its key was made (no key
+  # file, no link printed): forgotten, said, and started over; never read
+  # as a permissions problem.
+  test "a record whose key was never made reads as a setup that never finished", %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    {:ok, pending} =
+      AtMcp.Pairing.Pending.start("scout", %{
+        "kind" => "setup",
+        "principal" => @principal,
+        "handle" => nil,
+        "service" => @service
+      })
+
+    refute File.exists?(pending["key_file"])
+    drain()
+
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes())
+
+    assert Enum.any?(
+             drain(),
+             &match?({:said, "The earlier setup for this name never finished" <> _}, &1)
+           )
+
+    refute AtMcp.AccountSetup.said(:pairing_state_unreadable) =~ "permission"
+  end
+
+  # A record whose key file is missing though a link was printed: an agent
+  # may exist with that key, so nothing starts over. It says the path and
+  # what to do; --cancel then clears it.
+  test "a record whose key went missing after a link says so, with its path, and doesn't start over",
+       %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    [key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    File.rm!(key)
+
+    assert {:error, {:pairing_key_missing, ^key} = reason} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
+
+    said = AtMcp.AccountSetup.said(reason)
+    assert said =~ key
+    assert said =~ "Put the file back"
+    assert said =~ "--cancel"
+    refute said =~ "permission"
+    assert File.exists?(record)
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+    assert {:ok, %{cancelled: "scout", next: next}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    assert next =~ "was already missing"
+    refute File.exists?(record)
+
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes())
+  end
+
   # Can't be checked from here: --force stops the pairing and leaves the key
   # file where it is, never discarded, saying where.
   test "--cancel --force stops a pairing whose agent can't be checked, and keeps its key file",
