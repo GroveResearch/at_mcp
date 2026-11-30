@@ -19,3 +19,8 @@ The files under `test/fixtures/lexicons/` are copied without changes from
 `bluesky-social/atproto` commit `9f66a7e54b030700c03eda0bdbf35ffe756f4cd8`, as
 recorded in the README beside them. They are test fixtures, not part of the
 package or release, and the same upstream terms apply to them.
+
+`lib/at_mcp/pairing/reserved_handles.txt` lists the reserved handle names from
+`packages/pds/src/handle/reserved.ts` at that same commit, one per line and
+otherwise unchanged, so `at_mcp-accounts setup` refuses a name the reference
+PDS would refuse before it prints a link. The same upstream terms apply to it.
