@@ -1,16 +1,16 @@
 {
   "packages": {
-    "@atproto/lex-space": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/lex": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/oauth-scopes": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/oauth-client-node": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/oauth-client": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/oauth-types": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/jwk-jose": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/repo": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/crypto": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto-labs/did-resolver": "0.0.0-spaces-alpha-20261124235736",
-    "@atproto/syntax": "0.0.0-spaces-alpha-20261124235736"
+    "@atproto/lex-space": "0.1.0",
+    "@atproto/lex": "0.8.0",
+    "@atproto/oauth-scopes": "0.6.0",
+    "@atproto/oauth-client-node": "0.5.22",
+    "@atproto/oauth-client": "0.10.0",
+    "@atproto/oauth-types": "0.8.1",
+    "@atproto/jwk-jose": "0.2.5",
+    "@atproto/repo": "0.12.0",
+    "@atproto/crypto": "0.5.9",
+    "@atproto-labs/did-resolver": "0.4.0",
+    "@atproto/syntax": "0.8.0"
   },
   "entries": {
     "@atproto/lex-space SpaceClient": "namespace SpaceClient { … }\nexport declare class SpaceClient<S extends Space = Space> extends SpaceReader<S> { … }",
@@ -99,7 +99,7 @@
     "@atproto/lex l.string": "export declare const string: {\n    (): StringSchema<NonNullable<unknown>>;\n    <const TOptions extends {\n        knownValues: StringSchemaOptions['knownValues'];\n    } & {\n        [K in Exclude<keyof StringSchemaOptions, 'knownValues'>]?: Restricted<`An options argument is required when using the \"${K}\" option`>;\n    }>(): StringSchema<IfAny<TOptions, any, {\n        knownValues: TOptions['knownValues'];\n    }>>;\n    <const TOptions extends StringSchemaOptions>(options: TOptions | Omit<TOptions, 'knownValues'>): StringSchema<TOptions>;\n};",
     "@atproto/lex l.optional": "export declare const optional: <const TValidator extends Validator>(validator: TValidator) => OptionalSchema<TValidator>;",
     "@atproto/lex l.array": "export declare const array: typeof arraySchema;",
-    "@atproto/lex l.space": "export declare function space<const TKey extends LexiconRecordKey, const TSpaceType extends NsidString, const TRecord extends RecordSchema = never>(key: TKey, spaceType: TSpaceType, collections: readonly (TRecord | TypedRefSchema<TRecord>)[]): Space<TKey, TSpaceType, TRecord>;",
+    "@atproto/lex l.space": "export declare function space<const TKey extends LexiconRecordKey, const TSpaceType extends NsidString, const TCollections extends readonly SpaceCollectionInput[] = [\n]>(key: TKey, spaceType: TSpaceType, collections: TCollections): Space<TKey, TSpaceType, SpaceCollectionSchema<TCollections[number]>>;",
     "@atproto/oauth-scopes SpacePermission": "export declare class SpacePermission implements ResourcePermission<'space', SpacePermissionMatch> { … }",
     "@atproto/oauth-scopes SpacePermission.fromString": "static fromString(scope: string): SpacePermission | null;",
     "@atproto/oauth-scopes SpacePermission#spaceType": "readonly spaceType: SpaceTypeParam;",
@@ -144,7 +144,7 @@
     "@atproto/syntax SpaceRef.parse": "static parse(uri: string): SpaceRef;",
     "@atproto/syntax SpaceRef#toString": "toString(): SpaceRefString;",
     "@atproto/syntax AtUri": "export declare class AtUri { … }",
-    "@atproto/syntax isSpaceRefString": "export declare function isSpaceRefString<I>(input: I, options?: Omit<ParseAtUriStringOptions, 'detailed'>): input is I & SpaceRefString;",
+    "@atproto/syntax isSpaceRefString": "export declare function isSpaceRefString<I>(input: I): input is I & SpaceRefString;",
     "@atproto/syntax SpaceRefString": "export type SpaceRefString = `at:space/${DidString}/${NsidString}/${string}`;"
   }
 }
