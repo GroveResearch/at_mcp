@@ -94,8 +94,10 @@ defmodule AtMcp.Outbound do
          when status in [301, 302, 303, 307, 308] do
       with [location | _] <- Req.Response.get_header(response, "location"),
            true <- credentialed?(request),
-           false <- same_origin?(request.url, URI.merge(request.url, location)) do
-        {%{request | options: Map.put(request.options, :redirect, false)}, response}
+           true <- cross_origin?(request.url, location) do
+        # Req reads its legacy :follow_redirects before :redirect, so both go.
+        options = request.options |> Map.delete(:follow_redirects) |> Map.put(:redirect, false)
+        {%{request | options: options}, response}
       else
         _ -> {request, response}
       end
@@ -108,10 +110,19 @@ defmodule AtMcp.Outbound do
         request.method not in [:get, :head] or request.body not in [nil, ""]
     end
 
-    defp same_origin?(%URI{} = a, %URI{} = b),
-      do:
-        {a.scheme, String.downcase(a.host || ""), a.port} ==
-          {b.scheme, String.downcase(b.host || ""), b.port}
+    @doc """
+    Whether a redirect from `url` to `location` (as a `location` header gives
+    it: absolute, protocol-relative or a path) leaves `url`'s origin. Ports
+    are compared as Req uses them: none means the scheme's default.
+    """
+    def cross_origin?(url, location) do
+      from = URI.parse(url)
+      to = URI.merge(from, location)
+      origin(from) != origin(to)
+    end
+
+    defp origin(%URI{scheme: scheme, host: host, port: port}),
+      do: {scheme, String.downcase(host || ""), port || URI.default_port(scheme || "")}
   end
 
   @doc """

@@ -134,6 +134,7 @@ defmodule AtMcp.OutboundTest do
           authorization: [headers: [authorization: "Bearer t"]],
           dpop: [headers: [dpop: "proof"]],
           cookie: [headers: [cookie: "a=b"]],
+          proxy_authorization: [headers: ["proxy-authorization": "Basic eA=="]],
           body: [method: :post, body: "signed"]
         ] do
       before = accepted(listener)
@@ -146,12 +147,37 @@ defmodule AtMcp.OutboundTest do
       assert accepted(listener) == before + 1, "#{label}"
     end
 
+    # Req's legacy :follow_redirects, which it reads before :redirect, doesn't
+    # bring the hop back.
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      assert {:ok, %{status: 307}} =
+               Req.get(at <> "/to-other",
+                 headers: [dpop: "proof"],
+                 follow_redirects: true,
+                 retry: false
+               )
+    end)
+
     # The same credential within its own origin follows.
     assert {:ok, %{status: 200, body: "landed"}} =
              Req.get(at <> "/to-same", headers: [dpop: "proof"], retry: false)
 
     # Without a credential or a body, another allowed origin is followed.
     assert {:ok, %{status: 200, body: "landed"}} = Req.get(at <> "/to-other", retry: false)
+  end
+
+  # A redirect's origin is compared on the ports Req connects to: a
+  # protocol-relative or relative location on a default port is the same
+  # origin, and a different port or host is another.
+  test "a redirect's origin is compared on effective ports" do
+    cross? = &Outbound.Adapter.cross_origin?/2
+    refute cross?.("https://pds.example/a", "//pds.example/b")
+    refute cross?.("https://pds.example/a", "https://pds.example:443/b")
+    refute cross?.("http://pds.example/a", "//PDS.example:80/b")
+    refute cross?.("https://pds.example:8443/a", "/b")
+    assert cross?.("https://pds.example/a", "//pds.example:8443/b")
+    assert cross?.("https://pds.example/a", "http://pds.example/b")
+    assert cross?.("https://pds.example/a", "//other.example/b")
   end
 
   test "the Jetstream WebSocket is refused the same way" do
