@@ -3031,7 +3031,8 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(
         :at_mcp,
         :spaces_session_test_authorization,
-        {400, "ExpiredRequest", "authorization request expired"}
+        {400, "ExpiredRequest",
+         "this sign-in request has expired; go back to the app and try again"}
       )
 
       {g, text} = groups.()
@@ -3047,6 +3048,8 @@ defmodule AtMcp.SpacesSessionTest do
         )
 
       refute said =~ "The group host said"
+      refute said =~ "go back to the app"
+      refute text =~ "go back to the app"
 
       # The AppView's request, still open: offered.
       Application.put_env(:at_mcp, :spaces_session_test_authorization, town_read(:group))
