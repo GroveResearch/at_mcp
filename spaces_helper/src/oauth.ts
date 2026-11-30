@@ -22,7 +22,7 @@ import {
 import { buildAtprotoLoopbackClientId } from '@atproto/oauth-types'
 import { JoseKey } from '@atproto/jwk-jose'
 import { createHash, randomBytes } from 'node:crypto'
-import { authRefused, HelperError, indeterminate, refused } from './errors.ts'
+import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
 import { dpopProof, loadKey, type LoginKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
 import type { Log } from './log.ts'
@@ -297,7 +297,16 @@ export class OAuthSessions {
       redirectOrigin?: string
     },
   ): Promise<URL> {
-    const fetch = this.config.fetch
+    // A host that can't be reached is said in plain words: nothing was
+    // signed or sent.
+    const fetch: typeof this.config.fetch = async (input, init) => {
+      try {
+        return await this.config.fetch(input, init)
+      } catch (err) {
+        if (err instanceof HelperError) throw err
+        throw indeterminate('transport', `${unreached(String(input), err)} Nothing was signed or sent.`)
+      }
+    }
     const preview = await fetch(url, {
       headers: { accept: 'application/json' },
       redirect: 'manual',
@@ -404,7 +413,16 @@ export class OAuthSessions {
       account,
       redirectOrigin: new URL(clientId).origin,
     })
-    const delivered = await this.config.fetch(location, { redirect: 'manual' })
+    let delivered: Response
+    try {
+      delivered = await this.config.fetch(location, { redirect: 'manual' })
+    } catch (err) {
+      // Signed, but its code never reached the app: it holds no grant.
+      throw indeterminate(
+        'callback_failed',
+        `${unreached(location, err)} The approval's code wasn't delivered, so nothing was sent to the app and it holds no grant.`,
+      )
+    }
     return { approved: true, delivered: delivered.status < 400, status: delivered.status }
   }
 
