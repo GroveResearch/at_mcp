@@ -338,7 +338,8 @@ defmodule AtMcp.AccountSetup do
                  web_origin: AtMcp.Network.web_origin(),
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
-                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled_until(id) != nil end
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
+                 linked: fn -> AtMcp.Pairing.Pending.linked(id) end
                },
                deps
              )
@@ -376,7 +377,7 @@ defmodule AtMcp.AccountSetup do
              )
        }}
     else
-      :cancel -> cancel_pairing(id)
+      :cancel -> cancel_pairing(id, "setup", opts, dependencies)
       true -> {:error, :duplicate_id}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
@@ -409,7 +410,8 @@ defmodule AtMcp.AccountSetup do
                  web_origin: AtMcp.Network.web_origin(),
                  wait_ms: wait_ms(opts),
                  # Cancelled from another terminal while this waits.
-                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled_until(id) != nil end
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id) end,
+                 linked: fn -> AtMcp.Pairing.Pending.linked(id) end
                },
                deps
              )
@@ -427,7 +429,7 @@ defmodule AtMcp.AccountSetup do
          next: reload_message() <> " The agent signs in with its new key from then on."
        }}
     else
-      :cancel -> cancel_pairing(id)
+      :cancel -> cancel_pairing(id, "repair", opts, dependencies)
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
     end
@@ -791,18 +793,101 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # A link it printed may still be used for up to 5 minutes: the key stays
-  # that long, and the same command again within that time takes it up.
-  defp cancel_pairing(id) do
-    with {:ok, until} <- AtMcp.Pairing.Pending.cancel(id) do
-      {:ok,
-       %{
-         cancelled: id,
-         key_kept_until: DateTime.to_iso8601(DateTime.from_unix!(until)),
-         next:
-           "Cancelled. A link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again (without --cancel) and it finds and saves it. After that the key goes; an agent made from an old link then needs repair to get a key."
-       }}
+  # A link it printed works for 5 minutes. While the newest still works, the
+  # key stays until then, and the same command again within that time takes
+  # it up; when none does, the key goes now. First, an agent already made
+  # from this pairing is no pairing to cancel: said, with how to remove it.
+  defp cancel_pairing(id, kind, opts, dependencies) do
+    with :ok <- not_set_up(id, kind, opts),
+         :ok <- no_agent_yet(id, kind, dependencies),
+         {:ok, outcome} <- AtMcp.Pairing.Pending.cancel(id) do
+      {:ok, cancelled(id, outcome)}
+    else
+      {:done, said} -> {:ok, said}
+      error -> error
     end
+  end
+
+  defp cancelled(id, {:kept, until}) do
+    %{
+      cancelled: id,
+      key_kept_until: DateTime.to_iso8601(DateTime.from_unix!(until)),
+      next:
+        "Cancelled. The newest link it printed still works until #{clock(until)}: if the agent is created before then, run the same command again (without --cancel) and it finds and saves it. After that the key goes; an agent made from an old link then needs repair to get a key."
+    }
+  end
+
+  defp cancelled(id, {:discarded, expired}) do
+    %{
+      cancelled: id,
+      key_discarded: true,
+      next:
+        "Cancelled. No link it printed still works" <>
+          if(expired, do: " (the newest stopped working at #{clock(expired)})", else: "") <>
+          ", so its key is discarded now. Nothing was made with it."
+    }
+  end
+
+  # setup NAME --cancel once NAME is saved: the agent is set up.
+  defp not_set_up(id, "setup", opts) do
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, account} <- find(accounts, id) do
+      {:done, set_up(id, account["handle"], account["did"], true)}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp not_set_up(_id, _kind, _opts), do: :ok
+
+  # The pending key already signs in: the principal acted on a link.
+  defp no_agent_yet(id, kind, dependencies) do
+    case AtMcp.Pairing.Pending.load(id) do
+      {:ok, %{"key_file" => key_file, "service" => service} = pending} ->
+        account = if kind == "repair", do: pending["did"], else: service
+
+        case pairing(dependencies, fn deps ->
+               AtMcp.Pairing.signs_in(
+                 account,
+                 key_file,
+                 AtMcp.Spaces.scope_for(pending["did"], service),
+                 deps
+               )
+             end) do
+          {:ok, did} when kind == "repair" ->
+            {:done,
+             %{
+               nothing_to_cancel: id,
+               did: did,
+               next:
+                 "Nothing to cancel: the agent's principal already enrolled this pairing's key, so it signs in with it. Run the same repair command again without --cancel to put it in place here."
+             }}
+
+          {:ok, did} ->
+            {:done, set_up(id, pending["handle"], did, false)}
+
+          _ ->
+            :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp set_up(id, handle, did, saved?) do
+    %{
+      nothing_to_cancel: id,
+      did: did,
+      next:
+        "Nothing to cancel: the agent #{if handle, do: "@" <> handle <> " ", else: ""}(#{did}) already exists, so setup worked." <>
+          if(saved?,
+            do: " It is saved on this installation as #{id}.",
+            else:
+              " Run the same command again without --cancel to save it here (a setup still waiting saves it at its next look)."
+          ) <>
+          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can delete its account (delete_agent, or Delete on the agents page)."
+    }
   end
 
   defp reason_said(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
@@ -1166,6 +1251,10 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:unreadable_server),
     do: "The PDS did not say its DID (describeServer). Check --service."
+
+  defp message({:handle_refused, said}),
+    do:
+      "#{said}. The PDS would refuse it, so no link was printed and no key was made: choose another NAME (or --handle) and run setup again."
 
   defp message(:no_handle_domain),
     do: "The PDS lists no handle domain. Give the agent's full handle with --handle."

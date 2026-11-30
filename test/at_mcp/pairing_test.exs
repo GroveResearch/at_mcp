@@ -395,6 +395,208 @@ defmodule AtMcp.PairingTest do
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) == []
   end
 
+  test "--cancel keeps the key only while the newest link it printed works, then discards it at once",
+       %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    keys = fn -> Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) end
+
+    linked_at = fn at ->
+      File.write!(
+        record,
+        File.read!(record) |> Jason.decode!() |> Map.put("link_at", at) |> Jason.encode!()
+      )
+    end
+
+    cancel = fn ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+        pairing: fakes(known_after: 1_000)
+      )
+    end
+
+    # The newest link printed 100 s ago works 200 s more: kept that long.
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    now = System.os_time(:second)
+    linked_at.(now - 100)
+    assert {:ok, %{key_kept_until: until, next: next}} = cancel.()
+    {:ok, at, 0} = DateTime.from_iso8601(until)
+    assert DateTime.to_unix(at) == now + 200
+    assert next =~ "still works until"
+    assert [_] = keys.()
+
+    # The newest link stopped working 10 minutes ago: nothing printed still
+    # works, so the key goes now, and the answer says so.
+    {:ok, _} =
+      AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+        pairing: fakes(known_after: 1_000)
+      )
+      |> then(fn {:error, :pairing_unsettled} -> {:ok, nil} end)
+
+    linked_at.(now - 600)
+    assert {:ok, %{key_discarded: true, next: next} = said} = cancel.()
+    refute Map.has_key?(said, :key_kept_until)
+    assert next =~ "No link it printed still works"
+    assert next =~ "discarded now"
+    refute next =~ "still works until"
+    assert keys.() == []
+    refute File.exists?(record)
+  end
+
+  # The agent is already made: setup worked, and a cancel says so, with how
+  # to remove it, rather than "Cancelled" or "No pairing is pending".
+  test "--cancel once the agent exists says it is set up and how to remove it", %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    cancel = fn deps ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"], pairing: deps)
+    end
+
+    # Made from a link while no setup was waiting: the pending key signs in.
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    assert {:ok, %{nothing_to_cancel: "scout", did: @agent, next: next} = said} =
+             cancel.(fakes(known_after: 0))
+
+    refute Map.has_key?(said, :cancelled)
+    assert next =~ "already exists"
+    assert next =~ "without --cancel to save it"
+    assert next =~ "at_mcp-accounts remove scout"
+    # Nothing was cancelled: the same command saves it.
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    assert AtMcp.Pairing.Pending.cancelled_until("scout") == nil
+
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(known_after: 0))
+
+    # Saved: setup is done, so there is nothing to cancel either.
+    assert {:ok, %{nothing_to_cancel: "scout", did: @agent, next: next}} =
+             cancel.(fakes(known_after: 0))
+
+    assert next =~ "saved on this installation as scout"
+    assert next =~ "at_mcp-accounts remove scout"
+  end
+
+  test "setup refuses a name the PDS would refuse before any key or link is made", %{path: path} do
+    base = fakes()
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=taken.example" ->
+        {:ok, %{"did" => "did:plc:someone"}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    setup = fn args ->
+      AtMcp.AccountSetup.execute(
+        ["--file", path, "setup" | args] ++ ["--principal", @principal, "--service", @service],
+        pairing: %{base | get_json: get_json}
+      )
+    end
+
+    for {args, said} <- [
+          {["ab"], "Handle too short: at least 3 characters before .example"},
+          {["abcdefghijklmnopqrs"], "Handle too long: at most 18 characters before .example"},
+          {["taken"], "Handle already taken: @taken.example belongs to another account"},
+          {["scout", "--handle", "scout.elsewhere.net"],
+           "Unsupported handle domain: this server gives handles under .example"},
+          {["scout", "--handle", "a.b.example"],
+           "Invalid characters in handle: only letters, digits and hyphens before .example"}
+        ] do
+      assert {:error, {:handle_refused, ^said}} = setup.(args)
+    end
+
+    msgs = drain()
+    refute Enum.any?(msgs, &match?({:proved, _}, &1))
+    refute Enum.any?(msgs, &match?({:said, "Key fingerprint" <> _}, &1))
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*")) == []
+  end
+
+  # --cancel from another terminal: the waiting setup stops within a second,
+  # not at its next sign-in 20 s later, and saves nothing after it.
+  test "a setup waiting in real time stops within a second of --cancel and saves nothing", %{
+    path: path
+  } do
+    test = self()
+    base = fakes(known_after: 1_000)
+
+    deps = %{
+      base
+      | sleep: &Process.sleep/1,
+        now_ms: fn -> System.monotonic_time(:millisecond) end,
+        say: fn line ->
+          if String.starts_with?(line, "https://"), do: send(test, :linked)
+        end
+    }
+
+    task =
+      Task.async(fn ->
+        AtMcp.AccountSetup.execute(
+          ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service],
+          pairing: deps
+        )
+      end)
+
+    assert_receive :linked, 5_000
+    # Into its 20 s pause between sign-ins.
+    Process.sleep(500)
+
+    assert {:ok, %{cancelled: "scout"}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: base
+             )
+
+    cancelled_at = System.monotonic_time(:millisecond)
+    assert {:error, {:pairing_cancelled, _}} = Task.await(task, 5_000)
+    assert System.monotonic_time(:millisecond) - cancelled_at < 1_000
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+  end
+
+  # Found just as it was cancelled: nothing is saved after the cancel.
+  test "an agent found after --cancel isn't saved", %{path: path} do
+    base = fakes(known_after: 1)
+    tries = :counters.new(1, [])
+
+    helper = fn
+      "oauth.login", params ->
+        :counters.add(tries, 1, 1)
+
+        if :counters.get(tries, 1) == 2,
+          do: {:ok, _} = AtMcp.Pairing.Pending.cancel("scout")
+
+        base.helper.("oauth.login", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, {:pairing_cancelled, until}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | helper: helper}
+             )
+
+    assert is_integer(until)
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+    assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+  end
+
   test "repair works on a machine that has only the agent's DID, and saves the account", %{
     path: path
   } do

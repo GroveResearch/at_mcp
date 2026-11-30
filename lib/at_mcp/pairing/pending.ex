@@ -12,11 +12,12 @@ defmodule AtMcp.Pairing.Pending do
   same key, and its first step is a sign-in, which finds the account if
   it exists.
 
-  A cancel doesn't discard the key at once: a link printed in the last
-  #{div(300, 60)} minutes can still be used (the PDS takes a key proof that
-  long), and an agent made from it would have no key anywhere. So a
-  cancelled pairing keeps its key until every link it printed has expired
-  (`cancelled_until`), a waiting setup stops, and running the same command
+  A cancel doesn't discard the key while a link it printed can still be
+  used: a link works for #{div(300, 60)} minutes (the PDS takes a key proof
+  that long), and an agent made from it would have no key anywhere. So a
+  cancelled pairing keeps its key until the newest link it printed
+  (`link_at`) has expired (`cancelled_until`), or discards it at once when
+  that link already has; a waiting setup stops, and running the same command
   again within that time takes it up again; after it, the next look
   discards the key. A pending pairing older than #{7} days is discarded when next
   looked at: its links expired long ago, and a principal who acted on one
@@ -63,7 +64,9 @@ defmodule AtMcp.Pairing.Pending do
             "login-pending-" <>
               Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false) <> ".json"
           ),
-        "started_at" => System.os_time(:second)
+        "started_at" => System.os_time(:second),
+        # When the newest link was printed; nil until one is.
+        "link_at" => nil
       })
 
     file = path(name)
@@ -84,9 +87,12 @@ defmodule AtMcp.Pairing.Pending do
   end
 
   @doc """
-  The operator gives up on it: answers when the last link it printed stops
-  working (`{:ok, unix_seconds}`), until when its key is kept; after that
-  the next look discards it. One already cancelled is no pending pairing.
+  The operator gives up on it. While the newest link it printed still works,
+  the key is kept until then (`{:ok, {:kept, unix_seconds}}`) and the next
+  look after it discards it. When no link it printed still works, the key is
+  discarded now (`{:ok, {:discarded, unix_seconds | nil}}`: when the last
+  link stopped working, nil if none was printed). One already cancelled is
+  no pending pairing.
   """
   def cancel(name) do
     case load(name) do
@@ -94,9 +100,17 @@ defmodule AtMcp.Pairing.Pending do
         {:error, :no_pending_pairing}
 
       {:ok, pending} ->
-        until = System.os_time(:second) + @link_s
-        write(name, Map.put(pending, "cancelled_until", until))
-        {:ok, until}
+        now = System.os_time(:second)
+
+        case link_expiry(pending, now) do
+          until when is_integer(until) and until > now ->
+            write(name, Map.put(pending, "cancelled_until", until))
+            {:ok, {:kept, until}}
+
+          expired ->
+            discard(name)
+            {:ok, {:discarded, expired}}
+        end
 
       :none ->
         {:error, :no_pending_pairing}
@@ -107,12 +121,35 @@ defmodule AtMcp.Pairing.Pending do
     end
   end
 
+  # When the newest link stops working. A record from before links were
+  # recorded may have printed one just now: it is given the whole time.
+  defp link_expiry(pending, now) do
+    case Map.fetch(pending, "link_at") do
+      {:ok, at} when is_integer(at) -> at + @link_s
+      {:ok, nil} -> nil
+      _ -> now + @link_s
+    end
+  end
+
+  @doc "A link was printed just now: a cancel keeps the key until it stops working."
+  def linked(name) do
+    case load(name) do
+      {:ok, pending} -> write(name, Map.put(pending, "link_at", System.os_time(:second)))
+      _ -> :ok
+    end
+  end
+
   @doc "Takes a cancelled pairing up again, as the same command run again does."
   def resume(name) do
     case load(name) do
       {:ok, pending} -> write(name, Map.delete(pending, "cancelled_until"))
       _ -> :ok
     end
+  end
+
+  @doc "Whether the pairing was cancelled: its record says so, or is gone with its key."
+  def cancelled?(name) do
+    not File.exists?(path(name)) or cancelled_until(name) != nil
   end
 
   @doc "When a cancelled pairing's last link stops working, or nil if it isn't cancelled."

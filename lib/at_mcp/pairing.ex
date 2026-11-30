@@ -36,6 +36,8 @@ defmodule AtMcp.Pairing do
   # default 30-minute wait.
   @poll_ms 20_000
   @limited_ms 60_000
+  # How often a wait looks for a cancel from another terminal.
+  @nap_ms 250
   @limit_window_ms 5 * 60_000
   @default_wait_ms 30 * 60_000
   # Errors that waiting will not fix.
@@ -64,6 +66,7 @@ defmodule AtMcp.Pairing do
 
     with {:ok, server} <- describe(opts.service, deps),
          {:ok, handle} <- agent_handle(opts, server),
+         :ok <- handle_allowed(handle, server, opts, deps),
          {:ok, principal} <- resolve(opts.principal, opts.service, deps),
          {:ok, key} <- key(opts, deps) do
       proof = %{iss: principal, sub: handle, aud: server["did"], lxm: @create}
@@ -83,7 +86,9 @@ defmodule AtMcp.Pairing do
       announce(opts, key, deps)
       intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
 
-      with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
+      with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps),
+           # Cancelled as it was found: nothing is saved after a cancel.
+           :ok <- not_cancelled(opts) do
         {:ok,
          %{
            did: did,
@@ -162,7 +167,7 @@ defmodule AtMcp.Pairing do
         if Map.get(opts, :resume), do: {:error, failure}, else: {:error, {:before_link, failure}}
 
       {:error, %Failure{detail: "rate_limited"}} ->
-        deps.sleep.(@limited_ms)
+        nap(@limited_ms, opts, deps)
         loop(opts, proof, link, account, deps, deadline, nil, @limited_ms)
 
       {:error, failure} ->
@@ -295,6 +300,8 @@ defmodule AtMcp.Pairing do
         case deps.helper.("key.prove", Map.put(proof, :keyFile, opts.key_file)) do
           {:ok, %{"proof" => jwt}} ->
             if minted_at == nil, do: deps.say.(opts.intro)
+            # Recorded before it is shown: a cancel keeps the key while it works.
+            Map.get(opts, :linked, fn -> :ok end).()
             deps.say.(link.(jwt))
             if minted_at, do: deps.say.("(The link above replaces the earlier one.)")
             loop(opts, proof, link, account, deps, deadline, now, wait)
@@ -327,14 +334,145 @@ defmodule AtMcp.Pairing do
               "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
             )
 
-            deps.sleep.(backoff)
+            nap(backoff, opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, backoff)
 
           {:error, failure} ->
             tell_failure(failure, deps)
-            deps.sleep.(@poll_ms)
+            nap(@poll_ms, opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, @poll_ms)
         end
+    end
+  end
+
+  # A pause between looks. Given a way to see a cancel, it looks every
+  # 250 ms, so a cancel from another terminal stops the wait within a
+  # second rather than at the next sign-in; the loop then says so.
+  defp nap(ms, opts, deps) do
+    case Map.fetch(opts, :cancelled?) do
+      {:ok, cancelled?} -> nap_until(ms, cancelled?, deps)
+      :error -> deps.sleep.(ms)
+    end
+  end
+
+  defp nap_until(ms, cancelled?, deps) do
+    cond do
+      ms <= 0 or cancelled?.() ->
+        :ok
+
+      true ->
+        step = min(ms, @nap_ms)
+        deps.sleep.(step)
+        nap_until(ms - step, cancelled?, deps)
+    end
+  end
+
+  defp not_cancelled(opts) do
+    if Map.get(opts, :cancelled?, fn -> false end).(),
+      do: {:error, :pairing_cancelled},
+      else: :ok
+  end
+
+  @doc """
+  Whether a pending pairing's key already signs in: `{:ok, did}` when the
+  account it was for exists (or its key is enrolled), `:not_yet` while the
+  PDS doesn't know the key, `{:error, failure}` when it couldn't be told.
+  `account` is the agent's DID for a repair, the PDS URL for a setup.
+  """
+  def signs_in(account, key_file, scope, deps) do
+    case try_login(%{key_file: key_file, scope: scope}, account, deps) do
+      {:ok, did} -> {:ok, did}
+      {:error, %Failure{detail: "key_refused"}} -> :not_yet
+      {:error, %Failure{detail: "file_missing"}} -> :not_yet
+      other -> {:error, other}
+    end
+  end
+
+  # The PDS's own rules for a handle it gives, checked before any key or
+  # link is made, so a principal never acts on a link the PDS would refuse:
+  # the handle's syntax, one of its handle domains, and, for the part before
+  # it, the reference PDS's limits (no dots, 3 to 18 characters). Then
+  # whether someone has it already, where the PDS can say. The PDS still has
+  # the last word when the account is created.
+  # Resuming, the handle was checked when the pairing started, and the
+  # agent made since may hold it.
+  defp handle_allowed(_handle, _server, %{resume: true}, _deps), do: :ok
+
+  defp handle_allowed(handle, server, opts, deps) do
+    domains =
+      for d <- server["availableUserDomains"] || [], is_binary(d), do: String.downcase(d)
+
+    with :ok <- handle_syntax(handle),
+         {:ok, domain, front} <- handle_domain(handle, domains),
+         :ok <- handle_front(front, domain) do
+      handle_free(handle, opts.service, deps)
+    else
+      {:error, reason} -> {:error, {:before_link, reason}}
+    end
+  end
+
+  @handle ~r/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+  defp handle_syntax(handle) do
+    if byte_size(handle) <= 253 and Regex.match?(@handle, handle),
+      do: :ok,
+      else: {:error, {:handle_refused, "Invalid handle: #{handle} is not a valid handle"}}
+  end
+
+  defp handle_domain(handle, domains) do
+    case Enum.find(domains, &String.ends_with?(handle, "." <> String.trim_leading(&1, "."))) do
+      # A PDS that lists no handle domain: a full --handle is its to judge.
+      nil when domains == [] ->
+        {:ok, nil, nil}
+
+      nil ->
+        {:error,
+         {:handle_refused,
+          "Unsupported handle domain: this server gives handles under #{Enum.map_join(domains, " or ", &dotted/1)}"}}
+
+      domain ->
+        domain = dotted(domain)
+        {:ok, domain, binary_part(handle, 0, byte_size(handle) - byte_size(domain))}
+    end
+  end
+
+  defp dotted(domain), do: "." <> String.trim_leading(domain, ".")
+
+  defp handle_front(nil, _domain), do: :ok
+
+  defp handle_front(front, domain) do
+    cond do
+      String.contains?(front, ".") ->
+        {:error,
+         {:handle_refused,
+          "Invalid characters in handle: only letters, digits and hyphens before #{domain}"}}
+
+      String.length(front) < 3 ->
+        {:error, {:handle_refused, "Handle too short: at least 3 characters before #{domain}"}}
+
+      String.length(front) > 18 ->
+        {:error, {:handle_refused, "Handle too long: at most 18 characters before #{domain}"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # resolveHandle at the PDS finds an account that already has the handle.
+  # A PDS that can't say leaves it to the PDS when the account is created.
+  defp handle_free(handle, service, deps) do
+    url =
+      String.trim_trailing(service, "/") <>
+        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+
+    case deps.get_json.(url) do
+      {:ok, %{"did" => "did:" <> _}} ->
+        {:error,
+         {:before_link,
+          {:handle_refused, "Handle already taken: @#{handle} belongs to another account"}}}
+
+      _ ->
+        :ok
     end
   end
 
