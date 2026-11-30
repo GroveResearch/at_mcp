@@ -2398,9 +2398,12 @@ defmodule AtMcp.SpacesSessionTest do
         })
       )
 
-      # The older version named: refused, as not the version now.
-      assert {:error, %AtMcp.Effects.Failure{message: "cid isn't this post's version now" <> _}} =
+      # The older version named: the post as it is now is taken down, and
+      # that is the answer, not its version.
+      assert {:error, %AtMcp.Effects.Failure{detail: :removed_post, message: m}} =
                AtMcp.Effects.like(ctx.effects, post, "bafyold")
+
+      refute m =~ "bafynow"
 
       # No cid: the version now, which is taken down.
       assert {:error, %AtMcp.Effects.Failure{detail: :removed_post}} =
@@ -3602,17 +3605,29 @@ defmodule AtMcp.SpacesSessionTest do
 
       # But only when the group host's list of its spaces is well-formed: an
       # entry that isn't a space of the group decides nothing.
-      Application.put_env(:at_mcp, :spaces_session_test_group_spaces, [%{uri: "garbage"}])
+      # Not a space URI; a type with a space; a key with "?": each makes
+      # the list no evidence.
+      for bad <- [
+            "garbage",
+            "at:space/did:plc:group/town.delve space.feed/general",
+            "at:space/did:plc:group/town.delve.space.feed/gen?eral"
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_group_spaces, [
+          %{uri: "at:space/did:plc:group/town.delve.space.feed/general"},
+          %{uri: bad}
+        ])
 
-      assert {:error,
-              %AtMcp.Effects.Failure{
-                message: "This account couldn't verify that post, so nothing was sent."
-              }} =
-               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
-                 "did:plc:group",
-                 made_up,
-                 "spam"
-               ])
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  message: "This account couldn't verify that post, so nothing was sent."
+                }} =
+                 AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                   "did:plc:group",
+                   made_up,
+                   "spam"
+                 ]),
+               bad
+      end
 
       Application.delete_env(:at_mcp, :spaces_session_test_group_spaces)
 

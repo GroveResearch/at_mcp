@@ -329,6 +329,10 @@ Known limits:
 - No tool lists the reports an account sent: the group host shows them to
   no one who sent them. at_mcp counts this account's own repeat reports from
   its own record, on this installation only.
+- A group post shown without its text (removed, collapsed or withheld) is
+  named by a reference, `hidden:…`, which stays the same only while at_mcp
+  runs: after a restart the same post has a new one. A reference, old or new,
+  is refused by every tool that would read or act on it.
 - at_mcp sends no second appeal while the group's history shows one waiting,
   but the group host itself takes duplicates: two sessions of one account
   appealing at the same moment could each send one.

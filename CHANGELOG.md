@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- A group like or repost on a post the group took down answers its removal, whatever `cid` was given, and a `cid` that isn't the post's version now is refused without naming the version. A group's list of spaces counts as evidence only when each entry's type is an NSID and its key a record key, by atproto's syntax. docs/delvetown.md says a hidden post's reference lasts while at_mcp runs.
 - A report's precheck takes only the PDS's RecordNotFound as a post missing, and a group's list of spaces only when every entry is a well-formed space of the group; otherwise it says it couldn't verify the post.
 - `get_posts`, `get_thread`, `like`, `repost` and `reply` refuse a hidden group post's reference (`hidden:…`) in words, before anything is sent. This account's own removed post reads "Your post …" (`own`).
 - A member's report says there's no such post only when the record is confirmed missing or its space isn't one of the group's; a refused read of a post in the group's own spaces says it couldn't be verified. A hidden group post's placeholder carries no time; it keeps its place in the feed.

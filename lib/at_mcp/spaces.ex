@@ -53,6 +53,14 @@ defmodule AtMcp.Spaces do
   # part of the evidence.
   @whole_read 20_000
 
+  # atproto's syntax for an NSID (a space's type) and a record key (a space's
+  # key, and a record's), as its specs give them.
+  @nsid ~r/\A[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+\.[a-zA-Z][a-zA-Z0-9]{0,62}\z/
+  @record_key ~r/\A[A-Za-z0-9._:~-]{1,512}\z/
+
+  defp nsid?(s), do: is_binary(s) and byte_size(s) <= 317 and Regex.match?(@nsid, s)
+  defp record_key?(s), do: is_binary(s) and s not in [".", ".."] and Regex.match?(@record_key, s)
+
   @doc "What a note result says about who can read it."
   def readable_by, do: @readable_by
 
@@ -1477,12 +1485,18 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # Each entry must be a space of this group, written as atproto writes one:
+  # at:space/<the group's DID>/<an NSID>/<a record key>. Any other entry
+  # makes the list no evidence at all.
   defp listed_spaces(spaces, group) do
     Enum.reduce_while(spaces, [], fn
-      %{"uri" => "at:space/" <> _ = s}, acc ->
-        case space_uri(s) do
-          {:space, ^s} -> if group_of(s) == group, do: {:cont, [s | acc]}, else: {:halt, :invalid}
-          _ -> {:halt, :invalid}
+      %{"uri" => "at:space/" <> rest = s}, acc ->
+        case String.split(rest, "/") do
+          [^group, type, key] ->
+            if nsid?(type) and record_key?(key), do: {:cont, [s | acc]}, else: {:halt, :invalid}
+
+          _ ->
+            {:halt, :invalid}
         end
 
       _, _ ->
@@ -3329,6 +3343,14 @@ defmodule AtMcp.Spaces do
   # The version of a post a like or repost names: always the one there now,
   # read from its space; a `cid` given must be that one. One that couldn't
   # be read is refused, nothing sent.
+  # A version the caller named must be the one checked; the refusal names
+  # no version.
+  defp named_version(cid, checked) when cid in [nil, ""], do: {:ok, checked}
+  defp named_version(checked, checked), do: {:ok, checked}
+
+  defp named_version(_cid, _checked),
+    do: invalid("cid", "isn't this post's version now; like or repost it as it is, without cid")
+
   defp current_version(session, uri, cid) do
     case space_record(session, uri) do
       {:ok, %{"cid" => now}}
@@ -3472,9 +3494,12 @@ defmodule AtMcp.Spaces do
   def prepare_space_subject(session, kind, uri, cid) when kind in [:like, :repost] do
     with {:record, space, _repo, _collection, _rkey} <- space_uri(uri) || :error,
          :ok <- may_post_in(session, space),
-         {:ok, named} <- current_version(session, uri, cid),
+         # The post as it is now, decided first, so a removed post's answer
+         # is always its removal, never its version.
+         {:ok, now} <- current_version(session, uri, nil),
          # A version the caller named is a precondition: never moved off.
-         {:ok, cid} <- may_act_on(session, uri, named, cid in [nil, ""]),
+         {:ok, checked} <- may_act_on(session, uri, now, cid in [nil, ""]),
+         {:ok, cid} <- named_version(cid, checked),
          {:ok, mine} <- own_records(session, space) do
       collection = AtMcp.Network.collection(kind)
 
@@ -6871,7 +6896,7 @@ defmodule AtMcp.Spaces do
   defp did_arg(_other, field), do: invalid(field, "must be a DID")
 
   defp rkey_arg(rkey) when is_binary(rkey) and rkey != "" do
-    if Regex.match?(~r/\A[A-Za-z0-9._:~-]{1,512}\z/, rkey) and rkey not in [".", ".."],
+    if record_key?(rkey),
       do: :ok,
       else: invalid("rkey", "must be a record key")
   end
