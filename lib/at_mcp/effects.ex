@@ -530,12 +530,7 @@ defmodule AtMcp.Effects do
   def get_thread(effects, uri, opts \\ [])
 
   # A hidden group post's reference names no post that can be read.
-  def get_thread(_effects, "hidden:" <> _, _opts),
-    do:
-      invalid(
-        "uri",
-        "is a hidden group post's reference: the post was removed, collapsed or withheld, so it can't be read"
-      )
+  def get_thread(_effects, "hidden:" <> _, _opts), do: hidden_ref("uri")
 
   # A post in a space (`at:space/` URI) is read from the space's own records.
   def get_thread(effects, "at:space/" <> _ = uri, _opts),
@@ -1266,6 +1261,8 @@ defmodule AtMcp.Effects do
   def reply(effects, uri, text, opts \\ [])
 
   # A reply to a post in a space goes in the same space.
+  def reply(_effects, "hidden:" <> _, _text, _opts), do: hidden_ref("uri")
+
   def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text),
     do: space_reply(effects, uri, text, opts)
 
@@ -1466,6 +1463,8 @@ defmodule AtMcp.Effects do
   # A like of a post in a space is written in that space.
   # Checked before a slot is taken (a member there; not already done), as a
   # public like or repost is.
+  def like(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
+
   def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
     do: space_subject(effects, :like, uri, cid)
 
@@ -1496,6 +1495,8 @@ defmodule AtMcp.Effects do
   def repost(effects, uri, cid \\ nil)
 
   # A repost of a post in a space is written in that space: its members see it.
+  def repost(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
+
   def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
     do: space_subject(effects, :repost, uri, cid)
 
@@ -3490,6 +3491,17 @@ defmodule AtMcp.Effects do
   end
 
   defp not_in_space(_uri, _field, _tool), do: :ok
+
+  # A hidden group post's reference (`hidden:…`, as a removed, collapsed or
+  # withheld post is shown) names no post that can be read or acted on.
+  defp hidden_ref(field),
+    do:
+      invalid(
+        field,
+        "is a hidden group post's reference: the post was removed, collapsed or withheld, so it can't be read or acted on"
+      )
+
+  defp space_free("hidden:" <> _, :ok, field), do: {:halt, hidden_ref(field)}
 
   defp space_free(uri, :ok, field) when is_binary(uri) do
     case not_in_space(uri, field, :get_posts) do

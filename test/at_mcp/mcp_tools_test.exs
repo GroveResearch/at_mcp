@@ -568,6 +568,25 @@ defmodule AtMcp.MCP.ToolsTest do
     assert text =~ "report_in_group"
     refute text =~ "Change actor"
 
+    # A hidden group post's reference names nothing to read or act on: each
+    # tool says so, and sends nothing.
+    hidden = "hidden:abcdefghijklmnop"
+
+    for {tool, args} <- [
+          {"get_posts", %{"uris" => [hidden]}},
+          {"get_thread", %{"uri" => hidden}},
+          {"like", %{"uri" => hidden}},
+          {"repost", %{"uri" => hidden}},
+          {"reply", %{"uri" => hidden, "text" => "hi"}}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "hidden group post's reference", tool
+      refute text =~ "Invalid at-uri", tool
+    end
+
     # The feed's one-line page points at the tool that reads a group post.
     page = %{
       "items" => [%{"uri" => post, "text" => "hi", "author" => "friend.test"}]

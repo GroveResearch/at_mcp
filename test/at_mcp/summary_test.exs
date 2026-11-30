@@ -387,6 +387,7 @@ defmodule AtMcp.SummaryTest do
             "withheld" => "unknown",
             "withheld_why" => "unreadable",
             "ref" => "hidden:abc",
+            "own" => true,
             "embed" => %{
               "$type" => "app.bsky.embed.recordWithMedia#view",
               "record" => %{"record" => %{"uri" => "at://author.test/app.bsky.feed.post/q"}},

@@ -315,6 +315,8 @@ defmodule AtMcp.Summary do
            "AT URI of the post this one replies to; null on the root"},
           {:removed_by, :string, [["removed_by"]],
            "In a group's feed: the group whose moderators took this post down, which has replies; its text isn't shown"},
+          {:own, :boolean, [["own"]],
+           "In a group, on a post shown without its text: true when it is this account's own post, which keeps its URI"},
           {:withheld, :string, [["withheld"]],
            "In a group: unknown when at_mcp couldn't read what it needs to check this post (the group's takedowns, or this account's mutes and blocks of its author); it is withheld, with no author, text or URI"},
           {:ref, :string, [["ref"]],

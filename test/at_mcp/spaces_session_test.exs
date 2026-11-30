@@ -1839,6 +1839,8 @@ defmodule AtMcp.SpacesSessionTest do
       refute own_text =~ "secret 3k5"
       # Its own post keeps its URI, as its moderation history names it.
       assert own.uri == uri.("did:plc:oauthagent", "3k5")
+      assert own.own == true
+      assert own_text =~ "Your post #{uri.("did:plc:oauthagent", "3k5")}"
 
       # A hidden post's reference names nothing to read.
       assert {:error, {:invalid_argument, "uri", _}} =

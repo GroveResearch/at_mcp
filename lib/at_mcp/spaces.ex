@@ -3994,7 +3994,12 @@ defmodule AtMcp.Spaces do
         "withheld_why"
       ])
       |> Map.put("ref", hidden_ref(view["uri"]))
-      |> then(&if(own?.(view["uri"]), do: Map.put(&1, "uri", view["uri"]), else: &1))
+      |> then(
+        &if(own?.(view["uri"]),
+          do: Map.merge(&1, %{"uri" => view["uri"], "own" => true}),
+          else: &1
+        )
+      )
       |> Map.update("record", %{}, &Map.take(&1, ["reply"]))
     end
   end

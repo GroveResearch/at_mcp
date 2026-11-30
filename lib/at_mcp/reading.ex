@@ -2980,6 +2980,9 @@ defmodule AtMcp.Reading do
     do:
       ~L"at_mcp couldn't read the group's spaces to check it (this account may have left the group)."
 
+  defp where(%{"own" => true, "uri" => uri}) when is_binary(uri),
+    do: cat([~L"Your post ", ident(uri)])
+
   defp where(%{"uri" => uri}) when is_binary(uri), do: cat([~L"The post ", ident(uri)])
   defp where(%{"ref" => ref}) when is_binary(ref), do: cat([~L"A post (", ident(ref), ~L")"])
   defp where(_post), do: ~L"A post"
