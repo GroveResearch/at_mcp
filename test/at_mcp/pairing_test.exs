@@ -441,7 +441,10 @@ defmodule AtMcp.PairingTest do
     refute File.exists?(pending_key)
     assert File.read!(target <> ".aside") == ~s({"kty":"EC","d":"someone-elses"})
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
-    assert Path.wildcard(target <> ".new-*") == []
+
+    assert Path.wildcard(
+             Path.join(AtMcp.AccountSetup.staging_dir(target), Path.basename(target) <> ".new-*")
+           ) == []
   end
 
   # After --cancel --force the name can hold a new pairing B: pairing A's
@@ -519,6 +522,58 @@ defmodule AtMcp.PairingTest do
     refute AtMcp.Pairing.Pending.cancelled?("scout", b["key_file"])
   end
 
+  # A late refusal from the stopped pairing A (the PDS saying, before any
+  # link, it can't host an agent signing in by key) discards A's own key
+  # only, never the record or key of B, which took the name meanwhile.
+  test "a late refusal of a stopped pairing discards only its own key", %{path: path} do
+    base = fakes(login_error: "signed_authorize_unsupported")
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    test = self()
+
+    helper = fn
+      "oauth.login", %{keyFile: a_key} = params ->
+        {:ok, %{stopped: "scout"}} =
+          AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel", "--force"],
+            pairing: fakes()
+          )
+
+        {:ok, b} =
+          AtMcp.Pairing.Pending.start("scout", %{
+            "kind" => "setup",
+            "principal" => "did:plc:other",
+            "handle" => nil,
+            "service" => @service
+          })
+
+        File.write!(b["key_file"], ~s({"kty":"EC","d":"b"}))
+        send(test, {:b, b, a_key})
+        base.helper.("oauth.login", params)
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    assert {:error, %Failure{detail: "signed_authorize_unsupported"}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: %{base | helper: helper}
+             )
+
+    assert_received {:b, b, a_key}
+    assert File.read!(record) |> Jason.decode!() == b
+    assert File.read!(b["key_file"]) == ~s({"kty":"EC","d":"b"})
+    refute File.exists?(a_key)
+  end
+
   # The same key already at the target was placed by an earlier run, not
   # this one: a refused save never removes it, and when that run saved the
   # account with it, the refusal is reconciled as success.
@@ -547,7 +602,10 @@ defmodule AtMcp.PairingTest do
     assert File.read!(target) == ~s({"kty":"EC","d":"same"})
     # The pending key is the pairing's to remove, after its record.
     assert File.exists?(pending)
-    assert Path.wildcard(target <> ".new-*") == []
+
+    assert Path.wildcard(
+             Path.join(AtMcp.AccountSetup.staging_dir(target), Path.basename(target) <> ".new-*")
+           ) == []
   end
 
   # The record goes before its key: never a record whose key is missing.
@@ -583,13 +641,47 @@ defmodule AtMcp.PairingTest do
 
     assert {:ok, :saved} =
              AtMcp.AccountSetup.install_key(pending, target, "did:plc:z", false, fn ->
-               [staged] = Path.wildcard(target <> ".new-*")
+               [staged] =
+                 Path.wildcard(
+                   Path.join(
+                     AtMcp.AccountSetup.staging_dir(target),
+                     Path.basename(target) <> ".new-*"
+                   )
+                 )
+
                send(test, {:mode, File.stat!(staged).mode |> Bitwise.band(0o777)})
                {:ok, :saved}
              end)
 
     assert_received {:mode, 0o600}
     assert File.stat!(target).mode |> Bitwise.band(0o777) == 0o600
+
+    # Staged in a directory only its owner can enter, made so if it was
+    # left open.
+    staging = AtMcp.AccountSetup.staging_dir(target)
+    assert File.stat!(staging).mode |> Bitwise.band(0o777) == 0o700
+    File.chmod!(staging, 0o755)
+    File.rm!(target)
+
+    assert {:ok, :saved} =
+             AtMcp.AccountSetup.install_key(pending, target, "did:plc:z", false, fn ->
+               send(test, {:dir_mode, File.stat!(staging).mode |> Bitwise.band(0o777)})
+               {:ok, :saved}
+             end)
+
+    assert_received {:dir_mode, 0o700}
+
+    # Something not a directory there: nothing is staged, and nothing placed.
+    File.rm_rf!(staging)
+    File.write!(staging, "")
+    File.rm!(target)
+
+    assert {:error, {:key_not_placed, ^staging, ^pending}} =
+             AtMcp.AccountSetup.install_key(pending, target, "did:plc:z", false, fn ->
+               {:ok, :saved}
+             end)
+
+    refute File.exists?(target)
   end
 
   # A save that fails takes back the key it placed; when that fails too,

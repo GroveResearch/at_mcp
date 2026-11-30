@@ -348,7 +348,7 @@ defmodule AtMcp.AccountSetup do
                deps
              )
            end)
-           |> unsettled(id),
+           |> unsettled(id, pending["key_file"]),
          key_file = AtMcp.Spaces.key_path(paired.did),
          account = %{
            "id" => id,
@@ -434,7 +434,7 @@ defmodule AtMcp.AccountSetup do
                deps
              )
            end)
-           |> unsettled(id),
+           |> unsettled(id, pending["key_file"]),
          key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
          # As setup's: under the pairing's lock and the DID's, not after a
          # cancel; the new key placed and the account saved before the
@@ -791,8 +791,8 @@ defmodule AtMcp.AccountSetup do
           # Cancelled, its key kept for the pairing's time: the same command
           # again takes it up, so an agent made from a link is found and saved.
           Map.has_key?(pending, "cancelled_until") ->
-            :ok = AtMcp.Pairing.Pending.resume(id)
-            {:ok, Map.delete(pending, "cancelled_until"), true}
+            with :ok <- AtMcp.Pairing.Pending.resume(id, pending["key_file"]),
+                 do: {:ok, Map.delete(pending, "cancelled_until"), true}
 
           true ->
             {:ok, pending, true}
@@ -809,7 +809,7 @@ defmodule AtMcp.AccountSetup do
 
   # Waiting ran out, or something failed after the key was made: whether the
   # principal acted is unknown, so the key stays for a resume or a cancel.
-  defp unsettled(result, id) do
+  defp unsettled(result, id, key_file) do
     case result do
       {:ok, _} = ok ->
         ok
@@ -818,13 +818,18 @@ defmodule AtMcp.AccountSetup do
         {:error, :pairing_unsettled}
 
       # Refused before any link was shown: nothing can exist for this key.
+      # Only this pairing's: never another the name holds by now.
       {:error, {:before_link, failure}} ->
-        _ = AtMcp.Pairing.Pending.discard(id)
+        _ = AtMcp.Pairing.Pending.discard(id, key_file)
         {:error, failure}
 
       # Cancelled from another terminal while this waited.
       {:error, :pairing_cancelled} ->
-        {:error, {:pairing_cancelled, AtMcp.Pairing.Pending.cancelled_until(id)}}
+        case AtMcp.Pairing.Pending.outcome(id, key_file) do
+          {:cancelled, until} -> {:error, {:pairing_cancelled, until}}
+          {:stopped, key_file} -> {:error, {:pairing_stopped, id, key_file}}
+          :gone -> {:error, {:pairing_cancelled, nil}}
+        end
 
       error ->
         error
@@ -1114,11 +1119,18 @@ defmodule AtMcp.AccountSetup do
   # stopped): a save refused then is that run's success, reconciled as one.
   def install_key(pending_key, target, did, replace?, save, saved_already \\ fn -> :none end) do
     AtMcp.Pairing.Pending.with_did(did, fn ->
+      staging = staging_dir(target)
+
       staged =
-        target <> ".new-" <> Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
+        Path.join(
+          staging,
+          Path.basename(target) <>
+            ".new-" <> Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
+        )
 
       result =
-        with :ok <- copy_private(pending_key, staged),
+        with :ok <- private_dir(staging, pending_key),
+             :ok <- copy_private(pending_key, staged),
              {:ok, placed} <- place(staged, target, pending_key, replace?) do
           case save.() do
             {:ok, _} = saved ->
@@ -1138,7 +1150,29 @@ defmodule AtMcp.AccountSetup do
     end)
   end
 
-  # Made 0600 before any of the key is written into it.
+  @doc false
+  # Where a key is staged: a directory of its own beside the target, so on
+  # the same filesystem (a hard link places it) and reachable by no one but
+  # its owner, since a file can't be given its mode as it is opened here.
+  def staging_dir(target), do: Path.join(Path.dirname(target), ".at_mcp-staging")
+
+  # Made 0700 if missing; one already there must be a directory no one else
+  # can enter, or nothing is staged in it.
+  defp private_dir(dir, pending_key) do
+    _ = File.mkdir(dir)
+
+    with {:ok, %{type: :directory}} <- File.lstat(dir),
+         :ok <- File.chmod(dir, 0o700),
+         {:ok, %{mode: mode}} <- File.lstat(dir),
+         0 <- Bitwise.band(mode, 0o077) do
+      :ok
+    else
+      _ -> {:error, {:key_not_placed, dir, pending_key}}
+    end
+  end
+
+  # Made 0600 before any of the key is written into it, in a directory only
+  # its owner can enter.
   defp copy_private(from, to) do
     with {:ok, body} <- File.read(from),
          {:ok, file} <- :file.open(String.to_charlist(to), [:write, :binary, :exclusive, :raw]) do
@@ -1514,6 +1548,10 @@ defmodule AtMcp.AccountSetup do
   defp message({:found_but_cancelled, "repair", id, _handle, did, _}),
     do:
       "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key, and at_mcp-accounts repair #{id} makes a new one."
+
+  defp message({:pairing_stopped, id, key_file}),
+    do:
+      "This pairing was stopped (--cancel --force) while this command waited. Its key stays in #{key_file}: if an agent was made from a link it printed, save it with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{key_file} (delve.town/agents lists its DID); otherwise remove the file."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:

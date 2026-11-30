@@ -236,11 +236,14 @@ defmodule AtMcp.Pairing.Pending do
     do: locked("did-" <> String.replace(did, ~r/[^A-Za-z0-9._-]/, "_"), fun)
 
   @doc "Takes a cancelled pairing up again, as the same command run again does."
-  def resume(name) do
+  def resume(name, key_file) do
     locked(name, fn ->
       case do_load(name) do
-        {:ok, pending} -> write(name, Map.delete(pending, "cancelled_until"))
-        _ -> :ok
+        {:ok, %{"key_file" => ^key_file} = pending} ->
+          write(name, Map.delete(pending, "cancelled_until"))
+
+        _ ->
+          {:error, :pairing_cancelled}
       end
     end)
   end
@@ -296,6 +299,22 @@ defmodule AtMcp.Pairing.Pending do
 
   @doc "Its key and record go, now: refused before any link was shown, or past its time."
   def discard(name), do: locked(name, fn -> do_discard(name) end)
+
+  @doc """
+  The pairing whose key is `key_file` goes, refused before any link was
+  shown: its own key, and its record only if the name still holds it, so a
+  late refusal never touches another pairing under the name.
+  """
+  def discard(name, key_file) do
+    locked(name, fn ->
+      with {:ok, body} <- File.read(path(name)),
+           {:ok, %{"key_file" => ^key_file}} <- Jason.decode(body),
+           do: File.rm(path(name))
+
+      _ = File.rm(key_file)
+      :none
+    end)
+  end
 
   defp do_discard(name) do
     with {:ok, body} <- File.read(path(name)),
