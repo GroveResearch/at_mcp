@@ -1919,8 +1919,14 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
 
+      # The background sync registers the group and finds the grant lapsed;
+      # get_my_groups then says so from what it found, asking nothing.
+      assert {:ok, [_]} = AtMcp.Effects.spaces(ctx.effects, :group_spaces, [[register: true]])
+      _ = receive_all_registers(0)
+
       assert {:ok, %{groups: [g]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true])
       assert g.appview_lost == true and g.appview_request == "urn:req:lost"
+      assert receive_all_registers(0) == 0
 
       assert AtMcp.Reading.groups(Jason.decode!(Jason.encode!(%{groups: [g]}))) =~
                "Delvetown isn't hearing from this group"
@@ -2615,6 +2621,27 @@ defmodule AtMcp.SpacesSessionTest do
       # group isn't one of the thirty.
       dids = MapSet.new(thirty, & &1.did)
       assert reads |> Enum.filter(&(&1 in dids)) |> length() == 10
+
+      # A page of twenty groups whose grants lapsed: answered from what the
+      # sync found, with no registration and no approval on the way.
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{status: "grantNeeded", requestUri: "urn:req:lapsed"}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      _ = receive_all_registers(0)
+      approvals = fn -> Enum.count(calls(ctx.log), &(&1["method"] =~ "approve")) end
+      before = approvals.()
+
+      {micros, {:ok, %{groups: shown}}} =
+        :timer.tc(fn ->
+          AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [true, %{limit: 20, cursor: nil}])
+        end)
+
+      assert length(shown) == 20
+      assert micros < 5_000_000
+      assert receive_all_registers(0) == 0
+      assert approvals.() == before
     end
 
     test "the notifications path asks whether the levels are served once per service, an hour, through the real read",

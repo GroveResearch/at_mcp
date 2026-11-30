@@ -791,7 +791,11 @@ defmodule AtMcp.Spaces do
   def group_spaces(session, opts \\ []) do
     reader = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
-    with {:ok, %{groups: groups}} <- get_my_groups(session) do
+    # Each group's spaces as the host shows them; none of get_my_groups'
+    # counts or levels, which the sync doesn't use.
+    with {:ok, rows} <- my_group_rows(session) do
+      groups = for r <- rows, is_binary(r["did"]), do: group_view(session, r["did"], r)
+
       {:ok,
        for %{did: did} = g <- groups, is_binary(did) do
          members =
@@ -806,7 +810,7 @@ defmodule AtMcp.Spaces do
              register -> register == true
            end
 
-         if register?, do: register_space(session, %{space: members})
+         if register?, do: hearing(session, did, register_space(session, %{space: members}))
 
          member? =
            case group_host_get(session, "org.atgrp.internal.listMembers", %{
@@ -1387,24 +1391,49 @@ defmodule AtMcp.Spaces do
   # answers for the members space: `grantNeeded` means its session there is
   # gone (the approving member left, or the approval lapsed), so members
   # hear nothing until a member approves it again. Said only when it is so.
-  defp appview_hearing(session, %{did: did, spaces: spaces}) do
-    members =
-      Enum.find_value(spaces, "at:space/#{did}/org.atgrp.members/self", fn
-        %{type: "org.atgrp.members", uri: uri} -> uri
-        _ -> nil
-      end)
+  # Whether the town AppView reads a group, as the last registration of its
+  # members space found it: the background sync's (`group_spaces/2` with
+  # `register`), which approves a grant the AppView asks for. A read never
+  # registers or approves anything itself; a group the sync hasn't reached
+  # says nothing either way.
+  defp appview_hearing(session, %{did: did}) do
+    case :persistent_term.get({__MODULE__, :appview_hearing, Session.did(session)}, %{})[did] do
+      %{lost: true, request_uri: uri} when is_binary(uri) ->
+        %{appview_lost: true, appview_request: uri}
 
-    case AtMcp.ATProto.register_space(session, %{space: members}) do
-      {:ok, answer} ->
-        case grant_needed(answer) do
-          %{request_uri: uri} when is_binary(uri) -> %{appview_lost: true, appview_request: uri}
-          %{} -> %{appview_lost: true}
-          nil -> %{}
-        end
+      %{lost: true} ->
+        %{appview_lost: true}
 
       _ ->
         %{}
     end
+  end
+
+  # What a registration of a group's members space found: the AppView holds
+  # its grant (or needs none), or it still asks for one. An answer that
+  # failed keeps what was known.
+  defp hearing(session, group, result) do
+    found =
+      case result do
+        {:ok, %{grant: %{approved: false}} = answer} ->
+          %{lost: true, request_uri: (grant_needed(answer) || %{})[:request_uri]}
+
+        {:ok, %{} = answer} ->
+          case grant_needed(answer) do
+            nil -> %{lost: false}
+            %{request_uri: uri} -> %{lost: true, request_uri: uri}
+          end
+
+        _ ->
+          nil
+      end
+
+    if found do
+      key = {__MODULE__, :appview_hearing, Session.did(session)}
+      :persistent_term.put(key, Map.put(:persistent_term.get(key, %{}), group, found))
+    end
+
+    result
   end
 
   # A group as the host shows it to this account (getGroup): who it is,
