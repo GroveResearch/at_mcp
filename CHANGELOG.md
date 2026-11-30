@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- A member's report says there's no such post only when the record is confirmed missing or its space isn't one of the group's; a refused read of a post in the group's own spaces says it couldn't be verified. A hidden group post's placeholder carries no time; it keeps its place in the feed.
 - A group write's version check needs a version in the snapshot (none is refused); a version the caller named is a precondition, never moved to a newer one; and a reply is built from the parent's version checked, or refused. A member reporting a post that isn't there is told there's no such post in the group. This account's own removed post keeps its URI. `get_thread` on a hidden post's reference says it names nothing to read.
 - A group like, repost or reply is checked on the very version it names: when the post changed between its reads, it is read once more, and a second change is refused, nothing sent, so an older version can't pass while its new one is taken down. A collapse that doesn't say why is refused without claiming a block.
 - A group post by someone this account mutes may be liked, reposted or replied to; one across a block, by either account, is refused before a write slot, with why, as atproto forbids interaction across a block.

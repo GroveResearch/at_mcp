@@ -164,6 +164,10 @@ const methods = {
   },
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // A space this account may not read, where a test says so.
+    if ((fixture().deny ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }
+    }
     // Another account's record a test puts there (the fixture's records, by
     // URI, with its cid), or one this helper wrote. A list is the record as
     // each read finds it, one read after another, the last staying: a

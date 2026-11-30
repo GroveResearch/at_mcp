@@ -1437,10 +1437,13 @@ defmodule AtMcp.Spaces do
       {_, other} ->
         message =
           case other do
-            # This account is a member (asked first), so a post it can't
-            # read in the group's spaces isn't there for it to report.
+            # Refused: absent only where the space isn't one of the group's;
+            # in one of its spaces, it can't be told apart from a post this
+            # account may not read.
             {:error, %Failure{kind: :refused}} ->
-              "There's no such post in this group's spaces. Nothing was sent."
+              if group_space?(session, uri),
+                do: "This account couldn't verify that post, so nothing was sent.",
+                else: "There's no such post in this group's spaces. Nothing was sent."
 
             {:error, f} ->
               "The post couldn't be read just now to check it before reporting (#{to_failure(f).message}), so nothing was sent."
@@ -1454,6 +1457,21 @@ defmodule AtMcp.Spaces do
   end
 
   defp reported_exists(_session, _subject, cid), do: {:ok, cid}
+
+  # Whether the space a record's URI names is one of its group's, as the
+  # group host lists them; one it can't say counts as the group's, so no
+  # absence is claimed.
+  defp group_space?(session, uri) do
+    {:record, space, _, _, _} = space_uri(uri)
+
+    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group_of(space)}) do
+      {:ok, %{"spaces" => spaces}} when is_list(spaces) ->
+        Enum.any?(spaces, &(&1["uri"] == space))
+
+      _ ->
+        true
+    end
+  end
 
   # A member reported by DID, named as the town names them, for the answer.
   defp subject_handle(session, "did:" <> _ = did) do
@@ -3966,8 +3984,9 @@ defmodule AtMcp.Spaces do
     if visible?(view) do
       view
     else
+      # No time: with the feed's order, a time could tell which post it was
+      # to someone who saw it before. Its place in the list is its order.
       Map.take(view, [
-        "indexedAt",
         "record",
         "removed_by",
         "collapsed",

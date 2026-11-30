@@ -1792,6 +1792,15 @@ defmodule AtMcp.SpacesSessionTest do
       # One taken down and since deleted, with a reply: a placeholder.
       assert %{removed_by: "G"} = by[AtMcp.Spaces.hidden_ref(gone)]
 
+      # A placeholder carries no time, but keeps its place in the feed's
+      # order: newest first, as it was decided.
+      assert is_nil(by[ref].indexed_at)
+      order = Enum.map(items, &(&1.uri || &1.ref))
+      at = &Enum.find_index(order, fn x -> x == &1 end)
+      # The removed 10:01 post sits after the 10:02 reply to it, and last.
+      assert at.(uri.("did:plc:oauthagent", "3k2")) < at.(ref)
+      assert at.(ref) == length(order) - 1 or at.(AtMcp.Spaces.hidden_ref(gone)) > at.(ref)
+
       # Nowhere in the whole payload, nested fields included: the removed
       # posts' URIs (their authors' DIDs) or text.
       json = Jason.encode!(items)
@@ -3548,6 +3557,45 @@ defmodule AtMcp.SpacesSessionTest do
                  made_up,
                  "spam"
                ])
+
+      # One in the group's own feed whose read is refused (a scope, a
+      # permission): it may be there, so it isn't called absent.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          records: %{@post => %{cid: "bafypost", value: %{text: "buy now"}}},
+          deny: [
+            "at:space/did:plc:group/town.delve.space.feed/general",
+            "at:space/did:plc:group/town.delve.space.feed/nowhere"
+          ]
+        })
+      )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                message: "This account couldn't verify that post, so nothing was sent."
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 @post,
+                 "spam"
+               ])
+
+      # Refused too, but in a space that isn't the group's: absent.
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                message: "There's no such post in this group's spaces. Nothing was sent."
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 made_up,
+                 "spam"
+               ])
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{records: %{@post => %{cid: "bafypost", value: %{text: "buy now"}}}})
+      )
 
       # The group host takes a report of any URI in its spaces without
       # looking, so a post that isn't there, or not at that version, is
