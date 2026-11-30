@@ -149,15 +149,22 @@ defmodule AtMcp.Accounts do
     :ok = Store.account(:reset_runtime)
     configs = Map.new(AtMcp.Identities.env_identity_specs(), &{to_string(&1[:id]), &1})
 
+    config_path =
+      if(
+        AtMcp.Identities.boot_from_env?() and
+          Application.get_env(:at_mcp, :accounts_file),
+        do: AtMcp.AccountConfig.path()
+      )
+
     {:ok,
      %{
        configs: configs,
-       config_path:
-         if(
-           AtMcp.Identities.boot_from_env?() and
-             Application.get_env(:at_mcp, :accounts_file),
-           do: AtMcp.AccountConfig.path()
-         ),
+       # Each account's entry as the accounts file had it at the last start
+       # or reload, so a reload can say which fields changed, those read
+       # where they are used (`rotation_key`, `wake`) as well as those an
+       # account runs with.
+       entries: saved_entries(config_path),
+       config_path: config_path,
        supervisor: nil,
        monitor: nil,
        retry_ms: @retry_first_ms,
@@ -330,13 +337,30 @@ defmodule AtMcp.Accounts do
       Enum.each(changed, &Store.account({:register, &1}))
       state = invalidate(%{state | configs: configs}, Enum.uniq(affected ++ stop_ids))
 
+      # Every field of an account's entry that differs from the last start
+      # or reload took effect with it: those it runs with by its restart,
+      # the rest because they are read where they are used. An account is
+      # unchanged only when none did and it wasn't restarted.
+      entries = saved_entries(state.config_path)
+
+      fields =
+        for {id, entry} <- entries,
+            Map.has_key?(configs, id),
+            changed = changed_fields(state.entries[id], entry),
+            changed != [],
+            into: %{},
+            do: {id, changed}
+
+      state = %{state | entries: entries}
+
       plan = %{
         configs: configs,
         changed: changed,
         removed: removed,
         stop: stop_ids,
         previously_disconnected: previously_disconnected,
-        unchanged: Enum.sort(Map.keys(configs) -- changed)
+        changed_fields: fields,
+        unchanged: Enum.sort(Map.keys(configs) -- (changed ++ Map.keys(fields)))
       }
 
       {:noreply, launch(state, affected ++ stop_ids, {:reload, plan}, from)}
@@ -802,6 +826,27 @@ defmodule AtMcp.Accounts do
         state = invalidate(state, [id])
         {:noreply, launch(state, [id], {:start, id, opts, replace?}, from)}
     end
+  end
+
+  defp saved_entries(nil), do: %{}
+
+  defp saved_entries(path) do
+    case AtMcp.AccountConfig.load(path) do
+      {:ok, accounts} -> Map.new(accounts, &{to_string(&1["id"]), &1})
+      _ -> %{}
+    end
+  end
+
+  # The names of the fields that differ between an account's two entries
+  # (a new account has none of its own to compare: it is started).
+  defp changed_fields(nil, _entry), do: []
+
+  defp changed_fields(old, new) do
+    (Map.keys(old) ++ Map.keys(new))
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 == "id"))
+    |> Enum.filter(&(Map.get(old, &1) != Map.get(new, &1)))
+    |> Enum.sort()
   end
 
   # Whether two configurations of one account say the same thing. Options are

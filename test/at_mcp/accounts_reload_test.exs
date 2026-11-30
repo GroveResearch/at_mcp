@@ -127,6 +127,28 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(b["id"])
   end
 
+  # A rotation key is read where it is used, so it takes effect at a reload
+  # without a restart: the reload names it, and says "unchanged" only of an
+  # account none of whose fields changed.
+  test "reload names every field that took effect, a rotation key's too, and unchanged only when nothing did",
+       %{config_file: file, rows: [a, b]} do
+    owners = Enum.map([a, b], &Identity.whereis(&1["id"]))
+    key = "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"
+    write(file, [Map.put(a, "rotation_key", key), b])
+
+    assert {:ok, result} = Accounts.reload()
+    assert result.changed_fields == %{a["id"] => ["rotation_key"]}
+    assert result.unchanged == [b["id"]]
+    # Not restarted: the key is read where it is used.
+    assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
+    assert {:ok, ^key} = AtMcp.Spaces.principal_rotation_key(a["did"])
+
+    # Nothing changed since: both unchanged, no fields named.
+    assert {:ok, again} = Accounts.reload()
+    assert again.changed_fields == %{}
+    assert again.unchanged == Enum.sort([a["id"], b["id"]])
+  end
+
   test "an invalid or missing whole file leaves every current owner untouched", %{
     config_file: file,
     rows: [a, b]
