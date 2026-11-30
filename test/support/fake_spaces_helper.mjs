@@ -164,6 +164,10 @@ const methods = {
   },
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // A generic NotFound for a record, where a test says so.
+    if ((fixture().not_found ?? []).includes(uri)) {
+      throw { class: 'refused', code: 'NotFound', status: 404, message: 'not found' }
+    }
     // A space this account may not read, where a test says so.
     if ((fixture().deny ?? []).includes(p.space)) {
       throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.space}"` }

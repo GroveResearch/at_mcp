@@ -1134,13 +1134,18 @@ defmodule AtMcp.SpacesSessionTest do
               accepted: true
             })
         },
-        spaces: [
-          %{uri: "at:space/did:plc:group/org.atgrp.members/self", spaceType: "org.atgrp.members"},
-          %{
-            uri: "at:space/did:plc:group/town.delve.space.feed/general",
-            spaceType: "town.delve.space.feed"
-          }
-        ]
+        # The group's spaces, or what a test says the host lists.
+        spaces:
+          Application.get_env(:at_mcp, :spaces_session_test_group_spaces, [
+            %{
+              uri: "at:space/did:plc:group/org.atgrp.members/self",
+              spaceType: "org.atgrp.members"
+            },
+            %{
+              uri: "at:space/did:plc:group/town.delve.space.feed/general",
+              spaceType: "town.delve.space.feed"
+            }
+          ])
       })
     end
 
@@ -3405,6 +3410,7 @@ defmodule AtMcp.SpacesSessionTest do
         Application.delete_env(:at_mcp, :spaces_session_test_report)
         Application.delete_env(:at_mcp, :spaces_session_test_appeal)
         Application.delete_env(:at_mcp, :spaces_session_test_self_history)
+        Application.delete_env(:at_mcp, :spaces_session_test_group_spaces)
         File.rm(AtMcp.Spaces.sent_path())
 
         if previous,
@@ -3591,6 +3597,42 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
                  "did:plc:group",
                  made_up,
+                 "spam"
+               ])
+
+      # But only when the group host's list of its spaces is well-formed: an
+      # entry that isn't a space of the group decides nothing.
+      Application.put_env(:at_mcp, :spaces_session_test_group_spaces, [%{uri: "garbage"}])
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                message: "This account couldn't verify that post, so nothing was sent."
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 made_up,
+                 "spam"
+               ])
+
+      Application.delete_env(:at_mcp, :spaces_session_test_group_spaces)
+
+      # A generic NotFound, not the PDS's RecordNotFound, isn't proof the
+      # post is missing.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          records: %{@post => %{cid: "bafypost", value: %{text: "buy now"}}},
+          not_found: [@post]
+        })
+      )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                message: "This account couldn't verify that post, so nothing was sent."
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 "did:plc:group",
+                 @post,
                  "spam"
                ])
 

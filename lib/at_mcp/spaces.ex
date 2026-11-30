@@ -1427,7 +1427,8 @@ defmodule AtMcp.Spaces do
       {_, {:ok, %{"cid" => now, "value" => %{}}}} when is_binary(now) ->
         {:ok, now}
 
-      {_, {:error, %Failure{detail: detail}}} when detail in ["RecordNotFound", "NotFound"] ->
+      # Only the PDS's own RecordNotFound proves it isn't there.
+      {_, {:error, %Failure{detail: "RecordNotFound"}}} ->
         {:error,
          Failure.new(:refused,
            detail: :report_unchecked,
@@ -1441,9 +1442,10 @@ defmodule AtMcp.Spaces do
             # in one of its spaces, it can't be told apart from a post this
             # account may not read.
             {:error, %Failure{kind: :refused}} ->
-              if group_space?(session, uri),
-                do: "This account couldn't verify that post, so nothing was sent.",
-                else: "There's no such post in this group's spaces. Nothing was sent."
+              case group_space(session, uri) do
+                :outside -> "There's no such post in this group's spaces. Nothing was sent."
+                _ -> "This account couldn't verify that post, so nothing was sent."
+              end
 
             {:error, f} ->
               "The post couldn't be read just now to check it before reporting (#{to_failure(f).message}), so nothing was sent."
@@ -1459,18 +1461,33 @@ defmodule AtMcp.Spaces do
   defp reported_exists(_session, _subject, cid), do: {:ok, cid}
 
   # Whether the space a record's URI names is one of its group's, as the
-  # group host lists them; one it can't say counts as the group's, so no
-  # absence is claimed.
-  defp group_space?(session, uri) do
+  # group host lists them: :inside, :outside, or :unknown when the list
+  # couldn't be read or any entry in it isn't a well-formed space of the
+  # group. Only :outside is taken as the post not being there.
+  defp group_space(session, uri) do
     {:record, space, _, _, _} = space_uri(uri)
+    group = group_of(space)
 
-    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group_of(space)}) do
-      {:ok, %{"spaces" => spaces}} when is_list(spaces) ->
-        Enum.any?(spaces, &(&1["uri"] == space))
-
-      _ ->
-        true
+    with {:ok, %{"spaces" => [_ | _] = spaces}} <-
+           group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}),
+         listed when is_list(listed) <- listed_spaces(spaces, group) do
+      if space in listed, do: :inside, else: :outside
+    else
+      _ -> :unknown
     end
+  end
+
+  defp listed_spaces(spaces, group) do
+    Enum.reduce_while(spaces, [], fn
+      %{"uri" => "at:space/" <> _ = s}, acc ->
+        case space_uri(s) do
+          {:space, ^s} -> if group_of(s) == group, do: {:cont, [s | acc]}, else: {:halt, :invalid}
+          _ -> {:halt, :invalid}
+        end
+
+      _, _ ->
+        {:halt, :invalid}
+    end)
   end
 
   # A member reported by DID, named as the town names them, for the answer.

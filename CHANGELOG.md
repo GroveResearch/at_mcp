@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- A report's precheck takes only the PDS's RecordNotFound as a post missing, and a group's list of spaces only when every entry is a well-formed space of the group; otherwise it says it couldn't verify the post.
 - `get_posts`, `get_thread`, `like`, `repost` and `reply` refuse a hidden group post's reference (`hidden:…`) in words, before anything is sent. This account's own removed post reads "Your post …" (`own`).
 - A member's report says there's no such post only when the record is confirmed missing or its space isn't one of the group's; a refused read of a post in the group's own spaces says it couldn't be verified. A hidden group post's placeholder carries no time; it keeps its place in the feed.
 - A group write's version check needs a version in the snapshot (none is refused); a version the caller named is a precondition, never moved to a newer one; and a reply is built from the parent's version checked, or refused. A member reporting a post that isn't there is told there's no such post in the group. This account's own removed post keeps its URI. `get_thread` on a hidden post's reference says it names nothing to read.
