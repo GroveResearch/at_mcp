@@ -3994,10 +3994,10 @@ defmodule AtMcp.Spaces do
   # A batch that failed after some of its writes went through: said as what
   # was done and what wasn't (refused: surely not done) or may have been
   # (no answer), never as nothing changed.
-  # A count that isn't one of the batch's own (none, or all of it or more):
-  # how much went through isn't known.
+  # A count that isn't one of the batch's own (not a positive number, or all
+  # of it or more): how much went through isn't known.
   defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls)
-       when n >= length(calls) do
+       when not is_integer(n) or n < 1 or n >= length(calls) do
     {:error,
      %{
        f

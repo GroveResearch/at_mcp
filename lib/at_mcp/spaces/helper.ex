@@ -461,11 +461,14 @@ defmodule AtMcp.Spaces.Helper do
     Failure.new(String.to_existing_atom(class),
       # A batch that failed after some of its calls went through
       # (`group.act`): how many did, with the failure's own code.
+      # A count that is there but isn't one (negative, zero, not a number)
+      # is kept as it came: how much went through is then unknown. No count
+      # at all is an ordinary failure.
       detail:
-        case data["completed"] do
-          n when is_integer(n) and n > 0 -> {:after_completed, data["code"], n}
-          _ -> data["code"]
-        end,
+        if(Map.has_key?(data, "completed"),
+          do: {:after_completed, data["code"], data["completed"]},
+          else: data["code"]
+        ),
       status: data["status"],
       message: error["message"]
     )

@@ -3185,6 +3185,29 @@ defmodule AtMcp.SpacesSessionTest do
               }} = AtMcp.Spaces.add_notifications_member(session_of(), "did:plc:group")
 
       assert some =~ "Some of this may have been done"
+
+      # A count that is there but isn't one: unknown too, never a definite
+      # refusal.
+      for completed <- [-1, 0, "1"] do
+        File.write!(
+          ctx.fixture,
+          Jason.encode!(%{
+            group_refuse: "no_such_host",
+            group_refuse_after: 1,
+            group_refuse_completed: completed
+          })
+        )
+
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  kind: :indeterminate,
+                  detail: {:partially_done, nil, "no_such_host"},
+                  message: unknown
+                }} = AtMcp.Spaces.add_notifications_member(session_of(), "did:plc:group"),
+               inspect(completed)
+
+        assert unknown =~ "Some of this may have been done"
+      end
     end
 
     # A refusal of an app's request, of any kind but ExpiredRequest, is
