@@ -1008,13 +1008,31 @@ defmodule AtMcp.Effects do
     with :ok <- AtMcp.Spaces.check(op, args), do: spaces_call(effects, op, args, verb)
   end
 
+  # A write whose checks read something first runs them before it is
+  # dispatched (`take_and_write/4`'s prepare): what they can't read now is
+  # said as retryable with nothing sent, never as an unknown outcome.
+  @spaces_checked %{endorse_agent: {:endorse_check, :write_endorsement}}
+
   defp spaces_call(effects, op, args, verb) do
-    if op in @spaces_reads,
-      do: with_session(effects, fn backend, session -> backend.spaces(session, op, args) end),
-      else:
+    cond do
+      op in @spaces_reads ->
+        with_session(effects, fn backend, session -> backend.spaces(session, op, args) end)
+
+      Map.has_key?(@spaces_checked, op) ->
+        {check, write} = Map.fetch!(@spaces_checked, op)
+
+        take_and_write(
+          effects,
+          verb || op,
+          fn backend, session -> backend.spaces(session, check, args) end,
+          fn checked -> fn backend, session -> backend.spaces(session, write, [checked]) end end
+        )
+
+      true ->
         take_and_write(effects, verb || op, fn backend, session ->
           backend.spaces(session, op, args)
         end)
+    end
   end
 
   @doc "One of the network's published policy pages (`AtMcp.Network.policy_url/1`)."

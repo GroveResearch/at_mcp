@@ -2850,27 +2850,33 @@ defmodule AtMcp.SpacesSessionTest do
     # A stand-in PLC directory: each DID's document names this PDS and a
     # signing key; did:plc:gone has none.
     get "/plc/:did" do
-      if did == "did:plc:gone" do
-        send_resp(conn, 404, "not found")
-      else
-        agent_of = Application.get_env(:at_mcp, :spaces_session_test_agent_of, %{})[did] || []
+      cond do
+        did == "did:plc:gone" ->
+          send_resp(conn, 404, "not found")
 
-        json(conn, %{
-          id: did,
-          alsoKnownAs:
-            ["at://#{did}.test"] ++ Enum.map(agent_of, &"https://ident.link/agent-of/#{&1}"),
-          verificationMethod: [
-            %{id: "#{did}#atproto", type: "Multikey", publicKeyMultibase: "zQ3shKey"}
-          ],
-          service: [
-            %{
-              id: "#atproto_pds",
-              type: "AtprotoPersonalDataServer",
-              serviceEndpoint:
-                Application.get_env(:at_mcp, :spaces_session_test_doc_pds, "https://pds.test")
-            }
-          ]
-        })
+        # A directory failing, where a test asks for it.
+        did == "did:plc:broken" ->
+          send_resp(conn, 503, "unavailable")
+
+        true ->
+          agent_of = Application.get_env(:at_mcp, :spaces_session_test_agent_of, %{})[did] || []
+
+          json(conn, %{
+            id: did,
+            alsoKnownAs:
+              ["at://#{did}.test"] ++ Enum.map(agent_of, &"https://ident.link/agent-of/#{&1}"),
+            verificationMethod: [
+              %{id: "#{did}#atproto", type: "Multikey", publicKeyMultibase: "zQ3shKey"}
+            ],
+            service: [
+              %{
+                id: "#atproto_pds",
+                type: "AtprotoPersonalDataServer",
+                serviceEndpoint:
+                  Application.get_env(:at_mcp, :spaces_session_test_doc_pds, "https://pds.test")
+              }
+            ]
+          })
       end
     end
 
@@ -3647,6 +3653,78 @@ defmodule AtMcp.SpacesSessionTest do
       assert made.automation_label =~ "agent's own at_mcp"
       refute Enum.any?(calls(ctx.log), &(&1["method"] in ["key.generate", "key.prove"]))
       refute File.exists?(AtMcp.Spaces.key_path("did:plc:newagent"))
+    end
+
+    # An endorsement completes a pair the agent's identity starts: written
+    # only for an agent naming this account (agent-of), never for this
+    # account or its own principal, and not on a guess when the identity
+    # can't be read.
+    test "endorse_agent endorses only an agent whose identity names this account", ctx do
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        "did:plc:mine" => ["did:plc:oauthagent"],
+        "did:plc:wren" => ["did:plc:someoneelse"]
+      })
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagent"},
+        {:ok, "did:plc:boss"}
+      )
+
+      on_exit(fn ->
+        for k <- [:plc_url, :spaces_session_test_doc_pds, :spaces_session_test_agent_of],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      endorse = &AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [&1])
+
+      written = fn ->
+        for {:request, :post, url, _, _} <- receive_all(),
+            url =~ "com.atproto.repo.putRecord",
+            do: url
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused}} = endorse.("did:plc:oauthagent")
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: own}} =
+               endorse.("did:plc:boss")
+
+      assert own =~ "own principal"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_agent_of, message: other}} =
+               endorse.("did:plc:wren")
+
+      assert other =~ "doesn't name this account"
+
+      # The directory says there is no such identity: a refusal, nothing sent.
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_identity}} = endorse.("did:plc:gone")
+
+      # It fails, or can't be reached: not a no, and not a write whose outcome
+      # is unknown either: nothing was sent, and trying again is safe.
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: :identity_unavailable,
+                message: m
+              }} =
+               endorse.("did:plc:broken")
+
+      assert m =~ "trying again is safe"
+
+      Application.put_env(:at_mcp, :plc_url, "http://127.0.0.1:1")
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :identity_unavailable}} =
+               endorse.("did:plc:mine")
+
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+
+      assert written.() == []
+
+      assert {:ok, %{agent: "did:plc:mine"}} = endorse.("did:plc:mine")
+      assert [_] = written.()
     end
 
     test "deletes an agent only with confirm, never this account itself, and retires its key",
