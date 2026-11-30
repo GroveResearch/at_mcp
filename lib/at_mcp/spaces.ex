@@ -3310,35 +3310,54 @@ defmodule AtMcp.Spaces do
   end
 
   # A like, repost or reply goes only to a post the group's feed would show,
-  # by an explicit decision on its version now: visible, or collapsed (by
-  # someone this account mutes or blocks, its own to answer, as in the
-  # app). Taken down, unknown, or any answer but those is refused before a
-  # write slot.
+  # by an explicit decision on its version now (`act_decision/1`).
   defp may_act_on(session, uri, cid) do
     case taken_down(session, [{uri, cid}]) do
-      {:ok, %{{^uri, ^cid} => :visible}} ->
-        :ok
-
-      {:ok, %{{^uri, ^cid} => {:collapsed, _}}} ->
-        :ok
-
-      {:ok, %{{^uri, ^cid} => {:removed, group}}} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :removed_post,
-           message:
-             "#{group}'s moderators took that post down, so it can't be liked, reposted or replied to. Nothing was sent."
-         )}
-
-      _ ->
-        {:error,
-         Failure.new(:refused,
-           detail: :post_unchecked,
-           message:
-             "That post couldn't be checked against its group's moderation just now, so nothing was sent."
-         )}
+      {:ok, %{{^uri, ^cid} => decision}} -> act_decision(decision)
+      _ -> act_decision(:unanswered)
     end
   end
+
+  @doc false
+  # Whether this account may like, repost or reply to a group post, by its
+  # decision: visible, or by someone it mutes (muting only hides; answering
+  # is its own to do), passes. A block either way forbids interaction on
+  # atproto, and what is sent would be refused or hidden downstream, so it
+  # is refused before a write slot; so is a collapse that doesn't say why.
+  # Taken down, unknown, or anything else is refused too.
+  def act_decision(:visible), do: :ok
+  def act_decision({:collapsed, "muted"}), do: :ok
+
+  def act_decision({:collapsed, "blocked_by"}),
+    do:
+      refuse_act(
+        :blocked,
+        "That post's author blocks this account, so it can't like, repost or reply to it. Nothing was sent."
+      )
+
+  def act_decision({:collapsed, _}),
+    do:
+      refuse_act(
+        :blocked,
+        "This account blocks that post's author, or a block stands between them, so it can't like, repost or reply to it. Nothing was sent."
+      )
+
+  def act_decision({:removed, group}),
+    do:
+      refuse_act(
+        :removed_post,
+        "#{group}'s moderators took that post down, so it can't be liked, reposted or replied to. Nothing was sent."
+      )
+
+  def act_decision(_other),
+    do:
+      refuse_act(
+        :post_unchecked,
+        "That post couldn't be checked against its group's moderation just now, so nothing was sent."
+      )
+
+  defp refuse_act(detail, message),
+    do: {:error, Failure.new(:refused, detail: detail, message: message)}
 
   defp space_record(session, uri) do
     case space_uri(uri) do

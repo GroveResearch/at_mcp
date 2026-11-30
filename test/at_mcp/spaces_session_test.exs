@@ -2393,6 +2393,66 @@ defmodule AtMcp.SpacesSessionTest do
       refute "space.records.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
+    # Muting only hides: a muted author's post may be answered. A block, by
+    # either account, forbids interaction: refused before a write slot.
+    test "a muted author's group post may be liked; a blocked one, either way, can't", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:group/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+      post = fn who -> "#{feed}/#{who}/#{col}/3k1" end
+      authors = ~w(did:plc:muted did:plc:blocked did:plc:blocker)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          all: %{feed => for(a <- authors, do: space_record_of(post.(a), "bafy"))},
+          records: Map.new(authors, &{post.(&1), %{cid: "bafy", value: %{text: "a post"}}})
+        })
+      )
+
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: "did:plc:muted", handle: "muted.test", viewer: %{muted: true}},
+        %{
+          did: "did:plc:blocked",
+          handle: "blocked.test",
+          viewer: %{blocking: "at://did:plc:oauthagent/app.bsky.graph.block/1"}
+        },
+        %{did: "did:plc:blocker", handle: "blocker.test", viewer: %{blockedBy: true}}
+      ])
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_profiles) end)
+
+      assert {:ok, %{uri: _}} = AtMcp.Effects.like(ctx.effects, post.("did:plc:muted"), nil)
+
+      for who <- ~w(did:plc:blocked did:plc:blocker),
+          write <- [&AtMcp.Effects.like/3, &AtMcp.Effects.repost/3] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :blocked, message: m}} =
+                 write.(ctx.effects, post.(who), nil)
+
+        assert m =~ "Nothing was sent."
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :blocked}} =
+               AtMcp.Effects.reply(ctx.effects, post.("did:plc:blocker"), "hello")
+
+      creates = for %{"method" => "space.records.create"} <- calls(ctx.log), do: :ok
+      assert length(creates) == 1
+    end
+
+    test "a collapse that doesn't say why is taken as a block" do
+      assert AtMcp.Spaces.act_decision({:collapsed, "muted"}) == :ok
+      assert AtMcp.Spaces.act_decision(:visible) == :ok
+
+      for unstated <- [{:collapsed, nil}, {:collapsed, "other"}] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :blocked}} =
+                 AtMcp.Spaces.act_decision(unstated)
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :post_unchecked}} =
+               AtMcp.Spaces.act_decision(:unanswered)
+    end
+
     # Listed, then gone before the delete: nothing to undo, not an error.
     test "a group record deleted between its listing and the delete is nothing to undo", ctx do
       delve(ctx)
