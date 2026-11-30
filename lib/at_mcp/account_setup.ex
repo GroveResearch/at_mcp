@@ -1615,6 +1615,10 @@ defmodule AtMcp.AccountSetup do
     do:
       "The pending pairing's key file #{key_file} can't be used (#{why}). Nothing was changed: the record and the key stay as they are. Fix or move what is at that path, then run the same command again."
 
+  defp message({:pairing_key_left, key_file, why}),
+    do:
+      "The pairing's record was removed, but its key file #{key_file} couldn't be (#{why}), so it is still in place and this isn't a finished cancel. No link was ever printed for it, so nothing can sign in with it: remove the file yourself."
+
   defp message({:pairing_record_left, path, why}),
     do:
       "The pending pairing's record #{path} couldn't be removed (#{why}), so it is still in place and nothing was cancelled or started over. Remove it yourself once you've looked at it (it names the pairing's key file), then run the same command again."

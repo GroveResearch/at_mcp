@@ -1601,6 +1601,107 @@ defmodule AtMcp.PairingTest do
     assert File.exists?(record) and File.exists?(key)
   end
 
+  # An unpublished pairing with its key: a cancel is "discarded" only once
+  # both unlinks worked; one that fails is said, with what is left where.
+  test "--cancel of an unpublished pairing whose unlink fails says what is left", %{path: path} do
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    cancel = fn ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"], pairing: fakes())
+    end
+
+    start = fn ->
+      {:ok, pending} =
+        AtMcp.Pairing.Pending.start("scout", %{
+          "kind" => "setup",
+          "principal" => @principal,
+          "handle" => nil,
+          "service" => @service
+        })
+
+      File.write!(pending["key_file"], ~s({"kty":"EC"}))
+      pending["key_file"]
+    end
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :pairing_file_rm) end)
+
+    # The record won't go: nothing is removed, not even the key.
+    key = start.()
+
+    Application.put_env(:at_mcp, :pairing_file_rm, fn
+      ^record -> {:error, :ebusy}
+      other -> File.rm(other)
+    end)
+
+    assert {:error, {:pairing_record_left, ^record, _}} = cancel.()
+    assert File.exists?(record) and File.exists?(key)
+
+    # The key won't go: said, with its path, and not a finished cancel.
+    Application.put_env(:at_mcp, :pairing_file_rm, fn
+      ^key -> {:error, :ebusy}
+      other -> File.rm(other)
+    end)
+
+    assert {:error, {:pairing_key_left, ^key, why} = reason} = cancel.()
+    assert why =~ "ebusy"
+    assert AtMcp.AccountSetup.said(reason) =~ key
+    refute File.exists?(record)
+    assert File.exists?(key)
+
+    # Both go: discarded.
+    Application.delete_env(:at_mcp, :pairing_file_rm)
+    File.rm!(key)
+    key = start.()
+    assert {:ok, %{key_discarded: true}} = cancel.()
+    refute File.exists?(record) or File.exists?(key)
+  end
+
+  # A published pairing (a link printed) whose key path is a directory or
+  # gives an I/O error: --cancel keeps everything and says why.
+  test "--cancel of a published pairing whose key path is a directory or gives EIO keeps everything",
+       %{path: path} do
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+
+    cancel = fn ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"], pairing: fakes())
+    end
+
+    assert {:error, :pairing_unsettled} =
+             AtMcp.AccountSetup.execute(args ++ ["--wait-minutes", "1"],
+               pairing: fakes(known_after: 1_000)
+             )
+
+    [key] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
+    before = File.read!(record)
+    assert %{"link_at" => at} = Jason.decode!(before)
+    assert is_integer(at)
+
+    # A directory where the key was.
+    body = File.read!(key)
+    File.rm!(key)
+    File.mkdir_p!(key)
+
+    assert {:error, {:pairing_key_unusable, ^key, why}} = cancel.()
+    assert why =~ "directory"
+    assert File.read!(record) == before and File.dir?(key)
+
+    # The key back, and an I/O error reading it.
+    File.rm_rf!(key)
+    File.write!(key, body)
+
+    Application.put_env(:at_mcp, :pairing_file_stat, fn
+      ^key -> {:error, :eio}
+      other -> File.stat(other)
+    end)
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :pairing_file_stat) end)
+
+    assert {:error, {:pairing_key_unusable, ^key, why}} = cancel.()
+    assert why =~ "eio"
+    assert File.read!(record) == before and File.read!(key) == body
+  end
+
   # A record that couldn't be removed is said so, with its path: never a
   # cancel that didn't happen, nor a start-over that would come round again.
   test "a record that can't be removed is said, in the start-over and the cancel paths", %{

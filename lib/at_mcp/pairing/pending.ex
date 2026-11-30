@@ -162,9 +162,12 @@ defmodule AtMcp.Pairing.Pending do
           {:error, {:cancelled_kept, until, key_file}}
 
         # No link was ever shown: nothing can have been made with its key.
-        {:ok, %{"link_at" => nil}} ->
-          do_discard(name)
-          {:ok, {:discarded, nil}}
+        # Said discarded only once record and key are both gone: the record
+        # first, then the key, each unlink checked.
+        {:ok, %{"link_at" => nil, "key_file" => key_file}} ->
+          with :ok <- remove(path(name)),
+               :ok <- remove_key(key_file),
+               do: {:ok, {:discarded, nil}}
 
         # Never finished: no key was made, no link shown. Said cancelled
         # only once its record is gone.
@@ -401,6 +404,15 @@ defmodule AtMcp.Pairing.Pending do
       :ok -> :ok
       {:error, :enoent} -> :ok
       {:error, reason} -> {:error, {:pairing_record_left, file, posix(reason)}}
+    end
+  end
+
+  # The key, once its record is gone: one that can't be removed is said,
+  # with its path, as left in place.
+  defp remove_key(key_file) do
+    case remove(key_file) do
+      :ok -> :ok
+      {:error, {:pairing_record_left, _, why}} -> {:error, {:pairing_key_left, key_file, why}}
     end
   end
 
