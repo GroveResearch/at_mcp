@@ -362,19 +362,29 @@ defmodule AtMcp.Spaces do
   # side, for the agent to decide whether to apply its change; nothing is
   # written meanwhile.
   defp same_version(cid, got, _session, _space, _names, _rkey, draft) when is_binary(cid) do
-    now = (got["value"] || %{})["text"]
-    wanted = draft[:text] || draft["text"]
+    now = short((got["value"] || %{})["text"])
+    wanted = short(draft[:text] || draft["text"])
 
     {:error,
      Failure.new(:refused,
        detail: :note_changed,
        message:
-         "The note changed since it was read (its cid is now #{got["cid"]}, not #{cid}); nothing was written. " <>
+         "The note's cid is now #{got["cid"]}, not #{cid}: it changed since that cid was read, or the cid is wrong. Nothing was written. " <>
            "Its text now: #{inspect(now)}. " <>
            if(is_binary(wanted), do: "Your draft: #{inspect(wanted)}. ", else: "") <>
            "Decide whether to apply your change, with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
      )}
   end
+
+  # A note's text in a refusal: enough to recognize it, never all of a long
+  # one (get_note reads it whole).
+  defp short(text) when is_binary(text) do
+    if String.length(text) > 500,
+      do: String.slice(text, 0, 500) <> "… (#{String.length(text) - 500} more characters)",
+      else: text
+  end
+
+  defp short(other), do: other
 
   # A new note's record, or an existing one's with the changes. A field
   # given as an empty string or list is removed, except text.

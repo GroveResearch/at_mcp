@@ -4546,8 +4546,9 @@ defmodule AtMcp.Effects.ProtoRune do
   # older time (story 3 acceptance run 1). A marker that can't be read leaves
   # the answer as it was.
   defp marker_after(session, seen_at, done) do
-    with {:ok, %{"seenAt" => marker}} when is_binary(marker) <-
+    with {:ok, response} <-
            AtMcp.ATProto.list_notifications(session, AtMcp.ATProto.params(%{limit: 1})),
+         marker when is_binary(marker) <- seen_at(response),
          {:ok, marker_dt, _} <- DateTime.from_iso8601(marker),
          :gt <- DateTime.compare(marker_dt, seen_at) do
       Map.merge(done, %{unchanged: true, marker_at: marker})

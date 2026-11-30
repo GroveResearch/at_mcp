@@ -187,19 +187,24 @@ defmodule AtMcp.MCP.HTTPTest do
     assert post(write, "identity_status").status == 200
 
     refused = post(read, "post", %{"text" => "not in scope"})
-    assert refused.status == 403
+    # A tool result with isError, as any refusal is, so the host shows it.
+    assert refused.status == 200
+    assert %{"result" => %{"isError" => true, "structuredContent" => structured}} = refused.body
 
-    assert %{"error" => "out_of_scope", "tool" => "post", "needs" => "write", "grant" => "read"} =
-             refused.body
+    assert %{"code" => "out_of_scope", "tool" => "post", "needs" => "write", "grant" => "read"} =
+             structured
 
-    assert refused.body["message"] =~ "post needs a write grant"
-    assert refused.body["message"] =~ "nothing was done"
+    assert structured["message"] =~ "post needs a write grant"
+    assert structured["message"] =~ "nothing was done"
 
     assert post(write, "post", %{"text" => "mock only"}).status == 200
 
     # delete_post declares destructiveHint, so :write does not reach it and the
     # classification comes from the tool rather than from a list of verbs.
-    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).status == 403
+    assert post(write, "delete_post", %{"uri" => "at://x/app.bsky.feed.post/1"}).body["result"][
+             "isError"
+           ] == true
+
     assert AtMcp.Grants.permits_scope?(:manage, "delete_post")
 
     # A tool nobody declares is reached by no scope, so a rename fails closed.

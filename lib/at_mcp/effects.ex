@@ -1891,12 +1891,30 @@ defmodule AtMcp.Effects do
       end
 
     with {:ok, seen} <- seen,
+         :ok <- not_far_ahead(seen, DateTime.utc_now()),
          {:ok, result} <-
            take_and_write(effects, :update_seen, fn backend, session ->
              backend.update_seen(session, seen)
            end) do
       {:ok, seen_ahead(result, seen, DateTime.utc_now())}
     end
+  end
+
+  # The app's marker never moves back, so a time far ahead can't be undone:
+  # every notification until then would read as seen, for the app and for
+  # since: last_read (story 3 acceptance run 2 set 2030 and was stuck). A
+  # few minutes of clock difference are allowed.
+  @seen_ahead_max_s 300
+  defp not_far_ahead(seen, now) do
+    ahead = DateTime.diff(seen, now, :second)
+
+    if ahead > @seen_ahead_max_s,
+      do:
+        invalid(
+          "seen_at",
+          "is #{span(ahead)} after now (#{DateTime.to_iso8601(DateTime.truncate(now, :second))}); the seen marker never moves back, so every notification until then would read as seen for good. Give a time no later than now"
+        ),
+      else: :ok
   end
 
   defp seen_ahead(result, seen, now) do

@@ -360,8 +360,8 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   ```
 
   Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
-  the same. A command that times out 3 times in a row is still woken each
-  minute, but at_mcp logs it once, and the account's `identity_status` and
+  the same. A command that times out 3 times in a row is still tried, with
+  the longer waits below, and at_mcp logs it once, and the account's `identity_status` and
   `get_account_context` say so (`wake`) until a wake is delivered again.
   It does run as the service's own user, though, so it can read whatever
   at_mcp can: the accounts file, the grants and the key folder. The

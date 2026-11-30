@@ -675,6 +675,28 @@ defmodule AtMcp.MCP.Tools do
   # could help, without publishing the internals of the client library. When
   # the service fails a read, this clause reports an error with no items, so a
   # search that got no answer doesn't look like a search with no matches.
+  # AtMcp's own refusals, made before anything was sent: said in its own
+  # words, never as the account's service answering, each with what to do.
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = own}, state)
+      when detail in [:already_replied, :note_changed, :note_not_found] do
+    {code, advice} =
+      case detail do
+        :already_replied ->
+          {"already_replied", stop(~L"The post has its answer: don't send another.")}
+
+        :note_changed ->
+          {"note_changed",
+           change_any(
+             ~L"Read the note again with get_note, then decide whether to apply your change with its cid."
+           )}
+
+        :note_not_found ->
+          {"note_not_found", stop(~L"get_notes lists the notes there.")}
+      end
+
+    error(state, code, composed(own), advice)
+  end
+
   def respond({:error, %AtMcp.Effects.Failure{kind: kind} = upstream}, state)
       when kind in [:refused, :auth_refused, :indeterminate] do
     status = upstream.status

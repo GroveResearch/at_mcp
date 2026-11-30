@@ -391,7 +391,7 @@ defmodule AtMcp.SpacesSessionTest do
                  %{text: "second", cid: "bafyolder"}
                ])
 
-      assert message =~ "nothing was written"
+      assert message =~ "Nothing was written"
       assert puts.() == before
 
       assert {:error, %AtMcp.Effects.Failure{detail: :note_changed}} =

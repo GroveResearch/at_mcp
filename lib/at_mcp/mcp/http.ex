@@ -263,10 +263,10 @@ defmodule AtMcp.MCP.HTTP do
     case read_body(conn, length: opts.body_limit, read_length: opts.body_limit) do
       {:ok, body, conn} ->
         case requested_tool(body) do
-          {:ok, tool} ->
+          {:ok, tool, id} ->
             if AtMcp.Grants.permits_scope?(scope, tool),
               do: dispatch(assign(conn, :raw_body, body), opts),
-              else: json(conn, 403, out_of_scope(scope, tool))
+              else: json(conn, 200, out_of_scope(scope, tool, id))
 
           :none ->
             dispatch(assign(conn, :raw_body, body), opts)
@@ -285,8 +285,9 @@ defmodule AtMcp.MCP.HTTP do
   # is answered by the handler from the scope passed in `handler_opts`.
   defp requested_tool(body) do
     case Jason.decode(body) do
-      {:ok, %{"method" => "tools/call", "params" => %{"name" => name}}} when is_binary(name) ->
-        {:ok, name}
+      {:ok, %{"method" => "tools/call", "params" => %{"name" => name}} = call}
+      when is_binary(name) ->
+        {:ok, name, Map.get(call, "id")}
 
       _ ->
         :none
@@ -296,7 +297,7 @@ defmodule AtMcp.MCP.HTTP do
   # A refusal a person can read: which tool, the grant it needs and the one
   # this connection has, and that nothing was done. It names no command that
   # widens the grant: that's the operator's choice, not the agent's.
-  defp out_of_scope(scope, tool) do
+  defp out_of_scope(scope, tool, id) do
     needs = Map.get(AtMcp.Grants.tool_scopes(), tool)
 
     message =
@@ -305,7 +306,25 @@ defmodule AtMcp.MCP.HTTP do
           "#{tool} needs a #{needs} grant, and this connection's grant is #{scope}; nothing was done. Its tools/list shows what this grant can call.",
         else: "#{tool} isn't a tool this connection can call; nothing was done."
 
-    %{error: "out_of_scope", tool: tool, needs: needs, grant: scope, message: message}
+    # An MCP tool result, as any other refusal is, so the host shows the
+    # model the sentence (story 3 run 2: a bare HTTP 403 body may never
+    # reach it).
+    %{
+      jsonrpc: "2.0",
+      id: id,
+      result: %{
+        content: [%{type: "text", text: "error: " <> message}],
+        isError: true,
+        structuredContent: %{
+          code: "out_of_scope",
+          tool: tool,
+          needs: needs,
+          grant: scope,
+          message: message,
+          retry: "no"
+        }
+      }
+    }
   end
 
   defp dispatch(conn, opts), do: ExMCP.HttpPlug.call(conn, opts.mcp)
