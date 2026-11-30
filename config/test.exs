@@ -4,9 +4,20 @@ import Config
 # default path is the operator's own. A test run must never read, log in to,
 # or rewrite that file, so point the whole test environment — including the
 # boots tests start as child processes — at a path that does not exist.
+#
+# Both live under one folder named for this OS process, and that folder is
+# emptied here, before the application starts. A run leaves the files it wrote
+# behind (the grants file beside the accounts file, durable disconnects and
+# seen events in the state folder), and an OS reuses process ids, so without
+# this a later run whose test VM gets a reused id starts on an earlier run's
+# state. A child boot that loads this file gets its own process id, so it never
+# empties its parent's folder.
+test_root = Path.join(System.tmp_dir!(), "at_mcp-test-#{System.pid()}")
+File.rm_rf!(test_root)
+
 config :at_mcp,
-  accounts_file: Path.join(System.tmp_dir!(), "at_mcp-test-accounts-#{System.pid()}.json"),
-  inbound_state_dir: Path.join(System.tmp_dir!(), "at_mcp-test-#{System.pid()}"),
+  accounts_file: Path.join(test_root, "accounts.json"),
+  inbound_state_dir: Path.join(test_root, "inbound"),
   jetstream_enabled: false,
   notifications_enabled: false,
   # The one MCP endpoint, on a port the OS picks. Tests reach it through
