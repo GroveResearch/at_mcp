@@ -2973,6 +2973,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "ask one of the group's admins"
       refute text =~ "rpc:"
       refute text =~ "putRecord"
+      refute text =~ "org.atgrp"
 
       # Words of its own that name nothing internal are quoted after at_mcp's.
       File.write!(
@@ -3023,6 +3024,64 @@ defmodule AtMcp.SpacesSessionTest do
           refute text =~ "org.atgrp"
           refute Map.has_key?(structured, :group_host_error)
         end
+      end
+
+      refute_received {:approved, _}
+      refute_received {:declined, _}
+    end
+
+    # Every other class of failure on that path, too: the group host's own
+    # words never reach the text or the structured result.
+    test "a request the group host can't check says so in at_mcp's words alone, whatever the failure",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      host = Application.get_env(:at_mcp, :group_host)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_authorization)
+        Application.put_env(:at_mcp, :group_host, host)
+      end)
+
+      words = "secret host words: go back to the app"
+
+      calls = fn ->
+        for result <- [
+              AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil]),
+              AtMcp.Effects.spaces(ctx.effects, :approve_group_app, ["urn:req", nil, false])
+            ] do
+          {:ok, %{structuredContent: structured, content: [%{text: text}]}, _} =
+            AtMcp.MCP.Tools.respond(result, %{})
+
+          refute text =~ "secret host words"
+          refute Jason.encode!(structured) =~ "secret host words"
+          refute text =~ "account's service"
+          refute Map.has_key?(structured, :upstream_message)
+          {structured, text}
+        end
+      end
+
+      for {status, error, code, says} <- [
+            {401, "AuthRequired", "group_host_credentials_refused",
+             "tell the person who runs you"},
+            {500, "InternalServerError", "group_host_unavailable", "it answered 500"},
+            {503, "Unavailable", "group_host_unavailable", "it answered 503"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_authorization, {status, error, words})
+
+        for {structured, text} <- calls.() do
+          assert structured.code == code, inspect({status, structured})
+          assert text =~ says
+          assert text =~ "Nothing was approved"
+        end
+      end
+
+      # No answer at all.
+      Application.put_env(:at_mcp, :group_host, "http://127.0.0.1:1")
+
+      for {structured, text} <- calls.() do
+        assert structured.code == "group_host_unavailable", inspect(structured)
+        assert text =~ "it didn't answer"
       end
 
       refute_received {:approved, _}

@@ -697,9 +697,15 @@ defmodule AtMcp.MCP.Tools do
   # a plain sentence and what to do next, with the host's words after them
   # only where they name none of its methods or scopes. Never said as the
   # account's service's answer.
-  def respond({:error, %AtMcp.Effects.Failure{kind: :refused} = refusal}, state)
-      when refusal.service == :group_host or
-             refusal.detail in [:request_expired, :request_not_offered, :no_invite_inbox] or
+  def respond({:error, %AtMcp.Effects.Failure{} = refusal}, state)
+      when (refusal.kind == :refused and refusal.service == :group_host) or
+             refusal.detail in [
+               :request_expired,
+               :request_not_offered,
+               :no_invite_inbox,
+               :group_host_auth_refused,
+               :group_host_unavailable
+             ] or
              (is_tuple(refusal.detail) and elem(refusal.detail, 0) == :founding) do
     {code, plain, advice} = group_host_refusal(refusal)
 
@@ -1690,6 +1696,16 @@ defmodule AtMcp.MCP.Tools do
          ~L"Ask the app for a fresh request. For the town AppView, at_mcp approves its next request at its next sync, and get_my_groups shows one waiting for a member."
        )}
 
+  defp group_host_refusal(%{detail: :group_host_auth_refused} = f),
+    do:
+      {"group_host_credentials_refused", composed_words(f),
+       stop(
+         ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
+       )}
+
+  defp group_host_refusal(%{detail: :group_host_unavailable} = f),
+    do: {"group_host_unavailable", composed_words(f), wait(30)}
+
   defp group_host_refusal(%{detail: :request_not_offered} = f),
     do:
       {"request_not_offered", composed_words(f),
@@ -1755,6 +1771,8 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_said(%{detail: :request_expired}), do: ~L""
   defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
   defp group_host_said(%{detail: :request_not_offered}), do: ~L""
+  defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
+  defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""
 
   defp group_host_said(%{message: m, detail: detail}) when is_binary(m) do
     said =

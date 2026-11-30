@@ -1081,6 +1081,38 @@ defmodule AtMcp.Spaces do
                "The group host doesn't offer that request to this account, so there is nothing to preview or approve. Nothing was approved."
          }}
 
+      # The group host refusing this account's credentials (401): kept an
+      # auth refusal, so the session is recovered as for any other, and said
+      # in at_mcp's words with the sign-in guidance.
+      {:error, %Failure{kind: :auth_refused, service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | detail: :group_host_auth_refused,
+             service: nil,
+             message:
+               "The group host refused this account's credentials, so the request couldn't be checked. Nothing was approved."
+         }}
+
+      # No answer, or a failure of its own (5xx, a timeout): a read, made
+      # before anything is approved, so a refusal to try again later, never
+      # an unknown outcome.
+      {:error, %Failure{service: :group_host} = f} ->
+        {:error,
+         %{
+           f
+           | kind: :refused,
+             detail: :group_host_unavailable,
+             service: nil,
+             message:
+               if(is_integer(f.status),
+                 do:
+                   "The group host couldn't check that request now (it answered #{f.status}). Nothing was approved.",
+                 else:
+                   "The group host couldn't check that request now (it didn't answer). Nothing was approved."
+               )
+         }}
+
       other ->
         other
     end
@@ -3858,7 +3890,8 @@ defmodule AtMcp.Spaces do
         case :persistent_term.get({__MODULE__, :group_host, url}, nil) do
           nil ->
             with {:ok, %{"did" => did} = described} <-
-                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
+                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{})
+                   |> from_group_host() do
               :persistent_term.put({__MODULE__, :group_host, url}, {url, did})
 
               :persistent_term.put(
@@ -3885,9 +3918,14 @@ defmodule AtMcp.Spaces do
   # The group host's refusals are its own, not the account's service's:
   # marked so at the boundary where they arrive, and said with at_mcp's own
   # codes and words (`AtMcp.MCP.Tools.respond/2`).
-  defp from_group_host({:error, %Failure{kind: :refused, status: status} = f})
-       when is_integer(status),
-       do: {:error, %{f | service: :group_host}}
+  # Every answer of the group host's is marked, and so is one that didn't
+  # come (a transport failure): whatever its kind, it is the group host's,
+  # never the account's service's.
+  defp from_group_host({:error, %Failure{status: status} = f}) when is_integer(status),
+    do: {:error, %{f | service: :group_host}}
+
+  defp from_group_host({:error, %Failure{detail: :transport} = f}),
+    do: {:error, %{f | service: :group_host}}
 
   defp from_group_host(result), do: result
 
