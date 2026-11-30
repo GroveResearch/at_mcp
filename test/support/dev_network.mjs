@@ -13,6 +13,8 @@
 //   stdin "label <uri> <cid> <value>": the record is labeled as the
 //                        moderation service (ozone), where the AppView
 //                        reads labels, then {"labeled": true}
+//   stdin "tokens <did>": the account's OAuth token rows on the PDS, each
+//                        with the client it was issued to, {"tokens": [...]}
 //   stdin "close", or stdin closing: stop every service, answer
 //                        {"closed": true} and exit
 //
@@ -185,6 +187,15 @@ lines.on('line', async (line) => {
           })
           .execute()
         say({ labeled: true })
+        break
+      }
+      case 'tokens': {
+        const tokens = await network.pds.ctx.accountManager.db.db
+          .selectFrom('token')
+          .where('did', '=', arg)
+          .select(['clientId', 'scope'])
+          .execute()
+        say({ tokens })
         break
       }
       case 'sync':

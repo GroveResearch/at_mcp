@@ -50,6 +50,7 @@ defmodule AtMcp.Accounts do
           ready: boolean(),
           delivery:
             nil
+            | %{state: String.t()}
             | %{
                 state: String.t(),
                 reason: String.t(),
@@ -117,7 +118,65 @@ defmodule AtMcp.Accounts do
   complete the call. The result is a snapshot, not a reservation for later work.
   """
   @spec status() :: {:ok, [account_status()]} | {:error, :account_control_unavailable}
-  def status, do: call(:status)
+  # How long one account's look beside the status snapshot may take.
+  @standing_ms 2_000
+
+  def status(opts \\ []) do
+    wake = Keyword.get(opts, :wake, AtMcp.Wake)
+
+    case call(:status) do
+      {:ok, rows} ->
+        # Each account's look at once, each with its own 2 s: a busy
+        # account's Effects holds up no other, and a row that doesn't
+        # answer in time is shown as the snapshot has it.
+        {:ok,
+         rows
+         |> Task.async_stream(&standing(&1, wake),
+           timeout: @standing_ms,
+           on_timeout: :kill_task,
+           max_concurrency: max(length(rows), 1),
+           ordered: true
+         )
+         |> Enum.zip(rows)
+         |> Enum.map(fn
+           {{:ok, row}, _} -> row
+           {{:exit, _}, row} -> row
+         end)}
+
+      other ->
+        other
+    end
+  end
+
+  # Read beside the snapshot, outside this server: an agent its principal
+  # stopped isn't ready, whatever its stream says, and a wake that keeps
+  # failing (AtMcp.Wake.health/1) is said.
+  defp standing(%{id: id, did: did} = row, wake) do
+    stopped =
+      case AtMcp.Identity.effects_name(id) do
+        nil -> nil
+        effects -> AtMcp.Effects.stopped(effects)
+      end
+
+    row =
+      if stopped,
+        do: %{row | ready: false} |> Map.put(:stopped, stopped_said(stopped)),
+        else: row
+
+    case is_binary(did) && AtMcp.Wake.health(did, wake) do
+      sentence when is_binary(sentence) -> Map.put(row, :wake, sentence)
+      _ -> row
+    end
+  catch
+    :exit, _ -> row
+  end
+
+  defp stopped_said("key_refused"),
+    do:
+      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (or at_mcp-accounts repair gives it a new key)."
+
+  defp stopped_said(detail),
+    do: "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
 
   @doc false
   def delivery_route(did) do
@@ -147,17 +206,25 @@ defmodule AtMcp.Accounts do
   def init(_) do
     Process.flag(:trap_exit, true)
     :ok = Store.account(:reset_runtime)
-    configs = Map.new(AtMcp.Identities.env_identity_specs(), &{to_string(&1[:id]), &1})
+    {specs, accounts} = AtMcp.Identities.env_identity_snapshot()
+    configs = Map.new(specs, &{to_string(&1[:id]), &1})
+
+    config_path =
+      if(
+        AtMcp.Identities.boot_from_env?() and
+          Application.get_env(:at_mcp, :accounts_file),
+        do: AtMcp.AccountConfig.path()
+      )
 
     {:ok,
      %{
        configs: configs,
-       config_path:
-         if(
-           AtMcp.Identities.boot_from_env?() and
-             Application.get_env(:at_mcp, :accounts_file),
-           do: AtMcp.AccountConfig.path()
-         ),
+       # Each account's entry as the accounts file had it at the last start
+       # or reload, so a reload can say which fields changed, those read
+       # where they are used (`rotation_key`, `wake`) as well as those an
+       # account runs with.
+       entries: if(config_path, do: entries_of(accounts), else: %{}),
+       config_path: config_path,
        supervisor: nil,
        monitor: nil,
        retry_ms: @retry_first_ms,
@@ -210,24 +277,22 @@ defmodule AtMcp.Accounts do
   # Consult the same applied configuration that owns reload/disconnect. Keeping
   # routes here avoids callbacks outliving an account in persistent_term. Reload
   # cancels affected Store workers before replacing this state.
-  defp handle_request({:delivery_route, did}, _, state) do
-    configured? = Enum.any?(state.configs, fn {_, opts} -> Keyword.has_key?(opts, :delivery) end)
-
-    route =
-      if configured? do
-        case Enum.find(state.configs, fn {_, opts} -> opts[:expected_did] == did end) do
-          {_, opts} -> {:account, opts[:delivery]}
-          nil -> {:account, nil}
-        end
-      else
-        :callbacks
-      end
-
-    {:reply, route, state}
-  end
+  defp handle_request({:delivery_route, did}, _, state),
+    do: {:reply, route(state, did), state}
 
   defp handle_request(:status, _, state) do
     stalls = Store.stalls()
+
+    # An account with no receiver has no delivery: off, never stalled. Events
+    # kept for it from before (a receiver it had then) are counted: they are
+    # delivered once a receiver is set again.
+    delivery = fn did ->
+      cond do
+        receiver?(state, did) -> delivery(stalls[did])
+        is_map(stalls[did]) -> %{state: "off", queued: stalls[did].pending}
+        true -> %{state: "off"}
+      end
+    end
 
     rows =
       Enum.map(Store.accounts(), fn {id, record} ->
@@ -238,7 +303,7 @@ defmodule AtMcp.Accounts do
           running: not is_nil(AtMcp.Identity.whereis(id)),
           configured: Map.has_key?(state.configs, id),
           ready: Store.ready(id) == :ok,
-          delivery: delivery(stalls[record.did])
+          delivery: delivery.(record.did)
         }
       end)
 
@@ -297,7 +362,7 @@ defmodule AtMcp.Accounts do
     do: {:reply, {:error, :named_configuration_required}, state}
 
   defp handle_request(:reload, from, state) do
-    with {:ok, specs} <- AtMcp.Identities.named_identity_specs(state.config_path),
+    with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
          :ok <- validate_saved_identities(specs) do
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
 
@@ -330,13 +395,30 @@ defmodule AtMcp.Accounts do
       Enum.each(changed, &Store.account({:register, &1}))
       state = invalidate(%{state | configs: configs}, Enum.uniq(affected ++ stop_ids))
 
+      # Every field of an account's entry that differs from the last start
+      # or reload took effect with it: those it runs with by its restart,
+      # the rest because they are read where they are used. An account is
+      # unchanged only when none did and it wasn't restarted.
+      entries = entries_of(accounts)
+
+      fields =
+        for {id, entry} <- entries,
+            Map.has_key?(configs, id),
+            changed = changed_fields(state.entries[id], entry),
+            changed != [],
+            into: %{},
+            do: {id, changed}
+
+      state = %{state | entries: entries}
+
       plan = %{
         configs: configs,
         changed: changed,
         removed: removed,
         stop: stop_ids,
         previously_disconnected: previously_disconnected,
-        unchanged: Enum.sort(Map.keys(configs) -- changed)
+        changed_fields: fields,
+        unchanged: Enum.sort(Map.keys(configs) -- (changed ++ Map.keys(fields)))
       }
 
       {:noreply, launch(state, affected ++ stop_ids, {:reload, plan}, from)}
@@ -547,6 +629,13 @@ defmodule AtMcp.Accounts do
 
     state = %{state | pending: pending}
 
+    # A configured account whose start is to be tried again is starting
+    # meanwhile, never disconnected: only its operator disconnects it.
+    for id <- op.ids,
+        MapSet.member?(pending, id),
+        Map.has_key?(state.configs, id),
+        do: Store.account({:starting, id, true})
+
     state =
       cond do
         MapSet.size(pending) == 0 ->
@@ -724,7 +813,36 @@ defmodule AtMcp.Accounts do
       else: @retry_first_ms
   end
 
-  # Delivery is reported only when it is stalled; nil means it is flowing.
+  defp route(state, did) do
+    configured? = Enum.any?(state.configs, fn {_, opts} -> Keyword.has_key?(opts, :delivery) end)
+
+    if configured? do
+      case Enum.find(state.configs, fn {_, opts} -> opts[:expected_did] == did end) do
+        {_, opts} -> {:account, opts[:delivery]}
+        nil -> {:account, nil}
+      end
+    else
+      :callbacks
+    end
+  end
+
+  # As AtMcp.Deliver.receiver?/1, from this process's own configuration.
+  defp receiver?(state, did) do
+    case route(state, did) do
+      {:account, %{"url" => url}} when is_binary(url) ->
+        true
+
+      {:account, _} ->
+        false
+
+      :callbacks ->
+        not is_nil(AtMcp.Deliver.callback()) or
+          (is_binary(did) and not is_nil(AtMcp.Deliver.callback(did)))
+    end
+  end
+
+  # Delivery is reported only when it is stalled or off (no receiver); nil
+  # means it is flowing.
   defp delivery(nil), do: nil
 
   defp delivery(stall) do
@@ -802,6 +920,20 @@ defmodule AtMcp.Accounts do
         state = invalidate(state, [id])
         {:noreply, launch(state, [id], {:start, id, opts, replace?}, from)}
     end
+  end
+
+  defp entries_of(accounts), do: Map.new(accounts, &{to_string(&1["id"]), &1})
+
+  # The names of the fields that differ between an account's two entries
+  # (a new account has none of its own to compare: it is started).
+  defp changed_fields(nil, _entry), do: []
+
+  defp changed_fields(old, new) do
+    (Map.keys(old) ++ Map.keys(new))
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 == "id"))
+    |> Enum.filter(&(Map.get(old, &1) != Map.get(new, &1)))
+    |> Enum.sort()
   end
 
   # Whether two configurations of one account say the same thing. Options are

@@ -31,6 +31,9 @@ defmodule AtMcp.Notifications do
   @interval_ms 60_000
   # The overlap with the last completed sweep, for late indexing (see above).
   @overlap_us 300_000_000
+  # How long a group post's notification that couldn't be checked is read
+  # again before it wakes the host anyway, without its content.
+  @hold_unknown_us 3_600_000_000
   # The town AppView adds Spaces activity to the same list, under the same
   # seen marker (`space-*`): mentions, replies and posts in an account's
   # groups, and group invites.
@@ -71,11 +74,20 @@ defmodule AtMcp.Notifications do
       interval_ms: interval,
       effects: Keyword.get(opts, :effects, AtMcp.Effects),
       store: Keyword.get(opts, :store, Store),
+      # Which accounts have a delivery receiver: the service asks
+      # AtMcp.Deliver (receivers: :deliver), so what nobody takes isn't
+      # kept; a poller started on its own keeps everything.
+      receivers: receivers_fun(Keyword.get(opts, :receivers)),
       clock: clock,
       initial_at: clock.(),
       cursor: nil,
       sweep: nil,
-      timer: nil
+      timer: nil,
+      # Group posts' notifications that couldn't be checked yet, by their
+      # reference, with when they were indexed: each sweep reads back to the
+      # oldest, for up to an hour, then wakes the host without its content.
+      # Committed with the checkpoint (`Store`), so a restart keeps them.
+      held: %{}
     }
 
     enabled? =
@@ -126,14 +138,16 @@ defmodule AtMcp.Notifications do
       sweep = %{
         sweep
         | watermark: min(newest, sweep.started_at),
-          collected: [events(dated, sweep) | sweep.collected]
+          collected: [events(dated, sweep, levels_marker(page)) | sweep.collected],
+          unknown: sweep.unknown ++ unchecked(dated, sweep)
       }
 
       if is_nil(page[:cursor]) or
            (dated != [] and Enum.all?(dated, fn {_, at} -> at < sweep.since end)) do
         with :ok <- accept_sweep(state, sweep),
-             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark) do
-          {:ok, %{state | cursor: nil, sweep: nil}}
+             held = still_held(sweep),
+             :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark, held) do
+          {:ok, %{state | cursor: nil, sweep: nil, held: held}}
         end
       else
         sweep = %{sweep | cursors: MapSet.put(sweep.cursors, page.cursor)}
@@ -160,20 +174,32 @@ defmodule AtMcp.Notifications do
     |> Enum.map(fn {event, _at} -> event end)
     |> Enum.chunk_every(@accept_chunk)
     |> Enum.reduce_while(:ok, fn chunk, :ok ->
-      case Store.accept(state.store, chunk) do
-        {:ok, added} ->
-          Enum.each(added, fn event ->
-            AtMcp.Listen.notify(event)
-            AtMcp.Listen.notify(event, {:did, sweep.did})
-          end)
+      notify = fn events ->
+        Enum.each(events, fn event ->
+          AtMcp.Listen.notify(event)
+          AtMcp.Listen.notify(event, {:did, sweep.did})
+        end)
+      end
 
+      case Store.accept_routed(state.store, chunk, nil, state.receivers.(chunk)) do
+        {:ok, added} ->
+          notify.(added)
           {:cont, :ok}
+
+        # A full outbox holds back delivery, never the wake.
+        {:error, :full, heard} ->
+          notify.(heard)
+          {:halt, {:error, :full}}
 
         {:error, _} = error ->
           {:halt, error}
       end
     end)
   end
+
+  defp receivers_fun(:deliver), do: &Store.receivers/1
+  defp receivers_fun(fun) when is_function(fun, 1), do: fun
+  defp receivers_fun(_), do: fn _events -> %{} end
 
   # Establish a connected account's initial boundary before the HTTP call, so
   # an outage cannot slide its lookback forward. Login may also happen lazily
@@ -209,7 +235,14 @@ defmodule AtMcp.Notifications do
        %{
          did: did,
          watermark: watermark,
-         since: watermark - @overlap_us,
+         # Back to the oldest notification still held, unchecked, so it is
+         # read again.
+         since:
+           Enum.min([
+             watermark - @overlap_us
+             | Map.values(Map.merge(Store.notification_holds(state.store, did), state.held))
+           ]),
+         unknown: [],
          started_at: started_at,
          cursors: MapSet.new(),
          # Each page's {event, indexed_at} pairs, most recent page first.
@@ -218,10 +251,31 @@ defmodule AtMcp.Notifications do
     end
   end
 
+  defp unknown?(item), do: item[:withheld] == "unknown"
+
+  # What a finished sweep leaves held: each notification it read still
+  # unchecked and indexed within the hour. One read checked, or past the
+  # hour (delivered without its content by `events/2`), or not read again,
+  # is let go.
+  defp still_held(sweep), do: Map.new(sweep.unknown)
+
+  # Held only within this sweep's window, which the holds already widen: one
+  # the window no longer reaches is let go.
+  defp unchecked(dated, sweep) do
+    for {item, at} <- dated,
+        unknown?(item),
+        at >= sweep.since,
+        at > sweep.started_at - @hold_unknown_us,
+        do: {item[:ref], at}
+  end
+
   defp date_items(items) do
     Enum.reduce_while(items, {:ok, []}, fn item, {:ok, dated} ->
       with true <- is_map(item),
-           uri when is_binary(uri) and uri != "" <- item[:uri],
+           # A group post's notification shown without its URI (removed,
+           # collapsed or withheld) is dated by its reference, so the sweep
+           # moves past it; it wakes no one (`events/2`).
+           uri when is_binary(uri) and uri != "" <- item[:uri] || item[:ref],
            reason when is_binary(reason) and reason != "" <- item[:reason],
            at when is_binary(at) <- item[:indexed_at],
            {:ok, datetime, _offset} <- DateTime.from_iso8601(at) do
@@ -246,13 +300,43 @@ defmodule AtMcp.Notifications do
 
   defp valid_cursor(_cursor, _sweep), do: {:error, :invalid_notification_cursor}
 
-  defp events(dated, sweep) do
+  # Where the AppView doesn't serve the groups' levels (L40), its group posts
+  # are every post in every group, not the ones a group set to all asked
+  # for: they are delivered, marked so, and wake no one. Where whether it
+  # serves them is unknown, the same.
+  defp levels_marker(page) do
+    cond do
+      page[:levels_missing] == true -> :levels_missing
+      page[:levels_unknown] == true -> :levels_unknown
+      true -> nil
+    end
+  end
+
+  defp events(dated, sweep, marker) do
     for {item, at} <- dated,
         at >= sweep.since,
-        item[:reason] in @reasons do
+        item[:reason] in @reasons,
+        is_binary(item[:uri]) or
+          (unknown?(item) and at <= sweep.started_at - @hold_unknown_us) do
       event =
         item
         |> Map.delete(:is_read)
+        |> then(
+          &if(marker && &1[:reason] == "space-post",
+            do: Map.put(&1, marker, true),
+            else: &1
+          )
+        )
+        |> then(fn e ->
+          if unknown?(e),
+            do:
+              Map.put(
+                e,
+                :note,
+                "A group post that at_mcp couldn't check against its group's moderation for an hour; read get_notifications for it."
+              ),
+            else: e
+        end)
         |> Map.merge(%{
           source: :notifications,
           matched_did: sweep.did,

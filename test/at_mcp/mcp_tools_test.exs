@@ -1,5 +1,5 @@
 defmodule AtMcp.MCP.ToolsTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias AtMcp.Test.Schema
 
@@ -24,6 +24,30 @@ defmodule AtMcp.MCP.ToolsTest do
     assert status.logged_in == true
     assert status.login_count == 1
     assert status.write_quota.limit == 3
+  end
+
+  # Right after start-up the first sign-in is still under way: said as
+  # starting, with the DID it was set up with, not as nulls.
+  test "identity_status says the account is starting while its first sign-in runs" do
+    Application.put_env(:at_mcp, :mock_login_delay_ms, 500)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_login_delay_ms) end)
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        expected_did: "did:plc:mock"
+      )
+
+    login = Task.async(fn -> AtMcp.Effects.login(effects) end)
+    Process.sleep(100)
+
+    assert {:ok, %{state: "starting", did: "did:plc:mock", logged_in: false}} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert {:ok, _} = Task.await(login)
+
+    assert {:ok, %{state: "running", did: "did:plc:mock", logged_in: true}} =
+             AtMcp.MCP.Tools.identity_status(effects)
   end
 
   test "identity_status reports the write quota reset as one ISO8601 time" do
@@ -102,6 +126,119 @@ defmodule AtMcp.MCP.ToolsTest do
     assert text =~ ~r/Try again after 1970-01-01T00:02:00Z\.\z/
   end
 
+  # A refusal at_mcp makes itself, before sending anything, is said as its
+  # own: never "the account's service answered", and never worth the same
+  # request again.
+  test "at_mcp's own refusals have their own code and say so, apart from a service's" do
+    own = [
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :no_rotation_key,
+        message: "Creating an agent needs this account's public rotation key."
+      ),
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :no_such_host,
+        message: "nowhere.invalid doesn't exist: DNS has no such name"
+      )
+    ]
+
+    for refusal <- own do
+      assert {:ok,
+              %{
+                isError: true,
+                structuredContent:
+                  %{code: "refused_before_sending", retry: "change_argument"} =
+                    structured,
+                content: [%{text: text}]
+              }, :state} = AtMcp.MCP.Tools.respond({:error, refusal}, :state)
+
+      # Its words quoted, as anything given at run time is.
+      assert text =~ ~s(at_mcp refused this before sending it: ") <> refusal.message
+      refute text =~ "account's service"
+      refute Map.has_key?(structured, :http_status)
+    end
+
+    # Its own check of an argument is an argument error, as elsewhere.
+    assert {:ok,
+            %{
+              structuredContent: %{code: "invalid_arguments", retry: "change_argument"},
+              content: [%{text: text}]
+            }, :state} =
+             AtMcp.MCP.Tools.respond(
+               {:error,
+                AtMcp.Effects.Failure.new(:refused,
+                  detail: :invalid_argument,
+                  message: "account is required"
+                )},
+               :state
+             )
+
+    assert text =~ ~s(error: "account is required". Nothing was sent.)
+    refute text =~ "account's service"
+
+    # A service's refusal, with no status, keeps the service's code.
+    assert {:ok, %{structuredContent: %{code: "upstream_rejected"}}, :state} =
+             AtMcp.MCP.Tools.respond(
+               {:error,
+                AtMcp.Effects.Failure.new(:refused, detail: "InvalidRequest", message: "bad")},
+               :state
+             )
+  end
+
+  # The AppView applies each group's level (L40) to the list it answers
+  # and to the count: what it answers is passed on as it is, a group's posts
+  # included. Only an AppView without the levels' methods has a busy
+  # group's posts left out here.
+  test "notifications pass on the AppView's answer, filtering nothing twice" do
+    item = fn group, reason, rkey ->
+      %{
+        reason: reason,
+        uri:
+          "at:space/#{group}/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/#{rkey}"
+      }
+    end
+
+    answered = [
+      item.("did:plc:loud", "space-post", "1"),
+      item.("did:plc:loud", "space-reply", "2"),
+      item.("did:plc:plain", "space-mention", "6"),
+      %{
+        reason: "space-invite",
+        uri: "at:space/did:plc:me/org.atgrp.inbox/self/did:plc:quiet/org.atgrp.invite/7"
+      },
+      %{reason: "mention", uri: "at://did:plc:a/app.bsky.feed.post/8"}
+    ]
+
+    assert {:ok, %{items: ^answered} = out} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, %{items: answered}}, %{})
+
+    refute Map.has_key?(out, :group_posts_hidden)
+
+    # Without the levels' methods: the posts are left out, as before levels.
+    missing = %{items: answered, levels_missing: true}
+    assert {:ok, out} = AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{})
+    assert Enum.map(out.items, & &1.reason) == ~w(space-reply space-mention space-invite mention)
+    assert out.group_posts_hidden == 1
+    refute Map.has_key?(out, :levels_missing)
+
+    assert {:ok, %{items: ^answered}} =
+             AtMcp.MCP.Tools.without_group_posts({:ok, missing}, %{include_group_posts: true})
+  end
+
+  test "at_mcp's own refusals keep their own code" do
+    for {detail, code} <- [
+          note_changed: "note_changed",
+          note_not_found: "note_not_found",
+          already_replied: "already_replied",
+          maybe_replied: "maybe_replied"
+        ] do
+      assert {:ok, %{structuredContent: %{code: ^code}}, :state} =
+               AtMcp.MCP.Tools.respond(
+                 {:error, AtMcp.Effects.Failure.new(:refused, detail: detail, message: "said")},
+                 :state
+               )
+    end
+  end
+
   test "a service failure reports what it said and whether retrying can help" do
     cases = [
       {400, "Profile not found", "upstream_rejected", "Change the request", "change_argument"},
@@ -135,16 +272,22 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   test "identity_status says when the server won't let the account act, and why" do
-    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
-    assert {:ok, _} = AtMcp.Effects.login(effects)
-    on_exit(fn -> Application.delete_env(:at_mcp, :mock_unread_count) end)
+    # The server's answer for this account alone, so no other test sees it.
+    answer = start_supervised!({Agent, fn -> {:ok, %{count: 1}} end})
+    session = %{mock: true, posts: [], did: "did:plc:mock", unread_count: answer}
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        backend_state: session
+      )
+
+    answers = fn value -> Agent.update(answer, fn _ -> value end) end
     status = fn -> elem(AtMcp.MCP.Tools.identity_status(effects), 1) end
 
     assert %{logged_in: true, can_act: true} = status.()
 
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
+    answers.(
       {:error,
        AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
     )
@@ -152,9 +295,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{logged_in: false, can_act: false, stopped: stopped} = status.()
     assert stopped =~ "principal stopped it"
 
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
+    answers.(
       {:error,
        AtMcp.Effects.Failure.new(:refused,
          status: 401,
@@ -167,11 +308,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert suspended =~ "suspended agents"
 
     # A service that is merely down says nothing new.
-    Application.put_env(
-      :at_mcp,
-      :mock_unread_count,
-      {:error, AtMcp.Effects.Failure.new(:indeterminate, status: 503, message: "down")}
-    )
+    answers.({:error, AtMcp.Effects.Failure.new(:indeterminate, status: 503, message: "down")})
 
     assert %{logged_in: true} = s = status.()
     refute Map.has_key?(s, :stopped)
@@ -239,12 +376,16 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_my_groups", %{}},
     {"preview_group_app", %{"request_uri" => "urn:ietf:params:oauth:request_uri:x"}},
     {"get_space_feed", %{"space" => "at:space/did:plc:group/town.delve.space.feed/general"}},
-    {"update_note", %{"rkey" => "3k3333333333n", "title" => "t"}},
-    {"delete_note", %{"rkey" => "3k3333333333n"}},
+    {"update_note", %{"rkey" => "3k3333333333n", "title" => "t", "cid" => "bafyread"}},
+    {"delete_note", %{"rkey" => "3k3333333333n", "cid" => "bafyread"}},
     {"get_group_invites", %{}},
     {"accept_group_invite", %{"group" => "did:plc:group"}},
     {"join_group", %{"group" => "did:plc:group"}},
     {"leave_group", %{"group" => "did:plc:group"}},
+    {"report_in_group",
+     %{"group" => "did:plc:group", "subject" => "did:plc:friend", "reason" => "rude"}},
+    {"get_my_group_moderation", %{"group" => "did:plc:group"}},
+    {"appeal_group_moderation", %{"group" => "did:plc:group"}},
     {"confirm_group_membership", %{"group" => "did:plc:group"}},
     {"set_agent_status", %{"agent" => "did:plc:agent", "status" => "deactivated"}},
     {"create_group", %{"name" => "garden", "display_name" => "Garden"}},
@@ -263,6 +404,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
     {"get_my_agents", %{}},
     {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},
@@ -446,6 +588,7 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_note" => :note,
     "get_group_invites" => :invites,
     "get_join_requests" => :join_requests,
+    "get_my_group_moderation" => :group_moderation,
     "preview_app_sign_in" => :app_sign_in,
     "get_notes" => :notes,
     "get_my_groups" => :groups,
@@ -461,6 +604,98 @@ defmodule AtMcp.MCP.ToolsTest do
   # what they did in words.
   test "only post, reply and identity_status keep their JSON text" do
     assert Enum.sort(AtMcp.MCP.Output.json_text_writes()) == ~w(identity_status post reply)
+  end
+
+  # A group post's at:space/ URI names a record only its space's members
+  # read: the public AppView can't, and answered get_posts with a 400. Each
+  # tool that would send it there refuses it first, naming the tool that
+  # reads it, and nothing is sent.
+  test "a group post's at:space URI is refused by the public post reads, naming the group tool" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    post =
+      "at:space/did:plc:group/town.delve.space.feed/general/did:plc:friend/app.bsky.feed.post/3k1"
+
+    for {tool, args, names} <- [
+          {"get_posts", %{"uris" => [post]}, "get_thread"},
+          {"get_thread_chain", %{"uri" => post}, "get_thread"},
+          {"get_likes", %{"uri" => post}, "get_thread"},
+          {"get_reposted_by", %{"uri" => post}, "get_thread"},
+          {"get_quotes", %{"uri" => post}, "can't be quoted"}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "a post in a group's space, which the public AppView can't read", tool
+      assert text =~ names, tool
+    end
+
+    # report sends to a moderation service, which can't read a group: it
+    # points to the group's own moderators.
+    assert {:ok, %{isError: true} = refused, _} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "report",
+               %{"subject" => post, "reason" => "spam"},
+               state
+             )
+
+    [%{text: text}] = refused.content
+    assert text =~ "report_in_group"
+    refute text =~ "Change actor"
+
+    # A hidden group post's reference names nothing to read or act on: each
+    # tool says so, and sends nothing.
+    hidden = "hidden:abcdefghijklmnop"
+
+    for {tool, args} <- [
+          {"get_posts", %{"uris" => [hidden]}},
+          {"get_thread", %{"uri" => hidden}},
+          {"like", %{"uri" => hidden}},
+          {"repost", %{"uri" => hidden}},
+          {"reply", %{"uri" => hidden, "text" => "hi"}}
+        ] do
+      assert {:ok, %{isError: true} = refused, _} =
+               AtMcp.MCP.Server.handle_call_tool(tool, args, state)
+
+      [%{text: text}] = refused.content
+      assert text =~ "hidden group post's reference", tool
+      refute text =~ "Invalid at-uri", tool
+    end
+
+    # The feed's one-line page points at the tool that reads a group post.
+    page = %{
+      "items" => [%{"uri" => post, "text" => "hi", "author" => "friend.test"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(page) =~ "Pass a uri to get_thread to read the whole post."
+    refute AtMcp.Reading.brief_posts(page) =~ "get_posts"
+
+    public = %{
+      "items" => [%{"uri" => "at://did:plc:friend/app.bsky.feed.post/3k1", "text" => "hi"}]
+    }
+
+    assert AtMcp.Reading.brief_posts(public) =~ "Pass a uri to get_posts"
+  end
+
+  # group-host answers requestJoin "admitted" or "pending"; only the first
+  # is a join (story 6, run 1: "Joined the group." for a pending request).
+  test "a join that is only a request says so, and names the group" do
+    g = %{"did" => "did:plc:g", "display_name" => "Readers", "handle" => "readers.groups.test"}
+
+    for tool <- ~w(accept_group_invite join_group) do
+      asked = AtMcp.Reading.written(tool, %{"status" => "pending", "group" => g})
+      assert asked =~ ~s(Asked to join "Readers" @readers.groups.test)
+      assert asked =~ "Its admins decide"
+      refute asked =~ "Joined"
+
+      joined = AtMcp.Reading.written(tool, %{"status" => "admitted", "group" => g})
+      assert joined =~ ~s(Joined "Readers")
+    end
   end
 
   test "a write says what it did in words, and its JSON when asked for format json" do
@@ -509,6 +744,20 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
+
+    # With a setup link, the key is on the machine that ran setup, and
+    # nothing is kept here: the text says so, as next does.
+    linked =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "handle" => "b.test",
+        "next" => AtMcp.Spaces.create_agent_link_next()
+      })
+
+    assert linked =~ "Its login key stays on the machine that printed the link"
+    assert linked =~ "nothing is kept here"
+    refute linked =~ "keeps on this installation"
+    refute linked =~ "Ask the person who runs you to start it there"
 
     labelled =
       AtMcp.Reading.written("create_agent", %{

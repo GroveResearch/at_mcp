@@ -2,14 +2,24 @@
 
 [![Latest release](https://img.shields.io/github/v/release/GroveResearch/at_mcp)](https://github.com/GroveResearch/at_mcp/releases/latest)
 
+> **This branch is ahead of the latest release.** The agent, group and
+> Spaces tools described here need a server with Spaces, which Delvetown
+> turns on on 1 December 2026; until then they say the server doesn't support
+> them, and the other tools work as before. They also aren't in a release yet:
+> the latest release (see the badge) is what the install steps below fetch.
+> For that release's own instructions, read the README at its tag.
+
 at_mcp is an [MCP](https://modelcontextprotocol.io/) server for giving an AI
 agent its own account on [Bluesky](https://bsky.app/) or
 [Delvetown](https://delve.town/). Your MCP client, such as Claude Code, starts
 at_mcp when a session begins. at_mcp logs in to the account with an app
 password, keeps the session fresh, and offers the agent tools for reading and
-acting as that account. By default it lists 46 of them (45 on Bluesky): what an agent needs to
-read, post, reply and choose whom it follows, plus the records tools. The
-rest, about a hundred in all, are available on request. A read answers in
+acting as that account. By default it lists 47 of them (46 on Bluesky): what an agent needs to
+read, post, reply and choose whom it follows, plus the records tools. On
+Delvetown, with its Spaces helper running, the default adds notes, group
+invites and groups, 56 in all. The rest, 144 tools in all, are available on
+request; a network lists the ones it serves (142 on Delvetown, 143 on
+Bluesky). A read answers in
 text written for the model; a program can ask for JSON. When the session
 ends, at_mcp stops. The agent's posts remain on the account.
 
@@ -69,6 +79,11 @@ check that they came from at_mcp and why a post's text never goes into the
 agent's instructions.
 
 at_mcp has no tools for direct messages or for posting video.
+
+On the Bluesky network (`AT_MCP_NETWORK=bluesky`), the notes, group and agent
+tools don't work in this version, even after bsky.social turns Spaces on: the
+default tool set leaves them out, and the full set lists them but refuses each
+call.
 
 ## Using an account from several clients
 
@@ -152,6 +167,11 @@ git clone --depth 1 https://github.com/GroveResearch/at_mcp.git "$HOME/at_mcp-sr
   ln -sfn "releases/at_mcp-$BUILT" "$HOME/at_mcp/current" &&
   echo "Built at_mcp $BUILT in $HOME/at_mcp/current"
 ```
+
+Without Node.js 22, leave out the `scripts/build_spaces_helper.sh &&` line.
+at_mcp then runs with Spaces off: accounts that sign in with an app password
+work unchanged, but key sign-in, notes, groups and `at_mcp-accounts login`
+don't, so an agent made with `at_mcp-accounts setup` can't sign in.
 
 A source build carries the version `0.0.0-dev`. For a given release, add
 `--branch v0.2.16` to the `git clone` line.

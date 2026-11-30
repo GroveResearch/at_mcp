@@ -331,4 +331,11 @@ defmodule AtMcp.WebLinkTest do
       refute Map.has_key?(result.structuredContent, "resolved")
     end
   end
+
+  test "a DID is at most 2048 characters, as the AT Protocol specification allows" do
+    assert AtMcp.WebLink.did?("did:plc:" <> String.duplicate("a", 2040))
+    refute AtMcp.WebLink.did?("did:plc:" <> String.duplicate("a", 2041))
+    refute AtMcp.WebLink.did?("did:")
+    refute AtMcp.WebLink.did?("did:plc:")
+  end
 end

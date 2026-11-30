@@ -37,7 +37,9 @@ defmodule AtMcp.AccountsTest do
     assert :ok = Supervisor.terminate_child(supervisor, child_id)
     assert {:error, :account_runtime_unavailable} = Identities.start_identity(opts(id, did))
     refute AtMcp.Identity.whereis(id)
-    assert {:error, :account_disconnected} = Store.ready(id)
+    # Configured, and its start is tried again: starting, never ready, and
+    # never said to be disconnected, which only its operator does.
+    assert {:error, :account_starting} = Store.ready(id)
   end
 
   test "disconnect fences active delivery, keeps accepted events, and covers all DID aliases" do
@@ -152,6 +154,32 @@ defmodule AtMcp.AccountsTest do
     refute_received {:writing, "waiting", _}
   end
 
+  test "status says delivery is off for an account with no receiver, never stalled" do
+    id = unique()
+    did = "did:plc:#{id}"
+    start!(id, did)
+    AtMcp.Deliver.clear_callback(did)
+
+    assert eventually(fn -> row(id).delivery == %{state: "off"} end)
+
+    # Notifications nobody takes aren't kept for delivery.
+    event = %{matched_did: did, uri: "at://#{did}/post/nobody-takes"}
+    assert {:ok, [_]} = Store.accept_routed([event], nil, Store.receivers([event]))
+    assert row(id).delivery == %{state: "off"}
+
+    # One kept from before, while it had a receiver: counted, and kept.
+    kept = %{matched_did: did, uri: "at://#{did}/post/kept-from-before"}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:ok, [_]} = Store.accept_routed([kept], nil, %{did => true})
+      assert eventually(fn -> row(id).delivery == %{state: "off", queued: 1} end)
+    end)
+
+    # A receiver again: it goes out.
+    AtMcp.Deliver.set_callback(did, fn _ -> :ok end)
+    assert eventually(fn -> row(id).delivery == nil end)
+  end
+
   test "status shows an account whose delivery is stalled, why, and since when" do
     id = unique()
     did = "did:plc:#{id}"
@@ -181,6 +209,75 @@ defmodule AtMcp.AccountsTest do
 
     AtMcp.Deliver.set_callback(did, fn _ -> :ok end)
     assert eventually(fn -> row(id).delivery == nil end, 400)
+  end
+
+  # Ready says the account can act: an agent its principal stopped can't,
+  # whatever its stream says, and a wake that keeps failing is said too.
+  test "status shows an agent its principal stopped as not ready, and a failing wake" do
+    id = unique()
+    did = "did:plc:#{id}"
+    start!(id, did)
+    # The server's answer for this account's Effects alone (the mock's
+    # `:unread_count`), so no other test sees it.
+    answer = start_supervised!({Agent, fn -> {:ok, %{count: 1}} end})
+
+    :sys.replace_state(AtMcp.Identity.effects_name(id), fn state ->
+      %{state | backend_state: Map.put(state.backend_state, :unread_count, answer)}
+    end)
+
+    test = self()
+
+    {:ok, wake} =
+      AtMcp.Wake.start_link(
+        name: :"wake_#{System.unique_integer([:positive])}",
+        interval_ms: 20,
+        hook: fn _ -> {:test, did} end,
+        run: fn _hook, _payload ->
+          send(test, :woke)
+          {:error, {:status, 503}}
+        end,
+        notify: fn _ -> :ok end,
+        sign_in_dids: fn -> [] end
+      )
+
+    on_exit(fn -> if Process.alive?(wake), do: GenServer.stop(wake) end)
+
+    assert eventually(fn -> row(id).ready end)
+    refute Map.has_key?(row(id), :stopped)
+    refute Map.has_key?(row(id), :wake)
+
+    Agent.update(answer, fn _ ->
+      {:error,
+       AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused", message: "refused")}
+    end)
+
+    effects = AtMcp.Identity.effects_name(id)
+    assert {:error, _} = AtMcp.Effects.get_unread_count(effects)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      send(
+        wake,
+        {:at_mcp_listen,
+         %{
+           source: :notifications,
+           matched_did: did,
+           reason: "mention",
+           uri: "at://did:plc:friend/app.bsky.feed.post/1",
+           author: %{did: "did:plc:friend"},
+           indexed_at: "2026-11-28T10:01:00.000Z"
+         }}
+      )
+
+      for _ <- 1..3, do: assert_receive(:woke, 3_000)
+      Process.sleep(10)
+    end)
+
+    {:ok, rows} = Accounts.status(wake: wake)
+    row = Enum.find(rows, &(&1.id == id))
+    assert row.ready == false
+    assert row.stopped =~ "its principal stopped it"
+    assert row.wake =~ "Wake handler failing"
+    assert Jason.encode!(rows) =~ ~s("ready":false)
   end
 
   test "owner restart finishes a committed disconnect before its identity was stopped" do

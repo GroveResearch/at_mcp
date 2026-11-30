@@ -40,7 +40,7 @@ defmodule AtMcp.SignInsTest do
              SignIns.status("did:plc:remote", ~U[2026-12-11 10:00:00Z])
 
     assert SignIns.notice("did:plc:remote", ~U[2026-12-11 10:00:00Z]) ==
-             "Sign-in for @remote.example ends 2026-12-13 10:00 UTC; run at_mcp-accounts login @remote.example."
+             "Sign-in for @remote.example ends 2026-12-13 10:00 UTC; run at_mcp-accounts add remote --handle remote.example (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login remote."
 
     assert %{status: "ended"} = SignIns.status("did:plc:remote", ~U[2026-12-13 10:00:00Z])
 
@@ -117,8 +117,50 @@ defmodule AtMcp.SignInsTest do
     assert %AtMcp.Effects.Failure{detail: :sign_in_needed, message: message} =
              AtMcp.Spaces.sign_in_needed(session, helper_said)
 
+    # Not in the accounts file (an at_mcp-stdio account, say): login can't
+    # find it, so it is added first.
     assert message ==
-             "Groups, notes and the invite inbox need an OAuth session with Spaces permission for @remote.example; it signs in here with an app password, and at_mcp-accounts login gives it one. Run at_mcp-accounts login @remote.example on this installation."
+             "Groups, notes and the invite inbox need an OAuth session with Spaces permission for @remote.example; it signs in here with an app password, and at_mcp-accounts login gives it one. Its operator runs at_mcp-accounts add remote --handle remote.example (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login remote on this installation."
+
+    # The accounts file names it: login by that name.
+    path = Path.join(Path.dirname(SignIns.path()), "accounts.json")
+
+    {:ok, _} =
+      AtMcp.AccountConfig.add(path, %{
+        "id" => "far",
+        "did" => "did:plc:remote",
+        "handle" => "remote.example",
+        "password" => "fixture-password",
+        "service" => "https://pds.example"
+      })
+
+    previous = Application.get_env(:at_mcp, :accounts_file)
+    Application.put_env(:at_mcp, :accounts_file, path)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :accounts_file, previous),
+        else: Application.delete_env(:at_mcp, :accounts_file)
+    end)
+
+    assert %AtMcp.Effects.Failure{detail: :sign_in_needed, message: named} =
+             AtMcp.Spaces.sign_in_needed(session, helper_said)
+
+    assert named =~ "Its operator runs at_mcp-accounts login far on this installation."
+    refute named =~ "add "
+
+    # What it says to do is the operator's sign-in, not a change to the request.
+    assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]},
+            :state} =
+             AtMcp.MCP.Tools.respond(
+               {:error, AtMcp.Spaces.sign_in_needed(session, helper_said)},
+               :state
+             )
+
+    assert %{code: "sign_in_needed", retry: "no"} = structured
+    assert text =~ "Trying again won't help until the account's operator signs it in"
+    refute text =~ "Change the request"
+    refute text =~ "change it"
 
     # Its sign-in ended: said so, with when.
     SignIns.record("did:plc:remote", "remote.example", ~U[2026-01-01 00:00:00Z])

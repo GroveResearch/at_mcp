@@ -135,6 +135,37 @@ restarts it after an exit with an error. To stop it, run
 `sudo systemctl stop at_mcp` on Linux or
 `launchctl bootout "gui/$(id -u)/li.example.at_mcp"` on a Mac.
 
+### Without systemd or launchd
+
+On a machine with neither, such as a container or a server where you can't
+install a unit, start the release yourself. `AT_MCP_ENV_FILE` names the
+environment file (an absolute path), which the release loads before it
+starts, as it does for every command run from a shell. In the foreground,
+with its log in the terminal:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/current/bin/at_mcp start
+```
+
+Ctrl-C, or SIGTERM from another terminal, stops it. To keep it running
+after you log out, start it with `nohup` and its log in a file:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env nohup /opt/at_mcp/current/bin/at_mcp start \
+  >> /var/log/at_mcp.log 2>&1 &
+```
+
+Stop it with the release's own command, which reaches the running service
+with the environment file's cookie:
+
+```sh
+AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/current/bin/at_mcp stop
+```
+
+Nothing restarts it after a failure or a reboot, so check on it
+(`at_mcp-accounts status`) and start it again yourself. Run it as the user
+that owns the state folder, never as root.
+
 ## Add accounts
 
 `at_mcp-accounts` manages the service's accounts. It reads the environment
@@ -178,8 +209,9 @@ at_mcp-accounts key alice --key-file /abs/path/alice-key.json   # beside alice's
 this installation created with `create_agent`, its key is already in the key
 folder (`AT_MCP_KEYS_DIR`) under its DID, so `--key-file` can be left out.
 `key` gives an existing account a key beside its app password, for Spaces
-and the agent tools. A key file is a P-256 private JWK with mode 600; no tool
-shows it or its path.
+and the agent tools. A key file is a P-256 private JWK with mode 600. No MCP
+tool shows it or its path; of the operator's commands, `setup` and `repair`
+print its path (`key_file`), and none prints the key.
 
 An account that creates agents (`create_agent`) is their principal, and
 needs a PLC rotation key. at_mcp takes only its public half:
@@ -189,9 +221,27 @@ at_mcp-accounts rotation-key alice --did-key did:key:zDnae...
 ```
 
 Make the key pair outside at_mcp, and keep its private half offline, with
-whoever runs the principal. It goes on top of each agent's rotation keys, so
-it is what takes an agent's identity back if the agent, its PDS or its
-at_mcp are lost or compromised. at_mcp never makes it, asks for it or holds
+whoever runs the principal. One way, with Node.js 22 and the AT Protocol's own
+key library, on a machine you trust; it prints the public `did:key` to give
+`rotation-key`, and writes the private key, in hex, to a file only you can
+read:
+
+```sh
+mkdir rotation-key && cd rotation-key
+npm install --no-audit --no-fund @atproto/crypto
+node --input-type=module -e "
+import { Secp256k1Keypair } from '@atproto/crypto'
+import { writeFileSync } from 'node:fs'
+const key = await Secp256k1Keypair.create({ exportable: true })
+writeFileSync('rotation-key.secret', Buffer.from(await key.export()).toString('hex') + '\\n', { mode: 0o600 })
+console.log(key.did())"
+```
+
+Move `rotation-key.secret` offline, and keep it.
+
+On each agent's identity the key sits below
+Delvetown's key and above the agent's own key, so it can take the agent's
+identity back if the agent, its PDS or its at_mcp are lost or compromised. at_mcp never makes it, asks for it or holds
 it.
 
 `status`, `reload`, `disconnect` and `reconnect` connect to the running
@@ -210,8 +260,24 @@ at_mcp-accounts connection alice
 
 The command prints a JSON object. Its `mcp` field gives the details a client
 needs: the URL `http://127.0.0.1:4400/mcp`, an `Authorization: Bearer` header
-carrying the new grant, and a header with the account's DID. Copy the grant
-now. at_mcp keeps only its hash.
+carrying the new grant, and a header with the account's DID. The headers come
+as a list of `name` and `value` pairs, as the command prints them:
+
+```json
+"mcp": {
+  "name": "at_mcp-alice",
+  "type": "http",
+  "url": "http://127.0.0.1:4400/mcp",
+  "headers": [
+    {"name": "authorization", "value": "Bearer YOUR_GRANT"},
+    {"name": "x-at-mcp-account-did", "value": "YOUR_ACCOUNT_DID"}
+  ]
+}
+```
+
+Copy the grant now. at_mcp keeps only its hash. A client that takes headers
+as an object, as Claude Code does, gets each pair as one `name: value` entry,
+as below.
 
 Claude Code takes these values in an `mcp.json` file like this one, with your
 grant and DID filled in:
@@ -261,7 +327,9 @@ A client is offered the default tool set: 47 tools for reading, posting,
 replying and choosing whom to follow, block and mute, looking at a post's
 pictures, pinning a post and reading the network's policies, plus the records
 tools. That is about 50,000 characters of tool definitions, and 46 tools on
-Bluesky, which publishes no policies for `get_policy`. To
+Bluesky, which publishes no policies for `get_policy`. On Delvetown, with the
+Spaces helper running, the default adds the notes, group invite and group
+tools, 56 in all. To
 list all of them for a client, issue its grant with `--tools full`:
 
 ```sh
@@ -334,6 +402,29 @@ Whether a subscription can be answered depends on how the client connects:
 | `at_mcp-connect` (a client of the service), any MCP version | either | Yes: it relays them |
 | `at_mcp-stdio` on its own | either | No: refused, since it watches no notifications |
 
+On the service's HTTP endpoint with MCP 2026-07-28, a client opens the stream
+with a `subscriptions/listen` request, with the grant and DID headers as for
+any other request, and the two that version requires on every request:
+`MCP-Protocol-Version: 2026-07-28` and `Mcp-Method: subscriptions/listen`
+(without them the endpoint answers 400). As every request in that version,
+it carries the protocol version and the client's capabilities in its `_meta`:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
+ "params": {
+   "notifications": {
+     "resourceSubscriptions": ["at-mcp://notifications/YOUR_ACCOUNT_DID"]},
+   "_meta": {
+     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+     "io.modelcontextprotocol/clientCapabilities": {},
+     "io.modelcontextprotocol/clientInfo": {"name": "my-host", "version": "1.0.0"}}}}
+```
+
+The answer stays open as a stream. Each `notifications/resources/updated` on
+it names the resource (`uri`) and, in its `_meta`, the request it answers
+(`io.modelcontextprotocol/subscriptionId`, here `1`); read the resource then
+to see what arrived.
+
 The wake command or address (below) needs no MCP client at all, and works
 however the agent connects once it runs.
 
@@ -347,10 +438,15 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   JSON, on its standard input, and the account's DID in
   `AT_MCP_WAKE_ACCOUNT`. Exiting 0 is success. The command inherits only
   `PATH`, `HOME` and `LANG` from the service's environment, and the variables
-  `AT_MCP_WAKE_ENV` names, so none of the service's credentials.
+  `AT_MCP_WAKE_ENV` names, so none of the service's credentials. A name
+  there that looks like a credential's (one with PASS, SECRET, TOKEN, KEY,
+  COOKIE, CREDENTIAL, AUTH, SESSION or PRIVATE in it) or at_mcp's own
+  (`AT_MCP_`, `BLUESKY_`, `BSKY_`, `RELEASE_`) is never passed on, and the
+  log says so at start. The batch is in a file in the state folder that
+  only the service's user reads, gone once the command ends.
   The command must answer within 30 seconds. One still running then is
   stopped, along with every process it started that didn't detach, and its
-  batch goes in the next wake. So a handler with longer work, such as a model
+  batch is tried again. So a handler with longer work, such as a model
   session, reads the batch, starts the work detached, and exits 0 at once:
 
   ```sh
@@ -360,8 +456,8 @@ environment file ([settings.md](settings.md#waking-an-agent)):
   ```
 
   Under systemd, `systemd-run --user --no-block --unit=agent-wake-$$ …` does
-  the same. A command that times out 3 times in a row is still woken each
-  minute, but at_mcp logs it once, and the account's `identity_status` and
+  the same. A command that times out 3 times in a row is still tried, with
+  the longer waits below, and at_mcp logs it once, and the account's `identity_status` and
   `get_account_context` say so (`wake`) until a wake is delivered again.
   It does run as the service's own user, though, so it can read whatever
   at_mcp can: the accounts file, the grants and the key folder. The
@@ -391,13 +487,36 @@ The first notification wakes it at once. What arrives in the next minute goes
 in the next wake, in one batch. A wake is delivered when the command exits 0, or the address answers 2xx,
 within 30 seconds. A wake that fails (the command exits non-zero,
 the address answers otherwise than 2xx or can't be reached, nothing answers
-within 30 seconds) is logged, and its notifications go in the next wake, a
-minute later. Each wake that fails in a row after that waits twice as long
-as the one before, counted from when the failed one ended (so a command
-stopped at 30 seconds isn't started again at once), up to 16 minutes, and the account's `identity_status`
+within 30 seconds) is logged, and the same batch is tried again, as it was
+(the same notifications, the same `delivery_id`), two minutes after the
+failed one ended; what arrived meanwhile goes in the batch after it, with a
+new `delivery_id` (so a command stopped at 30 seconds
+isn't started again at once). Each wake that fails in a row after that
+waits twice as long as the one before, up to 16 minutes, and the account's `identity_status`
 and `get_account_context` say when the next try is (`wake`). A delivered
 wake goes back to once a minute. Delivery and the outbox never wait for a
-wake. While wakes keep failing,
+wake, and a wake never waits for them: an account with no delivery receiver
+keeps no notifications for delivery, and a full delivery queue holds back
+delivery, not the wake.
+
+**Delivery is at least once.** One wake at a time runs for an account. What
+the notification poller and the stream collect is kept in the state folder
+(`wake-pending.json`) before the outbox records it as accepted, so a crash
+in between brings it again with the next sweep rather than losing it. What
+hasn't been delivered (the batch of a wake still running, and what waits for
+the next) stays kept until a wake carrying it is delivered. When the service
+stops, a command still running is stopped with every process it started that
+didn't detach, as at 30 seconds, and its exit 0 never comes. After a restart,
+a crash included, that batch is sent again at once, as a retry (`attempt`,
+`retry_of`), with the same notification URIs and the same `delivery_id`. So a
+handler can see a batch it already acted on (a wake that ran but whose answer
+was lost, a crash mid-wake): it answers each URI once, and can skip a
+`delivery_id` it has delivered. Kept work belongs to its account and its
+hook: after a restart, what was kept for a hook since changed or removed is
+let go, and so is anything kept for more than a day (counted in `dropped`). A handler with
+longer work (a 90-second model session, say) is still stopped at 30 seconds
+and retried: it starts that work detached and exits 0, which delivers the
+batch, and the detached work is its own: a stop leaves it running. While wakes keep failing,
 at_mcp keeps the newest 100 notifications for the account, and the next batch
 counts the rest in `dropped`; the agent finds them with `get_notifications`.
 
@@ -408,6 +527,7 @@ say: the agent reads those with its tools.
 ```json
 {
   "id": "q4Zb3xV0mN8sKd2pL7tRwA",
+  "delivery_id": "Hn2cW8eYt5Lr0Qa9Vb3kZg",
   "attempt": 1,
   "retry_of": null,
   "account": "did:plc:alice",
@@ -441,7 +561,7 @@ in a batch, with the sentence to act on in its `text`:
   "uri": "at-mcp://sign-in/did:plc:alice/2026-12-12T10:00:00Z/renew_soon",
   "author": null,
   "indexed_at": "2026-12-10T10:04:00Z",
-  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login @alice.example."
+  "text": "Sign-in for @alice.example ends 2026-12-12 10:00 UTC; run at_mcp-accounts login alice."
 }
 ```
 
@@ -464,8 +584,8 @@ a timestamp more than 300 seconds old, so a recorded wake can't be replayed
 later.
 
 **Answer each notification once, by its `uri`.** A notification can come in
-more than one wake: one whose wake failed comes again in the next, with any
-that arrived since. Each notification's `uri` is the same in every wake that
+more than one wake: a batch whose wake failed, or whose answer was lost, is
+tried again as it was, with the same `delivery_id`. Each notification's `uri` is the same in every wake that
 carries it, so a handler (a command or an address) that remembers the URIs it
 has acted on, and skips them, answers each notification once. This is the
 dedupe that matters.
@@ -474,6 +594,11 @@ dedupe that matters.
 copy could be sent again. The receiver remembers the `id` of each wake it
 accepts for 300 seconds and refuses one whose `id` it has seen. Every wake
 has a new `id`, a retry included, and the signature covers it.
+
+**A batch keeps its `delivery_id` across its retries,** until a wake
+carrying it is delivered; the next batch has a new one. Since delivery is at
+least once, a receiver that has delivered a `delivery_id` can skip a copy of
+it, beside skipping the URIs it has answered.
 
 **A retry says so.** A wake after ones that failed carries `attempt` (2 for
 the first retry, then 3, …) and `retry_of`, the `id` of the wake it follows,
@@ -602,6 +727,13 @@ on any host, gets one by a sign-in its owner approves in a browser:
 at_mcp-accounts login alice
 ```
 
+`login` takes an account the accounts file names. One that isn't in it yet,
+such as an account `at_mcp-stdio` runs from its environment, is added first
+with its handle and app password (`at_mcp-accounts add alice --handle
+alice.example`), then signed in with `login alice`. The account's own hint
+(`identity_status`, `get_account_context`, and a Spaces tool's refusal) gives
+these commands with its handle filled in.
+
 1. The command prints a link. Open it in any browser, sign in at the
    account's host and approve.
 2. The browser then goes to an address starting `http://127.0.0.1/callback`,
@@ -630,6 +762,41 @@ make at_mcp a confidential OAuth client: client metadata at a public HTTPS
 address with its own key (`@atproto/oauth-client-node`'s backend setup).
 That is a possible next step, not something at_mcp does today.
 
+
+## How Delvetown reads the invite inbox
+
+Group invites arrive in each account's invite inbox, and Delvetown's AppView
+reads them there to raise them as notifications (`space-invite`). They are
+always listed in `get_group_invites` at once, whichever way it reads them.
+It can read the inbox three ways, apart from each other:
+
+- **As a listed reader.** The inbox at_mcp makes lists the AppView as a
+  read-only member (`AT_MCP_TOWN_INBOX_READER`, on unless set to `false`),
+  and the account is told once. at_mcp registers the inbox with the AppView
+  when it makes or finds it, when the account is signed in anew, and every 30
+  minutes.
+- **With client tokens.** While at_mcp runs, it hands the AppView a
+  short-lived delegation token for the inbox at most every 8 minutes, whether
+  the inbox lists it or not; invites read this way reach the notifications up
+  to about 8 minutes after they arrive.
+- **Through a read grant.** An account that signs in with its login key
+  approves the AppView's read-only grant on its inbox when the AppView asks.
+
+Only invites are readable this way; nothing else in the account. To see the
+inbox's members, run `at_mcp-accounts inbox NAME`. To take the AppView off,
+run `at_mcp-accounts inbox NAME --remove-reader`: at_mcp records that and
+never adds it back. Taking it off leaves a read grant the account approved,
+and the client tokens at_mcp hands it while it runs, as they are.
+
+An account signed in before this setting asked to update the inbox can make
+the inbox but not list the reader. at_mcp makes it without the reader, tells
+the account, and lists the reader once when the account is next signed in
+anew: for an account with a login key, at once; for one that signs in in a
+browser, after `at_mcp-accounts login NAME`, at the running service's next
+look at the inbox, within about two minutes, with no restart or reload. An answer that leaves unclear whether the
+reader was listed is never tried again on its own: `at_mcp-accounts inbox
+NAME` shows the members.
+
 ## Several sessions on one account
 
 One account may be used by several sessions at once: a woken one, an
@@ -640,6 +807,16 @@ interactive one, a sub-agent's. They share what the account has, so:
   `update_seen` does, and with no time it marks only up to what that
   connection read. Let one session mark: the woken one, or the one you name.
   The others read with an explicit `since` and don't call `update_seen`.
+- **Never past what a wake still holds.** `update_seen`, with a time or
+  without, marks only up to just before the oldest notification the account's
+  wake hasn't delivered yet (waiting, on its way, to be tried again, or kept
+  by the store for it), and says so when that isn't the time given. A time
+  from the stream rather than the AppView is taken a minute earlier, as the
+  clocks differ. When that can't be checked, nothing is marked: try again. A
+  notification the wake dropped (`dropped`) or gave up on doesn't hold the
+  marker back: the agent finds it with `get_notifications`. Notifications
+  still on their way from the stream aren't held; a wake still brings them,
+  but `since: last_read` won't list them.
 - **One reply per post.** A second reply by the account to the same post is
   refused, naming the first, unless the call says `again: true`, so two
   sessions don't both answer one mention.
@@ -724,7 +901,9 @@ another process is using the state folder.
   address.
 - **A notification is late.** Check that the account is connected, collection
   is on, and the receiving program is up. [delivery.md](delivery.md#stalled-delivery)
-  covers stalled delivery.
+  covers stalled delivery. Events kept for an account from before it had no
+  receiver show as `"queued"` beside `"state": "off"` in `at_mcp-accounts
+  status`; they stay, and go out once a receiver is set again.
 
 ### Failed tool calls
 
@@ -791,6 +970,10 @@ back.
 First, read the CHANGELOG entries for the releases you are leaving. Some
 releases add data older ones refuse, and their entries give the steps to take
 while the newer release is still installed.
+
+Before going back to an earlier release, remove from the environment file any
+setting that release's `docs/settings.md` doesn't list. An older release
+refuses to start with a setting it doesn't know.
 
 Then stop the service, point `current` at the older release, and start it
 again:

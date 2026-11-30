@@ -97,6 +97,7 @@ defmodule AtMcp.Accounts.Operation do
        accounts: results,
        stop_failed: Enum.sort(stop_failed),
        removed: Enum.sort(plan.removed),
+       changed_fields: plan.changed_fields,
        unchanged: plan.unchanged
      }}
   end

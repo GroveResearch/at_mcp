@@ -18,6 +18,15 @@ defmodule AtMcp.AccountEditTest do
     %{path: path, account: account}
   end
 
+  # Asked for, the usage is printed and the command ends normally (exit 0),
+  # never as the usage error.
+  test "--help prints the usage and isn't an error" do
+    for args <- [["--help"], ["-h"], ["help"]] do
+      out = ExUnit.CaptureIO.capture_io(fn -> assert :ok = AccountSetup.main(args) end)
+      assert out =~ "Usage: at_mcp-accounts"
+    end
+  end
+
   test "credential update verifies the saved DID and redacts output", %{
     path: path
   } do
@@ -154,6 +163,20 @@ defmodule AtMcp.AccountEditTest do
       assert result.next =~ "was not revoked at its server"
       assert {:ok, []} = AccountConfig.load(path)
     end
+
+    # The helper couldn't check the revoke: never said to have worked.
+    {:ok, _} = AccountConfig.add(path, account)
+
+    assert {:ok, result} =
+             AccountSetup.execute(["--file", path, "remove", "owner"],
+               logout: fn did ->
+                 {:ok, %{"did" => did, "held" => false, "revoked" => "unknown"}}
+               end
+             )
+
+    assert result.session_revoked == "unknown"
+    assert result.next =~ "couldn't be checked"
+    refute result.next =~ "was revoked"
   end
 
   test "low-level replacement cannot rename or rebind a saved account", %{

@@ -38,6 +38,16 @@
         "list"
       ]
     },
+    "appeal_group_moderation": {
+      "arguments": {
+        "group": "string",
+        "note": "string",
+        "subject": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "approve_app_sign_in": {
       "arguments": {
         "deny": "boolean",
@@ -101,8 +111,10 @@
     },
     "create_agent": {
       "arguments": {
+        "code": "string",
         "handle": "string",
-        "invite_code": "string"
+        "invite_code": "string",
+        "link": "string"
       },
       "required": [
         "invite_code"
@@ -187,6 +199,7 @@
         "rkey": "string"
       },
       "required": [
+        "cid",
         "rkey"
       ]
     },
@@ -515,9 +528,23 @@
       },
       "required": []
     },
+    "get_my_group_moderation": {
+      "arguments": {
+        "cursor": "string",
+        "format": "string",
+        "group": "string",
+        "limit": "integer",
+        "subject": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "get_my_groups": {
       "arguments": {
-        "format": "string"
+        "cursor": "string",
+        "format": "string",
+        "limit": "integer"
       },
       "required": []
     },
@@ -980,6 +1007,20 @@
         "subject"
       ]
     },
+    "report_in_group": {
+      "arguments": {
+        "cid": "string",
+        "details": "string",
+        "group": "string",
+        "reason": "string",
+        "subject": "string"
+      },
+      "required": [
+        "group",
+        "subject",
+        "reason"
+      ]
+    },
     "repost": {
       "arguments": {
         "cid": "string",
@@ -1069,6 +1110,16 @@
         "urls": "array"
       },
       "required": []
+    },
+    "set_group_notifications": {
+      "arguments": {
+        "group": "string",
+        "level": "string"
+      },
+      "required": [
+        "group",
+        "level"
+      ]
     },
     "set_agent_status": {
       "arguments": {
@@ -1321,6 +1372,7 @@
         "title": "string"
       },
       "required": [
+        "cid",
         "rkey"
       ]
     },

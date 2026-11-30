@@ -247,6 +247,23 @@ defmodule AtMcp.MCP.Schemas do
     )
   end
 
+  @doc "`since` on get_notifications, whose last_read is the app's seen marker."
+  defmacro since_notifications do
+    Macro.escape(
+      description:
+        "Pass last_read to get only the notifications newer than the app's seen marker, the one the app counts unread from. Reading never moves it; update_seen does. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the notifications newer than that time. Newest first; the result says how many are new, and its cursor, passed with the same since, reads the rest.",
+      schema: %{type: "string"}
+    )
+  end
+
+  @doc "`mark_read` on get_notifications, which never marks anything."
+  defmacro mark_read_notifications do
+    Macro.escape(
+      description:
+        "Reading notifications never marks them seen, so true is refused; false is the same as leaving it out. To mark them seen, call update_seen."
+    )
+  end
+
   @doc "`mark_read` beside `since`."
   defmacro mark_read do
     Macro.escape(
@@ -609,7 +626,7 @@ defmodule AtMcp.MCP.Schemas do
     |> put_in(
       ["properties", "notice"],
       nullable_string(
-        "Said once, after at_mcp made this account's invite inbox: that the town AppView is a listed reader of it, and how to remove it"
+        "Said once, after at_mcp made this account's invite inbox: how the town AppView reads it, read-only (through the grant this account approves, or the tokens at_mcp hands it while it runs), or, where the installation lists it as a reader, that it is one and how to remove it"
       )
     )
   end
@@ -958,6 +975,10 @@ defmodule AtMcp.MCP.Schemas do
       "note" =>
         nullable_string(
           "save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read"
+        ),
+      "marker_at" =>
+        nullable_string(
+          "update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)"
         ),
       "status" => nullable_string("set_status: live, or clear"),
       "duration_minutes" => %{
@@ -1524,6 +1545,10 @@ defmodule AtMcp.MCP.Schemas do
 
   defp identity_status_schema do
     object(%{
+      "state" =>
+        nullable_string(
+          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after"
+        ),
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
         nullable_string("When the account is logged out: that it is, and what happens next"),
@@ -1654,16 +1679,16 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
           ),
+        "group_posts_hidden" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
+        },
         "uris_missing" => %{
           "type" => ["array", "null"],
           "items" => %{"type" => "string"},
           "description" =>
             "With uris: those not found among the account's newest notifications (older, or gone)"
-        },
-        "group_posts_hidden" => %{
-          "type" => ["integer", "null"],
-          "description" =>
-            "How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them"
         },
         "read_position_unsaved" =>
           nullable_string("The error that stopped at_mcp from saving the read position."),
@@ -1720,6 +1745,16 @@ defmodule AtMcp.MCP.Schemas do
   defp nullable_boolean, do: %{"type" => ["boolean", "null"]}
   defp nullable_boolean(description), do: Map.put(nullable_boolean(), "description", description)
 
+  defp moderation_group_schema,
+    do: %{
+      "type" => ["object", "null"],
+      "properties" => %{
+        "did" => nullable_string("The group's DID"),
+        "handle" => nullable_string(),
+        "display_name" => nullable_string()
+      }
+    }
+
   defp group_schema,
     do: %{
       "type" => ["object", "null"],
@@ -1742,6 +1777,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("True when there may be more than new_posts: past what at_mcp counts"),
         "new_posts_since" =>
           nullable_string("last read here, or never read here (every post counts as new)"),
+        "notifications" =>
+          nullable_string(
+            "What this account hears from the group: all (every post), mentionsAndReplies (the default: invites, mentions and replies), none (only an invite), or unavailable where Delvetown's notification service doesn't say; set_group_notifications sets it"
+          ),
         "town_declined" =>
           nullable_boolean(
             "True when the founder chose no town AppView grant (town_notifications false): members get no Delvetown notifications from it"
@@ -1751,7 +1790,33 @@ defmodule AtMcp.MCP.Schemas do
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
           ),
         "appview_request" =>
-          nullable_string("The AppView's request_uri to approve, with preview_group_app first"),
+          nullable_string(
+            "Deprecated: always null. The AppView's request is no longer offered, as it may have lapsed; appview_checked_at says when at_mcp last found it not reading the group"
+          ),
+        "appview_check_stale" =>
+          nullable_boolean(
+            "True when that check is more than an hour old: not checked since appview_checked_at"
+          ),
+        "appview_checked_at" =>
+          nullable_string(
+            "When at_mcp last found the town AppView not reading the group, at its sync"
+          ),
+        "appview_request_used" =>
+          nullable_boolean(
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
+          ),
+        "appview_delivery" =>
+          nullable_string(
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
+          ),
+        "appview_request_expired" =>
+          nullable_boolean(
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
+          ),
+        "appview_request_unavailable" =>
+          nullable_boolean(
+            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
+          ),
         "added_by_group" =>
           nullable_boolean(
             "True when the group made this account a member without it asking, and it hasn't confirmed: confirm_group_membership confirms, leave_group leaves"
@@ -1799,7 +1864,26 @@ defmodule AtMcp.MCP.Schemas do
     }
 
   defp spaces_schema(:groups),
-    do: object(%{"groups" => %{"type" => ["array", "null"], "items" => group_schema()}})
+    do:
+      object(%{
+        "groups" => %{"type" => ["array", "null"], "items" => group_schema()},
+        "cursor" => nullable_string(),
+        "total" => %{"type" => ["integer", "null"]}
+      })
+
+  defp spaces_schema(:group_level),
+    do:
+      object(%{
+        "group" => %{
+          "type" => ["object", "null"],
+          "description" => "The group: its DID, and its handle where it was given by one",
+          "properties" => %{
+            "did" => %{"type" => "string"},
+            "handle" => %{"type" => ["string", "null"]}
+          }
+        },
+        "level" => nullable_string("all, mentionsAndReplies or none, as set")
+      })
 
   defp spaces_schema(:note), do: object(note_properties())
 
@@ -1811,12 +1895,20 @@ defmodule AtMcp.MCP.Schemas do
           "items" => %{"type" => "object", "properties" => note_properties()}
         },
         "cursor" => nullable_string("Pass to get_notes for the next page"),
+        "later_page" => %{
+          "type" => ["boolean", "null"],
+          "description" => "true for a page reached with a cursor: its notes aren't all of them"
+        },
         "readable_by" =>
           nullable_string("Who can read these notes, and that they are not encrypted")
       })
 
   defp spaces_schema(:deleted),
-    do: object(%{"deleted" => nullable_boolean(), "rkey" => nullable_string()})
+    do:
+      object(%{
+        "deleted" => nullable_boolean(),
+        "rkey" => nullable_string()
+      })
 
   defp spaces_schema(:invites),
     do:
@@ -1832,7 +1924,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "notice" =>
           nullable_string(
-            "Said once, after at_mcp made this account's inbox: that the town AppView is a listed reader of it and how to remove it, or, without the reader, that invites reach get_notifications only while at_mcp runs and up to about 8 minutes late"
+            "Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it"
           ),
         "notifications" =>
           nullable_string(
@@ -1862,6 +1954,10 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "group" => group_schema(),
         "role" => nullable_string("This account's role in the new group: admin"),
+        "name_note" =>
+          nullable_string(
+            "When this account already runs a group with the same name: which one (the new group is made all the same)"
+          ),
         "members_space" => nullable_string("The group's members space"),
         "feeds" => %{
           "type" => ["array", "null"],
@@ -1874,12 +1970,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("Whether the founder's confirmation of its membership is written"),
         "notifications_member" =>
           nullable_string(
-            "The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it"
+            "How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove"
           ),
         "appview" => %{
           "type" => ["object", "null"],
           "description" =>
-            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant",
+            "Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), awaiting_grant (it reads the group once a member approves its read grant), or bot_member (only where the installation sets the member path: admitted as a member)",
           "properties" => %{"status" => %{"type" => "string"}, "why" => nullable_string()}
         },
         "join_policy" => nullable_string("The join policy the group host has for the group"),
@@ -1970,8 +2066,73 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "left" => nullable_boolean(),
         "group" => nullable_string(),
+        "group_name" => nullable_string("The group as people know it: its name, else its handle"),
         "confirmation_removed" =>
           nullable_boolean("Whether this account's membership confirmation was removed first")
+      })
+
+  defp spaces_schema(:group_reported),
+    do:
+      object(%{
+        "reported" =>
+          nullable_boolean("True when the report was sent to the group's moderation queue"),
+        "group" => moderation_group_schema(),
+        "subject" => nullable_string("What was reported: a post's at:space/ URI, or a DID"),
+        "cid" => nullable_string("For a post: the version reported, as this account read it"),
+        "reason" => nullable_string(),
+        "reported_before" =>
+          nullable_string(
+            "When this account last reported the same subject in this group, by its own record; null for a first report"
+          ),
+        "reported_times_before" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many times this account reported the same subject in this group before, by its own record; null for a first report"
+        },
+        "subject_handle" => nullable_string("For a member reported: their handle"),
+        "event_id" => nullable_string("The report's id in the group's moderation queue"),
+        "created_at" => nullable_string("When the group host took it")
+      })
+
+  defp spaces_schema(:group_appealed),
+    do:
+      object(%{
+        "appealed" =>
+          nullable_boolean("True when the appeal was sent to the group's moderation queue"),
+        "group" => moderation_group_schema(),
+        "subject" => nullable_string("What was appealed: this account's DID, or its post's URI"),
+        "event_id" => nullable_string("The appeal's id in the group's moderation queue"),
+        "created_at" => nullable_string("When the group host took it")
+      })
+
+  defp spaces_schema(:group_moderation),
+    do:
+      object(%{
+        "group" => moderation_group_schema(),
+        "events" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "What the group's moderators did to this account and its posts, and its own appeals, newest first; never reports, nor who acted",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "id" => nullable_string("The event's id in the group's moderation queue"),
+              "created_at" => nullable_string(),
+              "subject" => nullable_string("This account's DID, or its post's URI"),
+              "cid" => nullable_string("The version of the post, if the event names one"),
+              "kind" =>
+                nullable_string(
+                  "label, ejection, appeal, status (open or resolved in the queue), or tag"
+                ),
+              "label" => nullable_string("For a label: its value"),
+              "label_removed" =>
+                nullable_boolean("For a label: true when the group took it back"),
+              "status" => nullable_string("For a status: open or resolved"),
+              "note" => nullable_string("For an appeal: its note")
+            }
+          }
+        },
+        "cursor" => nullable_string()
       })
 
   defp spaces_schema(:group_app),
@@ -2004,6 +2165,20 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself"
           ),
+        "consumed" =>
+          nullable_boolean(
+            "For the town AppView: the group host took the approval, so the request is used and can't be approved again"
+          ),
+        "delivered" =>
+          nullable_string(
+            "For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on"
+          ),
+        "reading" =>
+          nullable_boolean(
+            "For the town AppView: whether it says it reads the group after the approval (approved is true only then)"
+          ),
+        "note" =>
+          nullable_string("What became of the approval, and what follows, for the town AppView"),
         "request" => any_object()
       })
 
@@ -2013,7 +2188,10 @@ defmodule AtMcp.MCP.Schemas do
         "did" => nullable_string(),
         "handle" => nullable_string(),
         "login_key" => nullable_string("The agent's public login key, a did:key"),
-        "rotation_key" => nullable_string("This account's rotation key, on top of the agent's"),
+        "rotation_key" =>
+          nullable_string(
+            "This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own"
+          ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
@@ -2145,6 +2323,10 @@ defmodule AtMcp.MCP.Schemas do
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
               "sessions" => %{"type" => ["integer", "null"]},
+              "credentials_here" =>
+                nullable_boolean(
+                  "True when at_mcp on this installation keeps a sign-in for the agent: create_agent's, or the agent's own where it runs here. Whether it is among the open sessions the PDS counts isn't known"
+                ),
               "last_active_at" =>
                 nullable_string(
                   "The later of its last repository commit and its last session refresh"
@@ -2171,7 +2353,18 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "did" => nullable_string(),
-        "handle" => nullable_string("The account's handle, from its public profile"),
+        "handle" =>
+          nullable_string(
+            "The account's handle, from its public profile; null where it didn't verify (handle_verified false)"
+          ),
+        "handle_verified" =>
+          nullable_boolean(
+            "false when the AppView couldn't verify the handle, which is then null"
+          ),
+        "handle_available" =>
+          nullable_boolean(
+            "false when the AppView gave no profile for the account in this read, so its handle is null"
+          ),
         "display_name" => nullable_string(),
         "account" =>
           nullable_string(
@@ -2183,7 +2376,11 @@ defmodule AtMcp.MCP.Schemas do
             "type" => "object",
             "properties" => %{
               "did" => %{"type" => "string"},
-              "handle" => nullable_string(),
+              "handle" => nullable_string("null where it didn't verify (handle_verified false)"),
+              "handle_verified" =>
+                nullable_boolean("false when the AppView couldn't verify the handle"),
+              "handle_available" =>
+                nullable_boolean("false when the AppView gave no profile for it in this read"),
               "display_name" => nullable_string(),
               "confirmed" => %{
                 "type" => "boolean",
@@ -2192,7 +2389,7 @@ defmodule AtMcp.MCP.Schemas do
               },
               "confirmation" =>
                 nullable_string(
-                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
+                  "confirmed, not_endorsed, proof_invalid (a record whose repository proof doesn't hold), key_unreadable (its DID document's key is in a form at_mcp doesn't read, so the proof couldn't be checked), unavailable (couldn't be read now), or account_deleted / account_deactivated (the agent's account is gone, so it is no one's agent)"
                 )
             }
           }

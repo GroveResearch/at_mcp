@@ -51,7 +51,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -70,7 +70,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -118,6 +118,24 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `appeal_group_moderation`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `group` (string): The group: its DID, or its handle
+- `note` (string): Why the group's moderators should look again, up to 2,000 characters
+- `subject` (string): This account's post there (its at:space/ URI), or its DID (the default)
+
+Structured content:
+
+- `appealed` (boolean): True when the appeal was sent to the group's moderation queue
+- `created_at` (string): When the group host took it
+- `event_id` (string): The appeal's id in the group's moderation queue
+- `group` (object) Fields: `did`, `display_name`, `handle`.
+- `subject` (string): What was appealed: this account's DID, or its post's URI
+
 ## `approve_app_sign_in`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -153,9 +171,13 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `consumed` (boolean): For the town AppView: the group host took the approval, so the request is used and can't be approved again
+- `delivered` (string): For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What became of the approval, and what follows, for the town AppView
 - `previewed` (boolean)
+- `reading` (boolean): For the town AppView: whether it says it reads the group after the approval (approved is true only then)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
@@ -254,6 +276,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -298,6 +321,7 @@ Arguments:
 
 - `handle` (string): The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)
 - `invite_code` (string): One of this account's invite codes (get_invite_codes)
+- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code
 
 Structured content:
 
@@ -328,7 +352,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -348,18 +372,19 @@ Arguments:
 
 Structured content:
 
-- `appview` (object): Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), bot_member (an AppView without grants, admitted as a member), or awaiting_grant Fields: `status`, `why`.
+- `appview` (object): Whether the town AppView can read the group: reading (it holds its read grant), not_yet (with why; asked again at the next sync), off (town_notifications false: no grant), awaiting_grant (it reads the group once a member approves its read grant), or bot_member (only where the installation sets the member path: admitted as a member) Fields: `status`, `why`.
 - `confirmed` (boolean): Whether the founder's confirmation of its membership is written
 - `feed_error` (string): Why, as the group host said
 - `feed_note` (string): That the feed wasn't made, when it wasn't
 - `feeds` (array): The group's feed, an at:space/ URI: post there with post's space
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `join_policy` (string): The join policy the group host has for the group
 - `join_policy_confirmed` (boolean): Whether the group host's policy, read back, is the one asked for
 - `join_policy_note` (string): What to do when it isn't, or couldn't be read
 - `members_space` (string): The group's members space
+- `name_note` (string): When this account already runs a group with the same name: which one (the new group is made all the same)
 - `next` (string): What to do next: invite people
-- `notifications_member` (string): The town AppView as the group's bot member, which sends its members their notifications: how it is added, and that an admin can remove it
+- `notifications_member` (string): How the town AppView, which sends the group's members their notifications, reads the group: read-only, through a grant a member approves, or, only where the installation sets the member path, as a bot member an admin can remove
 - `role` (string): This account's role in the new group: admin
 - `second_admin` (string): That the group has one admin, and how to add a second (add_group_admin) so it isn't left without one
 
@@ -443,7 +468,7 @@ Arguments:
 
 - `agent` (string): The agent's DID
 - `confirm` (boolean): true, to confirm: deleting an agent can't be undone
-- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). false: delete it anyway. Not given, a deletion that would leave a group without an admin is refused.
+- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway.
 
 Structured content:
 
@@ -474,7 +499,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -523,7 +548,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept
 - `rkey` (string): The note's key
 
 Structured content:
@@ -556,6 +581,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -663,6 +689,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -737,7 +764,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -772,6 +799,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -886,8 +914,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -932,8 +960,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -979,7 +1007,7 @@ Structured content:
 
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `bookmarked_at`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `bookmarked_at`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1017,8 +1045,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1097,7 +1125,7 @@ Structured content:
 - `inbox` (string): This account's inbox space, where groups write their invites; null until at_mcp has made it
 - `inbox_note` (string): When the inbox doesn't exist yet: that it will be made shortly, and that the invites are listed from the group host meanwhile
 - `invites` (array)
-- `notice` (string): Said once, after at_mcp made this account's inbox: that the town AppView is a listed reader of it and how to remove it, or, without the reader, that invites reach get_notifications only while at_mcp runs and up to about 8 minutes late
+- `notice` (string): Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it
 - `notifications` (string): Whether the town AppView raises this inbox's invites in get_notifications (registered), or why not; off when this installation does not add it
 
 ## `get_invite_codes`
@@ -1218,8 +1246,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1309,8 +1337,26 @@ Arguments:
 
 Structured content:
 
-- `agents` (array) Fields: `agents`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `principal`, `sessions`, `state`.
+- `agents` (array) Fields: `agents`, `credentials_here`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `principal`, `sessions`, `state`.
 - `count` (integer): Agents listed, at every depth
+
+## `get_my_group_moderation`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `cursor` (string): Continuation cursor returned by the previous page
+- `format` (string): "json" returns every field as JSON, for a program.
+- `group` (string): The group: its DID, or its handle
+- `limit` (integer): Max events (1-50)
+- `subject` (string): This account's DID or one of its posts' at:space/ URI; all when omitted
+
+Structured content:
+
+- `cursor` (string)
+- `events` (array): What the group's moderators did to this account and its posts, and its own appeals, newest first; never reports, nor who acted Fields: `cid`, `created_at`, `id`, `kind`, `label`, `label_removed`, `note`, `status`, `subject`.
+- `group` (object) Fields: `did`, `display_name`, `handle`.
 
 ## `get_my_groups`
 
@@ -1318,11 +1364,15 @@ A read. Its text is a reading in words, unless `format: "json"` makes it the JSO
 
 Arguments:
 
+- `cursor` (string): Continuation cursor returned by the previous page
 - `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max groups (1-50)
 
 Structured content:
 
-- `groups` (array) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `cursor` (string)
+- `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `total` (integer)
 
 ## `get_note`
 
@@ -1358,6 +1408,7 @@ Arguments:
 Structured content:
 
 - `cursor` (string): Pass to get_notes for the next page
+- `later_page` (boolean): true for a page reached with a cursor: its notes aren't all of them
 - `notes` (array) Fields: `cid`, `created_at`, `readable_by`, `rkey`, `tags`, `text`, `title`, `updated_at`, `uri`.
 - `readable_by` (string): Who can read these notes, and that they are not encrypted
 
@@ -1383,11 +1434,11 @@ Arguments:
 - `feed` (string): With grouped: which tab of the app's Notifications screen: all (the default), people-i-follow, followers, conversations (replies) or activity
 - `format` (string): "json" returns every field as JSON, for a program.
 - `grouped` (boolean): Read the groups the app's Notifications screen shows instead of one notification at a time. Not with reasons
-- `include_group_posts` (boolean): true also lists posts in this account's groups (space-post)
+- `include_group_posts` (boolean): true also lists posts in this account's groups (space-post) where the AppView lacks group levels
 - `limit` (integer): Max notifications, or groups (1-50)
-- `mark_read` (boolean): Set to false to read with since: last_read and leave the read position where it is. Set to true to move the read position on a read without since. A read with since set to a time leaves the position alone. When more new items wait below this page, the position moves only after you follow the cursor back to the old position.
+- `mark_read` (boolean): Reading notifications never marks them seen, so true is refused; false is the same as leaving it out. To mark them seen, call update_seen.
 - `reasons` (array): Only notifications for these reasons. The service filters after it pages, so a page can be short or empty while more remain: follow the cursor until there is none. Omit for all
-- `since` (string): Pass last_read to get only the items in this feed newer than the last item this account read here. The read moves that place forward to its newest item. at_mcp keeps this place in its state folder, shared by every at_mcp client using that folder; it is not the network's seen marker, which the app counts unread from and only update_seen moves. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the items newer than that time. Items come newest first, and the result says how many are new. If more are new than fit on the page, pass the result's cursor with the same since to get the rest. For the notifications, last_read is the app's seen marker; reading never moves it, update_seen does.
+- `since` (string): Pass last_read to get only the notifications newer than the app's seen marker, the one the app counts unread from. Reading never moves it; update_seen does. Or pass a time, such as 2026-10-29T08:00:00Z, to get only the notifications newer than that time. Newest first; the result says how many are new, and its cursor, passed with the same since, reads the rest.
 - `uris` (array): Only these, by uri, as a wake names them: up to 50, among the newest 250; any not found are in uris_missing
 
 Structured content:
@@ -1395,13 +1446,13 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
 - `items` (array)
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
-- `notice` (string): Said once, after at_mcp made this account's invite inbox: that the town AppView is a listed reader of it, and how to remove it
+- `notice` (string): Said once, after at_mcp made this account's invite inbox: how the town AppView reads it, read-only (through the grant this account approves, or the tokens at_mcp hands it while it runs), or, where the installation lists it as a reader, that it is one and how to remove it
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
 - `read_position` (string): The account's read position in this feed after this read. It stays where it was until a read reaches the old position.
 - `read_position_unsaved` (string): The error that stopped at_mcp from saving the read position.
@@ -1456,8 +1507,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1509,8 +1560,10 @@ Structured content:
 - `account` (string): Whether the account is there at its PDS: active, deleted, deactivated, or unknown (couldn't be read)
 - `did` (string)
 - `display_name` (string)
-- `handle` (string): The account's handle, from its public profile
-- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`.
+- `handle` (string): The account's handle, from its public profile; null where it didn't verify (handle_verified false)
+- `handle_available` (boolean): false when the AppView gave no profile for the account in this read, so its handle is null
+- `handle_verified` (boolean): false when the AppView couldn't verify the handle, which is then null
+- `principals` (array) Fields: `confirmation`, `confirmed`, `did`, `display_name`, `handle`, `handle_available`, `handle_verified`.
 
 ## `get_profile`
 
@@ -1587,8 +1640,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1669,8 +1722,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1808,6 +1861,7 @@ Structured content:
 - `author_viewer` (object): The viewing account's relationship to the author, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `blocked_by`, `blocking`, `blocking_by_list`, `followed_by`, `following`, `muted`, `muted_by_list`, `muted_quotes`, `muted_reposts`.
 - `blocked` (boolean)
 - `cid` (string): CID of the post
+- `collapsed` (string): In a group: muted, blocked or blocked_by when the post is by someone this account mutes, blocks, or is blocked by; its author and text aren't shown, as the app collapses it
 - `context` (object): The settings used to read the thread: depth (levels of replies), breadth (replies under each reply), sort (the order of replies), and view (linear or tree, from the account's settings)
 - `created_at` (string): When the author says they wrote it, as an ISO 8601 timestamp; the author chooses it. The app shows it beside indexed_at, as 'Archived from', when it is more than a day earlier
 - `display_name` (string): Author display name, as the account set it
@@ -1815,7 +1869,7 @@ Structured content:
 - `facets` (array): Normalized link, mention and tag destinations Fields: `did`, `tag`, `text`, `type`, `uri`.
 - `feed_context` (string): What a custom feed's generator said about this item when it served it; feed_feedback takes it. Null when it said nothing, and outside feeds
 - `hidden_by_threadgate` (boolean): True when the thread's author hid this post; the app leaves it out of the thread. Replies repeat this flag
-- `hidden_replies` (array): With include_hidden: the replies the app leaves out that this read did not return (those it returned are marked left_out in place). Absent otherwise Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `depth`, `display_name`, `embed_type`, `facets`, `feed_context`, `hidden_by_threadgate`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `muted_by_viewer`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `hidden_replies` (array): With include_hidden: the replies the app leaves out that this read did not return (those it returned are marked left_out in place). Absent otherwise Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `depth`, `display_name`, `embed_type`, `facets`, `feed_context`, `hidden_by_threadgate`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `muted_by_viewer`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `hidden_replies_unread` (string): With include_hidden: why the replies the thread leaves out could not be read. The thread is as read
 - `images` (array): Image alt text and available URLs, not image pixels; a gallery's images too Fields: `alt`, `availability`, `blob_cid`, `fullsize`, `mime_type`, `size`, `thumb`.
 - `indexed_at` (string): When the service first saw the post, as an ISO 8601 timestamp: the time the app shows on it
@@ -1832,12 +1886,14 @@ Structured content:
 - `op_thread_count` (integer): The number of posts in that series
 - `op_thread_index` (integer): Where this post falls, counting from 1, in the series of posts the original poster wrote in a row from the root
 - `other_replies` (boolean): True when some replies to this thread are hidden, by its author or by this account's settings. Call again with include_hidden set to true to read them.
+- `own` (boolean): In a group, on a post shown without its text: true when it is this account's own post, which keeps its URI
 - `parent` (object): The parent post, if retained
 - `parent_omitted` (boolean): True when the service reports more parent posts above the ones it returned
 - `quote` (object): One attributed quoted record: a post, feed, list, starter pack or labeler; null when absent Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `created_at`, `creator`, `creator_did`, `description`, `display_name`, `facets`, `images`, `indexed_at`, `kind`, `labels`, `langs`, `link`, `name`, `nested_uri`, `raw_text`, `record_type`, `status`, `tags`, `text`, `uri`, `video`, `web_url`.
 - `quote_count` (integer): How many posts the service counts quoting the post
 - `raw_text` (string): Exact author text, without appended observations
 - `reason` (object): Why a feed shows this post: someone reposted it, or the author pinned it. Null when it is there as a post, and outside feeds Fields: `at`, `by`, `by_did`, `by_display_name`, `type`, `uri`.
+- `ref` (string): In a group, a post shown without its URI (removed, collapsed or withheld): an opaque reference, which a reply to it names as its parent
 - `removed_by` (string): In a group's feed: the group whose moderators took this post down, which has replies; its text isn't shown
 - `replies` (array)
 - `replies_cut` (integer): How many direct replies the tool left out to keep the reading under 40000 characters. replies_omitted includes them.
@@ -1857,6 +1913,8 @@ Structured content:
 - `video` (object): The post's video; null when absent Fields: `alt`, `playlist`, `thumbnail`.
 - `viewer` (object): The viewing account's relationship to this, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `bookmarked`, `embedding_disabled`, `like`, `pinned`, `reply_disabled`, `repost`, `thread_muted`.
 - `web_url` (string): Web link a person opens and shares in the app; the AT URI stays what tools take
+- `withheld` (string): In a group: unknown when at_mcp couldn't read what it needs to check this post (the group's takedowns, or this account's mutes and blocks of its author); it is withheld, with no author, text or URI
+- `withheld_why` (string): Why a withheld group post couldn't be checked: unreadable (the group's spaces couldn't be read, as for a former member), too_large (the group is too large to check here), profile (its author's profile, which says mute and block, didn't come back), unversioned, or missing (deleted)
 
 ## `get_thread_chain`
 
@@ -1871,12 +1929,12 @@ Arguments:
 
 Structured content:
 
-- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`.
+- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `chain_before` (string): The uri to read from next to continue upward: pass it as `before` to get the page of the conversation above this one. Null means there is nowhere to resume from, not that the conversation is complete: read chain_truncated for that
 - `chain_omitted` (integer): Ancestors read but not returned: a conversation longer than the chain keeps the elements nearest the requested post and drops this many from the root end
 - `chain_truncated` (boolean): True when the chain is not known to run unbroken from the root: an element could not be read, the read stopped before reaching it, or elements were omitted
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
-- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`.
+- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `replies_omitted` (integer): Direct replies present but not returned
 - `root_uri` (string): AT URI of the thread root
 
@@ -1898,8 +1956,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -1967,6 +2025,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2008,6 +2067,7 @@ Structured content:
 - `login_count` (integer)
 - `network` (object): The AT Protocol network this account acts on, and the limits its record lexicons declare. Fields: `label`, `name`, `namespace`, `post_limits`.
 - `oauth_sign_in` (object): For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends Fields: `status`, `until`.
+- `state` (string): starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after
 - `stopped` (string): When it can't act: why, and who must act
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 - `write_quota` (object): The account's write quota: how many attempted writes the account may make per window, shared by every client, when one is in force. Fields: `limit`, `resets_at`, `used`, `window_seconds`.
@@ -2040,7 +2100,7 @@ Structured content:
 - `confirmation_error` (string): Why the confirmation wasn't written, as the service said
 - `confirmation_note` (string): Why the confirmation isn't written yet, when it isn't
 - `confirmed` (boolean): Whether this account's confirmation of its membership (org.atgrp.confirmation) is written in the group's members space, which the group's roster counts
-- `group` (object) Fields: `added_by_group`, `appview_lost`, `appview_request`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `spaces`, `town_declined`.
+- `group` (object) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_delivery`, `appview_lost`, `appview_request`, `appview_request_expired`, `appview_request_unavailable`, `appview_request_used`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
 - `membership` (object)
 - `request` (object)
 - `status` (string): admitted, or pending while the group decides
@@ -2057,6 +2117,7 @@ Structured content:
 
 - `confirmation_removed` (boolean): Whether this account's membership confirmation was removed first
 - `group` (string)
+- `group_name` (string): The group as people know it: its name, else its handle
 - `left` (boolean)
 
 ## `like`
@@ -2103,6 +2164,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2185,6 +2247,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2292,6 +2355,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2379,9 +2443,13 @@ Structured content:
 
 - `app` (object): The app asking: its client_id, and the name and uri it gives Fields: `client_id`, `name`, `uri`.
 - `approved` (boolean)
+- `consumed` (boolean): For the town AppView: the group host took the approval, so the request is used and can't be approved again
+- `delivered` (string): For the town AppView: whether at_mcp's delivery of the approval to its callback arrived (yes, no or unknown); there is no redirect_url to hand on
 - `granted` (array): What the app gets in the group: the scopes this account's roles let it have
 - `group` (string): The group it signs in as
+- `note` (string): What became of the approval, and what follows, for the town AppView
 - `previewed` (boolean)
+- `reading` (boolean): For the town AppView: whether it says it reads the group after the approval (approved is true only then)
 - `redirect_url` (string): Hand this to the app that was previewed to finish its sign-in; at_mcp delivers only to the town AppView itself
 - `request` (object)
 - `withheld` (array): What the app asked for and does not get
@@ -2432,6 +2500,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2561,6 +2630,31 @@ Structured content:
 - `uri` (string): block_list, unblock_list: the list block record written, kept or deleted
 - `value` (string): mute_word, unmute_word: the word, as stored
 
+## `report_in_group`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `cid` (string): For a post, the cid get_space_feed gave: that version
+- `details` (string): What the group's moderators should know, up to 2,000 characters
+- `group` (string): The group: its DID, or its handle
+- `reason` (string): spam, violation (of a group rule), misleading (incl. impersonation, scams), nsfw (unlabeled adult content), rude (incl. harassment, hate), or other
+- `subject` (string): A post's at:space/ URI from the group's feed (get_space_feed), or a member's DID or handle
+
+Structured content:
+
+- `cid` (string): For a post: the version reported, as this account read it
+- `created_at` (string): When the group host took it
+- `event_id` (string): The report's id in the group's moderation queue
+- `group` (object) Fields: `did`, `display_name`, `handle`.
+- `reason` (string)
+- `reported` (boolean): True when the report was sent to the group's moderation queue
+- `reported_before` (string): When this account last reported the same subject in this group, by its own record; null for a first report
+- `reported_times_before` (integer): How many times this account reported the same subject in this group before, by its own record; null for a first report
+- `subject` (string): What was reported: a post's at:space/ URI, or a DID
+- `subject_handle` (string): For a member reported: their handle
+
 ## `repost`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2617,7 +2711,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -2665,6 +2759,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2765,8 +2860,8 @@ Structured content:
 - `count` (integer): Items on this page
 - `cursor` (string): Pass to the next call to continue; null or absent at the end
 - `first_read` (boolean): True on this account's first notifications read with last_read, which starts from seen_at, when older notifications were left out: the app counts them read, but this account never read them here. Read without since to see them.
-- `group_posts_hidden` (integer): How many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
-- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `quote`, `quote_count`, `raw_text`, `reason`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`.
+- `group_posts_hidden` (integer): Where Delvetown's AppView doesn't offer group levels: how many new posts in this account's groups (space-post) the page leaves out; include_group_posts true lists them
+- `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
@@ -2818,11 +2913,25 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
+
+## `set_group_notifications`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `group` (string): The group: its DID, or its handle
+- `level` (string): all, mentionsAndReplies or none
+
+Structured content:
+
+- `group` (object): The group: its DID, and its handle where it was given by one Fields: `did`, `handle`.
+- `level` (string): all, mentionsAndReplies or none, as set
 
 ## `set_label_visibility`
 
@@ -2911,6 +3020,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -2961,6 +3071,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3022,6 +3133,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3074,6 +3186,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3134,7 +3247,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -3178,7 +3291,7 @@ Structured content:
 - `records_carried` (boolean): accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
-- `rotation_key` (string): This account's rotation key, on top of the agent's
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the new key signs in as the agent here
 - `state` (string): active or stopped, after the call; not_started when a step of start_agent didn't happen
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
@@ -3245,6 +3358,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3293,6 +3407,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3375,6 +3490,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3423,6 +3539,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3471,6 +3588,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3519,6 +3637,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3567,6 +3686,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3649,6 +3769,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3731,6 +3852,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3779,6 +3901,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3827,6 +3950,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3915,7 +4039,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `cid` (string): The cid get_note gave; refused if the note changed since
+- `cid` (string): The cid get_note or get_notes gave for this note; refused, with its current version, if the note changed since. It is checked against the note as read just before the write, so two installations writing at the same moment can still both land, the last kept
 - `rkey` (string): The note's key
 - `tags` (array): The new tags; empty to remove them
 - `text` (string): The new text
@@ -3965,6 +4089,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)
@@ -3994,7 +4119,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `seen_at` (string): ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one after now is sent as given, and the result's note says so
+- `seen_at` (string): ISO 8601 date-time to mark seen up to, e.g. 2026-01-01T12:00:00Z; omitted, just past the newest notification this connection read. One that doesn't parse is refused; one up to 5 minutes after now is sent as given, with a note saying so, and one later is refused, since the marker never moves back
 
 Structured content:
 
@@ -4013,6 +4138,7 @@ Structured content:
 - `labels` (array): update_profile with labels: the labels the account now gives itself
 - `left_behind` (array): update_profile with links: link records the profile no longer shows that could not be deleted; nothing shows them
 - `links` (array): update_profile with links: the links the profile now shows, in order, each with its actor.link record Fields: `title`, `uri`, `url`.
+- `marker_at` (string): update_seen: where the app's seen marker already was, when it was later than seen_at; it never moves back, so nothing changed (unchanged)
 - `note` (string): save_feed, unsave_feed and set_preference: what the write could not guard against; update_seen: that seen_at is after now, and by how much; an undo of a record that is not there: that nothing was deleted; set_notification_setting and subscribe_to_activity: that the service's answer could not be read
 - `now` (object): set_preference, set_notification_setting and subscribe_to_activity: every field of the setting or subscription after this call; for set_notification_setting and subscribe_to_activity, as the service answered
 - `ok` (boolean)

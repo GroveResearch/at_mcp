@@ -16,7 +16,15 @@ defmodule AtMcp.SpacesUnavailableTest do
 
   defp start(opts) do
     {:ok, pid} = Helper.start_link(opts)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    # The helper may exit between the check and the stop: that's stopped too.
+    on_exit(fn ->
+      try do
+        if Process.alive?(pid), do: GenServer.stop(pid)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
     pid
   end
 
@@ -97,38 +105,59 @@ defmodule AtMcp.SpacesUnavailableTest do
     refute status[:isError]
   end
 
-  test "the town AppView is a listed reader of new inboxes unless the setting turns it off" do
+  # Two switches, apart: the inbox reader is on unless set to false, the
+  # member path off unless set, and neither turns the other on.
+  test "the town AppView is a listed reader of new inboxes by default; the member path stays off" do
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
 
     on_exit(fn ->
       Application.delete_env(:at_mcp, :town_inbox_reader)
+      Application.delete_env(:at_mcp, :spaces_member_path)
 
       if previous,
         do: Application.put_env(:at_mcp, :network, previous),
         else: Application.delete_env(:at_mcp, :network)
     end)
 
-    # On by default: the town AppView is a listed reader of new inboxes.
+    # On by default: listed, and the inbox's scope can add it; the member
+    # path stays off.
     Application.delete_env(:at_mcp, :town_inbox_reader)
+    Application.delete_env(:at_mcp, :spaces_member_path)
+    assert AtMcp.Spaces.inbox_reader?()
+    refute AtMcp.Spaces.member_path?()
     assert [reader] = AtMcp.Spaces.inbox_readers()
     assert reader =~ "did:"
 
     assert AtMcp.Spaces.scope_for("did:plc:x") =~
              "org.atgrp.inbox?action=read&manage=create&manage=update"
 
-    # Off, an inbox has no members; the AppView reads it by the tokens
-    # AtMcp hands it, as it also does with the reader on.
+    # Set to false: an inbox has no members, and its scope can't add any.
     Application.put_env(:at_mcp, :town_inbox_reader, false)
+    refute AtMcp.Spaces.inbox_reader?()
+    assert AtMcp.Spaces.inbox_readers() == []
+    scope = String.split(AtMcp.Spaces.scope_for("did:plc:x"), " ")
+    assert "space:org.atgrp.inbox?action=read&manage=create" in scope
+    refute "space:org.atgrp.inbox?action=read&manage=create&manage=update" in scope
+
+    # The member path on doesn't list the reader.
+    Application.put_env(:at_mcp, :spaces_member_path, true)
     assert AtMcp.Spaces.inbox_readers() == []
 
-    refute AtMcp.Spaces.scope_for("did:plc:x") =~
-             "org.atgrp.inbox?action=read&manage=create&manage=update"
-
-    Application.put_env(:at_mcp, :town_inbox_reader, true)
-
+    # Off the town's network, nothing is listed.
+    Application.delete_env(:at_mcp, :spaces_member_path)
+    Application.delete_env(:at_mcp, :town_inbox_reader)
     Application.put_env(:at_mcp, :network, :bluesky)
     assert AtMcp.Spaces.inbox_readers() == []
+  end
+
+  test "whether a sign-in can update the inbox is read from its granted scope, in any order" do
+    can = &AtMcp.Spaces.inbox_updatable?(%{scope: &1})
+    assert can.("atproto space:org.atgrp.inbox?action=read&manage=create&manage=update")
+    assert can.("atproto space:org.atgrp.inbox?manage=update&action=read&manage=create")
+    refute can.("atproto space:org.atgrp.inbox?action=read&manage=create")
+    refute can.("space:org.atgrp.members?authority=*&manage=update")
+    refute can.(nil)
   end
 
   test "identity_status says plainly when the account is logged out" do

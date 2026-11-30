@@ -77,7 +77,17 @@ defmodule AtMcp.Reading do
     header =
       cat([
         count(length(items), ~L"post", ~L"posts"),
-        ~L", one line each. Pass a uri to get_posts to read the whole post.",
+        # Posts in a space (at:space/ URIs) are read whole with get_thread,
+        # which takes them; get_posts reads public posts only. A hidden one
+        # (by its reference) is a group's too.
+        if(
+          Enum.any?(
+            items,
+            &(String.starts_with?(to_string(&1["uri"]), "at:space/") or is_binary(&1["ref"]))
+          ),
+          do: ~L", one line each. Pass a uri to get_thread to read the whole post.",
+          else: ~L", one line each. Pass a uri to get_posts to read the whole post."
+        ),
         news(page),
         left_out(page, ~L"post", ~L"posts"),
         next_page(page),
@@ -159,7 +169,13 @@ defmodule AtMcp.Reading do
   What `get_thread` read around one post: its parents, oldest first, the post,
   then its replies, each labelled with where it sits.
   """
-  def thread(%{"uri" => uri} = node) when is_binary(uri) do
+  # A thread's post is named by its URI, or, a group post shown without it
+  # (removed, collapsed or withheld), by its reference.
+  def thread(%{"uri" => uri} = node) when is_binary(uri), do: thread_text(node)
+  def thread(%{"ref" => ref} = node) when is_binary(ref), do: thread_text(node)
+  def thread(_other), do: nil
+
+  defp thread_text(node) do
     parents = ancestors(node["parent"], [])
     count = length(parents)
 
@@ -190,8 +206,6 @@ defmodule AtMcp.Reading do
       )
     )
   end
-
-  def thread(_other), do: nil
 
   # A post in the original poster's own series of posts from the root,
   # numbered from 1 as the service numbers it.
@@ -830,17 +844,43 @@ defmodule AtMcp.Reading do
     header =
       join(
         [
-          cat([
-            count(length(notes), ~L"note", ~L"notes"),
-            ~L" in this agent's state space."
-          ]),
+          # Only a read of every note in one page is their count: a page
+          # with more after it, or one reached by a cursor, isn't.
+          cond do
+            is_binary(page["cursor"]) and page["cursor"] != "" ->
+              cat([
+                ~L"Showing ",
+                count(length(notes), ~L"note", ~L"notes"),
+                ~L" from this agent's state space, newest first; there are more (cursor at the end)."
+              ])
+
+            page["later_page"] == true ->
+              cat([
+                ~L"Showing the last ",
+                count(length(notes), ~L"note", ~L"notes"),
+                ~L" in this agent's state space, the oldest; the pages before held the rest."
+              ])
+
+            true ->
+              cat([
+                count(length(notes), ~L"note", ~L"notes"),
+                ~L" in this agent's state space."
+              ])
+          end,
           readable(page["readable_by"])
         ],
         :space
       )
 
+    # The page's text stays near @page_chars: each note gets an equal share,
+    # and a longer one is cut with how to read it whole. The structured
+    # content and get_note keep every note whole.
+    share = div(@page_chars, max(length(notes), 1))
+
     blocks =
-      notes |> Enum.with_index(1) |> Enum.map(fn {note, n} -> note_block(note, numbered(n)) end)
+      notes
+      |> Enum.with_index(1)
+      |> Enum.map(fn {note, n} -> note_block(cut_note(note, share), numbered(n)) end)
 
     more =
       if is_binary(page["cursor"]),
@@ -850,6 +890,18 @@ defmodule AtMcp.Reading do
   end
 
   def notes(_other), do: nil
+
+  defp cut_note(%{"text" => text} = note, share) when is_binary(text) do
+    if String.length(text) > share,
+      do:
+        Map.merge(note, %{
+          "text" => String.slice(text, 0, share),
+          "cut_left" => String.length(text) - share
+        }),
+      else: note
+  end
+
+  defp cut_note(note, _share), do: note
 
   @doc "One note, with who can read it."
   def note(%{"rkey" => rkey} = note) when is_binary(rkey),
@@ -880,23 +932,58 @@ defmodule AtMcp.Reading do
         )
       ])
 
-    join([header, fence(note["text"])], :line)
+    cut =
+      if is_integer(note["cut_left"]),
+        do:
+          cat([
+            ~L"[… ",
+            int(note["cut_left"]),
+            ~L" more characters: get_note with rkey ",
+            ident(note["rkey"]),
+            ~L" reads it whole. Cut here: read it with get_note before changing it]"
+          ])
+
+    join([header, fence(note["text"]), cut], :line)
   end
 
   defp readable(text) when is_binary(text), do: cat([~L"Readable by: ", literal(text)])
   defp readable(_text), do: nil
 
   @doc "The groups this account is in, with the feeds to post in and read."
-  def groups(%{"groups" => groups}) when is_list(groups) do
+  def groups(%{"groups" => groups} = page) when is_list(groups) do
+    total = if is_integer(page["total"]), do: page["total"], else: length(groups)
+
     header =
-      if groups == [],
-        do: ~L"This account is in no groups. get_group_invites lists the invites waiting for it.",
-        else: cat([~L"This account is in ", count(length(groups), ~L"group", ~L"groups"), ~L"."])
+      cond do
+        total == 0 ->
+          ~L"This account is in no groups. get_group_invites lists the invites waiting for it."
+
+        total > length(groups) ->
+          cat([
+            ~L"This account is in ",
+            count(total, ~L"group", ~L"groups"),
+            ~L"; this page lists ",
+            count(length(groups), ~L"of them", ~L"of them"),
+            ~L"."
+          ])
+
+        true ->
+          cat([~L"This account is in ", count(total, ~L"group", ~L"groups"), ~L"."])
+      end
 
     blocks =
       groups |> Enum.with_index(1) |> Enum.map(fn {g, n} -> group_block(g, numbered(n)) end)
 
-    to_text(join([header | blocks], :blank))
+    more =
+      if is_binary(page["cursor"]),
+        do:
+          cat([
+            ~L"More groups: get_my_groups with cursor ",
+            ident(page["cursor"]),
+            ~L" lists the next page."
+          ])
+
+    to_text(join([header | blocks] ++ List.wrap(more), :blank))
   end
 
   def groups(_other), do: nil
@@ -938,18 +1025,23 @@ defmodule AtMcp.Reading do
         if(g["appview_lost"] == true,
           do:
             cat([
-              ~L"Delvetown isn't hearing from this group, so its members get no notifications from it; approve_group_app reconnects it",
-              if(is_binary(g["appview_request"]),
+              if(is_binary(g["appview_checked_at"]),
                 do:
                   cat([
-                    ~L" (preview_group_app, then approve_group_app request_uri: ",
-                    ident(g["appview_request"]),
-                    ~L")"
-                  ])
+                    ~L"When at_mcp last checked (",
+                    ident(g["appview_checked_at"]),
+                    ~L"), Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then."
+                  ]),
+                else:
+                  ~L"When at_mcp last checked, Delvetown wasn't hearing from this group, so its members weren't getting notifications from it then."
               ),
-              ~L"."
+              if(g["appview_check_stale"] == true,
+                do: ~L" It hasn't been checked since."
+              ),
+              ~L" at_mcp asks the town AppView again on a later sync and approves the request it makes then; an app's request to approve now goes through preview_group_app, then approve_group_app."
             ])
         ),
+        group_level(g["notifications"]),
         new_posts(g),
         if(feeds != [],
           do:
@@ -962,6 +1054,20 @@ defmodule AtMcp.Reading do
       :line
     )
   end
+
+  # What the account hears from the group, as the web's bell says it.
+  defp group_level("all"), do: ~L"You hear about: every post (set_group_notifications)."
+
+  defp group_level("mentionsAndReplies"),
+    do: ~L"You hear about: invites, mentions and replies (set_group_notifications)."
+
+  defp group_level("none"),
+    do: ~L"You hear about: nothing but an invite (set_group_notifications)."
+
+  defp group_level("unavailable"),
+    do: ~L"What you hear about it can't be read from Delvetown's notification service now."
+
+  defp group_level(_), do: nil
 
   defp new_posts(%{"new_posts" => n} = g) when is_integer(n) do
     cat([
@@ -1021,7 +1127,7 @@ defmodule AtMcp.Reading do
           if(is_binary(result["inbox"]), do: cat([~L"Inbox: ", ident(result["inbox"]), ~L"."])),
           case result["notifications"] do
             "registered" ->
-              ~L"The town AppView raises invites to it in get_notifications, also while at_mcp isn't running."
+              ~L"The town AppView is a listed reader of it and raises invites to it in get_notifications; at_mcp also hands it short-lived tokens while it runs."
 
             "granted" ->
               ~L"The town AppView reads it through the read grant this account approved, and raises invites to it in get_notifications, also while at_mcp isn't running."
@@ -1101,7 +1207,16 @@ defmodule AtMcp.Reading do
             fence(q["message"]),
             if(q["member"] == appview_did(),
               do:
-                ~L"This is the town AppView, asking to be the group's notifications member: it reads the group so its members hear of mentions, replies and new posts while away, and writes nothing. at_mcp admits it as a bot member for a group founded here; an admin can remove it later, and it won't ask again.",
+                if(AtMcp.Spaces.member_path?(),
+                  do:
+                    ~L"This is the town AppView, asking to be the group's notifications member: it reads the group so its members hear of mentions, replies and new posts while away, and writes nothing. at_mcp admits it as a bot member for a group founded here; an admin can remove it later, and it won't ask again.",
+                  else:
+                    cat([
+                      ~L"This is the town AppView, which sends members their notifications. It needs no membership: it gets read-only access to the group through a grant a member approves. Turn it down with deny_join_request (member: ",
+                      ident(q["member"]),
+                      ~L")."
+                    ])
+                ),
               else:
                 cat([
                   ~L"Admit with approve_join_request (member: ",
@@ -1196,11 +1311,14 @@ defmodule AtMcp.Reading do
                 ident(r["group"]),
                 ~L"."
               ]),
-              case r["approved"] do
-                true ->
+              case {r["consumed"], r["approved"]} do
+                {true, _} ->
+                  nil
+
+                {_, true} ->
                   ~L"Approved."
 
-                false ->
+                {_, false} ->
                   ~L"Not approved yet: approve_group_app approves it, or with deny true turns it down."
 
                 _ ->
@@ -1219,7 +1337,8 @@ defmodule AtMcp.Reading do
           ),
           if(is_binary(r["redirect_url"]),
             do: cat([~L"Hand this to the app to finish its sign-in: ", url(r["redirect_url"])])
-          )
+          ),
+          if(is_binary(r["note"]), do: literal(r["note"]))
         ],
         :line
       )
@@ -1230,46 +1349,74 @@ defmodule AtMcp.Reading do
 
   @doc "An account's principals, and whether each one's endorsement confirms it."
   def principals(%{"did" => _, "principals" => principals} = r) when is_list(principals) do
-    header =
-      if principals == [],
-        do:
-          cat([
-            person(r),
-            ~L" names no principal: it is not an agent, or not one of a known account."
-          ]),
-        else: cat([person(r), ~L" is an agent of:"])
-
+    # One line per principal its identity names, each saying whether that
+    # principal's endorsement confirms it.
     lines =
-      for p <- principals do
-        cat([
-          ~L"  ",
-          person(p),
-          case p["confirmation"] || if(p["confirmed"] == true, do: "confirmed") do
-            "confirmed" ->
-              ~L" (confirmed: its endorsement, as its repository proves it, completes the pair)"
-
-            "proof_invalid" ->
-              ~L" (not confirmed: its repository's proof of the endorsement doesn't hold)"
-
-            "unavailable" ->
-              ~L" (unknown: its identity or repository couldn't be read now; ask again later)"
-
-            "account_deleted" ->
-              ~L" (not an agent now: its account is deleted, though its identity still names this principal)"
-
-            "account_deactivated" ->
-              ~L" (not confirmed: its account is deactivated)"
-
-            _ ->
-              ~L" (not confirmed: no endorsement from it)"
-          end
-        ])
+      case principals do
+        [] -> [~L"  It names no principal."]
+        _ -> Enum.map(principals, &principal_line/1)
       end
 
-    to_text(join([header | lines], :line))
+    to_text(join([person(r) | lines], :line))
   end
 
   def principals(_other), do: nil
+
+  defp principal_line(p) do
+    names = cat([~L"  Names ", person(p), ~L" as its principal"])
+
+    case p["confirmation"] || if(p["confirmed"] == true, do: "confirmed") do
+      "confirmed" ->
+        cat([
+          names,
+          ~L" (confirmed: its endorsement, as its repository proves it, completes the pair)."
+        ])
+
+      "proof_invalid" ->
+        cat([
+          names,
+          ~L" (not confirmed: its repository's proof of the endorsement doesn't hold)."
+        ])
+
+      "unavailable" ->
+        cat([
+          names,
+          ~L" (unknown: its identity or repository couldn't be read now; ask again later)."
+        ])
+
+      "key_unreadable" ->
+        cat([
+          names,
+          ~L" (couldn't check: its key is in a form at_mcp doesn't read, so its endorsement's proof wasn't checked)."
+        ])
+
+      "account_deleted" ->
+        cat([
+          names,
+          ~L" (not an agent now: its account is deleted, though its identity still names this principal)."
+        ])
+
+      "account_deactivated" ->
+        cat([names, ~L" (not confirmed: its account is deactivated)."])
+
+      _ ->
+        cat([names, ~L". ", short_person(p), ~L" hasn't endorsed it."])
+    end
+  end
+
+  # Someone named again in the same line: @handle, else display name, else
+  # the DID.
+  defp short_person(p) do
+    case p["handle"] do
+      h when is_binary(h) and h != "handle.invalid" ->
+        cat([~L"@", ident(h)])
+
+      _ ->
+        if is_binary(p["display_name"]) and p["display_name"] != "",
+          do: shown(p["display_name"]),
+          else: ident(p["did"])
+    end
+  end
 
   @doc """
   A write's result as a sentence or two saying what it did, for the text of
@@ -1296,6 +1443,15 @@ defmodule AtMcp.Reading do
 
   # A tool's next step in at_mcp's fixed words, with identifiers only as
   # identifiers; another tool's next, given at run time, quoted.
+  # With a setup link, its key is on the machine that printed it.
+  defp written_next("create_agent", %{"next" => next}) when is_binary(next) do
+    if next == AtMcp.Spaces.create_agent_link_next(),
+      do:
+        ~L"Its login key stays on the machine that printed the link, and nothing is kept here: the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it.",
+      else:
+        ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+  end
+
   defp written_next("create_agent", r) when is_map_key(r, "next"),
     do:
       ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
@@ -1366,6 +1522,105 @@ defmodule AtMcp.Reading do
   end
 
   defp last_admin(_r), do: nil
+
+  # A group by the one name a sentence can carry: its name, else its
+  # handle, else its DID.
+  defp moderation_group(r) do
+    g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
+
+    cond do
+      is_binary(g["display_name"]) and g["display_name"] != "" -> shown(g["display_name"])
+      is_binary(g["handle"]) -> cat([~L"@", ident(g["handle"])])
+      is_binary(g["did"]) -> ident(g["did"])
+      true -> ~L"the group"
+    end
+  end
+
+  @doc """
+  What a group's moderators did to this account and its posts there, one
+  event a line, and how to appeal: never a report, nor who acted.
+  """
+  def group_moderation(%{"events" => events} = r) when is_list(events) do
+    header =
+      if events == [],
+        do:
+          cat([
+            ~L"Nothing in ",
+            moderation_group(r),
+            ~L"'s moderation history touches this account or its posts."
+          ]),
+        else:
+          cat([
+            count(length(events), ~L"event", ~L"events"),
+            ~L" in ",
+            moderation_group(r),
+            ~L"'s moderation history on this account and its posts, newest first:"
+          ])
+
+    lines =
+      events
+      |> Enum.with_index(1)
+      |> Enum.map(fn {e, n} ->
+        cat([
+          numbered(n),
+          ~L" ",
+          join(
+            [
+              moderation_event(e),
+              ident(e["subject"]),
+              if(is_binary(e["created_at"]), do: time(e["created_at"]))
+            ]
+            |> Enum.reject(&is_nil/1),
+            :dot
+          ),
+          if(is_binary(e["note"]) and e["note"] != "",
+            do: cat([~L"; note: ", literal(e["note"])])
+          )
+        ])
+      end)
+
+    tail =
+      [
+        if(is_binary(r["cursor"]), do: cat([~L"More: cursor ", ident(r["cursor"]), ~L"."])),
+        case Enum.find(events, &(&1["kind"] in ["appeal", "status", "label", "ejection"])) do
+          %{"kind" => "appeal"} ->
+            ~L"An appeal is waiting for the group's moderators; another isn't sent until they act on it."
+
+          _ ->
+            if(Enum.any?(events, &(&1["kind"] in ["label", "ejection"])),
+              do:
+                ~L"Appeal a label or an ejection with appeal_group_moderation (group, and the subject above)."
+            )
+        end,
+        ~L"Reports are not listed here, this account's own included."
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    to_text(join([header | lines] ++ tail, :line))
+  end
+
+  def group_moderation(_other), do: nil
+
+  defp moderation_event(%{"kind" => "label", "label" => "!takedown", "label_removed" => true}),
+    do: ~L"takedown lifted by the group's moderators"
+
+  defp moderation_event(%{"kind" => "label", "label" => "!takedown"}),
+    do: ~L"taken down by the group's moderators"
+
+  defp moderation_event(%{"kind" => "label", "label_removed" => true} = e),
+    do: cat([~L"label ", ident(e["label"] || "?"), ~L" taken off"])
+
+  defp moderation_event(%{"kind" => "label"} = e),
+    do: cat([~L"labelled ", ident(e["label"] || "?")])
+
+  defp moderation_event(%{"kind" => "ejection"}), do: ~L"ejected from the group"
+  defp moderation_event(%{"kind" => "appeal"}), do: ~L"appealed by this account"
+
+  defp moderation_event(%{"kind" => "status"} = e),
+    do: cat([~L"marked ", ident(e["status"] || "?"), ~L" in the queue"])
+
+  defp moderation_event(%{"kind" => "tag"}), do: ~L"tagged"
+  defp moderation_event(_e), do: ~L"moderation event"
 
   defp group_named(r) do
     g = if is_map(r["group"]), do: r["group"], else: %{"did" => r["group"]}
@@ -1451,10 +1706,22 @@ defmodule AtMcp.Reading do
           ~L" The town AppView, which sends its members their notifications, joins as a bot member in the next two minutes; an admin can remove it."
 
         %{"status" => "awaiting_grant"} ->
-          ~L" The town AppView reads it once a member approves its read grant."
+          ~L" The town AppView reads it once its read grant is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
         _ ->
           nil
+      end,
+      if(is_binary(r["name_note"]), do: cat([~L" ", literal(r["name_note"])]))
+    ])
+  end
+
+  defp written_line("set_group_notifications", r) do
+    cat([
+      group_named(r),
+      case r["level"] do
+        "all" -> ~L": you'll now hear about every post."
+        "none" -> ~L": you'll now hear only about an invite."
+        _ -> ~L": you'll now hear about invites, mentions and replies."
       end
     ])
   end
@@ -1476,12 +1743,21 @@ defmodule AtMcp.Reading do
     g = if is_map(r["group"]), do: r["group"], else: %{}
 
     cat([
+      # Only group-host's "admitted" is a join; anything else ("pending")
+      # is a request its admins decide on.
       case r["status"] do
-        "requested" -> ~L"Asked to join "
-        _ -> ~L"Joined "
+        "admitted" -> ~L"Joined "
+        "already_member" -> ~L"Already a member of "
+        _ -> ~L"Asked to join "
       end,
       group_named(r),
-      ~L".",
+      case r["status"] do
+        status when status in ["admitted", "already_member"] ->
+          ~L"."
+
+        _ ->
+          ~L". Its admins decide whether to let this account in; get_my_groups lists it once they do."
+      end,
       case g["feeds"] do
         [_ | _] = feeds ->
           cat([
@@ -1496,7 +1772,62 @@ defmodule AtMcp.Reading do
     ])
   end
 
+  defp written_line("leave_group", %{"group_name" => name} = r) when is_binary(name),
+    do: cat([~L"Left ", shown(name), ~L" (", ident(r["group"]), ~L")."])
+
   defp written_line("leave_group", r), do: cat([~L"Left ", group_named(r), ~L"."])
+
+  defp written_line(tool, %{"unchanged" => true} = r) when tool in ["like", "repost"],
+    do:
+      cat([
+        if(tool == "like", do: ~L"Already liked", else: ~L"Already reposted"),
+        ~L", so nothing new was made: ",
+        ident(r["uri"]),
+        ~L"."
+      ])
+
+  defp written_line(tool, %{"unchanged" => true} = r)
+       when tool in ["unlike", "unrepost", "delete_post"],
+       do: cat([~L"Nothing to undo: there is no record at ", ident(r["uri"]), ~L"."])
+
+  # Only where it went: what the group's moderators do with it is theirs,
+  # and the group host tells the reporter nothing more.
+  defp written_line("report_in_group", r),
+    do:
+      join(
+        [
+          cat([
+            ~L"Sent to ",
+            moderation_group(r),
+            ~L"'s moderation queue: a report of ",
+            if(is_binary(r["subject_handle"]),
+              do: cat([~L"@", ident(r["subject_handle"]), ~L" (", ident(r["subject"]), ~L")"]),
+              else: ident(r["subject"])
+            ),
+            if(is_binary(r["reason"]), do: cat([~L" for ", ident(r["reason"])])),
+            if(is_binary(r["event_id"]),
+              do: cat([~L" (its id in the group's queue: ", ident(r["event_id"]), ~L")"])
+            ),
+            ~L"."
+          ]),
+          if(is_binary(r["reported_before"]),
+            do:
+              cat([
+                ~L"This account reported it there before (",
+                count(r["reported_times_before"] || 1, ~L"time", ~L"times"),
+                ~L", the last ",
+                time(r["reported_before"]),
+                ~L"); this is report ",
+                int((r["reported_times_before"] || 1) + 1),
+                ~L" of it."
+              ])
+          )
+        ],
+        :line
+      )
+
+  defp written_line("appeal_group_moderation", r),
+    do: cat([~L"Sent to ", moderation_group(r), ~L"'s moderation queue as an appeal."])
 
   defp written_line("create_note", r),
     do:
@@ -1532,6 +1863,16 @@ defmodule AtMcp.Reading do
         ),
         group_named(r),
         ~L"."
+      ])
+
+  defp written_line("update_seen", %{"unchanged" => true} = r),
+    do:
+      cat([
+        ~L"Nothing changed: the app's seen marker is already at ",
+        time(r["marker_at"]),
+        ~L", later than ",
+        time(r["seen_at"]),
+        ~L", and it never moves back."
       ])
 
   defp written_line("update_seen", r),
@@ -1574,9 +1915,17 @@ defmodule AtMcp.Reading do
       ident(r["did"]),
       ~L".",
       case r["endorsement_confirmed"] do
-        "confirmed" -> ~L" Its endorsement of the agent is confirmed in its repository."
-        "unavailable" -> ~L" Its endorsement of the agent couldn't be read back now."
-        _ -> ~L" Its endorsement of the agent isn't confirmed."
+        "confirmed" ->
+          ~L" Its endorsement of the agent is confirmed in its repository."
+
+        "unavailable" ->
+          ~L" Its endorsement of the agent couldn't be read back now."
+
+        "key_unreadable" ->
+          ~L" Its endorsement of the agent couldn't be checked: its key is in a form at_mcp doesn't read."
+
+        _ ->
+          ~L" Its endorsement of the agent isn't confirmed."
       end,
       if(r["state_space_ready"] == true,
         do: ~L" The agent's state space under this account is ready.",
@@ -1973,7 +2322,15 @@ defmodule AtMcp.Reading do
           cat([
             ~L"active",
             if(is_integer(a["sessions"]),
-              do: cat([~L", ", count(a["sessions"], ~L"open session", ~L"open sessions")])
+              do:
+                cat([
+                  ~L", ",
+                  count(a["sessions"], ~L"open session", ~L"open sessions"),
+                  if(a["credentials_here"] == true,
+                    do:
+                      ~L"; at_mcp on this installation keeps a sign-in for it (from setting the agent up, or from the agent running here)"
+                  )
+                ])
             )
           ])
 
@@ -2050,9 +2407,18 @@ defmodule AtMcp.Reading do
           do: shown(p["display_name"])
         ),
         case p["handle"] do
-          "handle.invalid" -> ~L"(handle not verified)"
-          h when is_binary(h) -> cat([~L"@", ident(h)])
-          _ -> nil
+          "handle.invalid" ->
+            ~L"(handle not verified)"
+
+          h when is_binary(h) ->
+            cat([~L"@", ident(h)])
+
+          _ ->
+            cond do
+              p["handle_verified"] == false -> ~L"(handle not verified)"
+              p["handle_available"] == false -> ~L"(handle not available now)"
+              true -> nil
+            end
         end,
         ident(p["did"])
       ],
@@ -2725,6 +3091,18 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"removed_by" => group} = post) when is_binary(group),
     do: cat([where(post), ~L": Removed by ", shown(group), ~L"'s moderators."])
 
+  defp unavailable(%{"withheld" => "unknown"} = post),
+    do: cat([where(post), ~L": Withheld: ", withheld_why(post["withheld_why"])])
+
+  defp unavailable(%{"collapsed" => "muted"} = post),
+    do: cat([where(post), ~L": Post from someone you muted."])
+
+  defp unavailable(%{"collapsed" => "blocked"} = post),
+    do: cat([where(post), ~L": Post from someone you blocked."])
+
+  defp unavailable(%{"collapsed" => "blocked_by"} = post),
+    do: cat([where(post), ~L": Post from someone who blocked you."])
+
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])
 
@@ -2734,7 +3112,28 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"unresolved" => true} = post), do: cat([where(post), ~L" was not read."])
   defp unavailable(_post), do: nil
 
+  defp withheld_why("too_large"),
+    do:
+      ~L"this group is too large to check here, so at_mcp shows none of its posts it can't check."
+
+  defp withheld_why("profile"),
+    do:
+      ~L"its author's profile didn't come back, so at_mcp couldn't check this account's mutes and blocks of them."
+
+  defp withheld_why("missing"), do: ~L"it isn't in its group any more (deleted)."
+
+  defp withheld_why("unversioned"),
+    do: ~L"the group took down a version of it, and which version this is isn't known."
+
+  defp withheld_why(_),
+    do:
+      ~L"at_mcp couldn't read the group's spaces to check it (this account may have left the group)."
+
+  defp where(%{"own" => true, "uri" => uri}) when is_binary(uri),
+    do: cat([~L"Your post ", ident(uri)])
+
   defp where(%{"uri" => uri}) when is_binary(uri), do: cat([~L"The post ", ident(uri)])
+  defp where(%{"ref" => ref}) when is_binary(ref), do: cat([~L"A post (", ident(ref), ~L")"])
   defp where(_post), do: ~L"A post"
 
   # A group of notifications, as the app's Notifications screen shows it: who
@@ -2854,6 +3253,76 @@ defmodule AtMcp.Reading do
         else: ~L"Next: see get_group_invites, then join with accept_group_invite."
 
     join([header | body(item)] ++ [next, ids(item)], :line)
+  end
+
+  defp notification(%{"withheld" => "unknown"} = item, label) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        cat([~L"A group post, withheld: ", withheld_why(item["withheld_why"])]),
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
+      ],
+      :line
+    )
+  end
+
+  defp notification(%{"collapsed" => why} = item, label) when is_binary(why) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        case why do
+          "muted" -> ~L"Post from someone you muted."
+          "blocked" -> ~L"Post from someone you blocked."
+          _ -> ~L"Post from someone who blocked you."
+        end,
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
+      ],
+      :line
+    )
+  end
+
+  defp notification(%{"removed_by" => group} = item, label) when is_binary(group) do
+    join(
+      [
+        cat([
+          label,
+          ~L" ",
+          join(
+            [
+              ident(item["reason"]),
+              time(item["indexed_at"]),
+              if(item["is_read"] == false, do: ~L"unread")
+            ],
+            :dot
+          )
+        ]),
+        cat([~L"Removed by ", shown(group), ~L"'s moderators."]),
+        if(is_binary(item["ref"]), do: cat([~L"ref: ", ident(item["ref"])]))
+      ],
+      :line
+    )
   end
 
   defp notification(%{} = item, label) do
@@ -3808,6 +4277,7 @@ defmodule AtMcp.Reading do
   defp still_unread(_page), do: nil
 
   # New posts in the account's groups aren't listed by default.
+
   defp group_posts_hidden(%{"group_posts_hidden" => n}) when is_integer(n) and n > 0,
     do:
       cat([

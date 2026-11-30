@@ -4,6 +4,8 @@ defmodule AtMcp.Test.MockBackend do
 
   @impl true
   def login(_opts) do
+    # A test may make the sign-in slow (:mock_login_delay_ms).
+    Process.sleep(Application.get_env(:at_mcp, :mock_login_delay_ms, 0))
     {:ok, %{mock: true, posts: [], did: "did:plc:mock"}}
   end
 
@@ -42,9 +44,16 @@ defmodule AtMcp.Test.MockBackend do
   def get_membership(_state), do: {:ok, %{enabled: true, membership: nil}}
 
   @impl true
-  # A test may say the server refuses the account (:mock_unread_count).
-  def get_unread_count(_state),
-    do: Application.get_env(:at_mcp, :mock_unread_count, {:ok, %{count: 1}})
+  # A test may say the server refuses the account: an Agent holding the
+  # answer, as `:unread_count` in the session it gives Effects
+  # (`backend_state:`). It belongs to that one Effects process. A global
+  # setting would also answer every async test that reads the count meanwhile.
+  def get_unread_count(state) do
+    case Map.get(state, :unread_count) do
+      nil -> {:ok, %{count: 1}}
+      answer -> Agent.get(answer, & &1)
+    end
+  end
 
   @impl true
   def get_thread(_state, uri, _opts) do
@@ -315,6 +324,19 @@ defmodule AtMcp.Test.MockBackend do
   @impl true
   # `AtMcp.Spaces`' operations: each answers a summary of the shape its tool
   # declares, from what it was given.
+  def spaces(_state, :space_thread, [uri]) do
+    {:ok, %{uri: uri, replies: Application.get_env(:at_mcp, :mock_thread_replies, [])}}
+  end
+
+  def spaces(_state, :prepare_space_post, [space, text, opts]),
+    do: {:ok, %{space: space, text: text, reply_to: opts[:reply_to]}}
+
+  def spaces(_state, :write_space_post, [prepared]) do
+    if Application.get_env(:at_mcp, :mock_write_outcome_unknown),
+      do: {:error, :timeout},
+      else: {:ok, %{uri: prepared.space <> "/did:plc:test/town.delve.feed.post/new", cid: "c"}}
+  end
+
   def spaces(_state, op, args) do
     {:ok, spaces_summary(op, args)}
   end
@@ -333,6 +355,10 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, _args) when op in [:create_note, :get_note, :update_note], do: @note
 
+  # Every group post's notification visible.
+  defp spaces_summary(:taken_down, [asked]),
+    do: Map.new(asked, &{&1, :visible})
+
   defp spaces_summary(:list_notes, _args),
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 
@@ -342,7 +368,31 @@ defmodule AtMcp.Test.MockBackend do
     do: %{invites: [], inbox: "at:space/did:plc:mock/org.atgrp.inbox/self", notifications: "off"}
 
   defp spaces_summary(:join_group, _), do: %{status: "admitted", membership: %{}, request: nil}
+  defp spaces_summary(:accept_group_invite, _), do: spaces_summary(:join_group, [])
   defp spaces_summary(:leave_group, [group]), do: %{left: true, group: group}
+
+  defp spaces_summary(:report_in_group, [group, subject, reason | _]),
+    do: %{
+      reported: true,
+      group: %{did: group, handle: "g.groups.test", display_name: "G"},
+      subject: subject,
+      reason: reason,
+      event_id: "1",
+      created_at: "2026-11-30T00:00:00.000Z"
+    }
+
+  defp spaces_summary(:get_my_group_moderation, [group | _]),
+    do: %{group: %{did: group, handle: nil, display_name: nil}, events: [], cursor: nil}
+
+  defp spaces_summary(:appeal_group_moderation, [group, subject | _]),
+    do: %{
+      appealed: true,
+      group: %{did: group, handle: nil, display_name: nil},
+      subject: subject || "did:plc:mock",
+      event_id: "2",
+      created_at: "2026-11-30T00:00:00.000Z"
+    }
+
   defp spaces_summary(:confirm_group, [group]), do: %{group: group, confirmed: true}
 
   defp spaces_summary(:create_group, _),
@@ -502,6 +552,33 @@ defmodule AtMcp.Test.MockBackend do
     }
 
   defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
+
+  defp spaces_summary(:endorse_check, [agent]), do: agent
+  defp spaces_summary(:write_endorsement, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
+
+  defp spaces_summary(:levels_not_served?, []),
+    do: Application.get_env(:at_mcp, :mock_levels_missing, false)
+
+  defp spaces_summary(:levels_state, []),
+    do:
+      if(Application.get_env(:at_mcp, :mock_levels_missing, false),
+        do: :not_served,
+        else: :served
+      )
+
+  defp spaces_summary(:join_check, [group | _]), do: %{group: group, invite: nil, message: nil}
+
+  defp spaces_summary(:write_join, [%{group: group}]),
+    do: %{"status" => "admitted", "group" => %{did: group}}
+
+  defp spaces_summary(:group_level_check, [group, level]),
+    do: %{group: group, handle: nil, level: level}
+
+  defp spaces_summary(:write_group_level, [%{group: group, level: level}]),
+    do: %{group: %{did: group}, level: level}
+
+  defp spaces_summary(:set_group_notifications, [group, level]),
+    do: %{group: %{did: group}, level: level}
 
   defp spaces_summary(:get_principals, [account]),
     do: %{did: account, principals: [%{did: "did:plc:principal", confirmed: true}]}
@@ -761,7 +838,28 @@ defmodule AtMcp.Test.MockBackend do
 
   @impl true
   def post(state, text, opts \\ []) do
-    with {:ok, result} <- written_post(state, text, opts) do
+    # A test's write whose answer was lost (its outcome unknown), refused
+    # for sure, or whose call raised.
+    with :ok <-
+           (case Application.get_env(:at_mcp, :mock_write_outcome_unknown) do
+              :refused ->
+                {:error,
+                 AtMcp.Effects.Failure.new(:refused,
+                   detail: "InvalidRequest",
+                   status: 400,
+                   message: "refused"
+                 )}
+
+              :raise ->
+                raise "the call broke"
+
+              nil ->
+                :ok
+
+              _ ->
+                {:error, :timeout}
+            end),
+         {:ok, result} <- written_post(state, text, opts) do
       gates =
         [
           if(Keyword.has_key?(opts, :reply_rule),

@@ -1095,7 +1095,42 @@ defmodule AtMcp.ReadingTest do
         "readable_by" => readable
       })
 
-    assert notes =~ "1 note in this agent's state space."
+    # A page with a cursor after it isn't the count of notes.
+    assert notes =~ "Showing 1 note from this agent's state space, newest first; there are more"
+    refute notes =~ "1 note in this agent's state space."
+
+    assert AtMcp.Reading.notes(%{"notes" => [], "cursor" => nil, "readable_by" => readable}) =~
+             "0 notes in this agent's state space."
+
+    # Five 30,000-character notes read as a page near 40,000 characters.
+    long = String.duplicate("a", 30_000)
+
+    page =
+      AtMcp.Reading.notes(%{
+        "notes" => for(n <- 1..5, do: %{"rkey" => "3kl#{n}", "text" => long}),
+        "cursor" => nil,
+        "readable_by" => readable
+      })
+
+    assert String.length(page) < 42_000
+    assert page =~ "more characters: get_note with rkey 3kl1 reads it whole"
+    # The last page of a paged read isn't the count of notes.
+    last =
+      AtMcp.Reading.notes(%{
+        "notes" => [%{"rkey" => "3kz1", "text" => "x"}],
+        "cursor" => nil,
+        "later_page" => true,
+        "readable_by" => readable
+      })
+
+    assert last =~ "Showing the last 1 note in this agent's state space"
+    refute last =~ "1 note in this agent's state space."
+
+    # Cut, it says so plainly: an edit starts from the whole note.
+    assert page =~ "Cut here: read it with get_note before changing it"
+    # Each of the five is cut, none dropped.
+    for n <- 1..5, do: assert(page =~ "rkey 3kl#{n}")
+
     assert notes =~ "[1] rkey 3kn1"
     assert notes =~ ~s|"Plan"|
     assert notes =~ "> line one\n> line two"
@@ -1159,7 +1194,36 @@ defmodule AtMcp.ReadingTest do
         ]
       })
 
-    assert principals =~ "@a.test did:plc:a is an agent of:"
+    assert principals =~
+             ~s|@a.test did:plc:a\n  Names "Pat" @p.test did:plc:p as its principal (confirmed:|
+
+    # Not endorsed: said in two sentences, naming it once in full.
+    claimed =
+      AtMcp.Reading.principals(%{
+        "did" => "did:plc:a",
+        "handle" => "a.test",
+        "principals" => [
+          %{
+            "did" => "did:plc:m",
+            "handle" => "mira.test",
+            "display_name" => "Mira",
+            "confirmed" => false,
+            "confirmation" => "not_endorsed"
+          },
+          %{"did" => "did:plc:q", "confirmation" => "unavailable", "confirmed" => false}
+        ]
+      })
+
+    assert claimed =~
+             ~s|Names "Mira" @mira.test did:plc:m as its principal. @mira.test hasn't endorsed it.|
+
+    assert claimed =~ "Names did:plc:q as its principal (unknown:"
+    refute claimed =~ "is an agent of"
+
+    nobody =
+      AtMcp.Reading.principals(%{"did" => "did:plc:a", "handle" => "a.test", "principals" => []})
+
+    assert nobody == "@a.test did:plc:a\n  It names no principal."
 
     unverified =
       AtMcp.Reading.principals(%{
@@ -1172,7 +1236,7 @@ defmodule AtMcp.ReadingTest do
     refute unverified =~ "@handle.invalid"
 
     assert principals =~
-             "\"Pat\" @p.test did:plc:p (confirmed: its endorsement, as its repository proves it, completes the pair)"
+             "\"Pat\" @p.test did:plc:p as its principal (confirmed: its endorsement, as its repository proves it, completes the pair)."
   end
 
   test "an account that never marked its notifications seen reads so, with the AppView's stand-in marker at, or 1 ms before, the newest" do
@@ -1299,6 +1363,26 @@ defmodule AtMcp.ReadingTest do
     refute unconfirmed =~ "create_note"
   end
 
+  # A space's posts are read whole with get_thread, which takes at:space/
+  # URIs; get_posts refuses them.
+  test "a brief page of a space's posts points to get_thread, not get_posts" do
+    page = %{
+      "items" => [
+        %{
+          "uri" =>
+            "at:space/did:plc:g/town.delve.space.feed/general/did:plc:a/town.delve.feed.post/3k",
+          "author" => %{"did" => "did:plc:a", "handle" => "a.test"},
+          "raw_text" => "hello",
+          "created_at" => "2026-11-29T10:00:00.000Z"
+        }
+      ]
+    }
+
+    text = AtMcp.Reading.brief_posts(page)
+    assert text =~ "Pass a uri to get_thread to read the whole post."
+    refute text =~ "get_posts"
+  end
+
   test "the town AppView's own request to join a group is said for what it is" do
     appview = AtMcp.Network.appview_service() |> String.split("#") |> hd()
 
@@ -1317,8 +1401,27 @@ defmodule AtMcp.ReadingTest do
 
     assert text =~ ~s("Robin" @reader.test did:plc:reader)
     assert text =~ "Admit with approve_join_request (member: did:plc:reader)"
-    assert text =~ "This is the town AppView, asking to be the group's notifications member"
     refute text =~ "approve_join_request (member: #{appview})"
+
+    # By default it reads by grant, so it is never offered membership.
+    assert text =~
+             "It needs no membership: it gets read-only access to the group through a grant a member approves"
+
+    assert text =~ "deny_join_request (member: #{appview})"
+    refute text =~ "bot member"
+
+    # Only with the member path on is it the group's notifications member.
+    Application.put_env(:at_mcp, :spaces_member_path, true)
+    on_exit(fn -> Application.delete_env(:at_mcp, :spaces_member_path) end)
+
+    text =
+      AtMcp.Reading.join_requests(%{
+        "group" => "did:plc:g",
+        "requests" => [%{"member" => appview, "message" => "Delvetown's notification service."}]
+      })
+
+    assert text =~ "This is the town AppView, asking to be the group's notifications member"
+    assert text =~ "bot member"
   end
 
   test "get_post_images lists each image with its alt text and what became of it" do

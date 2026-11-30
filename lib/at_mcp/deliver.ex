@@ -61,9 +61,7 @@ defmodule AtMcp.Deliver do
 
   @doc "Install or replace a per-DID deliver callback."
   def set_callback(did, fun) when is_binary(did) and is_function(fun, 1) do
-    map = by_did_map()
-    :persistent_term.put(@by_did, Map.put(map, did, fun))
-    :ok
+    update_by_did(&Map.put(&1, did, fun))
   end
 
   @doc "Clear the global deliver callback."
@@ -74,20 +72,11 @@ defmodule AtMcp.Deliver do
 
   @doc "Clear a per-DID deliver callback (or all DID callbacks when given `:all`)."
   def clear_callback(did) when is_binary(did) do
-    map = Map.delete(by_did_map(), did)
-
-    if map_size(map) == 0 do
-      :persistent_term.erase(@by_did)
-    else
-      :persistent_term.put(@by_did, map)
-    end
-
-    :ok
+    update_by_did(&Map.delete(&1, did))
   end
 
   def clear_callback(:all) do
-    :persistent_term.erase(@by_did)
-    :ok
+    update_by_did(fn _ -> %{} end)
   end
 
   @doc "Return the global deliver callback, or nil."
@@ -128,6 +117,28 @@ defmodule AtMcp.Deliver do
     end
   end
 
+  @doc """
+  Whether `event` has a receiver: an account's own delivery address, or a
+  callback (`AT_MCP_DELIVER_URL` sets one). An event without one is never
+  kept for delivery. A store used on its own, outside the service, keeps
+  everything, for a host that sets its callback later.
+  """
+  def receiver?(event) do
+    case AtMcp.Accounts.delivery_route(matched_did(event)) do
+      {:account, %{"url" => url}} when is_binary(url) ->
+        true
+
+      {:account, _} ->
+        false
+
+      :callbacks ->
+        is_nil(Process.whereis(AtMcp.Supervisor)) or not is_nil(resolve_callback(event))
+
+      _ ->
+        true
+    end
+  end
+
   defp resolve_callback(event) do
     did = matched_did(event)
 
@@ -148,6 +159,29 @@ defmodule AtMcp.Deliver do
   end
 
   defp matched_did(_), do: nil
+
+  # Writers of the per-DID map read it, change it and put it back, so two
+  # writing at once (two identities starting together) would lose one's
+  # change. A node-local :global lock runs the writers one at a time; it needs
+  # no process of ours, so it works before (and without) the application
+  # supervisor. Readers still take the map straight from :persistent_term.
+  defp update_by_did(fun) do
+    :global.trans(
+      {@by_did, self()},
+      fn ->
+        map = fun.(by_did_map())
+
+        if map_size(map) == 0 do
+          :persistent_term.erase(@by_did)
+        else
+          :persistent_term.put(@by_did, map)
+        end
+
+        :ok
+      end,
+      [node()]
+    )
+  end
 
   defp by_did_map do
     try do

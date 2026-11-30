@@ -87,6 +87,7 @@ defmodule AtMcp.E2E.RoundTripTest do
     %{
       net: net,
       pds: info["pds"],
+      plc: info["plc"],
       moderation: info["moderation"],
       feed: info["feed"],
       me: account.(info["accounts"]["self"]),
@@ -2035,6 +2036,189 @@ defmodule AtMcp.E2E.RoundTripTest do
           do: call!(account, "unfollow", %{"uri" => follow["uri"]})
 
       sync(net)
+    end
+  end
+
+  # An OAuth session at the reference PDS, as at_mcp's helper holds one: a
+  # loopback client, a person approving in the PDS's own pages (here their
+  # API, as those pages call it), and the session the helper keeps. Ended,
+  # nothing of it may stay on the PDS, whatever the revoke was answered.
+  describe "an OAuth session ended" do
+    setup %{plc: plc, pds: pds} do
+      dir = Path.join(System.tmp_dir!(), "e2e-oauth-#{System.unique_integer([:positive])}")
+
+      for {key, value} <- [
+            plc_url: plc,
+            handle_resolver: pds,
+            spaces_allow_http: true,
+            spaces_enabled: true,
+            inbound_state_dir: dir
+          ] do
+        previous = Application.fetch_env(:at_mcp, key)
+        Application.put_env(:at_mcp, key, value)
+
+        on_exit(fn ->
+          case previous do
+            {:ok, value} -> Application.put_env(:at_mcp, key, value)
+            :error -> Application.delete_env(:at_mcp, key)
+          end
+        end)
+      end
+
+      on_exit(fn -> File.rm_rf(dir) end)
+      %{dir: dir}
+    end
+
+    test "logout and remove revoke it as the client it was issued to: the PDS holds none of it after",
+         %{net: net, pds: pds, me_credentials: me, dir: dir} do
+      unless File.regular?(AtMcp.Spaces.Helper.script()),
+        do:
+          flunk(
+            "this round trip runs the built Spaces helper: run scripts/build_spaces_helper.sh"
+          )
+
+      did = me["did"]
+      assert DevNetwork.tokens(net, did) == []
+
+      # The helper on this installation's state folder, as remove's own is.
+      helper = fn fun ->
+        {:ok, pid} = AtMcp.Spaces.Helper.start_link(name: nil, enabled: true)
+
+        try do
+          fun.(&AtMcp.Spaces.Helper.call(&1, &2, server: pid))
+        after
+          GenServer.stop(pid)
+        end
+      end
+
+      sign_in = fn call ->
+        assert {:ok, %{"url" => url}} =
+                 call.("oauth.begin", %{
+                   account: me["handle"],
+                   did: did,
+                   scope: "atproto transition:generic"
+                 })
+
+        assert {:ok, %{"did" => ^did}} = call.("oauth.finish", %{url: approve(url, me)})
+        assert [%{"clientId" => "http://localhost" <> _}] = DevNetwork.tokens(net, did)
+      end
+
+      helper.(fn call ->
+        sign_in.(call)
+        # A refresh as the session's own client works.
+        assert {:ok, %{"accessToken" => _}} =
+                 call.("oauth.credentials", %{did: did, refresh: true})
+
+        assert {:ok, %{"revoked" => true}} = call.("oauth.logout", %{did: did})
+        assert DevNetwork.tokens(net, did) == []
+
+        sign_in.(call)
+      end)
+
+      file = Path.join(dir, "accounts.json")
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(file, %{
+          "id" => "alice",
+          "did" => did,
+          "handle" => me["handle"],
+          "password" => me["password"],
+          "service" => pds
+        })
+
+      assert {:ok, %{session_revoked: true}} =
+               AtMcp.AccountSetup.execute(["--file", file, "remove", "alice"])
+
+      assert DevNetwork.tokens(net, did) == []
+
+      # Asked as another client than the session was issued to (its scope's
+      # text other than the client's id was made from), the PDS answers a
+      # revoke 200 having revoked nothing, and refuses the refresh that
+      # would show it (this one also drops a token another client tries to
+      # refresh): nothing shows the revoke, so it is never said to be one.
+      helper.(fn call ->
+        sign_in.(call)
+        scopes = Path.join([dir, "spaces", "oauth-session-scopes.json"])
+
+        File.write!(
+          scopes,
+          Jason.encode!(%{did => %{scope: "atproto transition:generic transition:chat.bsky"}})
+        )
+
+        File.chmod!(scopes, 0o600)
+
+        assert {:ok, %{"revoked" => "unknown"}} = call.("oauth.logout", %{did: did})
+      end)
+    end
+  end
+
+  # What a person's browser does on the PDS's authorization page: load it
+  # (its cookies: the device, and the CSRF token), sign in, consent. Answers
+  # the address the browser is sent to, with the code.
+  defp approve(url, account) do
+    authorize = URI.parse(url)
+    origin = "#{authorize.scheme}://#{authorize.host}:#{authorize.port}"
+
+    page =
+      Req.get!(url,
+        redirect: false,
+        retry: false,
+        headers: [
+          {"sec-fetch-mode", "navigate"},
+          {"sec-fetch-dest", "document"},
+          {"sec-fetch-site", "none"}
+        ]
+      )
+
+    assert page.status == 200, inspect(page.body, limit: 20)
+    jar = cookies(%{}, page)
+
+    api = fn jar, endpoint, body ->
+      response =
+        Req.post!(origin <> "/@atproto/oauth-provider/~api" <> endpoint,
+          json: body,
+          retry: false,
+          headers: [
+            {"origin", origin},
+            {"referer", url},
+            {"sec-fetch-mode", "same-origin"},
+            {"sec-fetch-site", "same-origin"},
+            {"x-csrf-token", jar["csrf-token"]},
+            {"cookie", Enum.map_join(jar, "; ", fn {k, v} -> "#{k}=#{v}" end)}
+          ]
+        )
+
+      assert response.status == 200, inspect(response.body)
+      {cookies(jar, response), response.body}
+    end
+
+    {jar, _} =
+      api.(jar, "/sign-in", %{
+        "locale" => "en",
+        "username" => account["handle"],
+        "password" => account["password"],
+        "remember" => true
+      })
+
+    {_jar, %{"url" => redirect}} = api.(jar, "/consent", %{"did" => account["did"]})
+
+    # The PDS's redirect page sends the browser to the client's redirect_uri
+    # with the rest of its parameters (the code, the state, the issuer).
+    query = URI.decode_query(URI.parse(redirect).query)
+    landed = URI.parse(Map.fetch!(query, "redirect_uri"))
+
+    URI.to_string(%{
+      landed
+      | query: URI.encode_query(Map.drop(query, ["redirect_uri", "redirect_mode"]))
+    })
+  end
+
+  defp cookies(jar, response) do
+    for header <- Req.Response.get_header(response, "set-cookie"),
+        [pair | _] = String.split(header, ";"),
+        [name, value] = String.split(pair, "=", parts: 2),
+        reduce: jar do
+      jar -> Map.put(jar, String.trim(name), value)
     end
   end
 

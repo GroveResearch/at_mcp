@@ -14,6 +14,7 @@
 // request is refused as an invalid token.
 import {
   NodeOAuthClient,
+  OAuthResponseError,
   type NodeSavedSession,
   type NodeSavedState,
   type OAuthSession,
@@ -21,7 +22,7 @@ import {
 import { buildAtprotoLoopbackClientId } from '@atproto/oauth-types'
 import { JoseKey } from '@atproto/jwk-jose'
 import { createHash, randomBytes } from 'node:crypto'
-import { authRefused, HelperError, indeterminate, refused } from './errors.ts'
+import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
 import { dpopProof, loadKey, type LoginKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
 import type { Log } from './log.ts'
@@ -62,9 +63,16 @@ const sameScopes = (a: string, b: string) => {
 
 export class OAuthSessions {
   readonly sessions: FileStore<NodeSavedSession>
+  // The scope each account's session was asked for, which its loopback
+  // client's id is made from. The scope granted can be other text (a
+  // permission set spelled out), and as another client the PDS refuses the
+  // session's refresh and answers its revoke 200 having revoked nothing.
+  readonly asked: FileStore<{ scope: string }>
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  // The DIDs whose session last failed to refresh, so that is logged once.
+  #refreshFailing = new Set<string>()
   // Sign-ins a person approves in a browser (`begin`), by their state, until
   // `finish` takes the address they ended on. In memory: a pending sign-in
   // lives only in the process that began it, for at most PENDING_MS.
@@ -75,6 +83,7 @@ export class OAuthSessions {
 
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
+    this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
   }
 
   // One client per scope, since a loopback client's id carries its scope.
@@ -82,7 +91,16 @@ export class OAuthSessions {
     const known = this.#clients.get(scope)
     if (known) return known
     const client = this.#make(scope, this.sessions, new MemoryStore<NodeSavedState>())
+    this.#clients.set(scope, client)
     return client
+  }
+
+  // The client `did`'s session was issued to: made from the scope it was
+  // asked for. A session saved before that was kept falls back to the
+  // granted scope, which is the same text unless the server expanded it.
+  async #clientFor(did: string, saved: NodeSavedSession): Promise<NodeOAuthClient> {
+    const asked = await this.asked.get(did)
+    return this.client(asked?.scope ?? saved.tokenSet.scope)
   }
 
   // A client for `scope` keeping its sessions and pending requests in the
@@ -218,6 +236,7 @@ export class OAuthSessions {
     }
     const saved = await pending.sessions.get(session.did)
     if (!saved) throw indeterminate('session_missing', 'the sign-in finished, but its session could not be read: start it again')
+    await this.asked.set(session.did, { scope: pending.scope })
     await this.sessions.set(session.did, saved)
     this.onNewSession(session.did)
     const info = await session.getTokenInfo(false)
@@ -251,6 +270,7 @@ export class OAuthSessions {
         throw err
       })
     const { session } = await client.callback(code, { redirect_uri: REDIRECT_URI })
+    await this.asked.set(session.did, { scope })
     // A new session has a new DPoP key: anything holding the old one goes.
     this.onNewSession(session.did)
     const info = await session.getTokenInfo(false)
@@ -279,7 +299,16 @@ export class OAuthSessions {
       redirectOrigin?: string
     },
   ): Promise<URL> {
-    const fetch = this.config.fetch
+    // A host that can't be reached is said in plain words: nothing was
+    // signed or sent.
+    const fetch: typeof this.config.fetch = async (input, init) => {
+      try {
+        return await this.config.fetch(input, init)
+      } catch (err) {
+        if (err instanceof HelperError) throw err
+        throw indeterminate('transport', `${unreached(String(input), err)} Nothing was signed or sent.`)
+      }
+    }
     const preview = await fetch(url, {
       headers: { accept: 'application/json' },
       redirect: 'manual',
@@ -386,7 +415,16 @@ export class OAuthSessions {
       account,
       redirectOrigin: new URL(clientId).origin,
     })
-    const delivered = await this.config.fetch(location, { redirect: 'manual' })
+    let delivered: Response
+    try {
+      delivered = await this.config.fetch(location, { redirect: 'manual' })
+    } catch (err) {
+      // Signed, but its code never reached the app: it holds no grant.
+      throw indeterminate(
+        'callback_failed',
+        `${unreached(location, err)} The approval's code wasn't delivered, so nothing was sent to the app and it holds no grant.`,
+      )
+    }
     return { approved: true, delivered: delivered.status < 400, status: delivered.status }
   }
 
@@ -441,7 +479,7 @@ export class OAuthSessions {
   async #restore(did: string, refresh: boolean | 'auto'): Promise<OAuthSession> {
     const saved = await this.sessions.get(did)
     if (!saved) throw authRefused('no_session', `no OAuth session is held for ${did}`)
-    return this.client(saved.tokenSet.scope).restore(did, refresh)
+    return (await this.#clientFor(did, saved)).restore(did, refresh)
   }
 
   /**
@@ -454,15 +492,21 @@ export class OAuthSessions {
     try {
       const session = await this.#restore(did, refresh ? true : 'auto')
       await session.getTokenInfo(refresh ? true : 'auto')
+      this.#refreshFailing.delete(did)
     } catch (err) {
       if (err instanceof HelperError && err.code !== 'no_session') throw err
       if (!relogin) {
         throw authRefused('session_lost', `the OAuth session for ${did} can no longer be refreshed (${(err as Error).message}), and no login key was given to log in again`)
       }
-      this.config.log('info', 'oauth session could not be refreshed; logging in again with the account key', {
-        did,
-        cause: (err as Error).message,
-      })
+      // Said once per run of failures, not at every call: again only after
+      // a refresh has worked.
+      if (!this.#refreshFailing.has(did)) {
+        this.#refreshFailing.add(did)
+        this.config.log('info', 'oauth session could not be refreshed; logging in again with the account key (said once until a refresh works again)', {
+          did,
+          cause: (err as Error).message,
+        })
+      }
       const again = await this.login(relogin)
       if (again.did !== did) {
         throw refused('wrong_account', `the login key logged in as ${again.did}, not ${did}`)
@@ -495,31 +539,80 @@ export class OAuthSessions {
   }
 
   /**
-   * Ends the session, dropped here either way. `revoked` says whether its
-   * server confirmed the revoke: the client's own revoke ignores the
-   * server's answer, so it is asked here first.
+   * Ends the session, dropped here either way, revoked as the client it was
+   * issued to. A revoke is answered 200 whether or not anything was revoked
+   * (RFC 7009), and a refresh refused can mean another client asked, so
+   * `revoked` comes from three steps as the session's client: a refresh,
+   * which shows this is the client the session was issued to and gives its
+   * current tokens; the revoke of those; and a refresh with them, which must
+   * be refused. true, it was; false, it still refreshed (that token is
+   * revoked too); `unknown`, either refresh couldn't be made, so nothing was
+   * shown. Never true on a revoke's answer alone.
    */
-  async logout(did: string) {
+  async logout(did: string): Promise<{ did: string; held: false; revoked: boolean | 'unknown' }> {
     const saved = await this.sessions.get(did)
     if (!saved) return { did, held: false, revoked: false }
-    const client = this.client(saved.tokenSet.scope)
-    let revoked = false
+    const client = await this.#clientFor(did, saved)
+    let revoked: boolean | 'unknown' = 'unknown'
     try {
-      const session = await client.restore(did, false)
-      await session.server.request('revocation', { token: saved.tokenSet.access_token })
-      revoked = true
+      const { server } = await client.restore(did, false)
+      const revoke = async (tokens: { refresh_token?: string; access_token?: string }) => {
+        // The refresh token ends the whole grant; the access token too, for
+        // a server that keeps them apart.
+        for (const token of [tokens.refresh_token, tokens.access_token]) {
+          if (!token) continue
+          await server.request('revocation', { token }).catch((err: Error) => {
+            this.config.log('warning', 'revoking the session at its server failed', { did, cause: err.message })
+          })
+        }
+      }
+      let current: { refresh_token?: string; access_token?: string } | undefined
+      if (saved.tokenSet.refresh_token) {
+        current = await server
+          .request('token', { grant_type: 'refresh_token', refresh_token: saved.tokenSet.refresh_token })
+          .catch((err: Error) => {
+            this.config.log('warning', 'the session did not refresh as its own client before its revoke', { did, cause: err.message })
+            return undefined
+          })
+      }
+      if (!current) {
+        // Not shown to be this client's, or no longer live: revoked all the
+        // same where it can be, and said to be unknown.
+        await revoke(saved.tokenSet)
+      } else {
+        await revoke(current)
+        revoked = await this.#refused(server, current.refresh_token, did, revoke)
+      }
     } catch (err) {
-      this.config.log('warning', 'revoking the session at its server failed; dropped locally', {
+      this.config.log('warning', 'the session could not be revoked at its server; dropped locally', {
         did,
         cause: (err as Error).message,
       })
     }
-    try {
-      await client.revoke(did)
-    } catch {
-      await this.sessions.del(did)
-    }
+    await this.sessions.del(did)
+    await this.asked.del(did)
     return { did, held: false, revoked }
+  }
+
+  // Whether `refresh`, just revoked by the client it was issued to, no
+  // longer refreshes. One that still works is revoked in turn.
+  async #refused(
+    server: OAuthSession['server'],
+    refresh: string | undefined,
+    did: string,
+    revoke: (tokens: { refresh_token?: string; access_token?: string }) => Promise<void>,
+  ): Promise<boolean | 'unknown'> {
+    if (!refresh) return 'unknown'
+    try {
+      const fresh = await server.request('token', { grant_type: 'refresh_token', refresh_token: refresh })
+      this.config.log('warning', 'the session still refreshed after its revoke', { did })
+      await revoke(fresh)
+      return false
+    } catch (err) {
+      if (err instanceof OAuthResponseError && err.error === 'invalid_grant') return true
+      this.config.log('warning', 'whether the session was revoked could not be checked', { did, cause: (err as Error).message })
+      return 'unknown'
+    }
   }
 
   /** The session itself, for the Spaces calls. */

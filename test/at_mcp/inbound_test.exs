@@ -529,6 +529,70 @@ defmodule AtMcp.InboundTest do
     assert AtMcp.Inbound.cursor(inbound) == 3
   end
 
+  test "a wake that can't keep an event never stalls the stream: the cursor moves on, delivery goes on, the wake hears of it later" do
+    dir = Path.join(System.tmp_dir!(), "at_mcp-unwoken-#{System.unique_integer([:positive])}")
+    parent = self()
+    fail = :atomics.new(1, [])
+    :atomics.put(fail, 1, 1)
+
+    hand_off = fn events ->
+      send(parent, {:handed, Enum.map(events, & &1.time_us)})
+      if :atomics.get(fail, 1) == 1, do: {:error, :disk_full}, else: :ok
+    end
+
+    store =
+      start_supervised!(
+        {AtMcp.Inbound.Store,
+         name: nil, state_dir: dir, retry_ms: 10, hand_off: hand_off, rewake_ms: 50},
+        id: :unwoken_store
+      )
+
+    on_exit(fn -> File.rm_rf!(dir) end)
+    js_name = :"unwoken_js_#{System.unique_integer([:positive])}"
+
+    inbound =
+      start_supervised!(
+        {AtMcp.Inbound,
+         name: nil, store: store, enabled: true, stream: FakeStream, stream_name: js_name}
+      )
+
+    AtMcp.Inbound.track(inbound, @us)
+    assert_receive {:inbound_js_started, _}
+    AtMcp.Deliver.set_callback(fn e -> send(parent, {:delivered, e.time_us}) end)
+
+    event = fn n ->
+      %{
+        type: :commit,
+        did: @other,
+        collection: "app.bsky.feed.post",
+        rkey: "unwoken-#{n}",
+        time_us: n,
+        record: %{"reply" => %{"parent" => %{"uri" => "at://#{@us}/app.bsky.feed.post/orig"}}}
+      }
+    end
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      for n <- [7, 8] do
+        AtMcp.Inbound.inject(inbound, event.(n))
+        assert_receive {:delivered, ^n}, 1_000
+        assert wait_until(fn -> AtMcp.Inbound.cursor(inbound) == n end)
+      end
+
+      # The stream never paused for the wake.
+      assert Process.whereis(js_name) != nil
+
+      :atomics.put(fail, 1, 0)
+
+      assert wait_until(fn ->
+               receive do
+                 {:handed, handed} -> 7 in handed and 8 in handed
+               after
+                 50 -> false
+               end
+             end)
+    end)
+  end
+
   test "unmatched stream checkpoint survives an Inbound restart", %{store: store} do
     inbound =
       start_supervised!(

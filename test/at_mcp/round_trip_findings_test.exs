@@ -333,12 +333,12 @@ defmodule AtMcp.RoundTripFindingsTest do
   end
 
   describe "update_seen (#118)" do
-    test "a seen_at after now is sent as given, and the result says how far ahead it is" do
+    test "a seen_at a little after now is sent as given, and the result says how far ahead it is" do
       %{pds: pds, state: state} = pds()
 
       ahead =
         DateTime.utc_now()
-        |> DateTime.add(2 * 3600 + 30)
+        |> DateTime.add(4 * 60)
         |> DateTime.truncate(:second)
         |> DateTime.to_iso8601()
 
@@ -349,8 +349,25 @@ defmodule AtMcp.RoundTripFindingsTest do
                FakePDS.sent(pds, "app.bsky.notification.updateSeen")
 
       assert %{"note" => note} = result.structuredContent
-      assert note =~ ~r/^seen_at is 2 h( \d+ s)? after now \(\d{4}-\d\d-\d\dT[\d:]+Z\)/
+      assert note =~ ~r/^seen_at is \d min( \d+ s)? after now \(\d{4}-\d\d-\d\dT[\d:]+Z\)/
       assert note =~ "notifications that arrive before then will read as seen"
+    end
+
+    # The marker never moves back: a seen_at years ahead makes every
+    # notification after read as seen, with no way to undo it.
+    test "a seen_at far after now is refused, and nothing is sent" do
+      %{pds: pds, state: state} = pds()
+
+      ahead =
+        DateTime.utc_now()
+        |> DateTime.add(2 * 3600)
+        |> DateTime.truncate(:second)
+        |> DateTime.to_iso8601()
+
+      result = call(state, "update_seen", %{"seen_at" => ahead})
+      assert result[:isError]
+      assert hd(result.content).text =~ "never moves back"
+      assert FakePDS.sent(pds, "app.bsky.notification.updateSeen") == []
     end
 
     test "a seen_at in the past carries no note" do
@@ -361,6 +378,12 @@ defmodule AtMcp.RoundTripFindingsTest do
   end
 
   describe "reply (#113)" do
+    # Replies sent here are remembered by account and parent, across tests.
+    setup do
+      AtMcp.RecentReplies.clear()
+      :ok
+    end
+
     defp thread(reply_disabled) do
       pds(%{@post => %{"text" => "gated"}}, %{
         "app.bsky.feed.getPosts" =>

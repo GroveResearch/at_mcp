@@ -138,6 +138,9 @@ defmodule AtMcp.Effects do
       identity_id: Keyword.get(opts, :identity_id),
       expected_did: Keyword.get(opts, :expected_did),
       identity_error: nil,
+      # Why the account's own way in was last refused (its login key, or
+      # the account deactivated), until it next signs in: `stopped/1`.
+      stopped: nil,
       backend: backend,
       backend_state: backend_state,
       login_count: if(logged_in?, do: 1, else: 0),
@@ -225,6 +228,21 @@ defmodule AtMcp.Effects do
   @doc "The DID of the account this session acts as, or nil before it has one."
   def account_did(effects), do: did_of(state(effects).backend_state)
 
+  @doc """
+  Why the account's last sign-in was refused for the account itself (the
+  service's error, such as `key_refused`), or nil: kept until it next
+  signs in.
+  """
+  def stopped(effects), do: Map.get(state(effects), :stopped)
+
+  @doc "Whether the account's first sign-in is still under way: it has never had a session yet."
+  def starting?(effects) do
+    case state(effects) do
+      %{login_count: 0, logged_in?: false, signing_in?: true} -> true
+      _ -> false
+    end
+  end
+
   @doc "Whether Effects currently holds a live backend session."
   def logged_in?(effects), do: state(effects).logged_in?
 
@@ -286,6 +304,10 @@ defmodule AtMcp.Effects do
            :ok <- grouped_feed(feed),
            {:ok, opts} <- page_options(Keyword.delete(opts, :reasons)) do
         with_session(effects, fn backend, session ->
+          # No group posts come grouped, so `group_takedowns/3` has nothing to
+          # decide here: the town's dataplane adds space notifications only
+          # to listNotifications and getUnreadCount, and only when asked with
+          # includeSpaces, which this read doesn't send.
           backend.get_grouped_notifications(session, Keyword.put(opts, :feed, feed || "all"))
         end)
       end
@@ -300,11 +322,44 @@ defmodule AtMcp.Effects do
            {:ok, opts} <- page_options(opts) do
         with_session(effects, fn backend, session ->
           with {:ok, page} <- backend.list_notifications(session, opts),
-               do: {:ok, page |> name_invite_groups(backend, session) |> inbox_notice(session)}
+               do:
+                 {:ok,
+                  page
+                  |> name_invite_groups(backend, session)
+                  |> group_takedowns(backend, session)
+                  |> levels_served(backend, session)
+                  |> inbox_notice(session)}
         end)
       end
     end
   end
+
+  # Every group post the AppView answers was asked for by its group's level
+  # (L40), and is passed on as it is. An AppView without the levels' methods
+  # (not served) marks the page, for a busy group's posts to be left out as
+  # before. Where whether it serves them is unknown, the page is marked so
+  # too: its group posts are kept, but wake no one.
+  defp levels_served(%{items: items} = page, backend, session) when is_list(items) do
+    if AtMcp.Network.spaces() &&
+         Enum.any?(items, &((&1[:reason] || &1["reason"]) == "space-post")) do
+      case backend.spaces(session, :levels_state, []) do
+        state when state in [:served, {:ok, :served}] ->
+          page
+
+        state when state in [:not_served, {:ok, :not_served}] ->
+          Map.put(page, :levels_missing, true)
+
+        _ ->
+          Map.put(page, :levels_unknown, true)
+      end
+    else
+      page
+    end
+  rescue
+    _ -> Map.put(page, :levels_unknown, true)
+  end
+
+  defp levels_served(page, _backend, _session), do: page
 
   # A group's invite names the group as its author, from the AppView's view
   # of the group's account, which may have no name or handle: the group host
@@ -357,6 +412,128 @@ defmodule AtMcp.Effects do
 
   defp name_invite_groups(page, _backend, _session), do: page
 
+  # A group post's notification carries the town AppView's preview of its
+  # text and its author, kept from when the post was made. Each is shown as
+  # the group's feed would show the post now (`AtMcp.Spaces.taken_down/2`):
+  # visible as it came; removed by the group's moderators, or unknown (the
+  # group's spaces couldn't be read whole: this account left it, a read was
+  # refused, failed or cut off), from an allowlist alone: why, when, whether
+  # it's read, and an opaque reference, never its text, author or URI (whose
+  # repository is its author's DID). A lookup that fails makes every group
+  # post's notification on the page unknown, never visible.
+  @group_post_reasons ["space-mention", "space-reply", "space-post"]
+  @placeholder_fields [:reason, :indexed_at, :is_read]
+  @reply_refs [:reply_parent_uri, :reply_root_uri, :subject_uri]
+
+  defp group_takedowns(%{items: items} = page, backend, session) when is_list(items) do
+    # Classified by reason first: a group post's row with no URI, or one
+    # that isn't a space record, is decided unknown, never passed through.
+    group_post? = fn item -> item[:reason] in @group_post_reasons end
+    space? = fn uri -> is_binary(uri) and String.starts_with?(uri, "at:space/") end
+
+    # Each row's own post at its version, and the group posts it names as
+    # its reply's parent and root (at no version), each decided once.
+    asked =
+      for item <- items,
+          group_post?.(item),
+          key <- [{item[:uri], item[:cid]} | for(f <- @reply_refs, do: {item[f], nil})],
+          space?.(elem(key, 0)),
+          uniq: true,
+          do: key
+
+    decided =
+      with [_ | _] <- asked,
+           {:ok, %{} = d} <- backend.spaces(session, :taken_down, [asked]) do
+        d
+      else
+        _ -> %{}
+      end
+
+    decision = fn uri, cid -> Map.get(decided, {uri, cid}, {:unknown, "unreadable"}) end
+
+    %{
+      page
+      | items:
+          Enum.map(items, fn item ->
+            cond do
+              not group_post?.(item) ->
+                item
+
+              not space?.(item[:uri]) ->
+                withheld(item, "malformed")
+
+              true ->
+                case decision.(item[:uri], item[:cid]) do
+                  :visible ->
+                    case collapse(item[:author_viewer]) do
+                      :visible -> refs(item, decision)
+                      {:unknown, why} -> withheld(item, why)
+                      why -> placeholder(item) |> Map.put(:collapsed, why)
+                    end
+
+                  {:removed, group} ->
+                    placeholder(item) |> Map.put(:removed_by, group)
+
+                  {:collapsed, why} ->
+                    placeholder(item) |> Map.put(:collapsed, why)
+
+                  {:unknown, why} ->
+                    withheld(item, why)
+                end
+            end
+          end)
+    }
+  end
+
+  defp group_takedowns(page, _backend, _session), do: page
+
+  # The town's own mute and block of a group post's author, as its feed
+  # applies them (`AtMcp.Spaces`): a mute or block, by list too, either way.
+  # No author view: whether this account mutes or blocks the author is
+  # unknown, so the post is withheld.
+  defp collapse(%{} = viewer) do
+    cond do
+      viewer[:blocking] not in [nil, ""] or viewer[:blocking_by_list] not in [nil, %{}, []] ->
+        "blocked"
+
+      viewer[:blocked_by] == true ->
+        "blocked_by"
+
+      viewer[:muted] == true or viewer[:muted_by_list] not in [nil, %{}, []] ->
+        "muted"
+
+      true ->
+        :visible
+    end
+  end
+
+  defp collapse(_viewer), do: {:unknown, "profile"}
+
+  defp withheld(item, why),
+    do: placeholder(item) |> Map.merge(%{withheld: "unknown", withheld_why: why})
+
+  # A shown row's reply references to group posts that aren't visible are
+  # their references, as the feed names them.
+  defp refs(item, decision) do
+    Enum.reduce(@reply_refs, item, fn field, acc ->
+      case acc[field] do
+        "at:space/" <> _ = uri ->
+          if decision.(uri, nil) == :visible,
+            do: acc,
+            else: Map.put(acc, field, AtMcp.Spaces.hidden_ref(uri))
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp placeholder(item),
+    do:
+      item
+      |> Map.take(@placeholder_fields)
+      |> Map.put(:ref, AtMcp.Spaces.hidden_ref(to_string(item[:uri])))
+
   defp invite_group_did(item) do
     case String.split(item[:uri] || "", "/") do
       ["at:space", _me, "org.atgrp.inbox", _skey, "did:" <> _ = group | _] -> group
@@ -397,6 +574,9 @@ defmodule AtMcp.Effects do
   `hidden_replies_unread`.
   """
   def get_thread(effects, uri, opts \\ [])
+
+  # A hidden group post's reference names no post that can be read.
+  def get_thread(_effects, "hidden:" <> _, _opts), do: hidden_ref("uri")
 
   # A post in a space (`at:space/` URI) is read from the space's own records.
   def get_thread(effects, "at:space/" <> _ = uri, _opts),
@@ -495,7 +675,8 @@ defmodule AtMcp.Effects do
   end
 
   def get_thread_chain(effects, uri, opts \\ []) when is_binary(uri) and is_list(opts) do
-    with :ok <- post_key_of(uri, "uri"),
+    with :ok <- not_in_space(uri, "uri", :get_thread_chain),
+         :ok <- post_key_of(uri, "uri"),
          :ok <- validate_before(Keyword.get(opts, :before)),
          :ok <- validate_include_replies(Keyword.get(opts, :include_replies, true)) do
       with_session(effects, fn backend, session ->
@@ -561,6 +742,7 @@ defmodule AtMcp.Effects do
 
   def get_posts(effects, uris, field \\ "uris") when is_list(uris) do
     with :ok <- validate_batch(uris),
+         :ok <- Enum.reduce_while(uris, :ok, &space_free(&1, &2, field)),
          :ok <- Enum.reduce_while(uris, :ok, &post_keys_of(&1, &2, field)) do
       with_session(effects, fn backend, session ->
         session |> backend.get_posts(uris) |> moderated(backend, session, :posts)
@@ -767,13 +949,15 @@ defmodule AtMcp.Effects do
   # --- engagement reads ---
 
   def get_likes(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_likes),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts -> backend.get_likes(session, uri, opts) end)
     end
   end
 
   def get_reposted_by(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_reposted_by),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts ->
         backend.get_reposted_by(session, uri, opts)
       end)
@@ -781,7 +965,8 @@ defmodule AtMcp.Effects do
   end
 
   def get_quotes(effects, uri, opts \\ []) when is_binary(uri) do
-    with :ok <- post_key_of(uri, "uri") do
+    with :ok <- not_in_space(uri, "uri", :get_quotes),
+         :ok <- post_key_of(uri, "uri") do
       paged(effects, opts, fn backend, session, opts ->
         session |> backend.get_quotes(uri, opts) |> moderated(backend, session, :posts)
       end)
@@ -981,6 +1166,7 @@ defmodule AtMcp.Effects do
     :get_join_requests,
     :ensure_confirmed,
     :group_spaces,
+    :recheck_appview,
     :vouch_space,
     :register_inbox_now,
     :invite_groups,
@@ -990,7 +1176,10 @@ defmodule AtMcp.Effects do
     :get_my_groups,
     :preview_group_app,
     :space_feed,
-    :get_principals
+    :get_principals,
+    :get_my_group_moderation,
+    :taken_down,
+    :prepare_space_subject
   ]
 
   @doc """
@@ -1007,13 +1196,35 @@ defmodule AtMcp.Effects do
     with :ok <- AtMcp.Spaces.check(op, args), do: spaces_call(effects, op, args, verb)
   end
 
+  # A write whose checks read something first runs them before it is
+  # dispatched (`take_and_write/4`'s prepare): what they can't read now is
+  # said as retryable with nothing sent, never as an unknown outcome.
+  @spaces_checked %{
+    endorse_agent: {:endorse_check, :write_endorsement},
+    set_group_notifications: {:group_level_check, :write_group_level},
+    join_group: {:join_check, :write_join}
+  }
+
   defp spaces_call(effects, op, args, verb) do
-    if op in @spaces_reads,
-      do: with_session(effects, fn backend, session -> backend.spaces(session, op, args) end),
-      else:
+    cond do
+      op in @spaces_reads ->
+        with_session(effects, fn backend, session -> backend.spaces(session, op, args) end)
+
+      Map.has_key?(@spaces_checked, op) ->
+        {check, write} = Map.fetch!(@spaces_checked, op)
+
+        take_and_write(
+          effects,
+          verb || op,
+          fn backend, session -> backend.spaces(session, check, args) end,
+          fn checked -> fn backend, session -> backend.spaces(session, write, [checked]) end end
+        )
+
+      true ->
         take_and_write(effects, verb || op, fn backend, session ->
           backend.spaces(session, op, args)
         end)
+    end
   end
 
   @doc "One of the network's published policy pages (`AtMcp.Network.policy_url/1`)."
@@ -1101,6 +1312,8 @@ defmodule AtMcp.Effects do
   def reply(effects, uri, text, opts \\ [])
 
   # A reply to a post in a space goes in the same space.
+  def reply(_effects, "hidden:" <> _, _text, _opts), do: hidden_ref("uri")
+
   def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text),
     do: space_reply(effects, uri, text, opts)
 
@@ -1116,6 +1329,14 @@ defmodule AtMcp.Effects do
 
   defp not_replied(backend, session, uri, _again) do
     me = did_of(session)
+
+    # A reply this installation sent lately comes first: the thread may not
+    # show it yet (see AtMcp.RecentReplies).
+    case AtMcp.RecentReplies.get(me, uri) do
+      {:maybe, at} -> throw({:maybe_replied, at})
+      {mine, at} -> throw({:replied_here, mine, at})
+      nil -> :ok
+    end
 
     # Its own short budget, on its own process, so a stuck read elsewhere
     # can't make the reply miss its deadline: a thread that doesn't answer
@@ -1166,8 +1387,54 @@ defmodule AtMcp.Effects do
   rescue
     _ -> {:ok, :unchecked}
   catch
-    :unchecked -> {:ok, :unchecked}
+    :unchecked ->
+      {:ok, :unchecked}
+
+    {:replied_here, mine, at} ->
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :already_replied,
+         message:
+           "This account already replied to this post (#{if is_binary(mine), do: mine <> ", "}at #{at}); nothing was sent."
+       )}
+
+    {:maybe_replied, _at} ->
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :maybe_replied,
+         message:
+           "A reply to this may already have gone out; nothing was sent now. Check the thread: if it shows no reply from this account, you may send it with again: true."
+       )}
   end
+
+  # A reply on its way may have gone out until its answer says otherwise:
+  # remembered as maybe before it is sent, so a deadline that kills the call
+  # or a crash mid-call still counts it.
+  # Answers what was remembered before, for a refusal to put back.
+  defp sending_reply(session, parent) when is_binary(parent) do
+    before = AtMcp.RecentReplies.entry(did_of(session), parent)
+    AtMcp.RecentReplies.put(did_of(session), parent, :maybe)
+    before
+  end
+
+  defp sending_reply(_session, _parent), do: nil
+
+  # Then its answer: sent, with its URI; refused for sure, what was there
+  # before (a reply again: true sent on top of one, say); any other failure
+  # leaves it a maybe.
+  defp remember_reply({:ok, result} = sent, session, parent, _before) when is_binary(parent) do
+    uri = if is_map(result), do: Map.get(result, :uri) || Map.get(result, "uri")
+    AtMcp.RecentReplies.put(did_of(session), parent, uri)
+    sent
+  end
+
+  defp remember_reply({:error, reason} = failed, session, parent, before)
+       when is_binary(parent) do
+    if write_refused?(reason), do: AtMcp.RecentReplies.restore(did_of(session), parent, before)
+    failed
+  end
+
+  defp remember_reply(result, _session, _parent, _before), do: result
 
   # A reply sent without the duplicate check (its thread didn't answer in
   # time) says so.
@@ -1210,7 +1477,11 @@ defmodule AtMcp.Effects do
         end,
         fn {prepared, checked} ->
           fn backend, session ->
-            backend.spaces(session, :write_space_post, [prepared]) |> unchecked_note(checked)
+            before = sending_reply(session, opts[:reply_to])
+
+            backend.spaces(session, :write_space_post, [prepared])
+            |> remember_reply(session, opts[:reply_to], before)
+            |> unchecked_note(checked)
           end
         end
       )
@@ -1224,6 +1495,7 @@ defmodule AtMcp.Effects do
          :ok <- reference(opts[:reply], &post_uri(&1, "uri")),
          :ok <- reference(opts[:quote], &quotable(&1)),
          {:ok, opts} <- AtMcp.Interactions.post_options(verb, opts) do
+      parent = opts[:reply]
       # Resolve references and build the complete record before taking a slot
       # or marking dispatch. A deleted parent or a local rich-text/record
       # error must not claim a post may have landed or consume publishing
@@ -1239,7 +1511,13 @@ defmodule AtMcp.Effects do
                do: {:ok, {prepared, checked}}
         end,
         fn {opts, checked} ->
-          fn backend, session -> backend.post(session, text, opts) |> unchecked_note(checked) end
+          fn backend, session ->
+            before = sending_reply(session, parent)
+
+            backend.post(session, text, opts)
+            |> remember_reply(session, parent, before)
+            |> unchecked_note(checked)
+          end
         end
       )
     end
@@ -1299,11 +1577,12 @@ defmodule AtMcp.Effects do
   def like(effects, uri, cid \\ nil)
 
   # A like of a post in a space is written in that space.
+  # Checked before a slot is taken (a member there; not already done), as a
+  # public like or repost is.
+  def like(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
+
   def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do:
-      take_and_write(effects, :like, fn backend, session ->
-        backend.spaces(session, :space_subject, [:like, uri, cid])
-      end)
+    do: space_subject(effects, :like, uri, cid)
 
   def like(effects, uri, cid) when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
     with {:ok, _} <-
@@ -1322,6 +1601,9 @@ defmodule AtMcp.Effects do
     end
   end
 
+  # A like or repost of a post in a space is a record in that space
+  # (`at:space/` URI, as like and repost answer it), deleted there.
+  def unlike(effects, "at:space/" <> _ = like_uri), do: space_undo(effects, :unlike, like_uri)
   def unlike(effects, like_uri) when is_binary(like_uri), do: undo(effects, :unlike, like_uri)
 
   # A repost, like a like, names its subject by DID: the AppView counts a
@@ -1329,11 +1611,10 @@ defmodule AtMcp.Effects do
   def repost(effects, uri, cid \\ nil)
 
   # A repost of a post in a space is written in that space: its members see it.
+  def repost(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
+
   def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do:
-      take_and_write(effects, :repost, fn backend, session ->
-        backend.spaces(session, :space_subject, [:repost, uri, cid])
-      end)
+    do: space_subject(effects, :repost, uri, cid)
 
   def repost(effects, uri, cid)
       when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
@@ -1415,8 +1696,30 @@ defmodule AtMcp.Effects do
     end
   end
 
+  defp space_subject(effects, kind, uri, cid) do
+    take_and_write(
+      effects,
+      kind,
+      fn backend, session ->
+        backend.spaces(session, :prepare_space_subject, [kind, uri, cid])
+      end,
+      fn {kind, uri, cid} ->
+        fn backend, session -> backend.spaces(session, :space_subject, [kind, uri, cid]) end
+      end
+    )
+  end
+
+  def unrepost(effects, "at:space/" <> _ = repost_uri),
+    do: space_undo(effects, :unrepost, repost_uri)
+
   def unrepost(effects, repost_uri) when is_binary(repost_uri),
     do: undo(effects, :unrepost, repost_uri)
+
+  defp space_undo(effects, action, uri) do
+    take_and_write(effects, action, fn backend, session ->
+      backend.spaces(session, :space_undo, [action, uri])
+    end)
+  end
 
   # A follow, block or mute names its subject by DID, so a handle is resolved
   # first, with a session, like a reply's parent. A handle that names no
@@ -1503,6 +1806,13 @@ defmodule AtMcp.Effects do
       fn backend, session -> backend.resolve_actor(session, actor) end,
       fn did -> fn backend, session -> backend.unmute(session, did) end end
     )
+  end
+
+  # A post in a space (`at:space/` URI) is deleted there.
+  def delete_post(effects, "at:space/" <> _ = post_uri) do
+    take_and_write(effects, :delete_post, fn backend, session ->
+      backend.spaces(session, :space_delete_post, [post_uri])
+    end)
   end
 
   def delete_post(effects, post_uri) when is_binary(post_uri) do
@@ -1845,12 +2155,30 @@ defmodule AtMcp.Effects do
       end
 
     with {:ok, seen} <- seen,
+         :ok <- not_far_ahead(seen, DateTime.utc_now()),
          {:ok, result} <-
            take_and_write(effects, :update_seen, fn backend, session ->
              backend.update_seen(session, seen)
            end) do
       {:ok, seen_ahead(result, seen, DateTime.utc_now())}
     end
+  end
+
+  # The app's marker never moves back, so a time far ahead can't be undone:
+  # every notification until then would read as seen, for the app and for
+  # since: last_read, with no way to undo it. A few minutes of clock
+  # difference are allowed.
+  @seen_ahead_max_s 300
+  defp not_far_ahead(seen, now) do
+    ahead = DateTime.diff(seen, now, :second)
+
+    if ahead > @seen_ahead_max_s,
+      do:
+        invalid(
+          "seen_at",
+          "is #{span(ahead)} after now (#{DateTime.to_iso8601(DateTime.truncate(now, :second))}); the seen marker never moves back, so every notification until then would read as seen for good. Give a time no later than now"
+        ),
+      else: :ok
   end
 
   defp seen_ahead(result, seen, now) do
@@ -2092,6 +2420,15 @@ defmodule AtMcp.Effects do
   # ReportDialog/utils at 485405a): a post, list, feed or starter pack, or an
   # account. A live status and a profile link go only to Bluesky's own
   # service in the app, and are not offered here.
+  # A post in a group's space goes to that group's own moderation queue, not
+  # to a moderation service, which can't read it.
+  defp report_subject("at:space/" <> _),
+    do:
+      invalid(
+        "subject",
+        "is a post in a group's space: report it to the group's own moderators with report_in_group"
+      )
+
   defp report_subject("at://" <> _ = uri) do
     with {:ok, parts} <-
            record_argument(
@@ -3268,6 +3605,47 @@ defmodule AtMcp.Effects do
     end
   end
 
+  # A post in a group's space (`at:space/`) is read from the space itself,
+  # with its members' access: the public AppView can't read it, and would
+  # only answer 400. Refused here, before anything is sent, naming the tool
+  # that reads it.
+  defp not_in_space("at:space/" <> _ = uri, field, tool) do
+    how =
+      case tool do
+        :get_posts -> "read it with get_thread, or its group's feed with get_space_feed"
+        :get_thread_chain -> "read its thread with get_thread"
+        :get_quotes -> "a post in a space can't be quoted, so it has no quotes"
+        _ -> "get_thread and get_space_feed show its likes, reposts and replies"
+      end
+
+    invalid(
+      field,
+      "#{uri} is a post in a group's space, which the public AppView can't read: #{how}"
+    )
+  end
+
+  defp not_in_space(_uri, _field, _tool), do: :ok
+
+  # A hidden group post's reference (`hidden:…`, as a removed, collapsed or
+  # withheld post is shown) names no post that can be read or acted on.
+  defp hidden_ref(field),
+    do:
+      invalid(
+        field,
+        "is a hidden group post's reference: the post was removed, collapsed or withheld, so it can't be read or acted on"
+      )
+
+  defp space_free("hidden:" <> _, :ok, field), do: {:halt, hidden_ref(field)}
+
+  defp space_free(uri, :ok, field) when is_binary(uri) do
+    case not_in_space(uri, field, :get_posts) do
+      :ok -> {:cont, :ok}
+      error -> {:halt, error}
+    end
+  end
+
+  defp space_free(_uri, :ok, _field), do: {:cont, :ok}
+
   defp post_keys_of(uri, :ok, field) when is_binary(uri) do
     case post_key_of(uri, field) do
       :ok -> {:cont, :ok}
@@ -3697,7 +4075,9 @@ defmodule AtMcp.Effects do
   def init(state), do: {:ok, state}
 
   @impl true
-  def handle_call(:state, _from, state), do: {:reply, public_state(state), state}
+  def handle_call(:state, _from, state),
+    do:
+      {:reply, Map.put(public_state(state), :signing_in?, not is_nil(state.session_task)), state}
 
   def handle_call({:run, lane, fun, id, deadline_at}, {caller, _} = from, state) do
     timer = Process.send_after(self(), {@call, :deadline, id}, deadline_at, abs: true)
@@ -3794,7 +4174,7 @@ defmodule AtMcp.Effects do
   @impl true
   def handle_info({ref, result}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, finish_call(state, ref, result)}
+    {:noreply, state |> note_stopped(result) |> finish_call(ref, result)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{tasks: tasks} = state)
@@ -4099,9 +4479,21 @@ defmodule AtMcp.Effects do
           {forget_session_on_recover(state, work), {:error, {:login_failed, {:exit, reason}}}}
       end
 
+    state = note_stopped(state, answer)
     for {from, style} <- waiters, do: GenServer.reply(from, session_answer(state, answer, style))
     state
   end
+
+  # A sign-in refused for the account itself (its principal stopped it or
+  # replaced its key, or the account is deactivated) is kept until the
+  # next one succeeds, for `at_mcp-accounts status`.
+  @stopped_details ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+       when detail in @stopped_details,
+       do: %{state | stopped: detail}
+
+  defp note_stopped(state, _answer), do: state
 
   # A recovery that ended without a session has already given up the old one.
   defp forget_session_on_recover(state, {:recover, _}),
@@ -4117,6 +4509,7 @@ defmodule AtMcp.Effects do
           credentials: credentials,
           logged_in?: true,
           identity_error: nil,
+          stopped: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
 
@@ -4149,6 +4542,7 @@ defmodule AtMcp.Effects do
         :backend_state,
         :login_count,
         :logged_in?,
+        :stopped,
         :credentials,
         :write_quota,
         :write_limits

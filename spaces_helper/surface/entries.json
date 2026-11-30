@@ -43,7 +43,7 @@
     "@atproto/oauth-types": { "exports": ["buildAtprotoLoopbackClientId"] },
     "@atproto/jwk-jose": { "exports": ["JoseKey.generate"] },
     "@atproto/repo": { "exports": ["verifyRecords", "MemoryBlockstore", "Repo.create", "Repo#applyWrites", "WriteOpAction", "getRecords"] },
-    "@atproto/crypto": { "exports": ["P256Keypair.import", "P256Keypair#did", "Secp256k1Keypair.create"] },
+    "@atproto/crypto": { "exports": ["P256Keypair.import", "P256Keypair#did", "Secp256k1Keypair.create", "parseDidKey", "P256_JWT_ALG", "SECP256K1_JWT_ALG"] },
     "@atproto-labs/did-resolver": { "exports": ["createDidResolver"] },
     "@atproto/syntax": { "exports": ["SpaceRef", "SpaceRef.parse", "SpaceRef#toString", "AtUri", "isSpaceRefString", "SpaceRefString"] }
   }

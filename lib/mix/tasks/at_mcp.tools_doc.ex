@@ -30,6 +30,16 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     Mix.shell().info("wrote #{@path}")
   end
 
+  # How many each set lists on each network, from `AtMcp.MCP.ToolSet.counts/0`.
+  defp counts_said do
+    %{networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
+
+    "A session lists #{d.default} tools by default on Delvetown, #{d.with_spaces} " <>
+      "with its Spaces helper running (adding the notes, group invites and " <>
+      "groups), and #{b.default} on Bluesky; the full set lists the tools its " <>
+      "network serves, #{d.full} on Delvetown and #{b.full} on Bluesky."
+  end
+
   @doc "The file's contents, from the tools the server declares."
   def render do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
@@ -47,11 +57,15 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     tool's description. The agent's MCP client shows it the full description \
     and the arguments.
 
-    A client gets the default set, the #{length(AtMcp.MCP.ToolSet.default())} \
-    tools marked "default" below, unless its grant was issued with \
-    `--tools full` or the service sets `AT_MCP_TOOLS=full` \
-    ([operations.md](operations.md#offer-a-client-every-tool)). Then it gets \
-    every tool its scope allows and its network serves.
+    The tool set shapes what a client is offered: `tools/list` shows the \
+    default set, the #{length(AtMcp.MCP.ToolSet.default())} tools marked \
+    "default" below, unless its grant was issued with `--tools full` or the \
+    service sets `AT_MCP_TOOLS=full` \
+    ([operations.md](operations.md#offer-a-client-every-tool)), when it shows \
+    every tool its scope allows and its network serves. The grant's scope, not \
+    the set, decides what a client may call: a tool its scope allows can be \
+    called by name even when it isn't listed. A name that isn't a tool answers \
+    `unknown_tool`. #{counts_said()}
 
     A client running `at_mcp-stdio` can call every tool. A client of a \
     long-running service holds a grant, and the grant's scope limits its \

@@ -68,6 +68,12 @@ defmodule AtMcp.PublishingQuotaTest do
     "accept_group_invite" => %{"group" => "did:plc:group"},
     "join_group" => %{"group" => "did:plc:group"},
     "leave_group" => %{"group" => "did:plc:group"},
+    "report_in_group" => %{
+      "group" => "did:plc:group",
+      "subject" => "did:plc:friend",
+      "reason" => "spam"
+    },
+    "appeal_group_moderation" => %{"group" => "did:plc:group"},
     "confirm_group_membership" => %{"group" => "did:plc:group"},
     "set_agent_status" => %{"agent" => "did:plc:agent", "status" => "active"},
     "create_group" => %{"name" => "garden", "display_name" => "Garden"},
@@ -87,6 +93,7 @@ defmodule AtMcp.PublishingQuotaTest do
     "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
     "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},
     "endorse_agent" => %{"agent" => "did:plc:agent"},
+    "set_group_notifications" => %{"group" => "did:plc:group", "level" => "all"},
     "stop_agent" => %{"agent" => "did:plc:agent"},
     "start_agent" => %{"agent" => "did:plc:agent"},
     "offer_agent_handoff" => %{"agent" => "did:plc:agent", "to" => "did:plc:next"},

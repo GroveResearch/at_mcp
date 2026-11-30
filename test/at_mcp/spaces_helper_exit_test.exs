@@ -70,13 +70,18 @@ defmodule AtMcp.SpacesHelperExitTest do
   end
 
   test "calls queued as the helper dies are answered by its successor", ctx do
-    assert {:ok, _} = Helper.call("oauth.status", %{did: "did:plc:x"})
+    assert {:ok, _} = Helper.call("oauth.status", %{did: "did:plc:xxxxxxxxxxxxxxxxxxxxxxxx"})
     os_pid = Helper.os_pid()
 
     # Both calls wait in the mailbox while the helper is killed, so the
     # GenServer reaches them before the helper's exit.
     :sys.suspend(ctx.pid)
-    read = Task.async(fn -> Helper.call("oauth.status", %{did: "did:plc:x"}) end)
+    # The fake helper holds a session for its own account.
+    read =
+      Task.async(fn ->
+        Helper.call("oauth.status", %{did: "did:plc:oauthagentxxxxxxxxxxxxxx"})
+      end)
+
     write = Task.async(fn -> Helper.call("space.create", %{type: "t.e.s.t", skey: "once"}) end)
     assert calling([read, write])
     {_, 0} = System.cmd("kill", ["-9", to_string(os_pid)])
@@ -107,7 +112,12 @@ defmodule AtMcp.SpacesHelperExitTest do
     # AtMcp's terms.
     Process.unlink(ctx.pid)
     :sys.suspend(ctx.pid)
-    task = Task.async(fn -> Helper.call("oauth.status", %{did: "did:plc:x"}, timeout: 5_000) end)
+
+    task =
+      Task.async(fn ->
+        Helper.call("oauth.status", %{did: "did:plc:xxxxxxxxxxxxxxxxxxxxxxxx"}, timeout: 5_000)
+      end)
+
     assert calling([task])
     Process.exit(ctx.pid, :kill)
 

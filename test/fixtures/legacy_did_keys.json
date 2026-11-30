@@ -1,0 +1,23 @@
+{
+  "_about": "Verification methods in the legacy forms some PLC directories serve (the bare point, uncompressed, under its curve's 2019 type), with the did:key the same directory gives for each in its /data. From a synthetic test identity.",
+  "did": "did:plc:wdpfqovkl235swh5daqv2bdd",
+  "secp256k1": {
+    "method": {
+      "id": "#atproto",
+      "type": "EcdsaSecp256k1VerificationKey2019",
+      "publicKeyMultibase": "zQnsCzH9MkTLTVCZ5pjoKctXoV4MBoGkEkwqDH6n8PxBsGpUDeit6cZqDVJVU4zFqs313FWv96hXWnrVzNskWMRvM"
+    },
+    "did_key": "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"
+  },
+  "p256": {
+    "method": {
+      "id": "#atproto",
+      "type": "EcdsaSecp256r1VerificationKey2019",
+      "publicKeyMultibase": "zMgaUGT69XAxjJLQ6gkWgS2wahQFAz5oqeRrhyFTc5jGMpjbgQriHHdYCfwh5kDX884CZTTyj4bnw4VuuFXHLfVxD"
+    },
+    "did_key": "did:key:zDnaeR8qUSac9qzmyhQFgc62YLod9S67nX7VMssgfkKHQyyGc"
+  },
+  "endorsement": {
+    "agent": "did:plc:b5elqgb3266qrff4bnnu4sjx"
+  }
+}

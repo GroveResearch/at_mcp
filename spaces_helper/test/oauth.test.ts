@@ -121,6 +121,32 @@ test('a session that can no longer refresh logs in again with the key, quietly',
   assert.ok(logs.some((l) => l.startsWith('info oauth session could not be refreshed')))
 })
 
+test('a refresh that keeps failing is logged once, and again only after a refresh has worked', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const { result: key } = await call('key.public', { keyFile })
+  const said = () => logs.filter((l) => l.startsWith('info oauth session could not be refreshed')).length
+  const failOnce = async () => {
+    pds.revokeKey()
+    pds.enroll(key.jkt)
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.ifError(out.error)
+  }
+  // A refresh that works ends any earlier run of failures.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+  const before = said()
+  await failOnce()
+  await failOnce()
+  await failOnce()
+  assert.equal(said(), before + 1)
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+  await failOnce()
+  assert.equal(said(), before + 2)
+})
+
 test('a key the PDS refuses is auth_refused, and says a principal may have replaced it', async () => {
   const keyFile = join(dir, 'agent.json')
   pds.revokeKey()
@@ -212,6 +238,50 @@ test("another app's grant is approved with the account's key only when it is exa
   }
 })
 
+// The app's callback behind a certificate this machine doesn't trust: the
+// failure is said in plain words, with no error object in it.
+test("a grant whose app can't be reached securely says so plainly, and that its code wasn't delivered", async () => {
+  const { createServer } = await import('node:https')
+  const { execFileSync } = await import('node:child_process')
+  const { readFile } = await import('node:fs/promises')
+  const keyPem = join(dir, 'tls-key.pem')
+  const certPem = join(dir, 'tls-cert.pem')
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+    '-keyout', keyPem, '-out', certPem, '-days', '1', '-subj', '/CN=127.0.0.1',
+  ], { stdio: 'ignore' })
+  const app = createServer({ key: await readFile(keyPem), cert: await readFile(certPem) }, (_req, res) => {
+    res.writeHead(200)
+    res.end('done')
+  })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+  const origin = `https://127.0.0.1:${(app.address() as { port: number }).port}`
+  const clientId = `${origin}/oauth/client-metadata.json`
+  const scope = `atproto space:org.atgrp.inbox?authority=self&action=read`
+  const keyFile = join(dir, 'tls-grant-key.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+  const params = { client_id: clientId, scope, redirect_uri: `${origin}/oauth/callback`, login_hint: pds.did, state: 's1' }
+  const res = await fetch(`${pds.url}/oauth/par`, { method: 'POST', body: new URLSearchParams(params) })
+  const { request_uri } = (await res.json()) as { request_uri: string }
+  const url = new URL(`${pds.url}/oauth/authorize`)
+  url.searchParams.set('client_id', clientId)
+  url.searchParams.set('request_uri', request_uri)
+
+  try {
+    const out = await call('oauth.approveFor', { keyFile, account: pds.did, clientId, scope, authorizationUrl: url.toString() })
+    assert.equal(out.error?.data?.code, 'callback_failed')
+    assert.equal(out.error?.data?.class, 'indeterminate')
+    assert.equal(
+      out.error.message,
+      `Couldn't reach ${new URL(origin).host} securely (its certificate isn't trusted here). The approval's code wasn't delivered, so nothing was sent to the app and it holds no grant.`,
+    )
+    assert.doesNotMatch(out.error.message, /Error|\{|\[object/)
+  } finally {
+    app.close()
+  }
+})
+
 // An outside app, a stock @atproto/oauth-client-node client that isn't
 // at_mcp's own, signs in as the account: the helper shows what it asks,
 // then approves exactly that with the account's key, and the app finishes
@@ -287,6 +357,77 @@ test('a logout says whether its server revoked the session', async () => {
     pds.refuseRevoke = false
   }
   assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  // The check itself can't be made: unknown, never true.
+  await login()
+  pds.refuseRefresh = true
+  try {
+    assert.deepEqual((await call('oauth.logout', { did: pds.did })).result, { did: pds.did, held: false, revoked: 'unknown' })
+  } finally {
+    pds.refuseRefresh = false
+  }
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+})
+
+// The PDS grants the scope spelled out (a permission set expanded), other
+// text than asked for, while the loopback client's id is made from the scope
+// asked for. Refresh and revoke go as the client the session was issued to:
+// as any other, the PDS refuses the refresh and answers a revoke 200 having
+// revoked nothing.
+test('a session granted an expanded scope refreshes and is revoked as the client it was issued to', async () => {
+  const keyFile = join(dir, 'expanded.json')
+  pds.enroll((await call('key.generate', { keyFile })).result.jkt)
+  await call('oauth.logout', { did: pds.did })
+  pds.expandScope = true
+  try {
+    const consents = pds.consents
+    const live = pds.liveRefreshTokens()
+    const login = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.ifError(login.error)
+    assert.notEqual(login.result.scope, SCOPE, 'the granted scope is the expanded one')
+
+    // A refresh as the session's own client: no new login.
+    const refreshes = pds.refreshes
+    assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
+    assert.ok(pds.refreshes > refreshes, 'it refreshed')
+    assert.equal(pds.consents, consents + 1)
+
+    const refused = pds.revokesRefused
+    const out = await call('oauth.logout', { did: pds.did })
+    assert.ifError(out.error)
+    assert.equal(out.result.revoked, true)
+    assert.equal(pds.revokesRefused, refused, 'no revoke went as another client')
+    assert.equal(pds.liveRefreshTokens(), live, 'no token row of this session is left on the PDS')
+  } finally {
+    pds.expandScope = false
+  }
+})
+
+// Asked as another client than the session's, a refresh is refused and a
+// revoke answered 200 with nothing revoked: that is never said to be a
+// revoke.
+test('a logout as another client than the session was issued to is never said to have revoked it', async () => {
+  const keyFile = join(dir, 'mismatch.json')
+  pds.enroll((await call('key.generate', { keyFile })).result.jkt)
+  await call('oauth.logout', { did: pds.did })
+  const live = pds.liveRefreshTokens()
+  assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+  assert.equal(pds.liveRefreshTokens(), live + 1)
+
+  // The scope its client is made from, as it would be for a session kept
+  // before it was saved: other text, so another client.
+  const scopes = join(dir, 'oauth-session-scopes.json')
+  await writeFile(scopes, JSON.stringify({ [pds.did]: { scope: `${SCOPE} account:email` } }))
+  await chmod(scopes, 0o600)
+
+  const refused = pds.revokesRefused
+  const out = await call('oauth.logout', { did: pds.did })
+  assert.ifError(out.error)
+  assert.equal(out.result.revoked, 'unknown')
+  assert.ok(pds.revokesRefused > refused, 'the revoke went as another client')
+  assert.equal(pds.liveRefreshTokens(), live + 1, 'and the PDS still holds the session')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+  pds.revokeKey()
 })
 
 // An account with no login key here (one on any host) signs in once in a

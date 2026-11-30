@@ -104,7 +104,8 @@ try do
   {:error, :stale_identity_runtime} =
     Store.account({:enable, ["dynamic"], [{"dynamic", previous_identity}]})
 
-  {:error, :account_disconnected} = Store.ready("dynamic")
+  # Not ready, and its runtime is on its way: starting (never ready).
+  {:error, :account_starting} = Store.ready("dynamic")
 
   {:error, :stale_identity_runtime} =
     Store.account(
@@ -149,7 +150,8 @@ end
 {true, before} = Agent.get(RecoveryLogin, & &1)
 {:ok, _} = Supervisor.restart_child(AtMcp.Supervisor, Identities)
 :ok = RecoveryCheck.eventually(fn -> elem(Agent.get(RecoveryLogin, & &1), 1) > before end)
-{:error, :account_disconnected} = Store.ready("retry")
+# Its login is being tried again: starting, never ready.
+{:error, :account_starting} = Store.ready("retry")
 
 receive do
   :retry_delivered -> raise("delivery escaped failed authentication")
@@ -192,7 +194,7 @@ true = Process.whereis(Accounts) == owner
 {:ok, _} =
   Identities.start_identity_runtime(id: "partial", listen_enabled: false)
 
-{:error, :account_disconnected} = Store.ready("partial")
+{:error, :account_starting} = Store.ready("partial")
 :ok = Supervisor.terminate_child(AtMcp.Supervisor, Accounts)
 {:ok, _} = Supervisor.restart_child(AtMcp.Supervisor, Accounts)
 {:ok, rows} = Accounts.status()

@@ -459,7 +459,16 @@ defmodule AtMcp.Spaces.Helper do
   def failure(%{"data" => %{"class" => class} = data} = error)
       when class in ["refused", "auth_refused", "indeterminate"] do
     Failure.new(String.to_existing_atom(class),
-      detail: data["code"],
+      # A batch that failed after some of its calls went through
+      # (`group.act`): how many did, with the failure's own code.
+      # A count that is there but isn't one (negative, zero, not a number)
+      # is kept as it came: how much went through is then unknown. No count
+      # at all is an ordinary failure.
+      detail:
+        if(Map.has_key?(data, "completed"),
+          do: {:after_completed, data["code"], data["completed"]},
+          else: data["code"]
+        ),
       status: data["status"],
       message: error["message"]
     )

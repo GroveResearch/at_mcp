@@ -127,6 +127,82 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(b["id"])
   end
 
+  # A rotation key is read where it is used, so it takes effect at a reload
+  # without a restart: the reload names it, and says "unchanged" only of an
+  # account none of whose fields changed.
+  test "reload names every field that took effect, a rotation key's too, and unchanged only when nothing did",
+       %{config_file: file, rows: [a, b]} do
+    owners = Enum.map([a, b], &Identity.whereis(&1["id"]))
+    key = "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"
+    write(file, [Map.put(a, "rotation_key", key), b])
+
+    assert {:ok, result} = Accounts.reload()
+    assert result.changed_fields == %{a["id"] => ["rotation_key"]}
+    assert result.unchanged == [b["id"]]
+    # Not restarted: the key is read where it is used.
+    assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
+    assert {:ok, ^key} = AtMcp.Spaces.principal_rotation_key(a["did"])
+
+    # Nothing changed since: both unchanged, no fields named.
+    assert {:ok, again} = Accounts.reload()
+    assert again.changed_fields == %{}
+    assert again.unchanged == Enum.sort([a["id"], b["id"]])
+  end
+
+  # What a reload compares and what it starts come from one read of the
+  # file, so a change written between two reads can't be started unnamed.
+  test "a reload reads the accounts file once", %{config_file: file, rows: [a, b]} do
+    write(file, [
+      Map.put(a, "rotation_key", "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"),
+      b
+    ])
+
+    accounts = Process.whereis(AtMcp.Accounts)
+    mfa = {AtMcp.AccountConfig, :load, 1}
+    :erlang.trace(accounts, true, [:call])
+    :erlang.trace_pattern(mfa, true, [:call_count])
+
+    on_exit(fn ->
+      :erlang.trace_pattern(mfa, false, [:call_count])
+    end)
+
+    assert {:ok, %{changed_fields: fields}} = Accounts.reload()
+    assert fields == %{a["id"] => ["rotation_key"]}
+    assert {:call_count, 1} = :erlang.trace_info(mfa, :call_count)
+    :erlang.trace(accounts, false, [:call])
+  end
+
+  # repair of a saved agent replaces its key file in place: the entry names
+  # the same path, and reload must still run the account with the new key.
+  test "reload restarts an account whose key file changed in place", %{
+    config_file: file,
+    rows: [a, b]
+  } do
+    key = Path.join(Path.dirname(file), "a-key.json")
+    File.write!(key, ~s({"kty":"EC","d":"old"}))
+    File.chmod!(key, 0o600)
+    keyed = Map.put(a, "key_file", key)
+    write(file, [keyed, b])
+    assert {:ok, _} = Accounts.reload()
+    assert eventually(fn -> Store.ready(a["id"]) == :ok end)
+    a_pid = Identity.whereis(a["id"])
+    b_pid = Identity.whereis(b["id"])
+    assert is_pid(a_pid)
+
+    # Nothing changed: nothing restarts.
+    assert {:ok, %{unchanged: unchanged}} = Accounts.reload()
+    assert a["id"] in unchanged
+    assert Identity.whereis(a["id"]) == a_pid
+
+    # The same path, a new key in it.
+    File.write!(key, ~s({"kty":"EC","d":"new"}))
+    assert {:ok, %{accounts: [%{id: id}]}} = Accounts.reload()
+    assert id == a["id"]
+    assert eventually(fn -> is_pid(Identity.whereis(a["id"])) end)
+    assert Identity.whereis(a["id"]) != a_pid
+    assert Identity.whereis(b["id"]) == b_pid
+  end
+
   test "an invalid or missing whole file leaves every current owner untouched", %{
     config_file: file,
     rows: [a, b]

@@ -128,7 +128,8 @@ defmodule AtMcp.Identity do
                [
                  name: notif_name,
                  effects: effects_name,
-                 enabled: notifications_enabled?
+                 enabled: notifications_enabled?,
+                 receivers: :deliver
                ]
              ]},
           type: :worker,
