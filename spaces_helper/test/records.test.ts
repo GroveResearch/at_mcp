@@ -77,3 +77,27 @@ test('a principal with no repository is a no, not a failure to read', async () =
   }
   await assert.rejects(verifiedRecord(args('did:key:x'), false, answering(400, 'InvalidRequest')), (e: { code: string }) => e.code === 'InvalidRequest')
 })
+
+// A principal whose DID document gives its key in the legacy form (the bare
+// point, uncompressed, under EcdsaSecp256k1VerificationKey2019): getRecord's
+// CAR for its endorsement, as its PDS served it, holds under the did:key
+// at_mcp reads that key as, and not under the key taken as a Multikey.
+test("an endorsement signed with a key its DID document gives in the legacy form holds under that key's did:key", async () => {
+  const { readFile } = await import('node:fs/promises')
+  const keys = JSON.parse(await readFile(new URL('../../test/fixtures/legacy_did_keys.json', import.meta.url), 'utf8'))
+  const car = await readFile(new URL('./fixtures/legacy-key-endorsement.car', import.meta.url))
+  const legacy = (signingKey: string) => ({
+    pds: 'https://pds.example',
+    did: keys.did,
+    collection,
+    rkey: keys.endorsement.agent,
+    signingKey,
+  })
+
+  const got = await verifiedRecord(legacy(keys.secp256k1.did_key), false, serving(car))
+  assert.equal(got.found, true)
+  assert.equal((got.record as { agent: string }).agent, keys.endorsement.agent)
+
+  // The bare point read as a Multikey: not a key the commit verifies under.
+  await assert.rejects(verifiedRecord(legacy('did:key:' + keys.secp256k1.method.publicKeyMultibase), false, serving(car)))
+})

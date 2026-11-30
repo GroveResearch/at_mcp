@@ -560,7 +560,7 @@ defmodule AtMcp.Spaces do
                )}
 
             [] ->
-              if Enum.any?(checked, fn {_, s} -> s == "unavailable" end),
+              if Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end),
                 do: principal_unavailable(Enum.map(checked, &elem(&1, 0))),
                 else:
                   {:error,
@@ -2514,17 +2514,12 @@ defmodule AtMcp.Spaces do
   end
 
   # An account named by its DID or handle, as the PDS resolves it.
-  defp account_arg(_session, "did:" <> _ = did), do: {:ok, did}
-
-  defp account_arg(session, handle) when is_binary(handle) and handle != "" do
-    handle = String.trim_leading(handle, "@")
-
-    case AtMcp.ATProto.pds_get(session, "com.atproto.identity.resolveHandle", %{handle: handle}) do
-      {:ok, %{did: did}} -> {:ok, did}
-      {:ok, %{"did" => did}} -> {:ok, did}
-      _ -> invalid("who", "must be an account's DID or handle; #{handle} does not resolve")
-    end
+  defp account_arg(_session, "did:" <> _ = did) do
+    with :ok <- AtMcp.Actors.well_formed(did, "who"), do: {:ok, did}
   end
+
+  defp account_arg(session, handle) when is_binary(handle) and handle != "",
+    do: AtMcp.Actors.resolve_handle(session, String.trim_leading(handle, "@"))
 
   defp account_arg(_session, _), do: invalid("who", "must be an account's DID or handle")
 
@@ -4544,7 +4539,7 @@ defmodule AtMcp.Spaces do
         do: %{
           who: "this account",
           step:
-            if(confirmed == "unavailable",
+            if(confirmed in ["unavailable", "key_unreadable"],
               do: "check the endorsement once its repository can be read (get_my_agents)",
               else: "write the endorsement: endorse_agent (agent: #{agent})"
             )
@@ -4972,7 +4967,12 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names(),
          {:ok, listed} <-
            agent_get(session, names, "listAgents", %{includeDescendants: true, limit: 100}) do
-      views = Enum.map(listed["agents"] || [], &agent_view/1)
+      views =
+        for a <- listed["agents"] || [] do
+          view = agent_view(a)
+          Map.put(view, :session_here, view.sessions > 0 and session_here?(view.did))
+        end
+
       me = Session.did(session)
       by_principal = Enum.group_by(views, & &1.principal)
 
@@ -4991,6 +4991,16 @@ defmodule AtMcp.Spaces do
       {:ok, %{agents: top, count: length(views)}}
     end
   end
+
+  # Whether at_mcp on this installation holds a session for the agent: the
+  # one create_agent signed in with to set it up, or the agent's own where it
+  # runs here. The PDS counts it among the agent's open sessions, so they
+  # are said with it, never as the agent's own doing.
+  defp session_here?(did) when is_binary(did) do
+    match?({:ok, %{"held" => true}}, Helper.call("oauth.status", %{did: did}))
+  end
+
+  defp session_here?(_did), do: false
 
   defp agent_view(a) do
     keys = a["loginKeys"] || []
@@ -5323,13 +5333,11 @@ defmodule AtMcp.Spaces do
       # The directory answered that there is no such identity: only a 404
       # or 410 from it. Anything else (unreachable, 5xx, a host that doesn't
       # resolve) is not a no.
-      {:error, %Failure{kind: :refused, status: status} = failure} when status in [404, 410] ->
-        {:error,
-         Failure.new(:refused,
-           detail: :no_identity,
-           message:
-             "#{agent} has no identity at its directory (#{failure_text(failure)}): nothing was written."
-         )}
+      {:error, %Failure{detail: :no_such_did} = failure} ->
+        {:error, %{failure | message: failure.message <> " Nothing was written."}}
+
+      {:error, %Failure{detail: :invalid_argument}} = malformed ->
+        malformed
 
       {:error, failure} ->
         {:error,
@@ -5439,8 +5447,10 @@ defmodule AtMcp.Spaces do
   verified against the signing key in the principal's DID document), naming
   the agent. Answers `"confirmed"`; `"not_endorsed"` (no such record, or one
   naming another agent); `"proof_invalid"` (a record whose proof doesn't
-  hold: never taken for an endorsement); or `"unavailable"` (the principal's
-  DID document or repository couldn't be read now: not a no).
+  hold: never taken for an endorsement); `"key_unreadable"` (its DID
+  document's signing key is in a form at_mcp doesn't read, so the proof
+  couldn't be checked: not a no); or `"unavailable"` (the principal's DID
+  document or repository couldn't be read now: not a no).
   """
   def endorsement(session, principal, agent) do
     with {:ok, doc} <- resolve_did_doc(session, principal),
@@ -5458,6 +5468,7 @@ defmodule AtMcp.Spaces do
         _ -> "unavailable"
       end
     else
+      {:error, :key_unreadable} -> "key_unreadable"
       _ -> "unavailable"
     end
   end
@@ -5513,53 +5524,114 @@ defmodule AtMcp.Spaces do
 
     key =
       Enum.find_value(doc["verificationMethod"] || [], fn m ->
-        if is_binary(m["id"]) and String.ends_with?(m["id"], "#atproto") and
-             is_binary(m["publicKeyMultibase"]),
-           do: "did:key:" <> m["publicKeyMultibase"]
+        if is_binary(m["id"]) and String.ends_with?(m["id"], "#atproto"),
+          do: signing_did_key(m)
       end)
 
-    if is_binary(pds) and is_binary(key), do: {:ok, pds, key}, else: {:error, :no_repo_service}
+    case {pds, key} do
+      {pds, {:ok, key}} when is_binary(pds) -> {:ok, pds, key}
+      {pds, {:error, :key_unreadable}} when is_binary(pds) -> {:error, :key_unreadable}
+      _ -> {:error, :no_repo_service}
+    end
   end
+
+  @doc """
+  The `did:key` of a DID document's verification method, as the atproto
+  identity libraries read it: a `Multikey` as it is (its multibase already
+  carries the key's multicodec), and the legacy
+  `EcdsaSecp256k1VerificationKey2019` and `EcdsaSecp256r1VerificationKey2019`
+  forms, whose multibase is the bare point, uncompressed (65 bytes, `04`
+  first) or compressed, given its multicodec (`0xe7 0x01` secp256k1,
+  `0x80 0x24` P-256) and compressed. `{:error, :key_unreadable}` for any
+  other form, which is never taken for a key that doesn't verify.
+  """
+  def signing_did_key(%{"type" => "Multikey", "publicKeyMultibase" => "z" <> _ = multibase}),
+    do: {:ok, "did:key:" <> multibase}
+
+  def signing_did_key(%{"type" => type, "publicKeyMultibase" => "z" <> encoded})
+      when type in ["EcdsaSecp256k1VerificationKey2019", "EcdsaSecp256r1VerificationKey2019"] do
+    codec =
+      if type == "EcdsaSecp256k1VerificationKey2019", do: <<0xE7, 0x01>>, else: <<0x80, 0x24>>
+
+    with {:ok, bytes} <- base58_decode(encoded),
+         {:ok, point} <- compressed_point(bytes, codec) do
+      {:ok, "did:key:z" <> base58_encode(codec <> point)}
+    else
+      _ -> {:error, :key_unreadable}
+    end
+  end
+
+  def signing_did_key(_method), do: {:error, :key_unreadable}
+
+  # The point compressed: `02` or `03` (y's parity) and x. A point already
+  # carrying its multicodec, as some servers write it under the legacy
+  # type, is taken as it is.
+  defp compressed_point(<<0x04, x::binary-32, y::binary-32>>, _codec) do
+    parity = if rem(:binary.last(y), 2) == 0, do: 0x02, else: 0x03
+    {:ok, <<parity>> <> x}
+  end
+
+  defp compressed_point(<<prefix, _x::binary-32>> = point, _codec) when prefix in [0x02, 0x03],
+    do: {:ok, point}
+
+  defp compressed_point(<<codec::binary-2, prefix, _x::binary-32>> = bytes, codec)
+       when prefix in [0x02, 0x03],
+       do: {:ok, binary_part(bytes, 2, 33)}
+
+  defp compressed_point(_bytes, _codec), do: :error
+
+  @base58 ~c"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+  defp base58_decode(string) do
+    chars = String.to_charlist(string)
+
+    if chars != [] and Enum.all?(chars, &(&1 in @base58)) do
+      n = Enum.reduce(chars, 0, fn c, acc -> acc * 58 + Enum.find_index(@base58, &(&1 == c)) end)
+      zeros = length(Enum.take_while(chars, &(&1 == ?1)))
+      body = if n == 0, do: <<>>, else: :binary.encode_unsigned(n)
+      {:ok, :binary.copy(<<0>>, zeros) <> body}
+    else
+      :error
+    end
+  end
+
+  defp base58_encode(bytes) do
+    zeros = byte_size(bytes) - byte_size(String.trim_leading(bytes, <<0>>))
+    n = :binary.decode_unsigned(bytes)
+    String.duplicate("1", zeros) <> base58_digits(n, [])
+  end
+
+  defp base58_digits(0, acc), do: List.to_string(acc)
+  defp base58_digits(n, acc), do: base58_digits(div(n, 58), [Enum.at(@base58, rem(n, 58)) | acc])
 
   # The DID document, from the PLC directory (`AT_MCP_PLC_URL`) or a
   # did:web's own host: the account's PDS need not serve
   # `com.atproto.identity.resolveDid`.
+  # No DID document only where the directory says so (404 or 410: no such
+  # DID is registered); anything else is couldn't check (`AtMcp.Actors`).
   defp resolve_did_doc(session, actor) do
     with {:ok, did} <- resolve_actor(session, actor) do
-      url =
-        case did do
-          "did:plc:" <> _ ->
-            String.trim_trailing(
-              Application.get_env(:at_mcp, :plc_url) || "https://plc.directory",
-              "/"
-            ) <>
-              "/" <> did
+      case did do
+        "did:" <> method when binary_part(method, 0, 4) in ["plc:", "web:"] ->
+          AtMcp.Actors.did_document(did)
 
-          "did:web:" <> host ->
-            "https://#{URI.decode(host)}/.well-known/did.json"
-
-          _ ->
-            nil
-        end
-
-      if url,
-        do: http(:get, url, nil, %{}),
-        else: invalid("account", "must be a did:plc or did:web DID")
+        _ ->
+          invalid("account", "must be a did:plc or did:web DID")
+      end
     end
   end
 
   # As the tools take a handle (`AtMcp.MCP.Tools.actor/1`): one leading `@`,
   # as people write handles, is dropped.
   defp resolve_actor(session, "@" <> actor), do: resolve_actor(session, actor)
-  defp resolve_actor(_session, "did:" <> _ = did), do: {:ok, did}
 
-  defp resolve_actor(session, handle) do
-    case AtMcp.ATProto.pds_get(session, "com.atproto.identity.resolveHandle", %{handle: handle}) do
-      {:ok, %{did: did}} -> {:ok, did}
-      {:ok, %{"did" => did}} -> {:ok, did}
-      {:error, reason} -> {:error, to_failure(reason)}
-    end
+  defp resolve_actor(_session, "did:" <> _ = did) do
+    with :ok <- AtMcp.Actors.well_formed(did, "account"), do: {:ok, did}
   end
+
+  # No account with that handle only where its PDS says so; anything else is
+  # couldn't check (`AtMcp.Actors`).
+  defp resolve_actor(session, handle), do: AtMcp.Actors.resolve_handle(session, handle)
 
   # --- the helper, and plain HTTP ---
 
@@ -5790,7 +5862,10 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp did_arg("did:" <> _ = did, _field), do: {:ok, did}
+  defp did_arg("did:" <> _ = did, field) do
+    with :ok <- AtMcp.Actors.well_formed(did, field), do: {:ok, did}
+  end
+
   defp did_arg(_other, field), do: invalid(field, "must be a DID")
 
   defp rkey_arg(rkey) when is_binary(rkey) and rkey != "" do

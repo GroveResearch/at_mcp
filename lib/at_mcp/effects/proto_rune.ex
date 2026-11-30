@@ -517,8 +517,22 @@ defmodule AtMcp.Effects.ProtoRune do
   @impl true
   def get_profile(session, actor) when is_binary(actor) do
     case AtMcp.ATProto.get_profile(session, %{actor: actor}) do
-      {:ok, profile} -> {:ok, summarize_profile(profile)}
-      {:error, reason} -> {:error, failure(reason)}
+      {:ok, profile} ->
+        {:ok, summarize_profile(profile)}
+
+      # The AppView refusing a profile isn't its account missing: the
+      # resolver is asked, and only its no is said as one.
+      {:error, reason} ->
+        refused = failure(reason)
+
+        if refused.kind == :refused and refused.status in [400, 404] do
+          case AtMcp.Actors.exists(session, actor) do
+            :ok -> {:error, refused}
+            {:error, missing} -> {:error, missing}
+          end
+        else
+          {:error, refused}
+        end
     end
   end
 

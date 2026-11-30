@@ -67,7 +67,7 @@ defmodule AtMcp.Effects.Backend do
   the handle, or the string is not a handle at all. Either way no write was
   sent, so AtMcp reports a refusal that costs nothing rather than a write whose
   outcome is unknown. A backend answers `{:error, {:handle_not_resolved, actor}}`
-  when the service could not resolve the handle, and a `AtMcp.Effects.Failure`
+  when the service answered that no account has the handle, and a `AtMcp.Effects.Failure`
   when the read itself failed. A DID resolves to itself.
   """
   @callback resolve_actor(state(), actor :: String.t()) :: {:ok, String.t()} | {:error, reason()}

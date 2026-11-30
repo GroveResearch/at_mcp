@@ -537,9 +537,9 @@ defmodule AtMcp.MCP.Tools do
       state,
       "handle_not_resolved",
       cat([
-        ~L"error: Nothing was sent: the account's service could not resolve the handle ",
+        ~L"error: No account has the handle ",
         ident(handle),
-        ~L". Nothing was counted against the write quota."
+        ~L". Nothing was sent, and nothing was counted against the write quota."
       ]),
       change("actor"),
       %{handle: handle}
@@ -691,6 +691,33 @@ defmodule AtMcp.MCP.Tools do
       ),
       Map.reject(%{http_status: refusal.status, upstream_error: code}, fn {_, v} -> is_nil(v) end)
     )
+  end
+
+  # An account a tool named that its resolver says doesn't exist, or that
+  # couldn't be checked (`AtMcp.Actors`): at_mcp's words, never the
+  # account's service's refusal.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal},
+        state
+      )
+      when detail in [:no_such_handle, :no_such_did, :account_unchecked] do
+    case detail do
+      :account_unchecked ->
+        error(
+          state,
+          "account_unchecked",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          wait(30)
+        )
+
+      _ ->
+        error(
+          state,
+          "account_not_found",
+          cat([~L"error: ", own_words(refusal), ~L" Nothing was changed."]),
+          change_any(~L"Check the handle or DID, then try again with one that exists.")
+        )
+    end
   end
 
   # at_mcp's own refusal, made before it sent what was asked: an argument it
@@ -1684,9 +1711,9 @@ defmodule AtMcp.MCP.Tools do
   @doc "Several handles or DIDs, each read as `actor/1` reads one."
   def actors(actors), do: actors |> List.wrap() |> Enum.map(&actor/1)
 
-  def get_profile(effects, actor) do
+  def get_profile(effects, given) do
     actor =
-      case actor do
+      case given do
         nil -> AtMcp.Effects.session_did(effects) || AtMcp.Effects.session_handle(effects)
         "" -> AtMcp.Effects.session_did(effects) || AtMcp.Effects.session_handle(effects)
         other -> other
@@ -1695,6 +1722,11 @@ defmodule AtMcp.MCP.Tools do
     cond do
       not is_binary(actor) or actor == "" ->
         {:error, "no actor and this identity is not connected"}
+
+      # A DID the caller gave is checked for its form here, nothing sent.
+      actor == given and String.starts_with?(actor, "did:") and
+          AtMcp.Actors.well_formed(actor) != :ok ->
+        AtMcp.Actors.well_formed(actor)
 
       true ->
         AtMcp.Effects.get_profile(effects, actor)
