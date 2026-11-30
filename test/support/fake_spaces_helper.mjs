@@ -169,7 +169,14 @@ const methods = {
     const refuse = process.env.FAKE_GROUP_REFUSE ?? fixture().group_refuse
     // A refusal after the first `group_refuse_after` calls went through.
     if (refuse && fixture().group_refuse_after > 0 && p.calls.length > fixture().group_refuse_after) {
-      throw { class: 'refused', code: refuse, message: fixture().group_refuse_message ?? 'refused', completed: fixture().group_refuse_after }
+      const f = fixture()
+      throw {
+        class: f.group_refuse_class ?? 'refused',
+        code: refuse,
+        message: f.group_refuse_message ?? 'refused',
+        // As many as went through, or a count a test gives.
+        completed: f.group_refuse_completed ?? f.group_refuse_after,
+      }
     }
     if (refuse) {
       // As the helper words a group host's refusal: "<method> answered <status> <error>: <its words>".

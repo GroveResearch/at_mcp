@@ -3104,6 +3104,55 @@ defmodule AtMcp.SpacesSessionTest do
         )
 
       assert before =~ "Nothing was changed"
+
+      # No answer for the second write, after the first went through: may
+      # have been done, through the write path as a tool call goes (an
+      # unknown outcome), and said as such, never as the account's service's.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "transport",
+          group_refuse_class: "indeterminate",
+          group_refuse_after: 1,
+          group_refuse_message: "groups.test didn't answer"
+        })
+      )
+
+      result = AtMcp.Effects.spaces(ctx.effects, :add_notifications_member, ["did:plc:group"])
+
+      {:ok, %{structuredContent: unknown, content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond(result, %{})
+
+      assert unknown.code == "group_partially_done"
+      assert unknown.retry == "check_first"
+      assert unknown.outcome == "unknown"
+
+      assert text =~
+               "The group's role record was written; whether the group's membership record was is unknown"
+
+      assert text =~ "Check the group before trying again"
+      refute text =~ "account's service"
+      refute text =~ "Nothing was changed"
+
+      # A count of completed calls that isn't one of the batch's: unknown,
+      # never a crash.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          group_refuse: "no_such_host",
+          group_refuse_after: 1,
+          group_refuse_completed: 5
+        })
+      )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: {:partially_done, nil, "no_such_host"},
+                message: some
+              }} = AtMcp.Spaces.add_notifications_member(session_of(), "did:plc:group")
+
+      assert some =~ "Some of this may have been done"
     end
 
     # A refusal of an app's request, of any kind but ExpiredRequest, is

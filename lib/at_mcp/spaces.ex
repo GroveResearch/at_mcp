@@ -3994,6 +3994,21 @@ defmodule AtMcp.Spaces do
   # A batch that failed after some of its writes went through: said as what
   # was done and what wasn't (refused: surely not done) or may have been
   # (no answer), never as nothing changed.
+  # A count that isn't one of the batch's own (none, or all of it or more):
+  # how much went through isn't known.
+  defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls)
+       when n >= length(calls) do
+    {:error,
+     %{
+       f
+       | kind: :indeterminate,
+         detail: {:partially_done, nil, code},
+         message:
+           "Some of this may have been done: the group host's helper said more of it went through than was asked, so how much isn't known. Nothing after it was sent.",
+         service: :group_host
+     }}
+  end
+
   defp partly_done({:error, %Failure{detail: {:after_completed, code, n}} = f}, calls) do
     {done, [failed | _]} = Enum.split(calls, n)
 

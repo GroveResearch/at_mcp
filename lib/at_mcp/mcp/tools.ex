@@ -263,6 +263,17 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # A write as the group that may have been done in part, wrapped as an
+  # unknown outcome by the write path: what was written, and what may have
+  # been, in at_mcp's words, never as the account's service's answer.
+  def respond(
+        {:error,
+         {:write_outcome_unknown,
+          %AtMcp.Effects.Failure{detail: {:partially_done, _, _}} = partial}},
+        state
+      ),
+      do: respond({:error, partial}, state)
+
   def respond({:error, {:write_outcome_unknown, reason}}, state) do
     error(
       state,
@@ -699,6 +710,8 @@ defmodule AtMcp.MCP.Tools do
   # account's service's answer.
   def respond({:error, %AtMcp.Effects.Failure{} = refusal}, state)
       when (refusal.kind == :refused and refusal.service == :group_host) or
+             (is_tuple(refusal.detail) and tuple_size(refusal.detail) == 3 and
+                elem(refusal.detail, 0) == :partially_done) or
              refusal.detail in [
                :request_expired,
                :request_not_offered,
@@ -721,9 +734,14 @@ defmodule AtMcp.MCP.Tools do
       code,
       cat([~L"error: ", plain, group_host_said(refusal)]),
       advice,
-      Map.reject(%{http_status: refusal.status, group_host_error: host_code}, fn {_, v} ->
-        is_nil(v)
-      end)
+      Map.reject(
+        %{
+          http_status: refusal.status,
+          group_host_error: host_code,
+          outcome: if(refusal.kind == :indeterminate, do: "unknown")
+        },
+        fn {_, v} -> is_nil(v) end
+      )
     )
   end
 
@@ -1708,11 +1726,19 @@ defmodule AtMcp.MCP.Tools do
 
   # A batch as the group that failed after some of its writes went through:
   # what was done and what wasn't, never "nothing was changed".
-  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}} = f),
+  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}, kind: :refused} = f),
     do:
       {"group_partially_done", composed_words(f),
        stop(
          ~L"Check the group before trying again: what was written stays written, and the whole call would write it again."
+       )}
+
+  # Part of it may have been done: the outcome of the rest is unknown.
+  defp group_host_refusal(%{detail: {:partially_done, _n, _inner}} = f),
+    do:
+      {"group_partially_done", composed_words(f),
+       check_first(
+         ~L"Check the group before trying again: some of this may have been written, and the whole call would write it again."
        )}
 
   # A group host whose name DNS has no answer for, on any group call: it
