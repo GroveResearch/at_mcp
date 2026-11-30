@@ -909,7 +909,14 @@ defmodule AtMcp.AccountSetup do
     AtMcp.Spaces.with_reader_lock(did, fn ->
       with :ok <- AtMcp.Spaces.reader_removed(did),
            {:ok, _} <-
-             call.("space.members.remove", %{did: did, space: space, members: [%{did: reader}]}),
+             (case call.("space.members.remove", %{
+                     did: did,
+                     space: space,
+                     members: [%{did: reader}]
+                   }) do
+                {:ok, _} = removed -> removed
+                {:error, _} -> {:error, :reader_removal_failed}
+              end),
            {:ok, %{"members" => members}} = read <-
              call.("space.members.list", %{did: did, space: space}) do
         if Enum.any?(members, &(is_map(&1) and &1["did"] == reader)),
@@ -1161,6 +1168,10 @@ defmodule AtMcp.AccountSetup do
   # both together.
   defp grants_path(opts), do: AtMcp.Grants.path_for(path(opts))
 
+  @doc false
+  # What the command prints for a failure, for tests.
+  def message_for(reason), do: message(reason)
+
   defp message(:usage),
     do: """
     Usage: at_mcp-accounts [--file PATH] COMMAND
@@ -1328,6 +1339,10 @@ defmodule AtMcp.AccountSetup do
     do: "Cannot access the account file. Check --file and its directory permissions."
 
   defp message(:not_found), do: "No account has that name. Use list to see saved accounts."
+
+  defp message({:inbox_unreadable, :reader_removal_failed}),
+    do:
+      "Your choice is recorded, so at_mcp won't add the reader again. Removing it failed; run the same command again to take it off."
 
   defp message({:inbox_unreadable, :reader_still_listed}),
     do:

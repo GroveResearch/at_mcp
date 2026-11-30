@@ -693,14 +693,19 @@ defmodule AtMcp.Spaces do
     removed? = reader_removed?(did)
     marked? = not removed? and reader_pending?(did)
 
-    # A key account with a mark signs in anew when its session can't update
-    # the inbox (its stored session may be an older one's).
-    session =
-      if marked? and not inbox_update_scope?(session) and AtMcp.Spaces.Login.key?(did),
-        do: fresh_session(did, session),
-        else: session
+    # The scope that counts is the sign-in the helper holds for Spaces (a
+    # browser sign-in, or a key's), not this session's, which may be the
+    # account's app password one.
+    granted = granted_session(did, session)
 
-    add? = marked? and inbox_update_scope?(session)
+    # A key account with a mark signs in anew when its sign-in can't update
+    # the inbox (its stored one may be an older one's).
+    granted =
+      if marked? and not inbox_update_scope?(granted) and AtMcp.Spaces.Login.key?(did),
+        do: fresh_session(did, granted),
+        else: granted
+
+    add? = marked? and inbox_update_scope?(granted)
 
     # A reader the account took off is never listed again, a new inbox's
     # included (vetoed).
@@ -763,9 +768,10 @@ defmodule AtMcp.Spaces do
     reader_pending(did, false)
 
     case AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
-           data = decoded_marks(current)
-           removed = Enum.uniq([did | data["removed"]])
-           {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
+           with {:ok, data} <- marks_to_change(current) do
+             removed = Enum.uniq([did | data["removed"]])
+             {:ok, Jason.encode!(%{data | "removed" => removed}), :ok}
+           end
          end) do
       {:ok, :ok} -> :ok
       {:error, reason} -> {:error, reason}
@@ -820,7 +826,34 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp reader_removed?(did), do: did in (decoded_marks(read_marks())["removed"] || [])
+  # A record that can't be read says nothing either way, so the reader is
+  # never added then (fail closed), and the log says why.
+  defp reader_removed?(did) do
+    case read_marks() do
+      :missing ->
+        false
+
+      {:ok, body} ->
+        case checked_marks(body) do
+          {:ok, data} ->
+            did in data["removed"]
+
+          :invalid ->
+            Logger.warning(
+              "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{reader_pending_path()} isn't valid); it lists the reader for none until it can"
+            )
+
+            true
+        end
+
+      {:error, reason} ->
+        Logger.warning(
+          "AtMcp couldn't read which accounts took the town AppView off their invite inbox (#{inspect(reason)}); it lists the reader for none until it can"
+        )
+
+        true
+    end
+  end
 
   @doc false
   def inbox_updatable?(session), do: inbox_update_scope?(session)
@@ -845,6 +878,15 @@ defmodule AtMcp.Spaces do
   end
 
   defp inbox_update_scope?(_session), do: false
+
+  defp granted_session(did, session) do
+    case AtMcp.Spaces.Login.credentials(did) do
+      {:ok, %{"scope" => scope}} when is_binary(scope) -> Map.put(session, :scope, scope)
+      _ -> session
+    end
+  catch
+    _, _ -> session
+  end
 
   defp fresh_session(did, session) do
     case AtMcp.Spaces.Login.fresh(did) do
@@ -875,8 +917,19 @@ defmodule AtMcp.Spaces do
 
   defp read_marks do
     case AtMcp.PrivateFile.read(reader_pending_path()) do
-      {:ok, body} -> body
-      _ -> nil
+      {:ok, body} -> {:ok, body}
+      {:error, :config_missing} -> :missing
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp checked_marks(body) do
+    with {:ok, %{} = data} <- Jason.decode(body),
+         accounts when is_map(accounts) <- Map.get(data, "accounts", %{}),
+         removed when is_list(removed) <- Map.get(data, "removed", []) do
+      {:ok, %{"version" => 1, "accounts" => accounts, "removed" => removed}}
+    else
+      _ -> :invalid
     end
   end
 
@@ -896,7 +949,9 @@ defmodule AtMcp.Spaces do
   # that takes; only a key account's, which signs in anew itself, is let go
   # after 14 days.
   defp reader_pending?(did) do
-    case decoded_marks(read_marks())["accounts"][did] do
+    body = with {:ok, body} <- read_marks(), do: body, else: (_ -> nil)
+
+    case decoded_marks(body)["accounts"][did] do
       at when is_integer(at) ->
         if not AtMcp.Spaces.Login.key?(did) or
              System.system_time(:second) - at <= @reader_mark_days * 86_400,
@@ -910,17 +965,28 @@ defmodule AtMcp.Spaces do
 
   defp reader_pending(did, pending?) do
     AtMcp.PrivateFile.mutate(reader_pending_path(), fn current ->
-      data = decoded_marks(current)
+      with {:ok, data} <- marks_to_change(current) do
+        accounts =
+          if pending?,
+            do: Map.put(data["accounts"], did, System.system_time(:second)),
+            else: Map.delete(data["accounts"], did)
 
-      accounts =
-        if pending?,
-          do: Map.put(data["accounts"], did, System.system_time(:second)),
-          else: Map.delete(data["accounts"], did)
-
-      {:ok, Jason.encode!(%{data | "accounts" => accounts}), :ok}
+        {:ok, Jason.encode!(%{data | "accounts" => accounts}), :ok}
+      end
     end)
   catch
     _, _ -> :error
+  end
+
+  # A record that isn't valid is never written over: the vetoes in it would
+  # be lost.
+  defp marks_to_change(:missing), do: {:ok, %{"version" => 1, "accounts" => %{}, "removed" => []}}
+
+  defp marks_to_change(body) when is_binary(body) do
+    case checked_marks(body) do
+      {:ok, data} -> {:ok, data}
+      :invalid -> {:error, :reader_record_invalid}
+    end
   end
 
   # Only an account with a login key approves the AppView's read grant.

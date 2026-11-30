@@ -713,6 +713,50 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(members, &(&1["did"] == "did:web:api.delve.town"))
     end
 
+    test "the sign-in that counts is the one the helper holds, not an app password session",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # Made without the reader, refused for the scope: marked.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session_of())
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+
+      # The account's own session carries no Spaces scope (an app password
+      # one); the helper's browser sign-in can update the inbox: listed.
+      password_session = %{session_of() | scope: "atproto transition:generic"}
+      assert {:ok, _, "registered", _} = AtMcp.Spaces.ensure_inbox(password_session)
+    end
+
+    test "a removal record that can't be read lists the reader for no one, and isn't written over",
+         ctx do
+      Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
+      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
+
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
+      assert {:ok, _, "off", _} = AtMcp.Spaces.ensure_inbox(session_of())
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+
+      # Not valid: the mark can't be read either way, so nothing is added,
+      # the log says why, and the file is left as it is.
+      {:ok, :ok} =
+        AtMcp.PrivateFile.mutate(marks, fn _ -> {:ok, ~s({"removed": "nope"}), :ok} end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, _, "off", nil} = AtMcp.Spaces.ensure_inbox(session_of())
+        end)
+
+      assert log =~ "lists the reader for none until it can"
+      assert File.read!(marks) == ~s({"removed": "nope"})
+      assert {:error, _} = AtMcp.Spaces.reader_removed("did:plc:oauthagent")
+      assert File.read!(marks) == ~s({"removed": "nope"})
+    end
+
     test "a removal and a renewal never cross, and a new inbox after the removal doesn't list the reader",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")

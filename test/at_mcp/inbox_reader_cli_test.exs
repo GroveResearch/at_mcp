@@ -71,6 +71,20 @@ defmodule AtMcp.InboxReaderCliTest do
                inbox_helper: stuck
              )
 
+    # The removal fails after the choice is recorded: said as that.
+    failing = fn
+      "space.members.remove", _ -> {:error, :timeout}
+      _, _ -> {:ok, %{"members" => []}}
+    end
+
+    assert {:error, {:inbox_unreadable, :reader_removal_failed} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "inbox", "scout", "--remove-reader"],
+               inbox_helper: failing
+             )
+
+    assert AtMcp.AccountSetup.message_for(reason) ==
+             "Your choice is recorded, so at_mcp won't add the reader again. Removing it failed; run the same command again to take it off."
+
     # Recorded: at_mcp never lists it there again.
     marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
     assert File.read!(marks) =~ "did:plc:scoutinbox"
