@@ -173,8 +173,8 @@ defmodule AtMcp.Spaces.InboxTokens do
   # which is looked at every 5 minutes.
   defp carry(effects) do
     case AtMcp.Effects.spaces(effects, :carry_agent_state, []) do
-      {:ok, _} -> :ok
-      {:error, reason} -> Logger.info("carrying the agent's state: #{inspect(reason, limit: 5)}")
+      {:ok, _} = ok -> told(effects, :carry, ok, "carrying the agent's state")
+      error -> told(effects, :carry, error, "carrying the agent's state")
     end
   catch
     :exit, _ -> :ok
@@ -244,10 +244,11 @@ defmodule AtMcp.Spaces.InboxTokens do
              }}
           end)
 
+        told(effects, :groups, {:ok, found}, nil)
         %{checked_at: now, groups: groups}
 
-      {:error, reason} ->
-        Logger.info("reading the account's groups failed: #{inspect(reason, limit: 5)}")
+      {:error, _} = error ->
+        told(effects, :groups, error, "reading the account's groups failed")
         # Tried again at the next pass when nothing was known yet.
         previous && %{previous | checked_at: now}
     end
@@ -448,8 +449,8 @@ defmodule AtMcp.Spaces.InboxTokens do
 
   defp label(effects) do
     case AtMcp.Effects.spaces(effects, :automation_label_if_agent, []) do
-      {:ok, _} -> :ok
-      {:error, reason} -> Logger.info("the Automation label: #{inspect(reason, limit: 5)}")
+      {:ok, _} = ok -> told(effects, :label, ok, "the Automation label")
+      error -> told(effects, :label, error, "the Automation label")
     end
   catch
     :exit, _ -> :ok
@@ -469,11 +470,12 @@ defmodule AtMcp.Spaces.InboxTokens do
   # (`"registered"`) or not.
   defp prepared(effects) do
     case AtMcp.Effects.spaces(effects, :prepare_inbox, []) do
-      {:ok, %{notifications: notifications}} ->
+      {:ok, %{notifications: notifications}} = ok ->
+        told(effects, :inbox, ok, nil)
         {:ok, notifications}
 
-      {:error, reason} ->
-        Logger.info("making the account's invite inbox failed: #{inspect(reason, limit: 5)}")
+      {:error, _} = error ->
+        told(effects, :inbox, error, "making the account's invite inbox failed")
         :failed
     end
   catch
@@ -515,4 +517,33 @@ defmodule AtMcp.Spaces.InboxTokens do
   catch
     :exit, _ -> :failed
   end
+
+  # A pass that fails says so once, in words, and not again each pass until
+  # the same step has worked again: a session that can't be refreshed
+  # otherwise fills the log every pass with the same line.
+  defp told(effects, what, result, words) do
+    key = {__MODULE__, :failing, what, did_of(effects)}
+
+    case result do
+      {:error, reason} ->
+        if Process.get(key) != true do
+          Process.put(key, true)
+
+          Logger.info(
+            "#{words}: #{said(reason)} (said once; tried again each pass, and said again only after it has worked)"
+          )
+        end
+
+        :ok
+
+      _ ->
+        Process.delete(key)
+        :ok
+    end
+  end
+
+  defp said(%AtMcp.Effects.Failure{message: m}) when is_binary(m) and m != "", do: m
+  defp said(%AtMcp.Effects.Failure{detail: d}) when not is_nil(d), do: to_string(d)
+  defp said(reason) when is_atom(reason), do: to_string(reason)
+  defp said(reason), do: inspect(reason, limit: 5)
 end

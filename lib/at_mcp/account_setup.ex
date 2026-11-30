@@ -824,7 +824,7 @@ defmodule AtMcp.AccountSetup do
       next:
         "Cancelled. No link it printed still works" <>
           if(expired, do: " (the newest stopped working at #{clock(expired)})", else: "") <>
-          ", so its key is discarded now. Nothing was made with it."
+          ", so its key is discarded now."
     }
   end
 
@@ -1153,9 +1153,16 @@ defmodule AtMcp.AccountSetup do
 
   defp public(account), do: AccountConfig.public(account)
 
-  # The operator reading the list is the one who set the limit.
-  defp listed(account),
-    do: Map.merge(public(account), Map.take(account, ["write_quota"]))
+  # The operator reading the list is the one who set the limit, and the
+  # account's own wake (`wake NAME`), where it has one; without it, the
+  # installation's applies.
+  defp listed(account) do
+    listed = Map.merge(public(account), Map.take(account, ["write_quota"]))
+
+    if Map.has_key?(account, "wake"),
+      do: Map.put(listed, "wake", wake_said(account["wake"])),
+      else: listed
+  end
 
   defp descriptor(account, transport, deps),
     do: AccountConfig.descriptor(account, transport, deps)
@@ -1213,7 +1220,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_unsettled),
     do:
-      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to discard it."
+      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (the key is kept while a link it printed still works, then discarded)."
 
   defp message({:not_saved, reason}),
     do:
@@ -1221,7 +1228,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_pending),
     do:
-      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or discard it with --cancel."
+      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (its key is kept while a link it printed still works, then discarded)."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:

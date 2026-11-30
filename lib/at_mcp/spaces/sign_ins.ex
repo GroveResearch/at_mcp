@@ -87,14 +87,15 @@ defmodule AtMcp.Spaces.SignIns do
   def notice(did, now \\ DateTime.utc_now()) when is_binary(did) do
     with %{status: status, until: until} when status in ["renew_soon", "ended"] <-
            status(did, now) do
-      who = "@" <> ((get(did) || %{})[:handle] || did)
+      handle = (get(did) || %{})[:handle]
+      who = who(did, handle)
       {:ok, t, _} = DateTime.from_iso8601(until)
       date = Calendar.strftime(t, "%Y-%m-%d %H:%M UTC")
 
       if status == "ended",
         do:
-          "The sign-in for #{who} ended #{date}: groups, notes and the invite inbox are stopped until its operator runs at_mcp-accounts login #{who}.",
-        else: "Sign-in for #{who} ends #{date}; run at_mcp-accounts login #{who}."
+          "The sign-in for #{who} ended #{date}: groups, notes and the invite inbox are stopped until its operator runs #{steps(did, handle)}.",
+        else: "Sign-in for #{who} ends #{date}; run #{steps(did, handle)}."
     else
       _ -> nil
     end
@@ -106,9 +107,50 @@ defmodule AtMcp.Spaces.SignIns do
       "This account signs in with its login key, through at_mcp's Spaces helper, which can't run here (#{why}), so it can't sign in. Its operator fixes that, or gives the account an app password too (at_mcp-accounts update)."
 
   @doc "What an account with no sign-in yet is told it needs, for its first view."
-  def needed(who) when is_binary(who),
-    do:
-      "Groups, notes and the invite inbox need an OAuth session with Spaces permission for @#{who}; it signs in here with an app password. Its operator runs at_mcp-accounts login @#{who} on this installation."
+  def needed(did, handle) do
+    "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who(did, handle)}; it signs in here with an app password. Its operator runs #{steps(did, handle)} on this installation."
+  end
+
+  @doc """
+  The commands that sign `did` in through a browser: `at_mcp-accounts login`
+  with the name this installation's accounts file gives it. An account the
+  file doesn't name (one `at_mcp-stdio` runs from its environment, say) is
+  added first, since login takes a saved account: `add NAME --handle
+  HANDLE`, then `login NAME`.
+  """
+  def steps(did, handle) do
+    case named(did) do
+      {:ok, name} ->
+        "at_mcp-accounts login #{name}"
+
+      :none ->
+        name = suggested_name(handle)
+
+        "at_mcp-accounts add #{name} --handle #{handle || "HANDLE"} (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login #{name}"
+    end
+  end
+
+  defp who(did, handle), do: "@" <> (handle || did)
+
+  defp named(did) do
+    with true <- is_binary(did),
+         {:ok, accounts} <- AtMcp.AccountConfig.load(AtMcp.AccountConfig.path()),
+         %{"id" => id} <- Enum.find(accounts, &(&1["did"] == did)) do
+      {:ok, id}
+    else
+      _ -> :none
+    end
+  catch
+    _, _ -> :none
+  end
+
+  # The handle's first label, where it makes an account name.
+  defp suggested_name(handle) when is_binary(handle) do
+    name = handle |> String.trim_leading("@") |> String.split(".") |> hd()
+    if Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z/, name), do: name, else: "NAME"
+  end
+
+  defp suggested_name(_), do: "NAME"
 
   defp decode(contents) when is_binary(contents) do
     case Jason.decode(contents) do

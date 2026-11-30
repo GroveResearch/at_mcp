@@ -693,6 +693,23 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # Spaces need the account's operator to sign it in (`AtMcp.Spaces.sign_in_needed/2`):
+  # no change to the request helps, and the message names the commands.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal},
+        state
+      )
+      when detail in [:sign_in_needed, :sign_in_ended] do
+    error(
+      state,
+      "sign_in_needed",
+      cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
+      stop(
+        ~L"Trying again won't help until the account's operator signs it in: tell the person who runs you."
+      )
+    )
+  end
+
   # A setup link the PDS took as spent or expired (`AtMcp.Spaces`): at_mcp's
   # words for it, since the same link is refused again however the request
   # changes; only a newer link helps.
@@ -1832,9 +1849,16 @@ defmodule AtMcp.MCP.Tools do
   end
 
   def identity_status(effects) do
+    starting? = AtMcp.Effects.starting?(effects)
+
     status = %{
+      # Right after start-up, before the first sign-in ends, it says so,
+      # with the DID it was set up with, rather than nulls and zeros.
+      state: if(starting?, do: "starting", else: "running"),
       logged_in: AtMcp.Effects.logged_in?(effects),
-      did: AtMcp.Effects.session_did(effects),
+      did:
+        AtMcp.Effects.session_did(effects) ||
+          if(starting?, do: AtMcp.Effects.expected_did(effects)),
       login_count: AtMcp.Effects.login_count(effects),
       handle: AtMcp.Effects.session_handle(effects),
       # Which network this account acts on, and what its post record allows.
@@ -1929,7 +1953,7 @@ defmodule AtMcp.MCP.Tools do
           {:ok, %{"held" => false}},
           AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
         ) ->
-          AtMcp.Spaces.SignIns.needed(identity[:handle] || identity[:did])
+          AtMcp.Spaces.SignIns.needed(identity[:did], identity[:handle])
 
         true ->
           nil
