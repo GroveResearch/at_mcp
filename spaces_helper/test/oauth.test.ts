@@ -164,6 +164,23 @@ test('a key the PDS refuses is auth_refused, and says a principal may have repla
   assert.match(out.error.message, /principal may have revoked the agent or replaced its key/)
 })
 
+test('a paused agent (its principal deactivated) is refused AgentPaused, not key_refused, and keeps its key', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.pause(true)
+  try {
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.equal(out.error.data.class, 'refused')
+    assert.equal(out.error.data.code, 'AgentPaused')
+    assert.match(out.error.message, /This agent is paused: its principal's account is deactivated/)
+  } finally {
+    pds.pause(false)
+  }
+})
+
 test('without a key to log in again, a lost session is auth_refused', async () => {
   const out = await call('oauth.credentials', { did: pds.did, refresh: true })
   assert.equal(out.error.data.class, 'auth_refused')

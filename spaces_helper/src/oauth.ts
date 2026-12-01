@@ -384,6 +384,11 @@ export class OAuthSessions {
       if (res.status === 401 && err.error === 'tos_changed') {
         throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
       }
+      // A deactivated principal's agent is paused, not revoked: its key and
+      // sessions work again once that account is reactivated.
+      if ((res.status === 401 || res.status === 403) && err.error === 'AgentPaused') {
+        throw refused('AgentPaused', err.error_description ?? "This agent is paused: its principal's account is deactivated")
+      }
       if (res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',

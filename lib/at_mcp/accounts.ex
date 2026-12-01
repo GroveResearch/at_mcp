@@ -175,6 +175,10 @@ defmodule AtMcp.Accounts do
     do:
       "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (or at_mcp-accounts repair gives it a new key)."
 
+  defp stopped_said("AgentPaused"),
+    do:
+      "Its PDS has paused it: its principal's account is deactivated. It resumes by itself when that account is reactivated; nothing was revoked."
+
   defp stopped_said(detail),
     do: "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
 
