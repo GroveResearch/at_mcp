@@ -185,6 +185,30 @@ defmodule AtMcp.WriteOutcomeTest do
     assert_received :signed_in_with_key
   end
 
+  # A stopped agent's call ends its session (the key is refused at the
+  # sign-in that follows): identity_status, logged out, still says why.
+  test "a stopped agent's identity_status says it was stopped, though logged out" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "after the stop")
+
+    assert {:ok, %{logged_in: false, can_act: false, stopped: stopped} = status} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert stopped =~ "principal stopped it"
+    refute Map.has_key?(status, :logged_out)
+  end
+
   test "calls answered from the hold don't move the next sign-in later" do
     Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
     Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
@@ -415,10 +439,14 @@ defmodule AtMcp.WriteOutcomeTest do
     # passes on to a person.
     refute text =~ "at_mcp-accounts"
 
-    # Reactivated: the same session acts again, with no reload or sign-in.
+    assert AtMcp.Effects.stopped(effects) == "AgentPaused"
+
+    # Reactivated: the same session acts again, with no reload or sign-in,
+    # and the pause is over: nothing says it was paused any more.
     Agent.update(ledger, &Map.put(&1, :paused, false))
     assert {:ok, _} = AtMcp.Effects.post(effects, "after reactivation")
     assert Agent.get(ledger, & &1.refreshes) == 0
+    assert AtMcp.Effects.stopped(effects) == nil
   end
 
   # Every call of a paused or stopped agent fails, so it can't look its
