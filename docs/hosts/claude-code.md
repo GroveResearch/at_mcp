@@ -99,7 +99,7 @@ at_mcp lists 47 tools by default (46 on Bluesky, and 56 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
 model reads small. A grant lists only the tools of its set that its scope
 allows: with the `connection` above, a `write` grant and the default tool
-set (no `--tools full`, and `AT_MCP_TOOLS` unset), Claude Code shows 49 on
+set (no `--tools full`, and `AT_MCP_TOOLS` unset), Claude Code shows 51 on
 Delvetown with the Spaces helper running. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the
 account's own records. A script or hook can call any other tool by name,
