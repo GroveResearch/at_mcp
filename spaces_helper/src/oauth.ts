@@ -669,10 +669,22 @@ export function retryAfterSeconds(value: string | null, now = Date.now()): numbe
   return s > 0 ? s : null
 }
 
+/**
+ * RateLimit-Reset's seconds to wait. atproto services send the reset time
+ * as a Unix timestamp (as @atproto/lex-rpc reads it); a small number is
+ * read as seconds from now, as the IETF draft has it. Null when it is
+ * neither, or already past.
+ */
+export function rateLimitResetSeconds(value: string | null, now = Date.now()): number | null {
+  if (value == null || !/^\d+$/.test(value.trim())) return null
+  const n = Number(value.trim())
+  const s = n > 1e9 ? Math.ceil(n - now / 1000) : n
+  return s > 0 ? s : null
+}
+
 /** A 429: the PDS limits signed authorizes per address. Says how long to wait, when it says. */
 function rateLimited(res: Response) {
-  const reset = Number(res.headers.get('ratelimit-reset'))
-  const retryAfter = retryAfterSeconds(res.headers.get('retry-after')) ?? (Number.isFinite(reset) && reset > 0 ? reset : null)
+  const retryAfter = retryAfterSeconds(res.headers.get('retry-after')) ?? rateLimitResetSeconds(res.headers.get('ratelimit-reset'))
   // Indeterminate: the same sign-in may pass once the wait is over. The
   // status says the PDS answered so, not at_mcp's own budget.
   return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter, status: 429 })

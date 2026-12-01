@@ -189,7 +189,7 @@ defmodule AtMcp.Pairing do
 
       {:error, %Failure{detail: "rate_limited"} = failure} ->
         wait = limited_wait(failure, @poll_ms)
-        nap(jitter(wait, deps), opts, deps)
+        nap(min(jitter(wait, deps), max(deadline - start, 0)), opts, deps)
         loop(opts, proof, link, account, deps, deadline, nil, {:limited, wait})
 
       {:error, failure} ->
@@ -406,7 +406,7 @@ defmodule AtMcp.Pairing do
               "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
             )
 
-            nap(jitter(backoff, deps), opts, deps)
+            nap(min(jitter(backoff, deps), max(deadline - now, 0)), opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, {:limited, backoff})
 
           {:error, failure} ->
@@ -420,8 +420,11 @@ defmodule AtMcp.Pairing do
   # How long to wait after a sign-in was limited: what the PDS (or at_mcp's
   # own budget) said, else a minute doubling up to the PDS's window; with
   # jitter added by the caller's nap.
+  # Never longer than the PDS's 5-minute window at a time: a longer wait
+  # is waited out in steps (the helper holds sign-ins meanwhile), so a
+  # wrong value can't hold the command past its deadline.
   defp limited_wait(%Failure{retry_after: s}, _wait) when is_integer(s) and s > 0,
-    do: s * 1000
+    do: min(s * 1000, @limit_window_ms)
 
   defp limited_wait(_failure, {:limited, ms}), do: min(ms * 2, @limit_window_ms)
   defp limited_wait(_failure, _wait), do: @limited_ms

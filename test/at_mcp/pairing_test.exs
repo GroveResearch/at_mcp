@@ -159,6 +159,38 @@ defmodule AtMcp.PairingTest do
     assert base.now_ms.() >= 5 * 60_000 and base.now_ms.() < 6 * 60_000
   end
 
+  # A wait no PDS would mean (a reset time read as seconds) can't hold a
+  # setup past its deadline: each wait is at most the PDS's 5-minute window.
+  test "a limited sign-in with an absurd wait still ends at the setup's deadline" do
+    test = self()
+    base = fakes()
+
+    helper = fn
+      "oauth.login", params ->
+        send(test, {:login, params})
+
+        {:error,
+         Failure.new(:indeterminate,
+           detail: "rate_limited",
+           message: "429",
+           retry_after: 1_764_560_000
+         )}
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    opts = %{setup_opts() | wait_ms: 20 * 60_000}
+
+    assert {:error, :pairing_timeout} =
+             AtMcp.Pairing.setup(opts, %{base | helper: helper})
+
+    assert base.now_ms.() <= 20 * 60_000 + 60_000
+
+    assert_received {:said,
+                     "Delvetown is limiting sign-ins from this address; trying again in 300 s."}
+  end
+
   test "a sign-in the PDS limits waits for its Retry-After" do
     test = self()
     {:ok, tries} = Agent.start_link(fn -> 0 end)

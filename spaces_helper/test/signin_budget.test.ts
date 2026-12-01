@@ -40,6 +40,12 @@ test('a 429 stops every sign-in for its Retry-After, or a minute when it says no
   assert.equal(refusal(() => b.take())?.details?.retryAfter, 60)
 })
 
+test('no 429 holds sign-ins longer than a day, whatever it says', () => {
+  const b = new SignInBudget(undefined, undefined, () => 0, (ms) => ms)
+  assert.equal(b.limited(1_764_560_000), 24 * 60 * 60)
+  assert.equal(refusal(() => b.take())?.details?.retryAfter, 24 * 60 * 60)
+})
+
 test('jitter spreads the waits, never shortening them', () => {
   const b = new SignInBudget(1, 60_000, () => 0)
   b.take()

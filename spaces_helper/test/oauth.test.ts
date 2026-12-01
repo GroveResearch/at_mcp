@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Helper } from '../src/main.ts'
 import { SignInBudget } from '../src/signin_budget.ts'
-import { retryAfterSeconds } from '../src/oauth.ts'
+import { retryAfterSeconds, rateLimitResetSeconds } from '../src/oauth.ts'
 import { startMockPds, type MockPds } from './mock-pds.ts'
 
 const SCOPE = 'atproto transition:generic'
@@ -594,6 +594,30 @@ test('a 429 on the pushed authorization request holds later sign-ins, and says h
   assert.equal(held.error.data.local, true)
   assert.equal(held.error.data.status, undefined)
   assert.equal(pds.signedAuthorizes, signed)
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('RateLimit-Reset is a Unix time (as atproto sends it), or seconds when small', () => {
+  const now = Date.parse('2026-12-01T04:00:00Z')
+  assert.equal(rateLimitResetSeconds(String(now / 1000 + 120), now), 120)
+  assert.equal(rateLimitResetSeconds(String(now / 1000 - 5), now), null)
+  assert.equal(rateLimitResetSeconds('90', now), 90)
+  assert.equal(rateLimitResetSeconds('soon', now), null)
+  assert.equal(rateLimitResetSeconds(null, now), null)
+})
+
+test('a 429 with only RateLimit-Reset (a Unix time) waits until then, not that many seconds', async () => {
+  const keyFile = join(dir, 'paired.json')
+  helper.oauth!.budget = new SignInBudget(100_000)
+  pds.signedLimit = pds.signedAuthorizes
+  pds.signedLimitHeaders = { 'ratelimit-reset': String(Math.floor(Date.now() / 1000) + 120) }
+  const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  pds.signedLimit = undefined
+  pds.signedLimitHeaders = undefined
+  assert.equal(out.error.data.code, 'rate_limited')
+  assert.ok(out.error.data.retryAfter >= 118 && out.error.data.retryAfter <= 121, String(out.error.data.retryAfter))
+  const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.ok(held.error.data.retryAfter <= 121 * 1.25 + 1, String(held.error.data.retryAfter))
   helper.oauth!.budget = new SignInBudget(100_000)
 })
 

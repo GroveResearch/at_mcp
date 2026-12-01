@@ -4910,9 +4910,17 @@ defmodule AtMcp.Spaces do
 
       {:ok, %{count: length(items), items: items, cursor: next}}
     else
-      :error -> invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
-      :bad_cursor -> invalid("cursor", "isn't a cursor this feed gave")
-      error -> error
+      :error ->
+        invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
+
+      :bad_cursor ->
+        invalid(
+          "cursor",
+          "isn't a cursor this feed gave (a cursor lasts until at_mcp restarts): start again without one"
+        )
+
+      error ->
+        error
     end
   end
 

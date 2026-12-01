@@ -32,6 +32,8 @@ export type MockPds = {
   /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
   signedLimit?: number
   signedLimited: number
+  /** The headers a signedLimit 429 carries (default: retry-after 300). */
+  signedLimitHeaders?: Record<string, string>
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
@@ -203,7 +205,7 @@ export async function startMockPds(): Promise<MockPds> {
     state.signedAuthorizes++
     if (state.signedLimit != null && state.signedAuthorizes > state.signedLimit) {
       state.signedLimited++
-      return send(429, { error: 'rate_limit_exceeded' }, { 'retry-after': '300' })
+      return send(429, { error: 'rate_limit_exceeded' }, state.signedLimitHeaders ?? { 'retry-after': '300' })
     }
     const wm = auth.slice(5)
     const proof = String(req.headers.dpop ?? '')

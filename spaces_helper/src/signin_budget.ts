@@ -15,6 +15,9 @@ export const DEFAULT_MAX = 20
 export const DEFAULT_WINDOW_MS = 5 * 60_000
 // A 429 that doesn't say how long: a minute.
 const DEFAULT_RETRY_MS = 60_000
+// The longest a 429 holds sign-ins here, whatever it says: the PDS's daily
+// limit is the longest it has, and a wrong value must not hold them longer.
+export const MAX_RETRY_MS = 24 * 60 * 60_000
 
 export class SignInBudget {
   #sent: number[] = []
@@ -55,7 +58,7 @@ export class SignInBudget {
    * (a minute when it gave none). Answers the seconds now waited.
    */
   limited(retryAfter: number | null): number {
-    const ms = retryAfter && retryAfter > 0 ? retryAfter * 1000 : DEFAULT_RETRY_MS
+    const ms = retryAfter && retryAfter > 0 ? Math.min(retryAfter * 1000, MAX_RETRY_MS) : DEFAULT_RETRY_MS
     this.#blockedUntil = Math.max(this.#blockedUntil, this.now() + ms)
     return Math.ceil((this.#blockedUntil - this.now()) / 1000)
   }
