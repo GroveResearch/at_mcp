@@ -440,7 +440,22 @@ defmodule AtMcp.Network do
   def collection(kind) when is_map_key(@shared_collections, kind),
     do: Map.fetch!(@shared_collections, kind)
 
+  @doc """
+  Whether `nsid` (its authority lower-cased, `AtMcp.Effects.nsid_normal/1`)
+  is a collection at_mcp itself writes to a public repository, on any
+  network it knows.
+  """
+  def known_collection?(nsid) when is_binary(nsid) do
+    nsid in Map.values(@shared_collections) or
+      Enum.any?(@networks, fn {_name, network} ->
+        Enum.any?(@collections, fn {_kind, name} -> nsid == network.namespace <> "." <> name end)
+      end)
+  end
+
+  def known_collection?(_nsid), do: false
+
   @doc "The identity record collection for one account's verified authority."
+
   def identity_collection(kind, activated) when kind in [:profile, :follow, :block] do
     if activated,
       do: @networks.bluesky.namespace <> "." <> Map.fetch!(@collections, kind),

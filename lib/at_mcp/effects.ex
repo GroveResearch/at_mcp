@@ -1875,6 +1875,7 @@ defmodule AtMcp.Effects do
   """
   def put_record(effects, collection, rkey, record, cid \\ nil) do
     with :ok <- writable_collection(collection),
+         :ok <- not_a_space_collection(collection),
          :ok <- record_key(rkey),
          :ok <- optional_text(cid, "cid"),
          :ok <-
@@ -1921,7 +1922,10 @@ defmodule AtMcp.Effects do
   @nsid ~r/\A[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+\.[a-zA-Z][a-zA-Z0-9]{0,62}\z/
 
   defp writable_collection(collection) when is_binary(collection) do
-    own = Enum.find(@own_tools, fn {kind, _} -> AtMcp.Network.collection?(collection, kind) end)
+    # An NSID's authority is case-insensitive: App.Bsky.feed.post is the
+    # post collection.
+    normal = nsid_normal(collection)
+    own = Enum.find(@own_tools, fn {kind, _} -> AtMcp.Network.collection?(normal, kind) end)
 
     cond do
       String.length(collection) > 317 or not Regex.match?(@nsid, collection) ->
@@ -1939,6 +1943,49 @@ defmodule AtMcp.Effects do
   end
 
   defp writable_collection(_collection), do: invalid("collection", "must be an NSID")
+
+  # Records that live only in a space (an agent's private notes, a space's
+  # own records, a group's): written to the public repository they'd be
+  # public, readable by anyone, and not where the application looks. Refused
+  # before anything is sent. Deleting one from the public repository stays
+  # allowed, so a copy written there by mistake can be taken back.
+  @space_collection_prefixes ~w(town.delve.notes. town.delve.space. org.atgrp.)
+
+  @doc """
+  Whether `collection` names records that live only in a space, whatever
+  the case of its authority (case-insensitive in an NSID).
+  """
+  def space_collection?(collection) when is_binary(collection),
+    do: String.starts_with?(String.downcase(collection), @space_collection_prefixes)
+
+  def space_collection?(_collection), do: false
+
+  @doc """
+  `nsid` with its authority (every segment but the last) lower-cased, as
+  NSIDs compare: the name segment keeps its case.
+  """
+  def nsid_normal(nsid) when is_binary(nsid) do
+    case String.split(nsid, ".") do
+      [_] ->
+        nsid
+
+      parts ->
+        ((parts |> Enum.drop(-1) |> Enum.map(&String.downcase/1)) ++ [List.last(parts)])
+        |> Enum.join(".")
+    end
+  end
+
+  # put_record writes no town.delve collection at all: every town record
+  # that belongs in a public repository has a tool of its own, and the
+  # town's records that live in spaces (notes, a space's own) must never be
+  # published, including ones made after this was written.
+  defp not_a_space_collection(collection) do
+    normal = String.downcase(collection)
+
+    if space_collection?(collection) or String.starts_with?(normal, "town.delve."),
+      do: {:error, {:space_collection, collection}},
+      else: :ok
+  end
 
   # A record key as the protocol defines one. Left out of a put, the service
   # picks one.

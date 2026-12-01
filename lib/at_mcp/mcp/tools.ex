@@ -585,6 +585,46 @@ defmodule AtMcp.MCP.Tools do
   # at_mcp's own writes it, with checks a raw write would skip. Most hosts let
   # a model call only the tools `tools/list` gave it, so the refusal says
   # whether this session lists them.
+  # A record that lives only in a space (a private note, a group's records)
+  # given to put_record: written to the public repository it would be public.
+  def respond({:error, {:space_collection, collection}}, state) do
+    notes? = String.starts_with?(collection, "town.delve.notes.")
+
+    said =
+      if notes?,
+        do:
+          ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, and update_note to change one (update_note needs a connection with --scope manage: ask the person who runs you). Nothing was written.",
+        else:
+          ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write them. Nothing was written."
+
+    error(
+      state,
+      "invalid_arguments",
+      cat([~L"error: collection: ", ident(collection), said]),
+      stop(~L"Trying again with put_record will not help."),
+      %{
+        problems: [%{path: "collection", message: "lives in a space, not the public repository"}],
+        tools: if(notes?, do: ["create_note", "update_note"], else: [])
+      }
+    )
+  end
+
+  # A cid for a record that isn't in the public repository.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: {:no_such_record, _}} = failure},
+        state
+      ),
+      do:
+        error(
+          state,
+          "invalid_arguments",
+          composed(failure),
+          change(
+            "cid",
+            ~L"Leave cid out to create the record, or give the rkey and cid of a record that is in this account's public repository."
+          )
+        )
+
   def respond({:error, {:own_collection, collection, tools}}, state) do
     names = join(Enum.map(tools, &ident/1), :comma)
 
