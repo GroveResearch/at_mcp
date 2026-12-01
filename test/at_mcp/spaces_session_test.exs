@@ -5289,6 +5289,18 @@ defmodule AtMcp.SpacesSessionTest do
       refute Map.has_key?(asked, "subject")
       assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] == "did:web:groups.test"
 
+      # No limit given: at_mcp's default (20), as every paged read's, not
+      # the group host's own (50).
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil,
+                 nil
+               ])
+
+      assert_receive {:self_history, %{"limit" => "20"}}, 5_000
+
       assert Enum.map(history.events, & &1.kind) == ["label", "ejection", "appeal"]
       assert hd(history.events).label == "spoiler"
       assert hd(history.events).label_removed == false
