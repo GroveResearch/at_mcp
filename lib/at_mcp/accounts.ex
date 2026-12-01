@@ -177,7 +177,7 @@ defmodule AtMcp.Accounts do
 
   defp stopped_said("AgentPaused"),
     do:
-      "Its PDS has paused it: its principal's account is deactivated. It resumes by itself when that account is reactivated; nothing was revoked."
+      "Its PDS has paused it: its principal's account is deactivated; nothing was revoked. Started while paused, it isn't tried again: run at_mcp-accounts reload once the principal reactivates. A running agent resumes by itself."
 
   defp stopped_said(detail),
     do: "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
@@ -669,12 +669,14 @@ defmodule AtMcp.Accounts do
   # different DID than the file names, will be refused again until the
   # configuration changes, so it is reported once and left for reconnect or
   # reload. Every other failure is the runtime's own and is retried as before.
-  defp retry?({:error, {:authentication_failed, :account_identity_changed}}), do: false
+  @doc false
+  # Shared with `AtMcp.Accounts.Unavailable`, which says whether it will be.
+  def retry?({:error, {:authentication_failed, :account_identity_changed}}), do: false
 
-  defp retry?({:error, {:authentication_failed, reason}}),
+  def retry?({:error, {:authentication_failed, reason}}),
     do: AtMcp.Effects.Failure.kind(reason) == :indeterminate
 
-  defp retry?(_result), do: true
+  def retry?(_result), do: true
 
   defp report(command, {:error, {:authentication_failed, reason}}, retry?) do
     case account_of(command) do

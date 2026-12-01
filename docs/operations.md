@@ -656,11 +656,14 @@ accounts, and reports each as `ready`, `disconnected` or `unavailable`. A
 changed account failing to log in shows as `unavailable`, with why: `reason`
 (such as `rate_limited`), the service's `http_status` and `error`, for a rate
 limit `retry_after_s`, and a `message`, for example
-`"status":"unavailable","reason":"rate_limited","retry_after_s":30`. No
-credential is ever in it. `reload` then exits with an error, and at_mcp tries
-the account again by itself. An MCP client connecting to that account
-meanwhile gets `account_unavailable` with the same reason. If the reason is
-in the file, fix it and run `reload` again.
+`"status":"unavailable","reason":"rate_limited","retry_after_s":30`, and
+`retried`: whether at_mcp tries the account again by itself. It does for a
+failure that may pass (a rate limit, a service that didn't answer); a refused
+credential, or a login as another DID, isn't tried again until the account
+is reconnected or reloaded, and the `message` says which. No credential is
+ever in it. `reload` then exits with an error. An MCP client connecting to
+that account meanwhile gets `account_unavailable` with the same reason. If
+the reason is in the file, fix it and run `reload` again.
 
 `remove` deletes the saved password. The account's write quota count and
 undelivered notifications stay in the state folder. The app password stays

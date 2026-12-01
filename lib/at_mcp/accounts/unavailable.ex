@@ -35,13 +35,22 @@ defmodule AtMcp.Accounts.Unavailable do
 
   @doc """
   The reason for an error, as a map with only these keys: `reason` (a
-  name), `http_status`, `error` (the service's error name), `retry_after_s`
-  and `message`, a sentence for a person. Nothing else of the error is kept.
+  name), `http_status`, `error` (the service's error name), `retry_after_s`,
+  `retried` (whether at_mcp tries the account again by itself, by the rule
+  `AtMcp.Accounts` retries with) and `message`, a sentence for a person.
+  Nothing else of the error is kept.
   """
-  def reason({:error, error}), do: reason(error)
-  def reason({:authentication_failed, error}), do: reason(error)
+  def reason({:error, _} = result) do
+    retried? = AtMcp.Accounts.retry?(result)
+    result |> elem(1) |> unwrap() |> describe(retried?)
+  end
 
-  def reason(%AtMcp.Effects.Failure{} = f) do
+  def reason(other), do: describe(unwrap(other), AtMcp.Accounts.retry?({:error, other}))
+
+  defp unwrap({:authentication_failed, error}), do: error
+  defp unwrap(error), do: error
+
+  defp describe(%AtMcp.Effects.Failure{} = f, retried?) do
     retry_after = retry_after(f)
     rate_limited? = f.detail == "rate_limited" or f.status == 429
 
@@ -60,31 +69,42 @@ defmodule AtMcp.Accounts.Unavailable do
       retry_after_s: retry_after
     }
     |> Map.reject(fn {_, v} -> is_nil(v) end)
-    |> Map.put(:message, sentence(name, f.status, retry_after))
+    |> Map.merge(%{
+      retried: retried?,
+      message: sentence(name, f.status, retry_after) <> next(retried?)
+    })
   end
 
-  def reason(atom) when is_atom(atom) do
+  defp describe(atom, retried?) when is_atom(atom) do
     name = Atom.to_string(atom)
-    %{reason: name, message: sentence(name, nil, nil)}
+    %{reason: name, retried: retried?, message: sentence(name, nil, nil) <> next(retried?)}
   end
 
-  def reason(_other), do: %{reason: "unknown", message: sentence("unknown", nil, nil)}
+  defp describe(_other, retried?),
+    do: %{
+      reason: "unknown",
+      retried: retried?,
+      message: sentence("unknown", nil, nil) <> next(retried?)
+    }
+
+  defp next(true), do: " at_mcp tries it again by itself."
+  defp next(false), do: " It isn't tried again until the account is reconnected or reloaded."
 
   defp retry_after(%{retry_after: n}) when is_integer(n) and n >= 0, do: n
   defp retry_after(%{retry_after: n}) when is_float(n) and n >= 0, do: ceil(n)
   defp retry_after(_), do: nil
 
   defp sentence("rate_limited", _status, n) when is_integer(n),
-    do: "Its PDS is rate limiting sign-ins: retry after #{n} s. at_mcp tries it again by itself."
+    do: "Its PDS is rate limiting sign-ins: retry after #{n} s."
 
   defp sentence("rate_limited", _status, _),
-    do: "Its PDS is rate limiting sign-ins. at_mcp tries it again by itself."
+    do: "Its PDS is rate limiting sign-ins."
 
   defp sentence(name, status, _) when is_integer(status),
-    do: "Its sign-in failed: HTTP #{status} (#{name}). at_mcp tries it again by itself."
+    do: "Its sign-in failed: HTTP #{status} (#{name})."
 
   defp sentence(name, _status, _),
-    do: "It couldn't start (#{name}). at_mcp tries it again by itself."
+    do: "It couldn't start (#{name})."
 
   @impl true
   def init(nil) do

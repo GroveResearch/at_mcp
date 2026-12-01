@@ -4442,8 +4442,10 @@ defmodule AtMcp.Effects do
     case backend.refresh(stale) do
       {:ok, fresh} -> {:refreshed, fresh}
       # Paused (its principal's account deactivated): signing in again would
-      # be refused the same way, and says nothing more.
-      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused -> {:relogin, paused}
+      # be refused the same way, and says nothing more. The session is kept:
+      # a pause revokes nothing, so it works again once that account is
+      # reactivated, and no signed authorize is spent meanwhile.
+      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused -> {:paused, paused}
       {:error, _} -> {:relogin, relogin(backend, credentials, can_login?)}
     end
   end
@@ -4487,6 +4489,10 @@ defmodule AtMcp.Effects do
 
         {:relogin, {:error, reason}} ->
           {%{state | logged_in?: false, backend_state: nil}, {:error, reason}}
+
+        # Paused: the session stays as it was (`session_result/4`).
+        {:paused, {:error, reason}} ->
+          {state, {:error, reason}}
 
         {:login, {:error, reason}} ->
           {state, {:error, reason}}

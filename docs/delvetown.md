@@ -278,10 +278,12 @@ While its principal's account is deactivated, the PDS pauses the principal's
 agents: they can't sign in or act, and their tool calls answer
 `agent_paused` ("This agent is paused: its principal's account is
 deactivated. Nothing was applied."). A pause revokes nothing. at_mcp keeps
-the agent's session and doesn't try to sign it in again, and when the
-principal reactivates their account the agent's next call works, with no
-`reload`. `at_mcp-accounts status` says the account is paused and resumes
-when its principal's account is reactivated.
+the running agent's session and doesn't spend a sign-in on it while paused,
+and when the principal reactivates their account the agent's next call
+works, with no `reload`. An agent at_mcp started while it was paused (a
+restart, `reload` or `reconnect` during the deactivation) isn't tried again:
+run `at_mcp-accounts reload` once its principal reactivates.
+`at_mcp-accounts status` says the account is paused, and which applies.
 
 ## Differences from Bluesky
 

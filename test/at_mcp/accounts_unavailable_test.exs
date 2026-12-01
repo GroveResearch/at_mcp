@@ -20,15 +20,26 @@ defmodule AtMcp.Accounts.UnavailableTest do
 
     assert reason.message =~ "retry after 42 s"
     assert reason.message =~ "tries it again by itself"
-    assert Map.keys(reason) -- [:reason, :http_status, :error, :retry_after_s, :message] == []
+    assert reason.retried
+
+    assert Map.keys(reason) -- [:reason, :http_status, :error, :retry_after_s, :retried, :message] ==
+             []
+
     refute inspect(reason) =~ "eyJ"
   end
 
   test "another refusal names its status and error; an atom reason is named as it is" do
-    assert %{reason: "AccountTakedown", http_status: 401, message: message} =
-             Unavailable.reason(Failure.new(:refused, status: 401, detail: "AccountTakedown"))
+    # Refused: AtMcp.Accounts doesn't retry it, and the reason says so.
+    assert %{reason: "AccountTakedown", http_status: 401, retried: false, message: message} =
+             Unavailable.reason(
+               {:error,
+                {:authentication_failed,
+                 Failure.new(:refused, status: 401, detail: "AccountTakedown")}}
+             )
 
     assert message =~ "HTTP 401 (AccountTakedown)"
+    assert message =~ "isn't tried again until the account is reconnected or reloaded"
+    refute message =~ "by itself"
 
     assert %{reason: "account_runtime_unavailable"} =
              Unavailable.reason({:error, :account_runtime_unavailable})

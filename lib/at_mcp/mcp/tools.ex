@@ -906,7 +906,7 @@ defmodule AtMcp.MCP.Tools do
           {"agent_paused",
            ~L"This agent is paused: its principal's account is deactivated. Nothing was applied.",
            stop(
-             ~L"It resumes by itself when its principal's account is reactivated; trying again before then will not help. Tell the person who runs you."
+             ~L"A running agent resumes by itself when its principal's account is reactivated; trying again before then will not help. Tell the person who runs you: if at_mcp started this account while it was paused, it needs at_mcp-accounts reload once the principal reactivates."
            )}
 
         stopped?(upstream) ->
@@ -2400,7 +2400,7 @@ defmodule AtMcp.MCP.Tools do
             Map.merge(status, %{
               can_act: false,
               stopped:
-                "This agent is paused: its principal's account is deactivated. It resumes by itself when that account is reactivated."
+                "This agent is paused: its principal's account is deactivated. Running, it resumes by itself when that account is reactivated."
             })
 
           stopped?(f) ->

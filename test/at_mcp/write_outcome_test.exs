@@ -157,6 +157,15 @@ defmodule AtMcp.WriteOutcomeTest do
              AtMcp.MCP.Tools.respond({:error, paused}, :state)
 
     assert text =~ @paused_text
+
+    # The session is kept, not dropped: no new sign-in is spent while paused,
+    # and the next call is answered agent_paused again, not a login failure.
+    assert AtMcp.Effects.logged_in?(effects)
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} =
+             AtMcp.Effects.post(effects, "still paused")
+
+    assert AtMcp.Effects.logged_in?(effects)
   end
 
   test "a credential that cannot be renewed is reported as such, not as a bad request" do
