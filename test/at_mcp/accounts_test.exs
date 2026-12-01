@@ -3,6 +3,30 @@ defmodule AtMcp.AccountsTest do
   alias AtMcp.{Accounts, Effects, Identities}
   alias AtMcp.Inbound.Store
 
+  # A key account whose first sign-in is rate limited: says what priority
+  # each sign-in asked with.
+  defmodule PriorityProbe do
+    def login(opts) do
+      {test, tries} = :persistent_term.get({__MODULE__, opts[:handle]})
+      send(test, {:login_priority, opts[:priority]})
+
+      if :counters.get(tries, 1) == 0 do
+        :counters.add(tries, 1, 1)
+
+        {:error,
+         AtMcp.Effects.Failure.new(:indeterminate,
+           detail: "rate_limited",
+           message: "limited",
+           retry_after: 1
+         )}
+      else
+        {:ok, %{did: opts[:expected_did], mock: true}}
+      end
+    end
+
+    def refresh(session), do: {:ok, session}
+  end
+
   defmodule RejectLogin do
     def login(_), do: {:error, :fixture_rejected}
   end
@@ -21,6 +45,32 @@ defmodule AtMcp.AccountsTest do
         :release -> {:ok, %{uri: "at://#{session.did}/app.bsky.feed.post/1", cid: "bafy"}}
       end
     end
+  end
+
+  # A start its operator asked for signs in with priority (past at_mcp's own
+  # sign-in budget); at_mcp's own retry of it afterwards, on a timer, doesn't,
+  # so many pending accounts can't all skip the budget.
+  test "a start's sign-in has priority; at_mcp's own retry of it doesn't" do
+    id = unique()
+    did = "did:plc:#{id}"
+    handle = "#{id}.test"
+    :persistent_term.put({PriorityProbe, handle}, {self(), :counters.new(1, [])})
+    on_exit(fn -> :persistent_term.erase({PriorityProbe, handle}) end)
+
+    opts = [
+      id: id,
+      listen_enabled: false,
+      backend: PriorityProbe,
+      handle: handle,
+      key_file: "/nonexistent/#{id}.json",
+      expected_did: did
+    ]
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Identities.start_identity(opts)
+      assert_receive {:login_priority, true}, 3_000
+      assert_receive {:login_priority, nil}, 5_000
+    end)
   end
 
   test "an identity whose Effects child is absent returns a runtime error and is not ready" do

@@ -17,11 +17,12 @@ defmodule AtMcp.WriteOutcomeTest do
     def post(session, text, _opts \\ []), do: perform(session, text)
     def update_seen(session, _seen), do: perform(session, "seen")
 
-    def login(_opts) do
+    def login(opts) do
       case Application.get_env(:at_mcp, :write_outcome_login) do
         # The PDS's answer to a stopped agent's key: refused, and counted.
         {:key_refused, test} ->
           send(test, :signed_in_with_key)
+          send(test, {:login_opts, opts})
 
           {:error,
            AtMcp.Effects.Failure.new(:auth_refused,
@@ -29,6 +30,21 @@ defmodule AtMcp.WriteOutcomeTest do
              detail: "key_refused",
              message: "the PDS refused this account's login key (invalid_token)"
            )}
+
+        # Taken down, then reversed: refused until the test says the
+        # reversal landed, then signed in.
+        {:takedown, test, reversed, ledger} ->
+          send(test, :signed_in_with_key)
+
+          if :persistent_term.get(reversed, false),
+            do: {:ok, %{did: "did:plc:fixture", ledger: ledger, mode: :success}},
+            else:
+              {:error,
+               AtMcp.Effects.Failure.new(:auth_refused,
+                 status: 401,
+                 detail: "key_refused",
+                 message: "the PDS refused this account's login key (invalid_token)"
+               )}
 
         _ ->
           {:error, AtMcp.Effects.Failure.new(:auth_refused)}
@@ -141,7 +157,12 @@ defmodule AtMcp.WriteOutcomeTest do
   # call or notification sweep, only after a hold.
   test "a stopped agent's refused key isn't signed in with again on each call, only after the hold" do
     Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
-    on_exit(fn -> Application.delete_env(:at_mcp, :write_outcome_login) end)
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
 
     {effects, _ledger} =
       fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
@@ -156,8 +177,7 @@ defmodule AtMcp.WriteOutcomeTest do
     assert AtMcp.Effects.stopped(effects) == "key_refused"
 
     # Past the hold, a call tries the key once more.
-    Application.put_env(:at_mcp, :key_refused_hold_ms, 0)
-    on_exit(fn -> Application.delete_env(:at_mcp, :key_refused_hold_ms) end)
+    Process.sleep(350)
 
     assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
              AtMcp.Effects.post(effects, "after the hold")
@@ -165,8 +185,6 @@ defmodule AtMcp.WriteOutcomeTest do
     assert_received :signed_in_with_key
   end
 
-  # The hold counts from the refused sign-in, not from the calls answered
-  # from it: calls that keep coming don't push the next try later.
   test "calls answered from the hold don't move the next sign-in later" do
     Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
     Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
@@ -193,6 +211,140 @@ defmodule AtMcp.WriteOutcomeTest do
     |> Enum.take_while(fn _ -> System.monotonic_time(:millisecond) - started < 600 end)
 
     assert_received :signed_in_with_key
+  end
+
+  # An operator reverses a takedown, or a principal starts the agent again:
+  # the refused key's first hold is short, so the agent acts again within a
+  # minute, with no reload.
+  test "a reversed takedown: the agent acts again within 60 s" do
+    assert {first, cap} = AtMcp.Effects.key_refused_backoff()
+    assert first <= 30_000 and cap == 600_000
+    # The time scaled down: the first hold here is 150 ms, standing for 30 s.
+    reversed = {__MODULE__, make_ref()}
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 150)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    Application.put_env(:at_mcp, :write_outcome_login, {:takedown, self(), reversed, ledger})
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "taken down")
+
+    # The reversal lands; calls keep coming, as a client's would.
+    :persistent_term.put(reversed, true)
+    on_exit(fn -> :persistent_term.erase(reversed) end)
+    started = System.monotonic_time(:millisecond)
+
+    acted =
+      Stream.repeatedly(fn ->
+        Process.sleep(25)
+        AtMcp.Effects.post(effects, "back")
+      end)
+      |> Enum.find(fn r ->
+        match?({:ok, _}, r) or System.monotonic_time(:millisecond) - started > 1_200
+      end)
+
+    assert {:ok, _} = acted
+    # Within 2 holds (60 s at the real scale).
+    assert System.monotonic_time(:millisecond) - started <= 300
+    assert Agent.get(ledger, & &1.records) |> Enum.member?("back")
+  end
+
+  # A key that stays refused: each hold doubles, so it is tried less and less.
+  test "a key that stays refused is tried again less and less often" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 50)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    started = System.monotonic_time(:millisecond)
+
+    Stream.repeatedly(fn ->
+      AtMcp.Effects.post(effects, "again")
+      Process.sleep(10)
+    end)
+    |> Enum.take_while(fn _ -> System.monotonic_time(:millisecond) - started < 800 end)
+
+    tries = length(for :signed_in_with_key <- drain_messages(), do: 1)
+    # Holds of 50, 100, 200, 400 ms: about 5 sign-ins in 800 ms, not 16.
+    assert tries in 3..6, "#{tries} sign-ins"
+  end
+
+  # A login its operator asks for (starting, reconnecting, reloading) isn't
+  # held by at_mcp's own sign-in budget; a call's sign-in is.
+  test "an explicit login carries priority; a call's sign-in doesn't" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 0)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    AtMcp.Effects.post(effects, "a call")
+    assert_received {:login_opts, call_opts}
+    refute call_opts[:priority]
+
+    # Effects.login/1 (Listen's eager login) is no operator's: no priority.
+    AtMcp.Effects.login(effects)
+    assert_received {:login_opts, eager_opts}
+    refute eager_opts[:priority]
+
+    # Only the operator's (Accounts' start, reconnect, reload) has it.
+    AtMcp.Effects.authenticate(effects, priority: true)
+    assert_received {:login_opts, explicit_opts}
+    assert explicit_opts[:priority] == true
+  end
+
+  # An eager login on a held key sends nothing: only the operator's skips
+  # the hold.
+  test "Effects.login on a held key sends nothing; authenticate still tries" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    AtMcp.Effects.post(effects, "the refusal")
+    assert_received :signed_in_with_key
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} = AtMcp.Effects.login(effects)
+    refute_received :signed_in_with_key
+
+    # at_mcp's own retry (authenticate without priority) is held too.
+    assert {:error, _} = AtMcp.Effects.authenticate(effects)
+    refute_received :signed_in_with_key
+
+    AtMcp.Effects.authenticate(effects, priority: true)
+    assert_received :signed_in_with_key
+  end
+
+  defp drain_messages(acc \\ []) do
+    receive do
+      m -> drain_messages([m | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   test "a paused agent's call says agent_paused, keeps its session and signs in nowhere" do

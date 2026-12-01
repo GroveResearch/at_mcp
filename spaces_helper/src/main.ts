@@ -101,7 +101,7 @@ export class Helper {
     'key.prove': async (p) => ({
       proof: await keyProof(await loadKey(p.keyFile), { iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }),
     }),
-    'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope }),
+    'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority }),
     // A sign-in a person approves in a browser, for an account with no
     // login key here: the link, then the address the browser ended on.
     'oauth.begin': async (p) => this.#o.begin({ account: String(p.account), did: String(p.did), scope: String(p.scope) }),

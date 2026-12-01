@@ -30,9 +30,14 @@ export class SignInBudget {
     readonly jitter: (ms: number) => number = (ms) => Math.round(ms * (1 + Math.random() * 0.25)),
   ) {}
 
-  /** Takes a slot for one signed authorize, or fails `rate_limited`. */
-  take(): void {
-    this.check()
+  /**
+   * Takes a slot for one signed authorize, or fails `rate_limited`. A
+   * `priority` sign-in (one an operator asked for: starting, reconnecting
+   * or reloading an account) isn't held by this process's own budget, only
+   * by a 429 the PDS answered: it still counts in the window.
+   */
+  take(priority = false): void {
+    this.check(priority)
     this.#sent.push(this.now())
   }
 
@@ -42,7 +47,7 @@ export class SignInBudget {
    * pushed authorization request, its preview), so a sign-in held here
    * sends no request.
    */
-  check(): void {
+  check(priority = false): void {
     const now = this.now()
     this.#sent = this.#sent.filter((t) => now - t < this.windowMs)
     let waitMs = 0
@@ -52,7 +57,7 @@ export class SignInBudget {
       waitMs = this.#blockedUntil - now
       why = 'the PDS limited sign-ins from this address'
       pds = true
-    } else if (this.#sent.length >= this.max) {
+    } else if (!priority && this.#sent.length >= this.max) {
       waitMs = this.#sent[0] + this.windowMs - now
       why = `at_mcp sends at most ${this.max} key sign-ins per ${Math.round(this.windowMs / 60_000)} minutes, to stay under the PDS's limit`
     }

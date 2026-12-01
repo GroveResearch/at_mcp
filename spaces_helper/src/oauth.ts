@@ -55,7 +55,7 @@ export type Credentials = {
   expiresAt: string | null
 }
 
-export type Relogin = { account: string; keyFile: string; scope: string }
+export type Relogin = { account: string; keyFile: string; scope: string; priority?: boolean }
 
 const scopeSet = (s: string) => new Set(s.split(/\s+/).filter(Boolean))
 const sameScopes = (a: string, b: string) => {
@@ -251,12 +251,12 @@ export class OAuthSessions {
   }
 
   /** Logs `account` in with the key at `keyFile`, for `scope`. */
-  async login({ account, keyFile, scope }: Relogin) {
+  async login({ account, keyFile, scope, priority = false }: Relogin) {
     const key = await loadKey(keyFile)
     const client = this.client(scope)
     // Held by the budget: send nothing, not even the unsigned requests
     // before the signed one (the PDS limits those too).
-    this.budget.check()
+    this.budget.check(priority)
     let url: URL
     try {
       url = await client.authorize(account, { scope })
@@ -280,6 +280,7 @@ export class OAuthSessions {
       redirectUri: REDIRECT_URI,
       scope,
       account,
+      priority,
     })
       .then((location) => location.searchParams)
       .catch(async (err) => {
@@ -314,6 +315,8 @@ export class OAuthSessions {
       redirectUri?: string
       /** For another client's request: the origin its redirect must be on. */
       redirectOrigin?: string
+      /** An operator's sign-in: not held by this process's own budget (`SignInBudget.take`). */
+      priority?: boolean
     },
   ): Promise<URL> {
     // A host that can't be reached is said in plain words: nothing was
@@ -369,7 +372,7 @@ export class OAuthSessions {
     for (let attempt = 0; attempt < 2; attempt++) {
       // The PDS counts every signed authorize against the address, a refused
       // one too: none is sent past this process's budget.
-      this.budget.take()
+      this.budget.take(expected.priority)
       const token = await wmToken(key, url.origin, { tosHash: this.config.tosHash })
       const proof = await dpopProof(key, 'GET', url, { accessToken: token, nonce })
       const res = await fetch(url, {

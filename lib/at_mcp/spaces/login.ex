@@ -37,7 +37,9 @@ defmodule AtMcp.Spaces.Login do
     relogin = %{
       account: did || opts[:handle],
       keyFile: opts[:key_file],
-      scope: opts[:scope] || AtMcp.Spaces.scope_for(did, opts[:service])
+      scope: opts[:scope] || AtMcp.Spaces.scope_for(did, opts[:service]),
+      # A login its operator asked for: not held by at_mcp's own budget.
+      priority: opts[:priority] == true
     }
 
     result =
