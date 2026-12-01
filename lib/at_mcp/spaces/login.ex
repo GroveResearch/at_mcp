@@ -42,7 +42,14 @@ defmodule AtMcp.Spaces.Login do
 
     result =
       if is_binary(did) do
-        Helper.call("oauth.credentials", %{did: did, relogin: relogin})
+        # `refresh: true`: refreshed first, never a kept session's token as
+        # it is (one the PDS may have revoked); signed in again with the key
+        # when the refresh is refused.
+        Helper.call("oauth.credentials", %{
+          did: did,
+          relogin: relogin,
+          refresh: opts[:refresh] == true
+        })
       else
         with {:ok, %{"did" => did}} <- Helper.call("oauth.login", relogin),
              do: Helper.call("oauth.credentials", %{did: did})

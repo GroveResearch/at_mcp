@@ -51,6 +51,8 @@ const methods = {
   'oauth.credentials': (p) => {
     // A helper whose saved sign-in can't be read now, where a test says so.
     if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
+    // An agent whose key the PDS refuses (stopped), where a test says so.
+    if ((fixture().refused_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', message: "the PDS refused this account's login key (invalid_token)" }
     if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = p.relogin.scope
     if (p.refresh) {
       n++

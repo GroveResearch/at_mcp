@@ -7868,7 +7868,20 @@ defmodule AtMcp.SpacesSessionTest do
         {:agent_route, :delete, conn.body_params}
       )
 
-      json(conn, %{})
+      # The PDS's own last-admin check, where a test says the agent is one.
+      if Application.get_env(:at_mcp, :spaces_session_test_sole_admin) do
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(
+          400,
+          Jason.encode!(%{
+            error: "SoleGroupAdmin",
+            message: "This agent is the only admin of Book Club"
+          })
+        )
+      else
+        json(conn, %{})
+      end
     end
 
     post "/xrpc/town.delve.agent.offerTransfer" do
@@ -8811,6 +8824,16 @@ defmodule AtMcp.SpacesSessionTest do
       assert_received {:agent_route, :delete, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
       refute File.exists?(key)
 
+      # The agent's groups were read with a fresh session (refreshed, or
+      # signed in again with its key), never a kept one whose token its
+      # stop, revoke or new key may have ended at the PDS.
+      assert Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] == "oauth.credentials" and
+                   &1["params"]["did"] == "did:plc:newagentxxxxxxxxxxxxxxxx" and
+                   &1["params"]["refresh"] == true)
+             )
+
       # The PDS's deleteAgent leaves this account's endorsement: deleted in
       # the same call, so no reader keeps confirming a deleted agent.
       deleted =
@@ -8819,6 +8842,78 @@ defmodule AtMcp.SpacesSessionTest do
             do: url
 
       assert deleted != []
+    end
+
+    # A stopped agent (its key refused) can't sign in, so its groups can't be
+    # read as it: the PDS's own check decides. deleteAgent refuses an agent
+    # that is a group's only admin (SoleGroupAdmin), said in words; one that
+    # isn't is deleted.
+    test "a stopped agent: deleted when the PDS allows it; the PDS's sole-admin refusal said honestly",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      key = AtMcp.Spaces.key_path(agent)
+      File.write!(key, "{}")
+      File.write!(ctx.fixture, Jason.encode!(%{refused_dids: [agent]}))
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_sole_admin) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_sole_admin, true)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin, message: message} = sole} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      # The PDS answered: said as its answer, never "before sending".
+      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, sole}, %{})
+      assert said.structuredContent.code == "sole_group_admin"
+      refute hd(said.content).text =~ "before sending"
+
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+      assert message =~ "only admin of a group"
+      assert message =~ "Book Club"
+      assert message =~ "add_group_admin"
+      assert message =~ "if the agent is stopped, start_agent it first"
+      assert File.exists?(key)
+
+      Application.delete_env(:at_mcp, :spaces_session_test_sole_admin)
+
+      assert {:ok, %{deleted: true, last_admin: %{checked: false, checked_by: "pds"}} = deleted} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      # Said as what happened: the PDS's check decided. Never advice to read
+      # the groups as an agent that no longer exists.
+      text = AtMcp.Reading.written("delete_agent", Jason.decode!(Jason.encode!(deleted)))
+      assert text =~ "the PDS's own check decided: it wasn't the only admin of any group"
+      assert text =~ "couldn't sign in as it here"
+      refute text =~ "get_membership"
+
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+      refute File.exists?(key)
+
+      # An agent made from a setup link: its key is on its own installation,
+      # not this one. The PDS's check decides the same way: (b) its group's
+      # only admin is refused in words; (a') one that isn't is deleted.
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      refute File.exists?(key)
+      Application.put_env(:at_mcp, :spaces_session_test_sole_admin, true)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin, message: linked}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      assert linked =~ "only admin of a group"
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+
+      Application.delete_env(:at_mcp, :spaces_session_test_sole_admin)
+
+      assert {:ok, %{deleted: true, last_admin: %{checked_by: "pds"}} = linked_deleted} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      # Said true for a key that isn't here: not "no longer signs in".
+      linked_text =
+        AtMcp.Reading.written("delete_agent", Jason.decode!(Jason.encode!(linked_deleted)))
+
+      assert linked_text =~ "couldn't sign in as it here"
+      refute linked_text =~ "no longer signs in"
     end
 
     test "get_principals doesn't confirm an agent whose account is gone", ctx do
@@ -9499,21 +9594,13 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_members, [{agent, ["admin"]}])
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members) end)
 
-      # Its key isn't here (as for an agent whose key no longer signs in):
-      # the check can't run, and the refusal says how to go on.
-      for make <- [nil, true, false] do
-        assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, make])
+      # Its key isn't here (an agent made from a setup link, its key on its
+      # own installation): its groups can't be read as it, so the PDS's own
+      # check decides (here it allows the deletion).
+      assert {:ok, %{deleted: true, last_admin: %{checked: false, checked_by: "pds"}}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, nil])
 
-        assert message =~ "Nothing was deleted"
-        assert message =~ "couldn't run"
-        assert message =~ "login key isn't on this installation"
-        assert message =~ "start_agent"
-        refute message =~ "make_principal_admin false"
-        refute message =~ "anyway"
-      end
-
-      refute_received {:agent_route, :delete, _}
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
 
       # Readable, and the principal a member, but the group host refuses to
       # make them an admin: still nothing is deleted.
@@ -9539,14 +9626,14 @@ defmodule AtMcp.SpacesSessionTest do
       refute message =~ "anyway"
       refute_received {:agent_route, :delete, _}
 
-      # false is no way around the check either: without the key, still
-      # nothing is deleted.
+      # false is no way around the check either: without the key, the PDS's
+      # own check decides, and a sole admin is still not deleted.
       File.rm!(AtMcp.Spaces.key_path(agent))
+      Application.put_env(:at_mcp, :spaces_session_test_sole_admin, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_sole_admin) end)
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true, false])
-
-      refute_received {:agent_route, :delete, _}
     end
 
     test "add_group_admin makes a member an admin, and as_agent must be one of this account's agents",

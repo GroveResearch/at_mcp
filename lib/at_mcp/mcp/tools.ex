@@ -889,6 +889,22 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # The PDS refused to delete an agent that is a group's only admin
+  # (deleteAgent's SoleGroupAdmin): the request reached it, so it is said as
+  # the PDS's answer, never as a refusal before sending.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin} = refusal},
+        state
+      ),
+      do:
+        error(
+          state,
+          "sole_group_admin",
+          cat([~L"error: ", own_words(refusal)]),
+          stop(~L"Trying again will not help until the group has another admin."),
+          %{http_status: 400}
+        )
+
   # at_mcp's own refusal, made before it sent what was asked: an argument it
   # checks itself, an account not set up for the call, a check that didn't
   # pass, a host that doesn't exist. It names no status, and its detail is

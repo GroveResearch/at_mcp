@@ -1476,6 +1476,13 @@ defmodule AtMcp.Reading do
 
   # The groups a stopped, deleted or handed-off agent was the only admin
   # of, and what was done about it.
+  # Deleted under the PDS's own check (the agent's key no longer signs in,
+  # so its groups couldn't be read as it): the PDS refuses a group's only
+  # admin, so it wasn't one.
+  defp last_admin(%{"last_admin" => %{"checked" => false, "checked_by" => "pds"}}),
+    do:
+      ~L" at_mcp couldn't sign in as it here, so its groups couldn't be read as it, and the PDS's own check decided: it wasn't the only admin of any group."
+
   defp last_admin(%{"last_admin" => %{"checked" => false} = l}),
     do:
       cat([
