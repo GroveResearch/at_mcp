@@ -19,7 +19,7 @@ defmodule AtMcp.Accounts.Operation do
 
   defp execute(ctx, {:start, id, opts, replace?}) do
     if replace?, do: stop(ctx, id)
-    prepare(ctx, id, opts, false)
+    prepare(ctx, id, opts, false, true)
   end
 
   defp execute(ctx, {:stop, ids}) do
@@ -53,8 +53,10 @@ defmodule AtMcp.Accounts.Operation do
       Store.ready(id) == :ok ->
         {:ok, live}
 
+      # at_mcp's own retry of a failed start, on a timer: no operator asked,
+      # so its sign-in waits like any other (no priority).
       opts ->
-        prepare(ctx, id, opts, false)
+        prepare(ctx, id, opts, false, false)
 
       is_pid(live) ->
         prepare_existing(ctx, id)
@@ -78,7 +80,7 @@ defmodule AtMcp.Accounts.Operation do
             MapSet.member?(stop_failed, id) -> {:error, :account_runtime_unavailable}
             plan.previously_disconnected[id] -> {:error, :account_disconnected}
             disconnected?(id) -> reconnect_group(ctx, id, plan.configs[id], plan.configs)
-            true -> prepare(ctx, id, plan.configs[id], false)
+            true -> prepare(ctx, id, plan.configs[id], false, true)
           end
 
         case result do
@@ -106,7 +108,7 @@ defmodule AtMcp.Accounts.Operation do
   end
 
   defp reconnect_group(ctx, id, opts, configs) do
-    with {:ok, _} <- prepare(ctx, id, opts, true) do
+    with {:ok, _} <- prepare(ctx, id, opts, true, true) do
       records = Store.accounts()
       did = records[id].did
       ids = for {other, r} <- records, other == id or (is_binary(did) and r.did == did), do: other
@@ -115,7 +117,7 @@ defmodule AtMcp.Accounts.Operation do
 
       result =
         Enum.reduce_while(available, {:ok, []}, fn other, {:ok, started} ->
-          case prepare(ctx, other, Map.fetch!(configs, other), true) do
+          case prepare(ctx, other, Map.fetch!(configs, other), true, true) do
             {:ok, pid} -> {:cont, {:ok, [{other, pid} | started]}}
             error -> {:halt, error}
           end
@@ -142,7 +144,7 @@ defmodule AtMcp.Accounts.Operation do
     effects = GenServer.whereis(AtMcp.Identity.effects_name(id))
 
     result =
-      with :ok <- authenticate(effects, true),
+      with :ok <- authenticate(effects, true, false),
            :ok <- bind(ctx, id, AtMcp.Effects.session_did(effects), true) do
         account(ctx, {:enable, [id], [{id, pid}]})
       end
@@ -151,14 +153,16 @@ defmodule AtMcp.Accounts.Operation do
     result
   end
 
-  defp prepare(ctx, id, opts, reconnect?) do
+  # `priority?`: the account's operator asked for this (start, reload,
+  # reconnect), not at_mcp's own retry.
+  defp prepare(ctx, id, opts, reconnect?, priority?) do
     claim(ctx, [id])
     :ok = account(ctx, {:starting, id, true})
 
     result =
       with {:ok, pid} <- AtMcp.Identities.start_identity_runtime(opts),
            effects when is_pid(effects) <- GenServer.whereis(AtMcp.Identity.effects_name(id)),
-           :ok <- authenticate(effects, reconnect?),
+           :ok <- authenticate(effects, reconnect?, priority?),
            :ok <- bind(ctx, id, AtMcp.Effects.session_did(effects), reconnect?) do
         if reconnect? do
           {:ok, pid}
@@ -188,8 +192,8 @@ defmodule AtMcp.Accounts.Operation do
     result
   end
 
-  defp authenticate(effects, required?) do
-    case AtMcp.Effects.authenticate(effects) do
+  defp authenticate(effects, required?, priority?) do
+    case AtMcp.Effects.authenticate(effects, priority: priority?) do
       {:ok, _} -> :ok
       {:error, :not_connected} when not required? -> :ok
       {:error, reason} -> {:error, {:authentication_failed, reason}}

@@ -57,3 +57,18 @@ test('jitter spreads the waits, never shortening them', () => {
   }
   assert.ok(waits.size > 1)
 })
+
+test("an operator's sign-in (priority) isn't held by this process's own budget, only by the PDS's 429", () => {
+  let now = 0
+  const b = new SignInBudget(2, 60_000, () => now, (ms) => ms)
+  b.take()
+  b.take()
+  assert.equal(refusal(() => b.take())?.code, 'rate_limited')
+  // The budget is spent, but an operator's login goes.
+  b.take(true)
+  // A 429 from the PDS holds even an operator's.
+  b.limited(30)
+  const held = refusal(() => b.take(true))
+  assert.equal(held?.code, 'rate_limited')
+  assert.equal(held?.details?.status, 429)
+})

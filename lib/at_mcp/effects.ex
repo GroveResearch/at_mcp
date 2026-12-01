@@ -79,10 +79,18 @@ defmodule AtMcp.Effects do
   # Messages between a caller, the owner and the owner's tasks.
   @call :at_mcp_effects_call
   # How long a call doesn't sign in again with a login key the PDS refused
-  # (`:key_refused_hold_ms` only for tests).
-  @key_refused_hold_ms 10 * 60_000
-  defp key_refused_hold_ms,
-    do: Application.get_env(:at_mcp, :key_refused_hold_ms, @key_refused_hold_ms)
+  # The first hold is short, so a takedown reversed or an agent started
+  # again is seen within about half a minute; each refusal after doubles it,
+  # up to 10 minutes, so a stopped agent can't spend the address's sign-ins.
+  # (`:key_refused_hold_ms`, the first, only for tests.)
+  @key_refused_first_ms 30_000
+  @key_refused_cap_ms 10 * 60_000
+  @doc false
+  # The refused-key hold: the first, and the most any one grows to.
+  def key_refused_backoff, do: {@key_refused_first_ms, @key_refused_cap_ms}
+
+  defp key_refused_first_ms,
+    do: Application.get_env(:at_mcp, :key_refused_hold_ms, @key_refused_first_ms)
 
   @doc """
   Start the owner of one account.
@@ -199,11 +207,17 @@ defmodule AtMcp.Effects do
   @doc false
   # Authentication prepares a runtime that is not yet ready. Only Accounts can
   # subsequently bind it and make it ready; this entry point cannot read or write account records.
-  def authenticate(effects),
-    do:
-      run(effects, :read, fn -> GenServer.call(owner(), {:login, []}, :infinity) end,
-        ready_check: false
-      )
+  # `priority: true` only for a login the account's operator asked for
+  # (starting, reconnecting or reloading it): neither the refused-key hold
+  # nor at_mcp's own sign-in budget holds it back, only the PDS's own 429.
+  # at_mcp's own retries of a failed start ask without it.
+  def authenticate(effects, opts \\ []) do
+    login = if Keyword.get(opts, :priority) == true, do: [priority: true], else: []
+
+    run(effects, :read, fn -> GenServer.call(owner(), {:login, login}, :infinity) end,
+      ready_check: false
+    )
+  end
 
   def quota_status(effects) do
     state = state(effects)
@@ -4479,18 +4493,26 @@ defmodule AtMcp.Effects do
   # stays refused until `repair` enrols a new one and `reload` gives it to
   # the account (a new runtime, without this hold). An explicit login (the
   # account owner starting or reconnecting it) still tries.
-  defp session_work(%{key_refused: {failure, at}} = state, work, {from, :session} = waiter) do
-    if System.monotonic_time(:millisecond) - at < key_refused_hold_ms() do
-      GenServer.reply(from, session_answer(state, {:error, failure}, :session))
+  # Every sign-in but one its operator asked for (`priority`, from
+  # `authenticate/1`) is held: a call's, a recovery's, an eager login's.
+  defp session_work(%{key_refused: {failure, at, hold}} = state, work, {from, style} = waiter) do
+    if System.monotonic_time(:millisecond) - at < hold and not priority?(work) do
+      GenServer.reply(from, session_answer(state, {:error, failure}, style))
       state
     else
-      start_session_work(%{state | key_refused: nil}, work, waiter)
+      start_session_work(state, work, waiter)
     end
   end
 
   defp session_work(state, work, waiter), do: start_session_work(state, work, waiter)
 
+  defp priority?({:login, opts}), do: Keyword.get(opts, :priority) == true
+  defp priority?(_work), do: false
+
   defp start_session_work(state, work, waiter) do
+    # A login its operator asked for (starting, reconnecting or reloading
+    # the account) isn't held by at_mcp's own sign-in budget, only by the
+    # PDS's own 429 (`SignInBudget`).
     backend = state.backend
     credentials = state.credentials
     can_login? = can_login?(state)
@@ -4586,12 +4608,19 @@ defmodule AtMcp.Effects do
   # next one succeeds, for `at_mcp-accounts status`.
   @stopped_details ~w(key_refused AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
-  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = failure}),
-    do: %{
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = failure}) do
+    hold =
+      case state.key_refused do
+        {_, _, previous} -> min(previous * 2, @key_refused_cap_ms)
+        _ -> key_refused_first_ms()
+      end
+
+    %{
       state
       | stopped: "key_refused",
-        key_refused: {failure, System.monotonic_time(:millisecond)}
+        key_refused: {failure, System.monotonic_time(:millisecond), hold}
     }
+  end
 
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
        when detail in @stopped_details,
