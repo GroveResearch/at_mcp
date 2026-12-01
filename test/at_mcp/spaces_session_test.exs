@@ -7596,8 +7596,17 @@ defmodule AtMcp.SpacesSessionTest do
     plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
     plug(:dispatch)
 
+    # A PDS on the Spaces release, or one without them, says no spacesAlpha
+    # (:spaces_session_test_no_alpha).
     get("/xrpc/com.atproto.server.describeServer",
-      do: json(conn, %{did: "did:web:pds.test", spacesAlpha: true})
+      do:
+        json(
+          conn,
+          if(Application.get_env(:at_mcp, :spaces_session_test_no_alpha),
+            do: %{did: "did:web:pds.test"},
+            else: %{did: "did:web:pds.test", spacesAlpha: true}
+          )
+        )
     )
 
     # A stand-in PLC directory: each DID's document names this PDS and a
@@ -9604,6 +9613,39 @@ defmodule AtMcp.SpacesSessionTest do
       # list_notes reads a missing space as no notes yet, as it did.
       assert {:ok, %{notes: []}} = AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
       refute AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "a first join from a host not yet known asks the host first; one without Spaces is refused before the group hears of it",
+         ctx do
+      delve(ctx)
+      start_group_host(:no_spaces_join_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # The account the Spaces calls are made as (the fake helper's).
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      # Its PDS's describeServer says no spacesAlpha, as one on the Spaces
+      # release, or one without them, does.
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      AtMcp.Spaces.Host.forget(did)
+      assert AtMcp.Spaces.Host.spaces?(did) == :unknown
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{not_implemented: ["space.list"]})
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :join_group, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      assert message =~ "Nothing was asked of the group"
+      assert Enum.any?(calls(ctx.log), &(&1["method"] == "space.list"))
+      refute_received {:joined, _}
+      assert AtMcp.Spaces.Host.none?(did)
     end
 
     test "an answer from another account's host says nothing about this account's own" do

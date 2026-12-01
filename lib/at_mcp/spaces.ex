@@ -4092,6 +4092,37 @@ defmodule AtMcp.Spaces do
   or its session doesn't allow the write.
   """
   def can_confirm(session) do
+    with :ok <- can_confirm_session(session), do: host_answers_spaces(session)
+  end
+
+  # A host not yet known to serve Spaces is asked once, with a call on the
+  # account's own host, before any group is told anything: a host without
+  # them says so here, and a join it couldn't confirm is never begun.
+  defp host_answers_spaces(session) do
+    did = Session.did(session)
+
+    if AtMcp.Spaces.Host.spaces?(did) == :unknown do
+      case helper(session, "space.list", %{limit: 1}) do
+        {:ok, _} ->
+          :ok
+
+        {:error, %Failure{detail: :no_spaces_host}} ->
+          can_confirm_session(session)
+
+        {:error, %Failure{} = f} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :spaces_unconfirmed,
+             message:
+               "Nothing was asked of the group: whether this account's server holds its Spaces couldn't be read now (#{f.message}), so its membership couldn't be confirmed. Try again shortly."
+           )}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp can_confirm_session(session) do
     did = Session.did(session)
 
     cond do
