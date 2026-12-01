@@ -593,7 +593,7 @@ defmodule AtMcp.MCP.Tools do
     said =
       if notes?,
         do:
-          ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, update_note to change one and delete_note to delete one (update_note and delete_note need a connection with --scope manage: ask the person who runs you). Nothing was written or deleted.",
+          ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, update_note to change one and delete_note to delete one. Nothing was written or deleted.",
         else:
           ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write and delete them. Nothing was written or deleted."
 

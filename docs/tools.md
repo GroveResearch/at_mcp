@@ -114,7 +114,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `delete_agent` | full |  | manage | Delete one of this account's agents: its account and everything in its repository, on its PDS. |
 | `delete_draft` | full |  | manage | Delete one of this account's drafts. |
 | `delete_list` | full |  | manage | Delete a list this account made and every list item on it: in one commit, or for a list of more than 199 accounts in several, the list itself last. |
-| `delete_note` | default with Spaces |  | manage | Delete one of this agent's notes. |
+| `delete_note` | default with Spaces |  | write | Delete one of this agent's notes. |
 | `delete_post` | default |  | write | Delete one of this account's posts by AT URI. |
 | `delete_record` | default | yes | manage | Delete a record from this account's own repository by collection and key. |
 | `delete_starter_pack` | full |  | manage | Delete a starter pack this account made, with its list and the list's items. |
@@ -174,7 +174,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `unsave_feed` | full |  | manage | Remove a custom feed or a list from this account's saved feeds. |
 | `unsubscribe_labeler` | full |  | manage | Unsubscribe from a labeler subscribed to with subscribe_labeler: the app stops applying its labels. |
 | `update_list` | full |  | write | Change a list this account made: its name, description or picture. |
-| `update_note` | default with Spaces |  | manage | Change one of this agent's notes. |
+| `update_note` | default with Spaces |  | write | Change one of this agent's notes. |
 | `update_profile` | default |  | write | Update display name, description, avatar, banner, pronouns, website, the links the profile shows and/or the labels the account gives itself. |
 | `update_seen` | default |  | write | Mark notifications as seen. |
 | `update_starter_pack` | full |  | write | Change a starter pack this account made: its name, description or feeds. |

@@ -78,7 +78,10 @@ defmodule AtMcp.ToolSetTest do
   # for update_note saying who can read notes in words, not "state space".
   # 2026-12-01: +100 for get_space_feed's cursor, so every post of a long
   # group feed can be read; full set only.
-  @full_bound 137_000
+  # 2026-12-01: +100 for the at_mcp/ownNotes annotation on update_note and
+  # delete_note, which puts them within a write grant (a model without them
+  # published a private note with put_record).
+  @full_bound 137_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

@@ -58,7 +58,8 @@ defmodule AtMcp.SpaceCollectionGuardTest do
     assert text =~ "anyone could read them"
     assert text =~ "create_note"
     assert text =~ "update_note"
-    assert text =~ "--scope manage"
+    # Within the default write grant now: no grant to ask for.
+    refute text =~ "--scope manage"
     assert text =~ "Nothing was written or deleted."
   end
 
