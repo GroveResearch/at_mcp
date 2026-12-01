@@ -801,7 +801,10 @@ defmodule AtMcp.ATProto do
   checking that schema. A successful write does not prove schema validity.
   """
   def create_record(session, params),
-    do: procedure(session, "com.atproto.repo.createRecord", @repo_write, params)
+    do:
+      public_only([params[:collection]], fn ->
+        procedure(session, "com.atproto.repo.createRecord", @repo_write, params)
+      end)
 
   @doc """
   Write a record at a known rkey, creating or replacing it. `swap_record` is
@@ -811,7 +814,30 @@ defmodule AtMcp.ATProto do
   created meanwhile is not written over. Left out, nothing is checked.
   """
   def put_record(session, params),
-    do: procedure(session, "com.atproto.repo.putRecord", @repo_put, params)
+    do:
+      public_only([params[:collection]], fn ->
+        procedure(session, "com.atproto.repo.putRecord", @repo_put, params)
+      end)
+
+  # Every write to a public repository goes through here (create_record,
+  # put_record, write_record_as_given, apply_writes): a record that lives
+  # only in a space is never written to one, whatever path asked, so a
+  # private note can't be published by mistake. Deletes are let through, so
+  # a copy written there before can be taken back.
+  defp public_only(collections, write) do
+    case Enum.find(collections, &AtMcp.Effects.space_collection?/1) do
+      nil ->
+        write.()
+
+      collection ->
+        {:error,
+         AtMcp.Effects.Failure.new(:refused,
+           message:
+             "#{collection} records live in a space, not a public repository: nothing was written.",
+           detail: {:space_collection, collection}
+         )}
+    end
+  end
 
   @doc """
   Create a record of another application's (`op: :create`, the service picks
@@ -820,7 +846,14 @@ defmodule AtMcp.ATProto do
   byte-for-byte: `procedure/4` passes a body through proto_rune's camelizer,
   which would rename any snake_case key the record's own lexicon declares.
   """
-  def write_record_as_given(session, %{op: op, collection: collection, record: record} = write) do
+  def write_record_as_given(session, %{op: op, collection: collection} = write)
+      when op in [:create, :put] do
+    public_only([collection], fn -> write_record_as_given!(session, write) end)
+  end
+
+  def write_record_as_given(session, write), do: write_record_as_given!(session, write)
+
+  defp write_record_as_given!(session, %{op: op, collection: collection, record: record} = write) do
     {method, body} =
       case op do
         :create ->
@@ -852,6 +885,13 @@ defmodule AtMcp.ATProto do
   and `{:delete, collection, rkey}`.
   """
   def apply_writes(session, repo, writes, opts \\ []) when is_list(writes) do
+    written =
+      for {op, collection, _rkey, _record} <- writes, op in [:create, :update], do: collection
+
+    public_only(written, fn -> apply_writes!(session, repo, writes, opts) end)
+  end
+
+  defp apply_writes!(session, repo, writes, opts) do
     params = %{repo: repo, writes: Enum.map(writes, &repo_write/1)}
 
     # `swapCommit`: the repository commit the writes were built over. The

@@ -60,4 +60,51 @@ defmodule AtMcp.SpaceCollectionGuardTest do
     refute text =~ "changed between"
     assert result.structuredContent.retry == "change_argument"
   end
+
+  # Every path to a public repository refuses a space's records, not only
+  # put_record: whatever code asks, nothing private is written there. A
+  # dummy session: anything past the refusal would fail to send.
+  test "every public-repository write refuses a space's records before sending" do
+    session = %{did: "did:plc:a", pds: "http://unused.invalid"}
+    note = %{"$type" => "town.delve.notes.note", "text" => "private"}
+
+    for collection <- ~w(town.delve.notes.note town.delve.space.notes org.atgrp.membership) do
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: {:space_collection, ^collection}}} =
+               AtMcp.ATProto.create_record(session, %{
+                 repo: "did:plc:a",
+                 collection: collection,
+                 record: note
+               })
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: {:space_collection, ^collection}}} =
+               AtMcp.ATProto.put_record(session, %{
+                 repo: "did:plc:a",
+                 collection: collection,
+                 rkey: "x",
+                 record: note
+               })
+
+      for op <- [:create, :put] do
+        assert {:error,
+                %AtMcp.Effects.Failure{kind: :refused, detail: {:space_collection, ^collection}}} =
+                 AtMcp.ATProto.write_record_as_given(session, %{
+                   op: op,
+                   collection: collection,
+                   rkey: "x",
+                   record: note,
+                   swap: nil
+                 })
+      end
+
+      # One space record among others: the whole batch is refused.
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: {:space_collection, ^collection}}} =
+               AtMcp.ATProto.apply_writes(session, "did:plc:a", [
+                 {:create, "app.bsky.feed.like", "l", %{}},
+                 {:update, collection, "x", note}
+               ])
+    end
+  end
 end
