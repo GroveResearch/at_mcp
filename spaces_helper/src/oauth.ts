@@ -261,9 +261,14 @@ export class OAuthSessions {
     try {
       url = await client.authorize(account, { scope })
     } catch (err) {
+      // The client's OAuthResponseError (on the error or its cause) holds
+      // the PDS's answer: its Retry-After is read as for a signed authorize.
+      const answer = [err, (err as { cause?: unknown }).cause].find(
+        (e): e is { response: Response } => (e as { response?: unknown })?.response instanceof Response,
+      )?.response
+      if (answer?.status === 429) throw this.#limited(answer)
       if (/\b429\b|rate.?limit/i.test(String((err as Error).message))) {
-        // The client doesn't hand over the answer's headers: wait the
-        // budget's default, and say so.
+        // A limit said without the answer's headers: the budget's default wait.
         const retryAfter = this.budget.limited(null)
         throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429); retry after ${retryAfter} s`, { retryAfter, status: 429 })
       }

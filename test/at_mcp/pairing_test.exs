@@ -191,6 +191,42 @@ defmodule AtMcp.PairingTest do
                      "Delvetown is limiting sign-ins from this address; trying again in 300 s."}
   end
 
+  # Jitter is added before the caps: no pause after a limit passes the
+  # PDS's 5-minute window, nor the deadline counted after the sign-in.
+  test "jitter never takes a limited pause past 5 minutes or the deadline" do
+    test = self()
+    base = fakes()
+
+    helper = fn
+      "oauth.login", _ ->
+        # The sign-in itself takes 2 minutes of the clock.
+        base.sleep.(120_000)
+
+        {:error,
+         Failure.new(:indeterminate, detail: "rate_limited", message: "429", retry_after: 300)}
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    deps = %{
+      base
+      | helper: helper,
+        jitter: &(&1 * 2),
+        sleep: fn ms ->
+          send(test, {:slept, ms})
+          base.sleep.(ms)
+        end
+    }
+
+    assert {:error, :pairing_timeout} =
+             AtMcp.Pairing.setup(%{setup_opts() | wait_ms: 11 * 60_000}, deps)
+
+    sleeps = for {:slept, ms} <- drain(), ms > 250, do: ms
+    assert Enum.all?(sleeps, &(&1 <= 300_000)), inspect(sleeps)
+    assert base.now_ms.() <= 11 * 60_000 + 120_000
+  end
+
   test "a sign-in the PDS limits waits for its Retry-After" do
     test = self()
     {:ok, tries} = Agent.start_link(fn -> 0 end)

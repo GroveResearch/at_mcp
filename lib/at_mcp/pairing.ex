@@ -189,7 +189,7 @@ defmodule AtMcp.Pairing do
 
       {:error, %Failure{detail: "rate_limited"} = failure} ->
         wait = limited_wait(failure, @poll_ms)
-        nap(min(jitter(wait, deps), max(deadline - start, 0)), opts, deps)
+        nap(limited_nap(wait, deadline, deps), opts, deps)
         loop(opts, proof, link, account, deps, deadline, nil, {:limited, wait})
 
       {:error, failure} ->
@@ -406,7 +406,7 @@ defmodule AtMcp.Pairing do
               "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
             )
 
-            nap(min(jitter(backoff, deps), max(deadline - now, 0)), opts, deps)
+            nap(limited_nap(backoff, deadline, deps), opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, {:limited, backoff})
 
           {:error, failure} ->
@@ -430,6 +430,12 @@ defmodule AtMcp.Pairing do
   defp limited_wait(_failure, _wait), do: @limited_ms
 
   defp jitter(ms, deps), do: deps.jitter.(ms)
+
+  # The pause after a limited sign-in: the wait with jitter, never past the
+  # PDS's 5-minute window, nor past the deadline as it stands now (after the
+  # sign-in that was limited, not before it).
+  defp limited_nap(wait, deadline, deps),
+    do: jitter(wait, deps) |> min(@limit_window_ms) |> min(max(deadline - deps.now_ms.(), 0))
 
   # Whether a setup should keep looking, not sign in: its handle doesn't
   # exist yet. When the PDS can't say, sign in (once a minute).

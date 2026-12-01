@@ -593,7 +593,8 @@ test('a 429 on the pushed authorization request holds later sign-ins, and says h
   pds.limitPar = 0
   assert.equal(first.error.data.code, 'rate_limited', JSON.stringify(first.error))
   assert.equal(first.error.data.status, 429)
-  assert.equal(first.error.data.retryAfter, 60)
+  // The PDS's own Retry-After (the mock's 42 s), not a default.
+  assert.equal(first.error.data.retryAfter, 42)
   const signed = pds.signedAuthorizes
   const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.equal(held.error.data.local, true)
