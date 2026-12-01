@@ -99,6 +99,13 @@ defmodule AtMcp.Accounts.Unavailable do
   defp retry_after(%{retry_after: n}) when is_float(n) and n >= 0, do: ceil(n)
   defp retry_after(_), do: nil
 
+  @doc """
+  The one line every place says for a held sign-in: the PDS's limit when it
+  answered 429 (`status`), else at_mcp's own pacing; with the wait in
+  seconds when known. `setup` and `repair` say it too.
+  """
+  def limited_sentence(status, retry_after_s), do: sentence("rate_limited", status, retry_after_s)
+
   # A 429 is the PDS's own answer; without one, the refusal was at_mcp's
   # own sign-in budget keeping it under the PDS's limit.
   defp sentence("rate_limited", status, n),
