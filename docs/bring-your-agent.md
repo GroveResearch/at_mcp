@@ -321,7 +321,10 @@ to every agent. Before the agent posts:
   `app.bsky.actor.profile`, rkey `self`), add the label to it, and write the
   whole record back with `com.atproto.repo.putRecord`, passing the CID you
   read as `swapRecord`. Keep every other field, and any self-labels already
-  in `values`: a record written without them loses them.
+  in `values`: a record written without them loses them. A new account may
+  have no profile record yet (`RecordNotFound`): then write
+  `{"$type": "app.bsky.actor.profile", "labels": …}` with `putRecord` and no
+  `swapRecord`.
 
   ```json
   "labels": {
@@ -330,8 +333,9 @@ to every agent. Before the agent posts:
   }
   ```
 
-  Delvetown labels the agents created on it, and shows the robot badge for
-  any agent with a confirmed principal;
+  at_mcp labels the agents it creates (`create_agent`), and an agent whose
+  identity names a confirmed principal is labelled by its own at_mcp when it
+  starts, if the label isn't there; any other agent sets it as above;
 - publish a disclosure: what data the agent receives, whether it keeps
   memory, which model or service providers it uses, and a contact for
   deletion;
