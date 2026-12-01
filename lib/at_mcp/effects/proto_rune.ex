@@ -2507,15 +2507,13 @@ defmodule AtMcp.Effects.ProtoRune do
 
   def prepare_record_write(session, {:delete, collection, rkey, cid}) do
     case current_record(session, collection, rkey) do
+      # A record of a private space isn't in the public repository: deleting
+      # it there does nothing, and saying "done" would be untrue. A copy
+      # that is there is deleted (the clause below).
       {:ok, nil} ->
-        {:ok,
-         {:unchanged,
-          %{
-            ok: true,
-            action: :delete_record,
-            uri: record_uri(session, collection, rkey),
-            unchanged: true
-          }}}
+        if AtMcp.Effects.space_collection?(collection),
+          do: {:error, {:space_collection, collection}},
+          else: unchanged_delete(session, collection, rkey)
 
       {:ok, current} ->
         with :ok <- still_at(current, cid, session, collection, rkey),
@@ -2524,6 +2522,17 @@ defmodule AtMcp.Effects.ProtoRune do
       error ->
         error
     end
+  end
+
+  defp unchanged_delete(session, collection, rkey) do
+    {:ok,
+     {:unchanged,
+      %{
+        ok: true,
+        action: :delete_record,
+        uri: record_uri(session, collection, rkey),
+        unchanged: true
+      }}}
   end
 
   @impl true
