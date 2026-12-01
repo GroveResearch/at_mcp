@@ -186,6 +186,17 @@ defmodule AtMcp.MCP.HTTP do
   # grant that is good.
   defp grant(conn) do
     case get_req_header(conn, "authorization") do
+      # What `at_mcp-accounts connection` prints in the grant's place
+      # (`Bearer <in FILE>`, `Bearer <not shown>`), or a header with no
+      # grant at all: no grant was given, so nothing is counted, and the
+      # answer says where the grant is.
+      ["Bearer " <> token] when token == "" or binary_part(token, 0, 1) == "<" ->
+        {:error, 401, grant_not_given()}
+
+      # "Bearer " with nothing after it, as a client trims it.
+      ["Bearer"] ->
+        {:error, 401, grant_not_given()}
+
       ["Bearer " <> token] when token != "" ->
         case AtMcp.Grants.request(token) do
           {:ok, grant} -> {:ok, grant}
@@ -201,6 +212,13 @@ defmodule AtMcp.MCP.HTTP do
         failed(conn, %{error: "invalid_credential"})
     end
   end
+
+  defp grant_not_given,
+    do: %{
+      error: "grant_required",
+      message:
+        "The Authorization header holds no grant. at_mcp-accounts connection doesn't print it: the whole MCP entry, grant included, is in the file it prints as mcp_file (or pass --show-secret)."
+    }
 
   # A stream (MCP's GET) stays open past the request that opened it: it is
   # closed once its grant expires or is revoked, checked every

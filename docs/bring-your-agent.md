@@ -511,7 +511,10 @@ counts against two limits:
 - **at_mcp's own, per process:** each at_mcp process sends at most 20 key
   sign-ins every 5 minutes. That leaves room under the PDS's limit for
   another process on the same machine: an `at_mcp-accounts setup` or
-  `repair`, or a person's sign-in.
+  `repair`, or a person's sign-in. It also sends at most 250 a day, its
+  own sign-ins and the ones you ask for alike, below the PDS's 300. The
+  day's count is kept in memory: a restart starts a fresh 250, and then the
+  PDS's 300 is what holds.
 
 Most of the time neither is reached. A signed-in account isn't signed in
 again when the service restarts or reloads: its session is refreshed, and a
@@ -525,6 +528,9 @@ met and how long to wait, in the same words everywhere:
   the PDS's limit: retry after N s." It waits until the oldest sign-in in
   the 5 minutes ages out, plus a little at random, so that many accounts
   waiting don't all come back at once.
+- **at_mcp's own daily limit:** "at_mcp has sent as many key sign-ins today
+  as it allows itself, to stay under the PDS's daily limit: retry after N
+  s." It waits until the oldest sign-in in the day ages out.
 - **The PDS's limit** (it answered 429): "The PDS is limiting sign-ins from
   this address: retry after N s." It waits as long as the PDS says
   (`Retry-After`), a minute when it doesn't say, and never more than a day.
@@ -548,8 +554,8 @@ An account you start, reload or reconnect yourself isn't held by at_mcp's
 own limit, only by the PDS's: it still counts against it.
 
 **Many agents on one machine:** one service for all of them stays under the
-PDS's 5-minute limit, though not by itself under its 300 a day: 20 every 5
-minutes is far more over a day. Two services, or several `setup` commands at
+PDS's 5-minute limit, and under its 300 a day as long as it isn't restarted
+many times that day. Two services, or several `setup` commands at
 once, on one address can reach the 5-minute limit too; their sign-ins then
 wait as above. Run one service per machine, or start fewer at a time.
 

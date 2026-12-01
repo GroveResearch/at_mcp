@@ -18,10 +18,12 @@ export type MockPds = {
   revokeKey(): void
   /** Pauses the agent, as the PDS does while its principal's account is deactivated: nothing revoked. */
   pause(paused: boolean): void
+  switchOff(off: boolean): void
   previews: number
   consents: number
   tokensIssued: number
   refreshes: number
+  pars: number
   noExtension?: boolean
   /** Answer this many authorize fetches 429, as the PDS's per-address limit does. */
   limitAuthorize?: number
@@ -30,7 +32,6 @@ export type MockPds = {
   /** Signed authorizes received (each counts against the address, as the PDS's limit counts them). */
   signedAuthorizes: number
   /** Pushed authorization requests received. */
-  pars: number
   /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
   signedLimit?: number
   signedLimited: number
@@ -68,6 +69,7 @@ export async function startMockPds(): Promise<MockPds> {
   const otherDid = 'did:plc:otheraccountaaaaaaaaaaaa'
   let enrolled: string | null = null
   let paused = false
+  let switchedOff = false
   const requests = new Map<string, { params: URLSearchParams; used: boolean }>()
   const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string; sub?: string }>()
   // Each refresh token with the scope and the client it was issued to, and
@@ -104,6 +106,7 @@ export async function startMockPds(): Promise<MockPds> {
           state.limitPar--
           return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
         }
+        if (switchedOff) return send(401, { error: 'AgentAuthorizationOff', error_description: 'Agent authorization is off on this server: agent sessions are suspended' })
         const params = new URLSearchParams(await read(req))
         const requestUri = `urn:ietf:params:oauth:request_uri:req-${randomBytes(8).toString('hex')}`
         requests.set(requestUri, { params, used: false })
@@ -121,6 +124,7 @@ export async function startMockPds(): Promise<MockPds> {
           return send(200, tokens(code.scope, code.clientId, code.sub))
         }
         if (params.get('grant_type') === 'refresh_token') {
+          if (switchedOff) return send(401, { error: 'AgentAuthorizationOff', error_description: 'Agent authorization is off on this server: agent sessions are suspended' })
           if (state.refuseRefresh) return send(503, { error: 'temporarily_unavailable' })
           const row = refreshTokens.get(params.get('refresh_token') ?? '')
           if (!row || !enrolled) return send(400, { error: 'invalid_grant' })
@@ -307,6 +311,7 @@ export async function startMockPds(): Promise<MockPds> {
     handle,
     enroll: (jkt: string) => (enrolled = jkt),
     pause: (p: boolean) => void (paused = p),
+    switchOff: (o: boolean) => void (switchedOff = o),
     revokeKey: () => {
       enrolled = null
       refreshTokens.clear()

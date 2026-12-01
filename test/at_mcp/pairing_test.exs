@@ -317,6 +317,57 @@ defmodule AtMcp.PairingTest do
     assert base.now_ms.() - started >= 112_000
   end
 
+  test "a sign-in held by at_mcp's daily cap says so, not the 5-minute pacing" do
+    test = self()
+    {:ok, tries} = Agent.start_link(fn -> 0 end)
+    base = fakes()
+
+    helper = fn
+      "oauth.login", params ->
+        send(test, {:login, params})
+
+        case Agent.get_and_update(tries, &{&1 + 1, &1 + 1}) do
+          1 ->
+            {:error, Failure.new(:refused, detail: "key_refused", message: "refused")}
+
+          2 ->
+            {:error,
+             Failure.new(:indeterminate,
+               detail: "rate_limited",
+               message:
+                 "Sign-in not sent: at_mcp sends at most 250 key sign-ins a day, to stay under the PDS's daily limit; retry after 112 s",
+               retry_after: 112
+             )}
+
+          _ ->
+            {:ok, %{"did" => @agent}}
+        end
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        if Agent.get(tries, & &1) >= 1,
+          do: {:ok, %{"did" => @agent}},
+          else: {:error, {:http, 400}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    started = base.now_ms.()
+
+    assert {:ok, _} =
+             AtMcp.Pairing.setup(setup_opts(), %{base | helper: helper, get_json: get_json})
+
+    assert_received {:said,
+                     "at_mcp has sent as many key sign-ins today as it allows itself, to stay under the PDS's daily limit: retry after 112 s. Still waiting."}
+
+    assert base.now_ms.() - started >= 112_000
+  end
+
   test "setup prints a link bound to the principal and the handle, signs in by key alone, and saves the agent",
        %{path: path} do
     assert {:ok, result} =

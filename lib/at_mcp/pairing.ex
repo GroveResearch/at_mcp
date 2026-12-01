@@ -407,6 +407,7 @@ defmodule AtMcp.Pairing do
             # this command's own next look, which is never more than 5 minutes.
             deps.say.(
               AtMcp.Accounts.Unavailable.limited_sentence(
+                failure,
                 failure.status,
                 said_wait(failure, backoff)
               ) <>
