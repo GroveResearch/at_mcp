@@ -689,6 +689,7 @@
     },
     "get_space_feed": {
       "arguments": {
+        "cursor": "string",
         "detail": "string",
         "format": "string",
         "limit": "integer",

@@ -4868,17 +4868,31 @@ defmodule AtMcp.Spaces do
   and the other feeds answer. Every record read is checked against its
   server's signature (`space.all`).
   """
-  def space_feed(session, space, limit) do
+  def space_feed(session, space, limit, cursor \\ nil) do
     with {:space, space} <- space_uri(space) || :error,
+         {:ok, after_key} <- feed_cursor(cursor),
          {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
       n = limit || AtMcp.Effects.page_limits().default
 
-      # The page: the newest first, decided in full only for what it shows.
-      pick = fn skeleton ->
+      # The page: the newest first, in a total order (time, then URI) so a
+      # cursor names one place in it; decided in full only for what it shows.
+      # One more than the page is taken, to tell whether a next page exists.
+      ordered = fn skeleton ->
         skeleton
-        |> Enum.sort_by(&(&1["indexedAt"] || ""), :desc)
-        |> Enum.take(n)
-        |> Enum.map(&{&1["uri"], nil})
+        |> Enum.map(&{feed_key(&1), &1["uri"]})
+        |> Enum.sort(:desc)
+        |> Enum.drop_while(fn {key, _} -> after_key != nil and key >= after_key end)
+      end
+
+      # The page, and where it ended: the next page starts after its last
+      # place in the full order, whatever was shown or withheld on this one.
+      # (`shown/5` builds the skeleton and calls pick once, in this process.)
+      ended = make_ref()
+
+      pick = fn skeleton ->
+        page = skeleton |> ordered.() |> Enum.take(n + 1)
+        if length(page) > n, do: Process.put(ended, page |> Enum.at(n - 1) |> elem(0))
+        page |> Enum.take(n) |> Enum.map(fn {_, uri} -> {uri, nil} end)
       end
 
       {shown, hidden} = shown(session, space, all, pick, nil)
@@ -4888,12 +4902,38 @@ defmodule AtMcp.Spaces do
             do:
               view |> redact(hidden, Session.did(session)) |> AtMcp.Effects.ProtoRune.post_view()
 
-      {:ok, %{count: length(items), items: items, cursor: nil}}
+      next =
+        case Process.delete(ended) do
+          nil -> nil
+          key -> encode_feed_cursor(key)
+        end
+
+      {:ok, %{count: length(items), items: items, cursor: next}}
     else
       :error -> invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
+      :bad_cursor -> invalid("cursor", "isn't a cursor this feed gave")
       error -> error
     end
   end
+
+  # A post's place in a feed, newest first: its time, then its URI.
+  defp feed_key(record), do: {record["indexedAt"] || "", record["uri"] || ""}
+
+  defp encode_feed_cursor({at, uri}), do: Base.url_encode64(at <> "\n" <> uri, padding: false)
+
+  defp feed_cursor(nil), do: {:ok, nil}
+  defp feed_cursor(""), do: {:ok, nil}
+
+  defp feed_cursor(cursor) when is_binary(cursor) do
+    with {:ok, text} <- Base.url_decode64(cursor, padding: false),
+         [at, uri] <- String.split(text, "\n", parts: 2) do
+      {:ok, {at, uri}}
+    else
+      _ -> :bad_cursor
+    end
+  end
+
+  defp feed_cursor(_), do: :bad_cursor
 
   @doc """
   The thread around a post in a space, as `get_thread` answers one: its

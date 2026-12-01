@@ -76,7 +76,9 @@ defmodule AtMcp.ToolSetTest do
   # revoke_agent_sessions and stop_agent saying what ends at the PDS and when
   # the rest does (revocation_complete_at), instead of "every app", and +100
   # for update_note saying who can read notes in words, not "state space".
-  @full_bound 136_900
+  # 2026-12-01: +100 for get_space_feed's cursor, so every post of a long
+  # group feed can be read; full set only.
+  @full_bound 137_000
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

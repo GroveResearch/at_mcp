@@ -2746,6 +2746,48 @@ defmodule AtMcp.SpacesSessionTest do
                      5_000
     end
 
+    # A feed longer than a page: every post is reachable, page by page, each
+    # once, newest first, and the last page gives no cursor.
+    test "a group's feed pages with a cursor through every post", ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      feed = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      posts =
+        for i <- 1..7 do
+          rkey = "3kp#{i}"
+
+          %{
+            "repo" => me,
+            "collection" => col,
+            "rkey" => rkey,
+            "uri" => "#{feed}/#{me}/#{col}/#{rkey}",
+            "cid" => "bafy#{rkey}",
+            "valid" => true,
+            "record" => %{"text" => "post #{i}", "createdAt" => "2026-11-28T10:0#{i}:00.000Z"}
+          }
+        end
+
+      File.write!(ctx.fixture, Jason.encode!(%{all: %{feed => posts}}))
+
+      read = fn cursor -> AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, 3, cursor]) end
+
+      assert {:ok, %{items: first, cursor: c1}} = read.(nil)
+      assert is_binary(c1)
+      assert {:ok, %{items: second, cursor: c2}} = read.(c1)
+      assert is_binary(c2)
+      assert {:ok, %{items: last, cursor: nil}} = read.(c2)
+
+      texts = Enum.map(first ++ second ++ last, & &1.text)
+      assert texts == for(i <- 7..1//-1, do: "post #{i}")
+      assert length(last) == 1
+
+      assert {:error, %AtMcp.Effects.Failure{} = bad} = read.("not a cursor")
+      assert inspect(bad) =~ "cursor"
+    end
+
     # As group-host's moderation and the web app's moderation read it: only
     # the group's own `!takedown` labels count. A taken-down post that has
     # replies stays as a placeholder, without its text.

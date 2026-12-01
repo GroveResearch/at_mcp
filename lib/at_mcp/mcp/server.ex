@@ -4107,14 +4107,15 @@ defmodule AtMcp.MCP.Server do
     )
 
     param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("posts"))
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
     param(:detail, :string, AtMcp.MCP.Schemas.post_detail())
     param(:since, :string, AtMcp.MCP.Schemas.since())
     param(:mark_read, :boolean, AtMcp.MCP.Schemas.mark_read())
 
     run(fn a, state ->
       AtMcp.MCP.Tools.page(
-        fn limit, _cursor ->
-          AtMcp.Effects.spaces(state.effects, :space_feed, [Map.fetch!(a, :space), limit])
+        fn limit, cursor ->
+          AtMcp.Effects.spaces(state.effects, :space_feed, [Map.fetch!(a, :space), limit, cursor])
         end,
         a,
         state,
