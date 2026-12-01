@@ -588,23 +588,23 @@ defmodule AtMcp.MCP.Tools do
   # A record that lives only in a space (a private note, a group's records)
   # given to put_record: written to the public repository it would be public.
   def respond({:error, {:space_collection, collection}}, state) do
-    notes? = String.starts_with?(collection, "town.delve.notes.")
+    notes? = String.starts_with?(String.downcase(collection), "town.delve.notes.")
 
     said =
       if notes?,
         do:
-          ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, and update_note to change one (update_note needs a connection with --scope manage: ask the person who runs you). Nothing was written.",
+          ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, update_note to change one and delete_note to delete one (update_note and delete_note need a connection with --scope manage: ask the person who runs you). Nothing was written or deleted.",
         else:
-          ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write them. Nothing was written."
+          ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write and delete them. Nothing was written or deleted."
 
     error(
       state,
       "invalid_arguments",
       cat([~L"error: collection: ", ident(collection), said]),
-      stop(~L"Trying again with put_record will not help."),
+      stop(~L"Trying again with put_record or delete_record will not help."),
       %{
         problems: [%{path: "collection", message: "lives in a space, not the public repository"}],
-        tools: if(notes?, do: ["create_note", "update_note"], else: [])
+        tools: if(notes?, do: ["create_note", "update_note", "delete_note"], else: [])
       }
     )
   end

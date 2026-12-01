@@ -59,7 +59,7 @@ defmodule AtMcp.SpaceCollectionGuardTest do
     assert text =~ "create_note"
     assert text =~ "update_note"
     assert text =~ "--scope manage"
-    assert text =~ "Nothing was written."
+    assert text =~ "Nothing was written or deleted."
   end
 
   test "a cid for a record that isn't in the public repository says so, not that it changed" do

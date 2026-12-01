@@ -2033,6 +2033,16 @@ defmodule AtMcp.Reading do
         ~L")."
       ])
 
+  # A delete that found nothing at the key: nothing was there, and nothing
+  # was deleted, never "Done".
+  defp written_line("delete_record", %{"unchanged" => true} = r),
+    do:
+      cat([
+        ~L"Nothing was there: no record at ",
+        ident(r["uri"]),
+        ~L" in this account's public repository, so nothing was deleted."
+      ])
+
   # Any other write: what was done, with the facts it answered.
   defp written_line(tool, r) do
     facts =
