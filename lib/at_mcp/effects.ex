@@ -3824,7 +3824,7 @@ defmodule AtMcp.Effects do
   defp write_once(backend, session, fun, counted) do
     case fun.(backend, session) do
       {:error, reason} = err ->
-        if auth_refused?(reason),
+        if auth_refused?(reason) and not paused?(reason),
           do: retry_after_recovery(session, fun, counted),
           else: err
 
@@ -3858,6 +3858,11 @@ defmodule AtMcp.Effects do
       {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} = refused ->
         refused
 
+      # Its principal's account is deactivated, so the PDS pauses it: nothing
+      # was revoked, and it resumes when that account is reactivated.
+      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused ->
+        paused
+
       # Recovery failed, so the credential is refused and the account is now
       # logged out. Reporting the service's original complaint would send an
       # agent to edit its request when the request was never the problem.
@@ -3881,13 +3886,14 @@ defmodule AtMcp.Effects do
   defp invoke_with_recovery(backend, session, fun) do
     case fun.(backend, session) do
       {:error, reason} = err ->
-        if auth_refused?(reason) do
+        if auth_refused?(reason) and not paused?(reason) do
           case recover_session(session) do
             {:ok, backend, session} -> fun.(backend, session)
             {:error, :account_identity_changed} = mismatch -> mismatch
             # The account's login key itself was refused: that, not the
             # request's complaint, is what the agent needs to know.
             {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} = refused -> refused
+            {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused -> paused
             {:error, _} -> err
           end
         else
@@ -3902,6 +3908,16 @@ defmodule AtMcp.Effects do
   # The backend says whether its service refused the credential; a reason it did
   # not classify is not one to guess about from a status code or error text.
   defp auth_refused?(reason), do: AtMcp.Effects.Failure.kind(reason) == :auth_refused
+
+  # A paused agent (its principal's account deactivated) keeps its session:
+  # the PDS revoked nothing, so signing in again can't help, and the same
+  # session works once that account is reactivated.
+  defp paused?(%AtMcp.Effects.Failure{detail: "AgentPaused"}), do: true
+
+  defp paused?(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
+    do: String.contains?(message, "This agent is paused")
+
+  defp paused?(_reason), do: false
 
   defp recover_session(stale), do: GenServer.call(owner(), {:recover, stale}, :infinity)
 
@@ -4425,6 +4441,11 @@ defmodule AtMcp.Effects do
   defp session_result({:recover, stale}, backend, credentials, can_login?) do
     case backend.refresh(stale) do
       {:ok, fresh} -> {:refreshed, fresh}
+      # Paused (its principal's account deactivated): signing in again would
+      # be refused the same way, and says nothing more. The session is kept:
+      # a pause revokes nothing, so it works again once that account is
+      # reactivated, and no signed authorize is spent meanwhile.
+      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused -> {:paused, paused}
       {:error, _} -> {:relogin, relogin(backend, credentials, can_login?)}
     end
   end
@@ -4469,6 +4490,10 @@ defmodule AtMcp.Effects do
         {:relogin, {:error, reason}} ->
           {%{state | logged_in?: false, backend_state: nil}, {:error, reason}}
 
+        # Paused: the session stays as it was (`session_result/4`).
+        {:paused, {:error, reason}} ->
+          {state, {:error, reason}}
+
         {:login, {:error, reason}} ->
           {state, {:error, reason}}
 
@@ -4487,7 +4512,7 @@ defmodule AtMcp.Effects do
   # A sign-in refused for the account itself (its principal stopped it or
   # replaced its key, or the account is deactivated) is kept until the
   # next one succeeds, for `at_mcp-accounts status`.
-  @stopped_details ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+  @stopped_details ~w(key_refused AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
        when detail in @stopped_details,

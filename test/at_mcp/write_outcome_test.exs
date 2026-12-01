@@ -19,6 +19,19 @@ defmodule AtMcp.WriteOutcomeTest do
 
     def login(_opts), do: {:error, AtMcp.Effects.Failure.new(:auth_refused)}
 
+    # The PDS's answer to a paused agent's sign-in (its principal's account
+    # deactivated), exactly as it sends it.
+    def refresh(%{mode: :paused_sign_in} = session) do
+      Agent.update(session.ledger, &Map.update!(&1, :refreshes, fn n -> n + 1 end))
+
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         status: 401,
+         detail: "AgentPaused",
+         message: "This agent is paused: its principal's account is deactivated"
+       )}
+    end
+
     def refresh(%{mode: :auth_refused_permanently} = session) do
       Agent.update(session.ledger, &Map.update!(&1, :refreshes, fn n -> n + 1 end))
       {:error, AtMcp.Effects.Failure.new(:auth_refused, detail: :refresh_refused)}
@@ -32,7 +45,31 @@ defmodule AtMcp.WriteOutcomeTest do
     defp perform(session, text) do
       Agent.update(session.ledger, &Map.update!(&1, :attempts, fn n -> n + 1 end))
 
-      if session.mode in [:auth_refused, :auth_refused_permanently] do
+      cond do
+        session.mode == :pausable and Agent.get(session.ledger, &Map.get(&1, :paused, false)) ->
+          # The PDS's answer to a paused agent's call, exactly as it sends it.
+          {:error,
+           AtMcp.Effects.Failure.new(:auth_refused,
+             status: 401,
+             detail: "AgentPaused",
+             message: "This agent is paused: its principal's account is deactivated"
+           )}
+
+        session.mode == :pausable ->
+          Agent.update(
+            session.ledger,
+            &Map.update!(&1, :records, fn records -> records ++ [text] end)
+          )
+
+          {:ok, %{uri: "at://did:plc:fixture/app.bsky.feed.post/1"}}
+
+        true ->
+          perform_mode(session, text)
+      end
+    end
+
+    defp perform_mode(session, text) do
+      if session.mode in [:auth_refused, :auth_refused_permanently, :paused_sign_in] do
         # The backend declares the credential was refused; AtMcp may recover once.
         {:error, AtMcp.Effects.Failure.new(:auth_refused, status: 400, detail: :expired_token)}
       else
@@ -81,6 +118,56 @@ defmodule AtMcp.WriteOutcomeTest do
   # update_seen is documented as not counting against the write quota. Its recovery retry must not
   # take one either, or marking notifications seen would spend an account's
   # writes and be refused once they ran out.
+  @paused_text "This agent is paused: its principal's account is deactivated. Nothing was applied."
+
+  test "a paused agent's call says agent_paused, keeps its session and signs in nowhere" do
+    {effects, ledger} = fixture(:pausable)
+    Agent.update(ledger, &Map.put(&1, :paused, true))
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"} = paused} =
+             AtMcp.Effects.post(effects, "while paused")
+
+    assert AtMcp.Effects.logged_in?(effects)
+    assert Agent.get(ledger, & &1.refreshes) == 0
+
+    assert {:ok,
+            %{
+              isError: true,
+              structuredContent: %{code: "agent_paused", retry: "no"},
+              content: [%{text: text}]
+            }, :state} = AtMcp.MCP.Tools.respond({:error, paused}, :state)
+
+    assert text =~ @paused_text
+    assert text =~ "resumes by itself when its principal's account is reactivated"
+    refute text =~ "stopped"
+
+    # Reactivated: the same session acts again, with no reload or sign-in.
+    Agent.update(ledger, &Map.put(&1, :paused, false))
+    assert {:ok, _} = AtMcp.Effects.post(effects, "after reactivation")
+    assert Agent.get(ledger, & &1.refreshes) == 0
+  end
+
+  test "a sign-in refused AgentPaused says agent_paused, not agent_stopped or account_authentication_failed" do
+    {effects, _ledger} = fixture(:paused_sign_in)
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"} = paused} =
+             AtMcp.Effects.post(effects, "while paused")
+
+    assert {:ok, %{structuredContent: %{code: "agent_paused"}, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, paused}, :state)
+
+    assert text =~ @paused_text
+
+    # The session is kept, not dropped: no new sign-in is spent while paused,
+    # and the next call is answered agent_paused again, not a login failure.
+    assert AtMcp.Effects.logged_in?(effects)
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} =
+             AtMcp.Effects.post(effects, "still paused")
+
+    assert AtMcp.Effects.logged_in?(effects)
+  end
+
   test "a credential that cannot be renewed is reported as such, not as a bad request" do
     {effects, _ledger} = fixture(:auth_refused_permanently)
 

@@ -25,6 +25,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
 import { dpopProof, loadKey, type LoginKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
+import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
 import { withFileLock } from './lock.ts'
 import { join } from 'node:path'
@@ -40,6 +41,8 @@ export type OAuthConfig = {
   handleResolver?: string
   allowHttp?: boolean
   tosHash?: string
+  /** How many signed authorizes this process sends per window (`SignInBudget`). */
+  signInBudget?: { max?: number; windowMs?: number }
 }
 
 export type Credentials = {
@@ -71,6 +74,8 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  /** Every signed authorize this process sends takes a slot here first. */
+  budget: SignInBudget
   // The DIDs whose session last failed to refresh, so that is logged once.
   #refreshFailing = new Set<string>()
   // Sign-ins a person approves in a browser (`begin`), by their state, until
@@ -84,6 +89,7 @@ export class OAuthSessions {
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
     this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
+    this.budget = new SignInBudget(config.signInBudget?.max, config.signInBudget?.windowMs)
   }
 
   // One client per scope, since a loopback client's id carries its scope.
@@ -248,12 +254,23 @@ export class OAuthSessions {
   async login({ account, keyFile, scope }: Relogin) {
     const key = await loadKey(keyFile)
     const client = this.client(scope)
+    // Held by the budget: send nothing, not even the unsigned requests
+    // before the signed one (the PDS limits those too).
+    this.budget.check()
     let url: URL
     try {
       url = await client.authorize(account, { scope })
     } catch (err) {
+      // The client's OAuthResponseError (on the error or its cause) holds
+      // the PDS's answer: its Retry-After is read as for a signed authorize.
+      const answer = [err, (err as { cause?: unknown }).cause].find(
+        (e): e is { response: Response } => (e as { response?: unknown })?.response instanceof Response,
+      )?.response
+      if (answer?.status === 429) throw this.#limited(answer)
       if (/\b429\b|rate.?limit/i.test(String((err as Error).message))) {
-        throw refused('rate_limited', `the PDS is limiting sign-ins from this address: ${(err as Error).message}`, { retryAfter: null })
+        // A limit said without the answer's headers: the budget's default wait.
+        const retryAfter = this.budget.limited(null)
+        throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429); retry after ${retryAfter} s`, { retryAfter, status: 429 })
       }
       const cause = (err as { cause?: Error }).cause
       throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
@@ -313,7 +330,7 @@ export class OAuthSessions {
       headers: { accept: 'application/json' },
       redirect: 'manual',
     })
-    if (preview.status === 429) throw rateLimited(preview)
+    if (preview.status === 429) throw this.#limited(preview)
     const type = preview.headers.get('content-type') ?? ''
     if (!preview.ok || !type.includes('application/json')) {
       throw refused(
@@ -350,6 +367,9 @@ export class OAuthSessions {
 
     let nonce = preview.headers.get('dpop-nonce') ?? undefined
     for (let attempt = 0; attempt < 2; attempt++) {
+      // The PDS counts every signed authorize against the address, a refused
+      // one too: none is sent past this process's budget.
+      this.budget.take()
       const token = await wmToken(key, url.origin, { tosHash: this.config.tosHash })
       const proof = await dpopProof(key, 'GET', url, { accessToken: token, nonce })
       const res = await fetch(url, {
@@ -365,7 +385,7 @@ export class OAuthSessions {
         }
         return new URL(location)
       }
-      if (res.status === 429) throw rateLimited(res)
+      if (res.status === 429) throw this.#limited(res)
       const err = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
       if (res.status === 401 && err.error === 'use_dpop_nonce' && attempt === 0) {
         nonce = res.headers.get('dpop-nonce') ?? nonce
@@ -373,6 +393,11 @@ export class OAuthSessions {
       }
       if (res.status === 401 && err.error === 'tos_changed') {
         throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
+      }
+      // A deactivated principal's agent is paused, not revoked: its key and
+      // sessions work again once that account is reactivated.
+      if ((res.status === 401 || res.status === 403) && err.error === 'AgentPaused') {
+        throw refused('AgentPaused', err.error_description ?? "This agent is paused: its principal's account is deactivated")
       }
       if (res.status === 401 || res.status === 403) {
         throw authRefused(
@@ -526,6 +551,18 @@ export class OAuthSessions {
     }
   }
 
+  // A 429: no signed authorize leaves this process until it has passed.
+  #limited(res: Response) {
+    const err = rateLimited(res)
+    const waited = this.budget.limited((err.details?.retryAfter as number | null) ?? null)
+    // A 429 that said no wait: the budget's own, said.
+    if (err.details && err.details.retryAfter == null) {
+      err.details.retryAfter = waited
+      return indeterminate('rate_limited', `${err.message}; retry after ${waited} s`, err.details)
+    }
+    return err
+  }
+
   async status(did: string) {
     const saved = await this.sessions.get(did)
     if (!saved) return { did, held: false }
@@ -626,10 +663,37 @@ export function isServiceUrl(account: string): boolean {
   return /^https?:\/\//.test(account)
 }
 
+/**
+ * Retry-After's seconds: a number of seconds, or an HTTP date (RFC 9110),
+ * counted from `now`. Null when it says neither, or a time already past.
+ */
+export function retryAfterSeconds(value: string | null, now = Date.now()): number | null {
+  if (value == null || value.trim() === '') return null
+  const v = value.trim()
+  if (/^\d+$/.test(v)) return Number(v) > 0 ? Number(v) : null
+  const at = Date.parse(v)
+  if (Number.isNaN(at)) return null
+  const s = Math.ceil((at - now) / 1000)
+  return s > 0 ? s : null
+}
+
+/**
+ * RateLimit-Reset's seconds to wait. atproto services send the reset time
+ * as a Unix timestamp (as @atproto/lex-rpc reads it); a small number is
+ * read as seconds from now, as the IETF draft has it. Null when it is
+ * neither, or already past.
+ */
+export function rateLimitResetSeconds(value: string | null, now = Date.now()): number | null {
+  if (value == null || !/^\d+$/.test(value.trim())) return null
+  const n = Number(value.trim())
+  const s = n > 1e9 ? Math.ceil(n - now / 1000) : n
+  return s > 0 ? s : null
+}
+
 /** A 429: the PDS limits signed authorizes per address. Says how long to wait, when it says. */
 function rateLimited(res: Response) {
-  const after = Number(res.headers.get('retry-after'))
-  const reset = Number(res.headers.get('ratelimit-reset'))
-  const retryAfter = Number.isFinite(after) && after > 0 ? after : Number.isFinite(reset) && reset > 0 ? reset : null
-  return refused('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter })
+  const retryAfter = retryAfterSeconds(res.headers.get('retry-after')) ?? rateLimitResetSeconds(res.headers.get('ratelimit-reset'))
+  // Indeterminate: the same sign-in may pass once the wait is over. The
+  // status says the PDS answered so, not at_mcp's own budget.
+  return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter, status: 429 })
 }

@@ -239,8 +239,23 @@ defmodule AtMcp.MCP.HTTP do
 
   defp effects(account) do
     case AtMcp.Identity.effects_name(account) do
-      nil -> {:error, 503, %{error: "account_unavailable"}}
+      nil -> {:error, 503, unavailable(account)}
       effects -> {:ok, effects}
+    end
+  end
+
+  # Why the account isn't running, when its last start failed: the
+  # service's status and error name, and how long a rate limit asked to wait
+  # (AtMcp.Accounts.Unavailable, which keeps no credential).
+  defp unavailable(account) do
+    case AtMcp.Accounts.Unavailable.get(account) do
+      nil ->
+        %{error: "account_unavailable"}
+
+      reason ->
+        Map.put(reason, :error, "account_unavailable")
+        |> Map.put(:upstream_error, reason[:error])
+        |> Map.reject(fn {_, v} -> is_nil(v) end)
     end
   end
 

@@ -39,7 +39,7 @@ defmodule AtMcp.Effects.Failure do
   """
 
   @enforce_keys [:kind]
-  defstruct [:kind, :status, :message, :detail, :service]
+  defstruct [:kind, :status, :message, :detail, :service, :retry_after]
 
   @type kind :: :refused | :auth_refused | :indeterminate | :unreadable
   @type t :: %__MODULE__{
@@ -47,7 +47,8 @@ defmodule AtMcp.Effects.Failure do
           status: pos_integer() | nil,
           message: String.t() | nil,
           detail: term(),
-          service: :group_host | nil
+          service: :group_host | nil,
+          retry_after: pos_integer() | nil
         }
 
   @doc "Build a failure of one kind."
@@ -58,7 +59,8 @@ defmodule AtMcp.Effects.Failure do
       status: Keyword.get(opts, :status),
       message: Keyword.get(opts, :message),
       detail: Keyword.get(opts, :detail),
-      service: Keyword.get(opts, :service)
+      service: Keyword.get(opts, :service),
+      retry_after: Keyword.get(opts, :retry_after)
     }
   end
 

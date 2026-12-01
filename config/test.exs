@@ -39,7 +39,10 @@ config :at_mcp,
   strict_reading: true,
   # No link card is looked up from Bluesky's card service, which is past this
   # machine. The tests of `AtMcp.LinkCards` name one on localhost.
-  card_service: nil
+  card_service: nil,
+  # Tests sign in far more often than a real address may (the helper's
+  # SignInBudget has tests of its own).
+  spaces_sign_in_budget: %{max: 100_000}
 
 config :logger, level: :warning
 

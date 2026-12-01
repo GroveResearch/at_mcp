@@ -384,6 +384,7 @@ defmodule AtMcp.Spaces.Helper do
     }
     |> put_present(:plcDirectoryUrl, plc)
     |> put_present(:handleResolver, handle_resolver)
+    |> put_present(:signInBudget, Application.get_env(:at_mcp, :spaces_sign_in_budget))
   end
 
   defp put_present(map, _key, nil), do: map
@@ -470,7 +471,10 @@ defmodule AtMcp.Spaces.Helper do
           else: data["code"]
         ),
       status: data["status"],
-      message: error["message"]
+      message: error["message"],
+      # A sign-in that was limited: the seconds to wait before the next.
+      retry_after:
+        if(is_integer(data["retryAfter"]) and data["retryAfter"] > 0, do: data["retryAfter"])
     )
   end
 

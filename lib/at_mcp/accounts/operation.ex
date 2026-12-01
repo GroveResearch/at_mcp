@@ -81,15 +81,18 @@ defmodule AtMcp.Accounts.Operation do
             true -> prepare(ctx, id, plan.configs[id], false)
           end
 
-        %{
-          id: id,
-          status:
-            case result do
-              {:ok, _} -> "ready"
-              {:error, :account_disconnected} -> "disconnected"
-              _ -> "unavailable"
-            end
-        }
+        case result do
+          {:ok, _} ->
+            %{id: id, status: "ready"}
+
+          {:error, :account_disconnected} ->
+            %{id: id, status: "disconnected"}
+
+          error ->
+            # Why, so a rate limit or a refusal isn't a bare "unavailable"
+            # (AtMcp.Accounts.Unavailable keeps no credential).
+            Map.merge(%{id: id, status: "unavailable"}, AtMcp.Accounts.Unavailable.reason(error))
+        end
       end)
 
     {:ok,
@@ -172,7 +175,16 @@ defmodule AtMcp.Accounts.Operation do
       end
 
     :ok = account(ctx, {:starting, id, false})
-    if not match?({:ok, _}, result), do: stop(ctx, id)
+
+    case result do
+      {:ok, _} ->
+        AtMcp.Accounts.Unavailable.clear(id)
+
+      error ->
+        AtMcp.Accounts.Unavailable.put(id, error)
+        stop(ctx, id)
+    end
+
     result
   end
 

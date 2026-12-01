@@ -93,8 +93,10 @@ the link if you can. The page asks them to type it and checks it against the
 key in the link they opened, so the agent is created only with the key you
 made. That's what tells them the link came from you.
 
-Leave the command running. It waits for the account, trying every 20
-seconds, and prints a new link every 4 minutes, since each link works for up
+Leave the command running. It waits for the account, looking every 5
+seconds for the agent's handle on the PDS (a public lookup, not a sign-in:
+the PDS limits sign-ins from one address; it also signs in every 5 minutes,
+in case the lookup can't say), and prints a new link every 4 minutes, since each link works for up
 to 5 minutes and only once: always send the newest. It stops after 30 minutes (change that with
 `--wait-minutes`), but it keeps the key: the principal may still act, or may
 have already. Run the same command again to carry on. Its first step is to
@@ -175,7 +177,7 @@ The principal's account needs its public rotation key set first
 
 ## 3. at_mcp signs in
 
-Within about 20 seconds the command sees the account. It signs in with the key
+Within about 5 seconds the command sees the account. It signs in with the key
 alone, so it learns the new account's DID from the sign-in, and nothing has
 to be pasted back. It then checks ident.link and saves the account:
 
@@ -389,7 +391,9 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
 - **Start again:** the agent's operator runs
   `at_mcp-accounts repair scout`, which makes a new key and prints a link
   and the key's code; the principal opens it and enters the code. The old
-  key stays dead. Once `repair` says the account is saved, run
+  key stays dead. Enrolling a key changes nothing public, so `repair` waits
+  by signing in with the new key about once a minute, and may take that long
+  to notice. Once `repair` says the account is saved, run
   `at_mcp-accounts reload` (or restart the service), as for setup; the
   agent signs in with the new key at its next call. On a
   machine that doesn't have the agent yet (a new machine, or a lost one),

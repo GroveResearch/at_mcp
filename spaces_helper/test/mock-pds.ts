@@ -16,6 +16,8 @@ export type MockPds = {
   handle: string
   enroll(jkt: string): void
   revokeKey(): void
+  /** Pauses the agent, as the PDS does while its principal's account is deactivated: nothing revoked. */
+  pause(paused: boolean): void
   previews: number
   consents: number
   tokensIssued: number
@@ -23,6 +25,17 @@ export type MockPds = {
   noExtension?: boolean
   /** Answer this many authorize fetches 429, as the PDS's per-address limit does. */
   limitAuthorize?: number
+  /** Answer this many pushed authorization requests 429. */
+  limitPar?: number
+  /** Signed authorizes received (each counts against the address, as the PDS's limit counts them). */
+  signedAuthorizes: number
+  /** Pushed authorization requests received. */
+  pars: number
+  /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
+  signedLimit?: number
+  signedLimited: number
+  /** The headers a signedLimit 429 carries (default: retry-after 300). */
+  signedLimitHeaders?: Record<string, string>
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
@@ -54,6 +67,7 @@ export async function startMockPds(): Promise<MockPds> {
   // browser instead of the one asked for.
   const otherDid = 'did:plc:otheraccountaaaaaaaaaaaa'
   let enrolled: string | null = null
+  let paused = false
   const requests = new Map<string, { params: URLSearchParams; used: boolean }>()
   const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string; sub?: string }>()
   // Each refresh token with the scope and the client it was issued to, and
@@ -85,6 +99,11 @@ export async function startMockPds(): Promise<MockPds> {
       }
       if (url.pathname === '/.well-known/oauth-authorization-server') return send(200, asMetadata())
       if (url.pathname === '/oauth/par' && req.method === 'POST') {
+        state.pars++
+        if (state.limitPar) {
+          state.limitPar--
+          return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
+        }
         const params = new URLSearchParams(await read(req))
         const requestUri = `urn:ietf:params:oauth:request_uri:req-${randomBytes(8).toString('hex')}`
         requests.set(requestUri, { params, used: false })
@@ -186,6 +205,11 @@ export async function startMockPds(): Promise<MockPds> {
       return send(200, { consent_request: preview, how_to_consent: 'sign it' })
     }
     if (!auth.startsWith('DPoP ')) return send(401, { error: 'invalid_token' })
+    state.signedAuthorizes++
+    if (state.signedLimit != null && state.signedAuthorizes > state.signedLimit) {
+      state.signedLimited++
+      return send(429, { error: 'rate_limit_exceeded' }, state.signedLimitHeaders ?? { 'retry-after': '300' })
+    }
     const wm = auth.slice(5)
     const proof = String(req.headers.dpop ?? '')
     const header = decodeProtectedHeader(proof)
@@ -200,6 +224,7 @@ export async function startMockPds(): Promise<MockPds> {
     const { payload: wp } = await jwtVerify(wm, key, { typ: 'wm+jwt', audience: origin })
     const jkt = await calculateJwkThumbprint(jwk, 'sha256')
     if ((wp.cnf as { jkt?: string })?.jkt !== jkt) return send(401, { error: 'invalid_token' })
+    if (paused) return send(401, { error: 'AgentPaused', error_description: "This agent is paused: its principal's account is deactivated" })
     if (jkt !== enrolled) return send(401, { error: 'invalid_token', error_description: 'key not enrolled' })
     const hint = p.get('login_hint')
     if (hint && hint !== handle && hint !== did) return send(403, { error: 'access_denied' })
@@ -281,6 +306,7 @@ export async function startMockPds(): Promise<MockPds> {
     did,
     handle,
     enroll: (jkt: string) => (enrolled = jkt),
+    pause: (p: boolean) => void (paused = p),
     revokeKey: () => {
       enrolled = null
       refreshTokens.clear()
@@ -289,6 +315,9 @@ export async function startMockPds(): Promise<MockPds> {
     revokesRefused: 0,
     liveRefreshTokens: () => refreshTokens.size,
     previews: 0,
+    signedAuthorizes: 0,
+    pars: 0,
+    signedLimited: 0,
     consents: 0,
     tokensIssued: 0,
     refreshes: 0,

@@ -1710,6 +1710,7 @@ A read. Its text is a reading in words, unless `format: "json"` makes it the JSO
 
 Arguments:
 
+- `cursor` (string): Continuation cursor returned by the previous page
 - `detail` (string): How much of each post to show. "full" (the default) shows the whole post. "brief" shows one line per post: the author, the time, the first line of the text, the counts and the uri. Pass a uri to get_posts to read that post in full.
 - `format` (string): "json" returns every field as JSON, for a program.
 - `limit` (integer): Max posts (1-50)

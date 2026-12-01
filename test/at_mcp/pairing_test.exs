@@ -99,8 +99,178 @@ defmodule AtMcp.PairingTest do
       get_json: get_json,
       say: &send(test, {:said, &1}),
       sleep: fn ms -> Agent.update(clock, &(&1 + ms)) end,
+      jitter: & &1,
       now_ms: fn -> Agent.get(clock, & &1) end
     }
+  end
+
+  defp setup_opts,
+    do: %{
+      principal: @principal,
+      name: "scout",
+      handle: nil,
+      service: @service,
+      key_file: Path.join(AtMcp.Spaces.keys_dir(), "k.json"),
+      scope: "atproto",
+      web_origin: "https://web.example",
+      wait_ms: 30 * 60_000
+    }
+
+  # The PDS counts every signed sign-in against the address (30 per 5
+  # minutes): a setup waits by looking for its handle, which costs none.
+  test "a setup waiting 5 minutes for the principal signs in twice: once before the link, once when the handle exists" do
+    base = fakes(known_after: 1)
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" = url ->
+        if base.now_ms.() >= 5 * 60_000,
+          do: {:ok, %{"did" => @agent}},
+          else:
+            (
+              send(self(), {:looked, url})
+              {:error, {:http, 400}}
+            )
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, %{did: @agent}} = AtMcp.Pairing.setup(setup_opts(), %{base | get_json: get_json})
+    msgs = drain()
+    assert length(for {:login, _} <- msgs, do: 1) == 2
+    assert length(for {:looked, _} <- msgs, do: 1) >= 50
+  end
+
+  # A 400 from resolveHandle may not mean "no such handle": a setup still
+  # signs in every 5 minutes, so it finds the account all the same.
+  test "a setup whose handle lookup always answers 400 still finds the account, signing in every 5 minutes" do
+    base = fakes(known_after: 1)
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        {:error, {:http, 400}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, %{did: @agent}} = AtMcp.Pairing.setup(setup_opts(), %{base | get_json: get_json})
+    assert length(for {:login, _} <- drain(), do: 1) == 2
+    assert base.now_ms.() >= 5 * 60_000 and base.now_ms.() < 6 * 60_000
+  end
+
+  # A wait no PDS would mean (a reset time read as seconds) can't hold a
+  # setup past its deadline: each wait is at most the PDS's 5-minute window.
+  test "a limited sign-in with an absurd wait still ends at the setup's deadline" do
+    test = self()
+    base = fakes()
+
+    helper = fn
+      "oauth.login", params ->
+        send(test, {:login, params})
+
+        {:error,
+         Failure.new(:indeterminate,
+           detail: "rate_limited",
+           message: "429",
+           retry_after: 1_764_560_000
+         )}
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    opts = %{setup_opts() | wait_ms: 20 * 60_000}
+
+    assert {:error, :pairing_timeout} =
+             AtMcp.Pairing.setup(opts, %{base | helper: helper})
+
+    assert base.now_ms.() <= 20 * 60_000 + 60_000
+
+    assert_received {:said,
+                     "Delvetown is limiting sign-ins from this address; trying again in 300 s."}
+  end
+
+  # Jitter is added before the caps: no pause after a limit passes the
+  # PDS's 5-minute window, nor the deadline counted after the sign-in.
+  test "jitter never takes a limited pause past 5 minutes or the deadline" do
+    test = self()
+    base = fakes()
+
+    helper = fn
+      "oauth.login", _ ->
+        # The sign-in itself takes 2 minutes of the clock.
+        base.sleep.(120_000)
+
+        {:error,
+         Failure.new(:indeterminate, detail: "rate_limited", message: "429", retry_after: 300)}
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    deps = %{
+      base
+      | helper: helper,
+        jitter: &(&1 * 2),
+        sleep: fn ms ->
+          send(test, {:slept, ms})
+          base.sleep.(ms)
+        end
+    }
+
+    assert {:error, :pairing_timeout} =
+             AtMcp.Pairing.setup(%{setup_opts() | wait_ms: 11 * 60_000}, deps)
+
+    sleeps = for {:slept, ms} <- drain(), ms > 250, do: ms
+    assert Enum.all?(sleeps, &(&1 <= 300_000)), inspect(sleeps)
+    assert base.now_ms.() <= 11 * 60_000 + 120_000
+  end
+
+  test "a sign-in the PDS limits waits for its Retry-After" do
+    test = self()
+    {:ok, tries} = Agent.start_link(fn -> 0 end)
+    base = fakes()
+
+    helper = fn
+      "oauth.login", params ->
+        send(test, {:login, params})
+
+        case Agent.get_and_update(tries, &{&1 + 1, &1 + 1}) do
+          1 ->
+            {:error, Failure.new(:refused, detail: "key_refused", message: "refused")}
+
+          2 ->
+            {:error,
+             Failure.new(:indeterminate, detail: "rate_limited", message: "429", retry_after: 112)}
+
+          _ ->
+            {:ok, %{"did" => @agent}}
+        end
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        if Agent.get(tries, & &1) >= 1,
+          do: {:ok, %{"did" => @agent}},
+          else: {:error, {:http, 400}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    started = base.now_ms.()
+
+    assert {:ok, _} =
+             AtMcp.Pairing.setup(setup_opts(), %{base | helper: helper, get_json: get_json})
+
+    assert_received {:said,
+                     "Delvetown is limiting sign-ins from this address; trying again in 112 s."}
+
+    assert base.now_ms.() - started >= 112_000
   end
 
   test "setup prints a link bound to the principal and the handle, signs in by key alone, and saves the agent",
@@ -176,10 +346,10 @@ defmodule AtMcp.PairingTest do
                deps
              )
 
-    # 25 refusals at 20 s each is 500 s: links at 0, 240 and 480 s.
+    # 25 refusals a minute apart is 1500 s: links at 0, 240, 480, ... 1440 s.
     msgs = drain()
     proofs = for {:proved, p} <- msgs, do: p
-    assert length(proofs) == 3
+    assert length(proofs) == 7
     # Within the PDS's limit of 30 signed authorizes per 5 minutes per address.
     logins = for {:login, _} <- msgs, do: 1
     assert length(logins) == 26
@@ -2216,7 +2386,7 @@ defmodule AtMcp.PairingTest do
              )
   end
 
-  test "a 429 from the PDS backs off, 60 s doubling to 5 minutes, then polling goes on every 20 s" do
+  test "a 429 from the PDS backs off, 60 s doubling to 5 minutes, then polling goes on every minute" do
     test = self()
     deps = fakes(limited: 4, known_after: 5)
 
@@ -2243,7 +2413,7 @@ defmodule AtMcp.PairingTest do
 
     msgs = drain()
     sleeps = for {:slept, ms} <- msgs, do: ms
-    assert sleeps == [60_000, 120_000, 240_000, 300_000, 20_000]
+    assert sleeps == [60_000, 120_000, 240_000, 300_000, 60_000]
     assert Enum.any?(msgs, &match?({:said, "Delvetown is limiting sign-ins" <> _}, &1))
   end
 

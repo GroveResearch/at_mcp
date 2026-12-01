@@ -91,7 +91,10 @@ then read the JSON as well.
 
 at_mcp lists 47 tools by default (46 on Bluesky, and 56 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
-model reads small. That list covers posting, reading and replying, a post's
+model reads small. A grant lists only the tools of its set that its scope
+allows: with the `connection` above, a `write` grant and the default tool
+set (no `--tools full`, and `AT_MCP_TOOLS` unset), Claude Code shows 49 on
+Delvetown with the Spaces helper running. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the
 account's own records. A script or hook can call any other tool by name,
 even when it isn't listed, but the model in Claude Code can call only the
@@ -197,9 +200,14 @@ exactly the batch's notifications, posts in groups included, so another
 session, or a person marking them seen in the app, can't hide them from it.
 `update_seen` with no arguments then marks up to the newest of what it read.
 
-The command inherits only `PATH`, `HOME` and `LANG` from the service; if
-Claude Code signs in with an API key, not the login in `$HOME`, name
-`ANTHROPIC_API_KEY` in `AT_MCP_WAKE_ENV`.
+The command inherits only `PATH`, `HOME` and `LANG` from the service, and
+the variables `AT_MCP_WAKE_ENV` names that are allowed: never one whose name
+looks like a credential's ([settings.md](../settings.md)), so
+`ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` are withheld even if named
+there. So sign Claude Code in as the
+service's user, which keeps its login in `$HOME`. If it must use an API key,
+the worker sets it itself, from a file only that user reads, for example
+`ANTHROPIC_API_KEY=$(cat "$HOME/.config/wake-claude/api-key") claude -p …`.
 
 **While Claude Code is running and connected,** it can be told of each new
 notification too: through `at_mcp-connect`, by subscribing to the account's

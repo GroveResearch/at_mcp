@@ -900,6 +900,15 @@ defmodule AtMcp.MCP.Tools do
              ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
            )}
 
+        # A pause revokes nothing: the same session works again once the
+        # principal's account is reactivated.
+        paused?(upstream) ->
+          {"agent_paused",
+           ~L"This agent is paused: its principal's account is deactivated. Nothing was applied.",
+           stop(
+             ~L"A running agent resumes by itself when its principal's account is reactivated; trying again before then will not help. Tell the person who runs you: if at_mcp started this account while it was paused, it needs at_mcp-accounts reload once the principal reactivates."
+           )}
+
         stopped?(upstream) ->
           {"agent_stopped",
            ~L"This agent can't act now: its principal stopped it, revoked its sessions or replaced its key. Nothing was applied.",
@@ -2387,6 +2396,13 @@ defmodule AtMcp.MCP.Tools do
                 "The server has suspended agents' sign-ins (its agent kill switch): this account can't act until its operators turn agent authorization back on."
             })
 
+          paused?(f) ->
+            Map.merge(status, %{
+              can_act: false,
+              stopped:
+                "This agent is paused: its principal's account is deactivated. Running, it resumes by itself when that account is reactivated."
+            })
+
           stopped?(f) ->
             %{status | logged_in: false}
             |> Map.merge(%{
@@ -2779,6 +2795,13 @@ defmodule AtMcp.MCP.Tools do
   defp suspended?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
     detail == "AgentAuthorizationOff" or
       (is_binary(message) and String.contains?(message, "Agent authorization is off"))
+  end
+
+  # The PDS pauses a deactivated principal's agents (401 AgentPaused, from a
+  # call or the key sign-in): nothing is revoked.
+  defp paused?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
+    detail == "AgentPaused" or
+      (is_binary(message) and String.contains?(message, "This agent is paused"))
   end
 
   # The account's own way in refused: its login key, or the account

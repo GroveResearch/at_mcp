@@ -653,8 +653,17 @@ before saving. If the login fails, the file stays as it was.
 After `add`, `update` or `remove`, run `reload`. The service compares each
 account's saved configuration with the running one, restarts the changed
 accounts, and reports each as `ready`, `disconnected` or `unavailable`. A
-changed account failing to log in shows as `unavailable`, and `reload` exits
-with an error. Fix the file and run `reload` again.
+changed account failing to log in shows as `unavailable`, with why: `reason`
+(such as `rate_limited`), the service's `http_status` and `error`, for a rate
+limit `retry_after_s`, and a `message`, for example
+`"status":"unavailable","reason":"rate_limited","retry_after_s":30`, and
+`retried`: whether at_mcp tries the account again by itself. It does for a
+failure that may pass (a rate limit, a service that didn't answer); a refused
+credential, or a login as another DID, isn't tried again until the account
+is reconnected or reloaded, and the `message` says which. No credential is
+ever in it. `reload` then exits with an error. An MCP client connecting to
+that account meanwhile gets `account_unavailable` with the same reason. If
+the reason is in the file, fix it and run `reload` again.
 
 `remove` deletes the saved password. The account's write quota count and
 undelivered notifications stay in the state folder. The app password stays
@@ -866,6 +875,15 @@ node name. For example, on a Mac:
 
 Rename the launchd label, paths and log file to match, such as
 `li.example.at_mcp.delve` and `at_mcp-delve.log`.
+
+Sign-ins with a login key count against the PDS's limit for the machine's
+address: 30 per 5 minutes on Delvetown, refused ones included. Each at_mcp
+process sends at most 20 per 5 minutes, so one service and one
+`at_mcp-accounts setup` or `repair` at a time stay under it. Two services
+signing in to the same PDS from one address, or several `setup` or `repair`
+commands at once, can pass it: their sign-ins then wait, and say how long.
+Once signed in, an account isn't signed in again at a restart: its session
+is refreshed, which doesn't count.
 
 ## Troubleshooting
 
