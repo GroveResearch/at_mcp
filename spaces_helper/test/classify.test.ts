@@ -26,3 +26,23 @@ test('a DID the directory has no identity for is refused; a failing directory is
 
   assert.equal(classify(new Error('socket hang up')).data.class, 'indeterminate')
 })
+
+// A session the OAuth client found deleted mid-call (another request's
+// refresh failed and removed it) reaches the helper wrapped by lex-rpc as
+// "Unexpected fetchHandler() error: The session was deleted by another
+// process". It is the session's refusal, as unwrapped: nothing was sent
+// with a valid token, so auth_refused, never an unknown write outcome.
+test('a session error wrapped in an XRPC fetch error is auth_refused, not indeterminate', async () => {
+  const { TokenRefreshError } = await import('@atproto/oauth-client-node')
+  const { XrpcFetchError } = await import('@atproto/lex-rpc')
+  const cause = new TokenRefreshError('did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', 'The session was deleted by another process')
+  const wrapped = new XrpcFetchError('com.atproto.repo.createRecord', cause)
+  assert.match(wrapped.message, /Unexpected fetchHandler\(\) error: The session was deleted by another process/)
+  const out = classify(wrapped)
+  assert.equal(out.data.class, 'auth_refused')
+  assert.equal(out.data.code, 'TokenRefreshError')
+  // Unwrapped too: its name is "Error", its class says what it is.
+  assert.equal(classify(cause).data.class, 'auth_refused')
+  // Any other fetch failure stays indeterminate.
+  assert.equal(classify(new XrpcFetchError('com.atproto.repo.createRecord', new Error('ECONNRESET'))).data.class, 'indeterminate')
+})
