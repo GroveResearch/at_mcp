@@ -662,8 +662,12 @@ failure that may pass (a rate limit, a service that didn't answer); a refused
 credential, or a login as another DID, isn't tried again until the account
 is reconnected or reloaded, and the `message` says which. No credential is
 ever in it. `reload` then exits with an error. An MCP client connecting to
-that account meanwhile gets `account_unavailable` with the same reason. If
-the reason is in the file, fix it and run `reload` again.
+that account meanwhile is still served: `initialize` and `tools/list` answer
+as always, and each tool call answers `account_unavailable` with the same
+reason, `retry: "after"` (with `retry_after` when a rate limit gave a wait)
+when at_mcp tries the account again by itself, or `retry: "no"` when its
+operator must act. If the reason is in the file, fix it and run `reload`
+again.
 
 `remove` deletes the saved password. The account's write quota count and
 undelivered notifications stay in the state folder. The app password stays

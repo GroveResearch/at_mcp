@@ -121,7 +121,17 @@ defmodule AtMcp.HostedReviewTest do
     for _ <- 1..3, do: GrantAttempts.failed(shared)
 
     conn =
-      Plug.Test.conn(:post, "/mcp", "{}")
+      Plug.Test.conn(
+        :post,
+        "/mcp",
+        Jason.encode!(%{
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: %{name: "identity_status", arguments: %{}}
+        })
+      )
+      |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Map.put(:remote_ip, {127, 0, 0, 1})
       |> Plug.Conn.put_req_header("x-forwarded-for", shared)
       |> Plug.Conn.put_req_header("authorization", "Bearer " <> good.token)
@@ -129,6 +139,7 @@ defmodule AtMcp.HostedReviewTest do
 
     refute conn.status == 429
     # Served: past the grant, to the account (which isn't running here).
-    assert Jason.decode!(conn.resp_body)["error"] == "account_unavailable"
+    assert Jason.decode!(conn.resp_body)["result"]["structuredContent"]["code"] ==
+             "account_unavailable"
   end
 end

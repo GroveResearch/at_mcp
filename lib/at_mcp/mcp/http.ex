@@ -106,6 +106,7 @@ defmodule AtMcp.MCP.HTTP do
   @doc false
   def principal(conn) do
     case conn.private do
+      %{at_mcp_effects: nil} -> nil
       %{at_mcp_effects: effects} -> AtMcp.Effects.account_did(effects)
       _ -> nil
     end
@@ -117,11 +118,12 @@ defmodule AtMcp.MCP.HTTP do
     with :ok <- same_origin(conn),
          {:ok, %{account: account, scope: scope, format: format, tools: tools} = granted} <-
            grant(conn),
-         {:ok, effects} <- effects(account),
+         {:ok, effects} <- effects(account, granted),
          :ok <- confirmed_binding(conn, effects) do
       watch_stream(conn)
 
       conn
+      |> put_private(:at_mcp_unavailable, nil)
       |> put_private(:at_mcp_effects, effects)
       |> put_private(:at_mcp_scope, scope)
       |> put_private(:at_mcp_format, format)
@@ -129,7 +131,23 @@ defmodule AtMcp.MCP.HTTP do
       |> put_private(:at_mcp_grant, granted[:id])
       |> authorize(scope, opts)
     else
-      {:error, status, body} -> json(conn, status, body)
+      # The account isn't running (its sign-in failed, or it's starting):
+      # the connection is still served, so its host doesn't mark the whole
+      # server failed and the model has something to tell the person.
+      # initialize and tools/list answer as always; each tool call answers
+      # why, and when to try again (`unavailable_result/3`).
+      {:unavailable, reason, granted} ->
+        conn
+        |> put_private(:at_mcp_unavailable, reason)
+        |> put_private(:at_mcp_effects, nil)
+        |> put_private(:at_mcp_scope, granted.scope)
+        |> put_private(:at_mcp_format, granted.format)
+        |> put_private(:at_mcp_tools, granted.tools)
+        |> put_private(:at_mcp_grant, granted[:id])
+        |> authorize(granted.scope, opts)
+
+      {:error, status, body} ->
+        json(conn, status, body)
     end
   catch
     :exit, _ -> json(conn, 503, %{error: "account_unavailable"})
@@ -237,9 +255,9 @@ defmodule AtMcp.MCP.HTTP do
     end
   end
 
-  defp effects(account) do
+  defp effects(account, granted) do
     case AtMcp.Identity.effects_name(account) do
-      nil -> {:error, 503, unavailable(account)}
+      nil -> {:unavailable, unavailable(account), granted}
       effects -> {:ok, effects}
     end
   end
@@ -277,14 +295,9 @@ defmodule AtMcp.MCP.HTTP do
   defp authorize(%{method: "POST"} = conn, scope, opts) do
     case read_body(conn, length: opts.body_limit, read_length: opts.body_limit) do
       {:ok, body, conn} ->
-        case requested_tool(body) do
-          {:ok, tool, id} ->
-            if AtMcp.Grants.permits_scope?(scope, tool),
-              do: dispatch(assign(conn, :raw_body, body), opts),
-              else: json(conn, 200, out_of_scope(scope, tool, id))
-
-          :none ->
-            dispatch(assign(conn, :raw_body, body), opts)
+        case {conn.private[:at_mcp_unavailable], requested_tool(body)} do
+          {nil, requested} -> authorize_body(conn, body, requested, scope, opts)
+          {reason, requested} -> while_unavailable(conn, body, requested, reason, opts)
         end
 
       _ ->
@@ -293,6 +306,106 @@ defmodule AtMcp.MCP.HTTP do
   end
 
   defp authorize(conn, _scope, opts), do: dispatch(conn, opts)
+
+  defp authorize_body(conn, body, requested, scope, opts) do
+    case requested do
+      {:ok, tool, id} ->
+        if AtMcp.Grants.permits_scope?(scope, tool),
+          do: dispatch(assign(conn, :raw_body, body), opts),
+          else: json(conn, 200, out_of_scope(scope, tool, id))
+
+      :none ->
+        dispatch(assign(conn, :raw_body, body), opts)
+    end
+  end
+
+  # While the account isn't running: what needs no account (initialize, the
+  # lists, ping, notifications) is served as always; a tool call answers
+  # account_unavailable as a tool result the model reads; anything else
+  # that would need the account is a JSON-RPC error saying the same.
+  @served_while_unavailable ~w(initialize ping tools/list resources/list resources/templates/list prompts/list)
+
+  defp while_unavailable(conn, body, requested, reason, opts) do
+    case {requested, Jason.decode(body)} do
+      {{:ok, tool, id}, _} ->
+        json(conn, 200, %{jsonrpc: "2.0", id: id, result: unavailable_result(reason, tool)})
+
+      {:none, {:ok, %{"method" => method}}} when method in @served_while_unavailable ->
+        dispatch(assign(conn, :raw_body, body), opts)
+
+      {:none, {:ok, %{"method" => "notifications/" <> _}}} ->
+        dispatch(assign(conn, :raw_body, body), opts)
+
+      {:none, {:ok, %{"method" => _} = call}} ->
+        json(conn, 200, %{
+          jsonrpc: "2.0",
+          id: Map.get(call, "id"),
+          error: %{code: -32603, message: unavailable_sentence(reason), data: reason}
+        })
+
+      _ ->
+        dispatch(assign(conn, :raw_body, body), opts)
+    end
+  end
+
+  @doc false
+  # A tool call while the account isn't running: an MCP tool result, as any
+  # other refusal is, so the host shows the model the sentence. Retry after
+  # the wait a rate limit gave, when at_mcp tries the account again by
+  # itself; otherwise its operator must act.
+  def unavailable_result(reason, tool) do
+    reason = reason || %{error: "account_unavailable"}
+    message = unavailable_sentence(reason)
+
+    {retry, fields} =
+      case reason do
+        %{retried: false} ->
+          {"no", %{}}
+
+        %{retry_after_s: s} when is_integer(s) and s > 0 ->
+          at =
+            DateTime.utc_now()
+            |> DateTime.add(s, :second)
+            |> DateTime.truncate(:second)
+            |> DateTime.to_iso8601()
+
+          {"after", %{retry_after: at}}
+
+        _ ->
+          {"after", %{}}
+      end
+
+    %{
+      content: [%{type: "text", text: "error: " <> message}],
+      isError: true,
+      structuredContent:
+        Map.merge(
+          %{code: "account_unavailable", tool: tool, message: message, retry: retry},
+          fields
+        )
+        |> Map.merge(Map.take(reason, [:reason, :http_status, :retry_after_s, :retried]))
+    }
+  end
+
+  defp unavailable_sentence(reason) do
+    said =
+      case reason do
+        %{message: m} when is_binary(m) and m != "" -> m
+        _ -> "This account isn't signed in yet, so nothing was done."
+      end
+
+    case reason do
+      %{retried: false} ->
+        said <>
+          " Trying again will not help until its operator acts: tell the person who runs you."
+
+      %{retry_after_s: s} when is_integer(s) and s > 0 ->
+        said <> " Nothing was done; try again in about #{s} s."
+
+      _ ->
+        said <> " Nothing was done; try again in a minute."
+    end
+  end
 
   # Only `tools/call` names a tool. Anything else — initialize, a notification,
   # a body ExMCP will reject itself — carries no scope question here, and ExMCP
