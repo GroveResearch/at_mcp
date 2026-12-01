@@ -9643,9 +9643,30 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert message =~ "Nothing was asked of the group"
-      assert Enum.any?(calls(ctx.log), &(&1["method"] == "space.list"))
+      # Asked of the account's own host, filtered to a type its sign-in may
+      # read (an unfiltered listing needs a wildcard grant).
+      assert [%{"type" => "org.atgrp.members", "limit" => 1}] =
+               for(%{"method" => "space.list", "params" => p} <- calls(ctx.log), do: p)
+
       refute_received {:joined, _}
       assert AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "a host that answers the join's question is known to have Spaces, and isn't asked again",
+         ctx do
+      delve(ctx)
+      start_group_host(:spaces_join_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      AtMcp.Spaces.Host.forget(did)
+
+      assert :ok = AtMcp.Spaces.can_confirm(session_of())
+      assert AtMcp.Spaces.Host.spaces?(did) == true
+      assert :ok = AtMcp.Spaces.can_confirm(session_of())
+      assert length(for(%{"method" => "space.list"} <- calls(ctx.log), do: 1)) == 1
     end
 
     test "an answer from another account's host says nothing about this account's own" do

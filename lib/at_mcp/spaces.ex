@@ -4102,8 +4102,12 @@ defmodule AtMcp.Spaces do
     did = Session.did(session)
 
     if AtMcp.Spaces.Host.spaces?(did) == :unknown do
-      case helper(session, "space.list", %{limit: 1}) do
+      # Filtered to a group's members spaces: an unfiltered listing needs a
+      # wildcard space grant, and this account's sign-in asks to read
+      # org.atgrp.members spaces (`scope_for/2`).
+      case helper(session, "space.list", %{type: "org.atgrp.members", limit: 1}) do
         {:ok, _} ->
+          AtMcp.Spaces.Host.mark(did, true)
           :ok
 
         {:error, %Failure{detail: :no_spaces_host}} ->
