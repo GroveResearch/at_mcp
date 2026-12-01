@@ -27,7 +27,7 @@ type Init = {
   allowHttp?: boolean
   inboxReaders?: string[]
   tosHash?: string
-  signInBudget?: { max?: number; windowMs?: number }
+  signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
   /** A file each request is logged to, one JSON line each (requestlog.ts). */
   requestLog?: string
 }

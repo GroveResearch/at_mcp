@@ -162,7 +162,7 @@ test('a key the PDS refuses is auth_refused, and says a principal may have repla
   })
   assert.equal(out.error.data.class, 'auth_refused')
   assert.equal(out.error.data.code, 'key_refused')
-  assert.match(out.error.message, /principal may have revoked the agent or replaced its key/)
+  assert.match(out.error.message, /principal may have stopped the agent or replaced its key, or its server.s operators may have taken the account down/)
 })
 
 test('a paused agent (its principal deactivated) is refused AgentPaused, not key_refused, and keeps its key', async () => {

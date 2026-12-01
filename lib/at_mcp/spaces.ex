@@ -6592,6 +6592,8 @@ defmodule AtMcp.Spaces do
         # kept nowhere.
         File.rename!(next, key_path(agent))
         AtMcp.Spaces.AgentRevocations.clear(Session.did(session), agent)
+        # An agent running here held its old key's refusal: the new key ends it now.
+        AtMcp.Effects.key_enrolled(agent)
         {:ok, %{did: agent, login_key: login["didKey"], enrolled: true}}
       else
         error ->

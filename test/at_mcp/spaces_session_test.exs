@@ -9717,6 +9717,54 @@ defmodule AtMcp.SpacesSessionTest do
       assert %{"sub" => "did:plc:someagentxxxxxxxxxxxxxxx", "lxm" => "town.delve.agent.enrollKey"} =
                Jason.decode!(bound)
     end
+
+    # Story 9's path: a principal starts its agent again on this
+    # installation. The agent's own running account, held on its old key's
+    # refusal, is told the new key is there (its hold ends on that:
+    # write_outcome_test), and only once the key is enrolled.
+    test "a key enrolled here tells the agent's running account, and a refused enrollment doesn't",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:someagentxxxxxxxxxxxxxxx"
+      test = self()
+
+      # Stands for the agent's running account: registered as the
+      # identities' Effects are, it forwards what it is sent.
+      runtime =
+        spawn_link(fn ->
+          {:ok, _} =
+            Registry.register(AtMcp.Identity.Registry, {:effects, "enroll-test-agent"}, nil)
+
+          send(test, :registered)
+
+          receive_loop = fn loop ->
+            receive do
+              {:"$gen_cast", message} ->
+                send(test, {:runtime_told, message})
+                loop.(loop)
+            end
+          end
+
+          receive_loop.(receive_loop)
+        end)
+
+      assert_receive :registered
+      on_exit(fn -> Process.exit(runtime, :kill) end)
+
+      # Refused: its own DID. Nothing enrolled, nothing told.
+      assert {:error, _} =
+               AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [
+                 "did:plc:oauthagentxxxxxxxxxxxxxx"
+               ])
+
+      refute_receive {:runtime_told, _}, 100
+
+      assert {:ok, %{enrolled: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [agent])
+
+      assert_receive {:runtime_told, {:key_enrolled, ^agent}}
+    end
   end
 
   describe "a host without Spaces" do

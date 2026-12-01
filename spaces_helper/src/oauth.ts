@@ -42,7 +42,7 @@ export type OAuthConfig = {
   allowHttp?: boolean
   tosHash?: string
   /** How many signed authorizes this process sends per window (`SignInBudget`). */
-  signInBudget?: { max?: number; windowMs?: number }
+  signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
 }
 
 export type Credentials = {
@@ -89,7 +89,13 @@ export class OAuthSessions {
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
     this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
-    this.budget = new SignInBudget(config.signInBudget?.max, config.signInBudget?.windowMs)
+    this.budget = new SignInBudget(
+      config.signInBudget?.max,
+      config.signInBudget?.windowMs,
+      undefined,
+      undefined,
+      config.signInBudget?.dayMax,
+    )
   }
 
   // One client per scope, since a loopback client's id carries its scope.
@@ -409,7 +415,7 @@ export class OAuthSessions {
       if (res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',
-          `the PDS refused this account's login key (${err.error ?? res.status}). A principal may have revoked the agent or replaced its key; a new key must be enrolled before the account can log in again`,
+          `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (a stopped agent needs a new key enrolled)`,
           { error: err.error, description: err.error_description },
         )
       }

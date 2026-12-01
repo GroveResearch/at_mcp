@@ -72,3 +72,22 @@ test("an operator's sign-in (priority) isn't held by this process's own budget, 
   assert.equal(held?.code, 'rate_limited')
   assert.equal(held?.details?.status, 429)
 })
+
+test('at most 250 sign-ins in any 24 hours, an operator\'s included; the wait says how long', () => {
+  let now = 0
+  const b = new SignInBudget(1_000, 60_000, () => now, (ms) => ms, 250)
+  for (let i = 0; i < 250; i++) {
+    b.take(i % 2 === 0)
+    now += 60_000
+  }
+  for (const priority of [false, true]) {
+    const err = refusal(() => b.take(priority))
+    assert.equal(err?.code, 'rate_limited')
+    assert.match(err!.message, /at most 250 key sign-ins a day/)
+    assert.equal(err?.details?.status, undefined)
+    // Until the first of them is a day old.
+    assert.equal(err?.details?.retryAfter, (24 * 60 * 60_000 - 250 * 60_000) / 1000)
+  }
+  now = 24 * 60 * 60_000
+  b.take()
+})

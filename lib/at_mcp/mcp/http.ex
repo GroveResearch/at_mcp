@@ -312,7 +312,7 @@ defmodule AtMcp.MCP.HTTP do
           error: "account_unavailable",
           reason: "disconnected",
           retried: false,
-          message: "Its operator has disconnected (paused) this account, so nothing was done."
+          message: "Its operator has disconnected this account, so nothing was done."
         }
 
       true ->
@@ -437,16 +437,21 @@ defmodule AtMcp.MCP.HTTP do
         _ -> "This account isn't signed in yet, so nothing was done."
       end
 
+    # Said once: a reason that already says nothing was done isn't followed
+    # by it again.
+    done = if said =~ ~r/nothing was done/i, do: "", else: " Nothing was done."
+
     case reason do
       %{retried: false} ->
         said <>
+          done <>
           " Trying again will not help until its operator acts: tell the person who runs you."
 
       %{retry_after_s: s} when is_integer(s) and s > 0 ->
-        said <> " Nothing was done; try again in about #{s} s."
+        said <> done <> " Try again in about #{s} s."
 
       _ ->
-        said <> " Nothing was done; try again in a minute."
+        said <> done <> " Try again in a minute."
     end
   end
 
