@@ -4100,7 +4100,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :no_spaces_host,
            message:
-             "Nothing was asked of the group: this account's host serves no Spaces, so it can't confirm a membership, and a group would hold it as half a member."
+             "Nothing was asked of the group: this account's server doesn't support Spaces yet, so it can't confirm a membership, and a group would hold it as half a member."
          )}
 
       true ->
@@ -8524,15 +8524,20 @@ defmodule AtMcp.Spaces do
   end
 
   # What a space call says about the account's host: one that succeeded
-  # holds spaces; one answered 501 (not implemented) doesn't.
+  # holds spaces; one answered that there's no such method doesn't, and the
+  # tool says so plainly.
   defp host_learned({:ok, _} = result, did, "space." <> _) do
     if AtMcp.Spaces.Host.spaces?(did) == false, do: AtMcp.Spaces.Host.mark(did, true)
     result
   end
 
-  defp host_learned({:error, %Failure{status: 501}} = result, did, "space." <> _) do
-    AtMcp.Spaces.Host.mark(did, false)
-    result
+  defp host_learned({:error, %Failure{} = f} = result, did, "space." <> _) do
+    if AtMcp.Spaces.Host.unsupported?(f) do
+      AtMcp.Spaces.Host.mark(did, false)
+      {:error, %{f | detail: :no_spaces_host, message: AtMcp.Spaces.Host.none_sentence()}}
+    else
+      result
+    end
   end
 
   defp host_learned(result, _did, _method), do: result
@@ -8568,7 +8573,7 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :no_spaces_host,
           message:
-            "This account's host serves no Spaces, so groups, notes and the invite inbox aren't there for #{who}; a sign-in wouldn't change that."
+            "This account's server doesn't support Spaces yet, so groups, notes and the invite inbox aren't there for #{who} for now; a sign-in wouldn't change that."
         )
 
       match?({:ok, _}, AtMcp.AccountConfig.with_key(did)) or File.exists?(key_path(did)) ->

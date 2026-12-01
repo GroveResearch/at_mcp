@@ -33,9 +33,10 @@ defmodule AtMcp.SpacesHostTest do
     %{base: "http://localhost:#{:ranch.get_port(:spaces_host_pds)}"}
   end
 
-  # What V6b showed: an account on a host without Spaces found out only by
-  # failing. Its host says, at sign-in.
-  test "a host's describeServer says whether it serves Spaces; one that can't be read is unknown, not none",
+  # A sign-in can say yes (spacesAlpha), never no: a PDS on the Spaces
+  # release doesn't say spacesAlpha, and an account must never lose its
+  # Spaces tools before a real call has answered.
+  test "a sign-in takes spacesAlpha as a yes and never decides no; without it, or unread, the host is unknown",
        %{base: base} do
     Application.put_env(:at_mcp, :spaces_host_test_answer, %{
       did: "did:web:pds",
@@ -44,14 +45,21 @@ defmodule AtMcp.SpacesHostTest do
 
     assert Host.check("did:plc:host", base) == true
     refute Host.none?("did:plc:host")
+    Host.forget("did:plc:host")
 
+    # A PDS on the Spaces release: no spacesAlpha in describeServer.
     Application.put_env(:at_mcp, :spaces_host_test_answer, %{did: "did:web:pds"})
-    assert Host.check("did:plc:host", base) == false
-    assert Host.none?("did:plc:host")
+    assert Host.check("did:plc:host", base) == :unknown
+    refute Host.none?("did:plc:host")
 
     Application.put_env(:at_mcp, :spaces_host_test_answer, :fail)
     assert Host.check("did:plc:host", base) == :unknown
     refute Host.none?("did:plc:host")
+
+    # What a real call showed stands over a sign-in that says nothing.
+    Host.mark("did:plc:host", false)
+    Application.put_env(:at_mcp, :spaces_host_test_answer, %{did: "did:web:pds"})
+    assert Host.check("did:plc:host", base) == false
   end
 
   test "an account whose host serves no Spaces isn't offered notes, joining or a group's feed, and is told so up front" do
@@ -69,7 +77,7 @@ defmodule AtMcp.SpacesHostTest do
 
     assert "accept_group_invite" in names.()
 
-    :persistent_term.put({Host, did}, false)
+    Host.mark(did, false)
     offered = names.()
 
     for tool <- ~w(create_note get_notes join_group accept_group_invite get_space_feed),
@@ -90,7 +98,7 @@ defmodule AtMcp.SpacesHostTest do
       })
 
     assert text =~
-             "Spaces: this account's host serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+             "Spaces: this account's server doesn't support Spaces yet, so it can't keep notes or join groups here for now (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
 
     assert text =~
              "Notes: not available on this account's host (see Spaces); don't keep private things in public records instead."
@@ -101,7 +109,7 @@ defmodule AtMcp.SpacesHostTest do
   # No half-members: a join it couldn't confirm is never asked for.
   test "a join that couldn't be confirmed is refused before the group host is told" do
     session = %ProtoRune.Atproto.Session{did: "did:plc:host", handle: "host.example"}
-    :persistent_term.put({Host, "did:plc:host"}, false)
+    Host.mark("did:plc:host", false)
 
     assert {:error, %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message}} =
              AtMcp.Spaces.can_confirm(session)
@@ -114,7 +122,7 @@ defmodule AtMcp.SpacesHostTest do
   # the first view says so in a line of its own.
   test "on a host with no Spaces the refusal says so, and names no login" do
     session = %ProtoRune.Atproto.Session{did: "did:plc:host", handle: "host.example"}
-    :persistent_term.put({Host, "did:plc:host"}, false)
+    Host.mark("did:plc:host", false)
 
     helper_said =
       AtMcp.Effects.Failure.new(:auth_refused, detail: "no_session", message: "no OAuth session")
@@ -122,7 +130,7 @@ defmodule AtMcp.SpacesHostTest do
     assert %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message} =
              AtMcp.Spaces.sign_in_needed(session, helper_said)
 
-    assert message =~ "serves no Spaces"
+    assert message =~ "doesn't support Spaces yet"
     refute message =~ "at_mcp-accounts login"
   end
 
@@ -170,7 +178,7 @@ defmodule AtMcp.SpacesHostTest do
 
     refute none =~ "accept_group_invite"
     refute none =~ "at_mcp-accounts login"
-    assert none =~ "Its host serves no Spaces, so it can't accept them."
+    assert none =~ "Its server doesn't support Spaces yet, so it can't accept them for now."
   end
 
   # The first view's offers as data, with exact arguments, each a tool the
@@ -210,6 +218,76 @@ defmodule AtMcp.SpacesHostTest do
     Host.mark("did:plc:host", false)
     assert Host.none?("did:plc:host")
     Host.mark("did:plc:host", true)
+    refute Host.none?("did:plc:host")
+  end
+
+  # The answers that say a host has no Spaces method, and those that don't.
+  # The 501 is what a pre-Spaces PDS answered a space call through the helper
+  # (the e2e network at its default atproto commit); the 401 is what a host in
+  # front of an authenticated proxy answers any method, a made-up one too.
+  test "only no-such-method answers mark a host as without Spaces; a 401, AuthMissing included, or a scope refusal doesn't" do
+    for f <- [
+          %AtMcp.Effects.Failure{
+            kind: :indeterminate,
+            status: 501,
+            message: "Method Not Implemented",
+            detail: "MethodNotImplemented"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :indeterminate,
+            status: 400,
+            message: "XRPCNotSupported",
+            detail: "XRPCNotSupported"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :indeterminate,
+            status: 404,
+            message: "Not Found",
+            detail: nil
+          }
+        ],
+        do: assert(Host.unsupported?(f), inspect(f))
+
+    for f <- [
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 401,
+            message: "Authentication Required",
+            detail: "AuthMissing"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 401,
+            message: "Authentication Required",
+            detail: "AuthenticationRequired"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 403,
+            message: "scope",
+            detail: "ScopeMissing"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 403,
+            message: "scope",
+            detail: "InsufficientScope"
+          },
+          %AtMcp.Effects.Failure{kind: :indeterminate, status: 500, message: "boom", detail: nil}
+        ],
+        do: refute(Host.unsupported?(f), inspect(f))
+  end
+
+  test "a host marked without Spaces by a call is so for ten minutes, then unknown again, so a host that gains Spaces serves them" do
+    Host.mark("did:plc:host", false)
+    assert Host.spaces?("did:plc:host") == false
+    # As if the mark were ten minutes and a second old.
+    :persistent_term.put(
+      {Host, "did:plc:host"},
+      {false, System.monotonic_time(:millisecond) - 601_000}
+    )
+
+    assert Host.spaces?("did:plc:host") == :unknown
     refute Host.none?("did:plc:host")
   end
 end

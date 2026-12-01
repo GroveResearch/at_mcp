@@ -333,6 +333,10 @@ rl.on('line', async (line) => {
   }
   let out
   try {
+    // FAKE_FIXTURE's not_implemented: the methods a host without Spaces has
+    // no such method for, answered as a pre-Spaces PDS answers them.
+    if ((fixture().not_implemented ?? []).includes(msg.method))
+      throw { class: 'indeterminate', code: 'MethodNotImplemented', status: 501, message: 'Method Not Implemented' }
     const fn = methods[msg.method]
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }

@@ -860,7 +860,7 @@ Structured content:
 - `notifications` (object)
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
-- `spaces_host` (string): none: this account's own host serves no Spaces, so no notes or groups here
+- `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 
 ## `get_activity_subscriptions`

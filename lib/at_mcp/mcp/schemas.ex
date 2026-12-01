@@ -2421,7 +2421,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "spaces_host" =>
           nullable_string(
-            "none: this account's own host serves no Spaces, so no notes or groups here"
+            "none: this account's own server doesn't support Spaces yet, so no notes or groups here for now"
           ),
         "wake" =>
           nullable_string(

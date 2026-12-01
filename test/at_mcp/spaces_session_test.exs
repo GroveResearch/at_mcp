@@ -9549,6 +9549,40 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
+  describe "a host without Spaces" do
+    setup do
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+
+      :ok
+    end
+
+    test "is known only from a real call: the tool says plainly the server doesn't support Spaces yet, and nothing is hidden before",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = AtMcp.Effects.session_did(ctx.effects)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      refute AtMcp.Spaces.Host.none?(did)
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{not_implemented: ["space.records.list"]})
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      assert message =~ "server doesn't support Spaces yet"
+      assert AtMcp.Spaces.Host.none?(did)
+    end
+  end
+
   describe "a helper that stops mid-call" do
     setup do
       previous = Application.get_env(:at_mcp, :network)
