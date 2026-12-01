@@ -4672,6 +4672,11 @@ defmodule AtMcp.Effects do
        when detail in @stopped_details,
        do: %{state | stopped: detail}
 
+  # A call that worked: whatever stopped the account is over (a paused
+  # agent's kept session acts again once its principal reactivates).
+  defp note_stopped_by_call(state, {:ok, _}), do: %{state | stopped: nil}
+  defp note_stopped_by_call(state, :ok), do: %{state | stopped: nil}
+
   defp note_stopped_by_call(state, _answer), do: state
 
   # A recovery that ended without a session has already given up the old one.

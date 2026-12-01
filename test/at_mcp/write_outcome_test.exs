@@ -439,10 +439,14 @@ defmodule AtMcp.WriteOutcomeTest do
     # passes on to a person.
     refute text =~ "at_mcp-accounts"
 
-    # Reactivated: the same session acts again, with no reload or sign-in.
+    assert AtMcp.Effects.stopped(effects) == "AgentPaused"
+
+    # Reactivated: the same session acts again, with no reload or sign-in,
+    # and the pause is over: nothing says it was paused any more.
     Agent.update(ledger, &Map.put(&1, :paused, false))
     assert {:ok, _} = AtMcp.Effects.post(effects, "after reactivation")
     assert Agent.get(ledger, & &1.refreshes) == 0
+    assert AtMcp.Effects.stopped(effects) == nil
   end
 
   # Every call of a paused or stopped agent fails, so it can't look its
