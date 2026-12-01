@@ -4092,6 +4092,41 @@ defmodule AtMcp.Spaces do
   or its session doesn't allow the write.
   """
   def can_confirm(session) do
+    with :ok <- can_confirm_session(session), do: host_answers_spaces(session)
+  end
+
+  # A host not yet known to serve Spaces is asked once, with a call on the
+  # account's own host, before any group is told anything: a host without
+  # them says so here, and a join it couldn't confirm is never begun.
+  defp host_answers_spaces(session) do
+    did = Session.did(session)
+
+    if AtMcp.Spaces.Host.spaces?(did) == :unknown do
+      # Filtered to a group's members spaces: an unfiltered listing needs a
+      # wildcard space grant, and this account's sign-in asks to read
+      # org.atgrp.members spaces (`scope_for/2`).
+      case helper(session, "space.list", %{type: "org.atgrp.members", limit: 1}) do
+        {:ok, _} ->
+          AtMcp.Spaces.Host.mark(did, true)
+          :ok
+
+        {:error, %Failure{detail: :no_spaces_host}} ->
+          can_confirm_session(session)
+
+        {:error, %Failure{} = f} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :spaces_unconfirmed,
+             message:
+               "Nothing was asked of the group: whether this account's server holds its Spaces couldn't be read now (#{f.message}), so its membership couldn't be confirmed. Try again shortly."
+           )}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp can_confirm_session(session) do
     did = Session.did(session)
 
     cond do
@@ -4100,7 +4135,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :no_spaces_host,
            message:
-             "Nothing was asked of the group: this account's host serves no Spaces, so it can't confirm a membership, and a group would hold it as half a member."
+             "Nothing was asked of the group: this account's server doesn't support Spaces yet, so it can't confirm a membership, and a group would hold it as half a member."
          )}
 
       true ->
@@ -8518,21 +8553,52 @@ defmodule AtMcp.Spaces do
   defp helper(session, method, params) do
     did = Session.did(session)
 
-    session
-    |> helper_call(did, method, params)
-    |> host_learned(did, method)
+    result = helper_call(session, did, method, params)
+
+    if own_host_call?(method, params, did),
+      do: host_learned(result, did, method),
+      else: result
   end
 
+  # What a space call answered says something about the account's own host
+  # only when that host answered it: its own spaces, its own repo's records.
+  # A read of another account's repo, or of a space another account holds,
+  # is answered by that account's host.
+  @own_host_methods ~w(space.create space.list space.records.create space.records.put space.records.delete space.records.clear)
+  @own_repo_reads ~w(space.records.get space.records.list)
+  @authority_methods ~w(space.get space.members.put space.members.remove space.members.list)
+
+  defp own_host_call?(method, _params, _did) when method in @own_host_methods, do: true
+
+  defp own_host_call?(method, params, did) when method in @own_repo_reads,
+    do: (params[:repo] || params["repo"] || did) == did
+
+  defp own_host_call?(method, params, did) when method in @authority_methods,
+    do: space_authority(params[:space] || params["space"]) == did
+
+  defp own_host_call?(_method, _params, _did), do: false
+
+  @doc false
+  def __own_host_call__(method, params, did), do: own_host_call?(method, params, did)
+
+  defp space_authority("at:space/" <> rest), do: rest |> String.split("/") |> List.first()
+  defp space_authority(_), do: nil
+
   # What a space call says about the account's host: one that succeeded
-  # holds spaces; one answered 501 (not implemented) doesn't.
+  # holds spaces; one answered that there's no such method doesn't, and the
+  # tool says so plainly.
   defp host_learned({:ok, _} = result, did, "space." <> _) do
     if AtMcp.Spaces.Host.spaces?(did) == false, do: AtMcp.Spaces.Host.mark(did, true)
     result
   end
 
-  defp host_learned({:error, %Failure{status: 501}} = result, did, "space." <> _) do
-    AtMcp.Spaces.Host.mark(did, false)
-    result
+  defp host_learned({:error, %Failure{} = f} = result, did, "space." <> _) do
+    if AtMcp.Spaces.Host.unsupported?(f) do
+      AtMcp.Spaces.Host.mark(did, false)
+      {:error, %{f | detail: :no_spaces_host, message: AtMcp.Spaces.Host.none_sentence()}}
+    else
+      result
+    end
   end
 
   defp host_learned(result, _did, _method), do: result
@@ -8568,7 +8634,7 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :no_spaces_host,
           message:
-            "This account's host serves no Spaces, so groups, notes and the invite inbox aren't there for #{who}; a sign-in wouldn't change that."
+            "This account's server doesn't support Spaces yet, so groups, notes and the invite inbox aren't there for #{who} for now; a sign-in wouldn't change that."
         )
 
       match?({:ok, _}, AtMcp.AccountConfig.with_key(did)) or File.exists?(key_path(did)) ->

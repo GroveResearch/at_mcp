@@ -395,14 +395,14 @@ defmodule AtMcp.ToolSetTest do
     refute init.(%{}) =~ "AT_MCP_TOOLS=full"
   end
 
-  test "a group's posts are said to be private to it where they are written and read" do
+  test "a group's posts are said to be readable by its members and its servers where they are written and read" do
     {:ok, tools, nil, _} = AtMcp.MCP.Server.handle_list_tools(nil, %{tools: "full"})
     by_name = Map.new(tools, &{&1.name, &1})
 
     assert by_name["get_space_feed"].description =~
-             "private to them: don't repost or quote them publicly"
+             "Its members, and the servers that hold and sync it, can read it; it isn't encrypted. Don't repost or quote its posts publicly"
 
     assert inspect(by_name["post"].inputSchema[:properties][:space]) =~
-             "private to its members: don't repost them publicly"
+             "Its members, and the servers that hold and sync it, can read its posts; they aren't encrypted. Don't repost them publicly."
   end
 end

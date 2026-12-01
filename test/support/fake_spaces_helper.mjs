@@ -139,6 +139,8 @@ const methods = {
   },
   // As the PDS answers: records with their key and CID, and no URI. A space
   // that isn't the account's is refused for a missing scope.
+  // A listing of this account's spaces, filtered by type: none.
+  'space.list': () => ({ spaces: [] }),
   'space.records.list': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
     // Another authority's state space a test describes: this account's own
@@ -333,6 +335,13 @@ rl.on('line', async (line) => {
   }
   let out
   try {
+    // FAKE_FIXTURE's not_implemented: the methods a host without Spaces has
+    // no such method for, answered as a pre-Spaces PDS answers them.
+    if ((fixture().not_implemented ?? []).includes(msg.method))
+      throw { class: 'indeterminate', code: 'MethodNotImplemented', status: 501, message: 'Method Not Implemented' }
+    // FAKE_FIXTURE's errors: a method answered with a given error.
+    const err = (fixture().errors ?? {})[msg.method]
+    if (err) throw { class: err.class ?? 'refused', code: err.code, status: err.status, message: err.message ?? err.code }
     const fn = methods[msg.method]
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }

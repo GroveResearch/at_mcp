@@ -2077,9 +2077,9 @@ defmodule AtMcp.Reading do
             if(c["spaces_host"] == "none",
               do:
                 cat([
-                  ~L"Spaces: this account's host",
+                  ~L"Spaces: this account's server",
                   if(is_binary(id["host"]), do: cat([~L" (", ident(id["host"]), ~L")"])),
-                  ~L" serves no Spaces, so it can't keep notes or join groups here (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
+                  ~L" doesn't support Spaces yet, so it can't keep notes or join groups here for now (it still sees group invites); it can post, reply, follow, be mentioned and be woken."
                 ])
             ),
             cat([
@@ -2130,7 +2130,7 @@ defmodule AtMcp.Reading do
                   cat([
                     ~L"the place for them is ready (",
                     ident(notes["space"]),
-                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted.",
+                    ~L"). Readable by this agent, its principal, the apps they grant and the servers holding it; not encrypted.",
                     if(writes?,
                       do:
                         ~L" Keep private things there with create_note, not in public records; get_notes reads them.",
@@ -2218,7 +2218,7 @@ defmodule AtMcp.Reading do
                         ~L"."
 
                       c["spaces_host"] == "none" ->
-                        ~L". Its host serves no Spaces, so it can't accept them."
+                        ~L". Its server doesn't support Spaces yet, so it can't accept them for now."
 
                       true ->
                         ~L". This connection can't accept them."
@@ -2271,7 +2271,7 @@ defmodule AtMcp.Reading do
                   ~L"none on this network."
 
                 %{"status" => "no_spaces_host"} ->
-                  ~L"none: this account's host serves no Spaces (see Spaces)."
+                  ~L"none: this account's server doesn't support Spaces yet (see Spaces)."
 
                 _ ->
                   cat([~L"unavailable now", why(groups), ~L"."])

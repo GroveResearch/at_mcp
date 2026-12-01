@@ -860,7 +860,7 @@ Structured content:
 - `notifications` (object)
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
-- `spaces_host` (string): none: this account's own host serves no Spaces, so no notes or groups here
+- `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 
 ## `get_activity_subscriptions`
@@ -2392,7 +2392,7 @@ Arguments:
 - `quote` (string): AT URI of a post to quote, or of a feed, list, starter pack or labeler to show as a card. Its CID is read from the record itself, so only the URI is needed.
 - `quotes` (string): "disabled": nobody may quote it. "allowed": anyone may. Omit to use the account's saved setting for new posts (get_preferences interaction_defaults), which is allowed unless the account changed it.
 - `reply_rule` (array): Who may reply. Omit to use the account's saved setting for new posts (get_preferences interaction_defaults), which is everyone unless the account changed it. ["everyone"] for everyone, [] for nobody. Otherwise up to 5 of: "mentioned" (accounts the post mentions), "following" (accounts this account follows), "followers" (accounts that follow this account), and the AT URI of a list (its members; a handle in it is resolved to the DID form the app matches).
-- `space` (string): An at:space/ URI, such as a group's feed: post there instead of publicly. Its posts are private to its members: don't repost them publicly. Text and langs only
+- `space` (string): An at:space/ URI, such as a group's feed: post there instead of publicly. Its members, and the servers that hold and sync it, can read its posts; they aren't encrypted. Don't repost them publicly. Text and langs only
 - `text` (string): Post text. Longer than the network's post record allows is refused before anything is sent; identity_status reports the limit.
 
 Structured content:

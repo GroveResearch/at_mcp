@@ -7596,8 +7596,17 @@ defmodule AtMcp.SpacesSessionTest do
     plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
     plug(:dispatch)
 
+    # A PDS on the Spaces release, or one without them, says no spacesAlpha
+    # (:spaces_session_test_no_alpha).
     get("/xrpc/com.atproto.server.describeServer",
-      do: json(conn, %{did: "did:web:pds.test", spacesAlpha: true})
+      do:
+        json(
+          conn,
+          if(Application.get_env(:at_mcp, :spaces_session_test_no_alpha),
+            do: %{did: "did:web:pds.test"},
+            else: %{did: "did:web:pds.test", spacesAlpha: true}
+          )
+        )
     )
 
     # A stand-in PLC directory: each DID's document names this PDS and a
@@ -9546,6 +9555,148 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert %{"sub" => "did:plc:someagentxxxxxxxxxxxxxxx", "lxm" => "town.delve.agent.enrollKey"} =
                Jason.decode!(bound)
+    end
+  end
+
+  describe "a host without Spaces" do
+    setup do
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+
+      :ok
+    end
+
+    test "is known only from a real call: the tool says plainly the server doesn't support Spaces yet, and nothing is hidden before",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = AtMcp.Effects.session_did(ctx.effects)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      refute AtMcp.Spaces.Host.none?(did)
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{not_implemented: ["space.records.list"]})
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      assert message =~ "server doesn't support Spaces yet"
+      assert AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "a named not-found from the account's own host is the route answering: it is handled as before, and Spaces stay",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = AtMcp.Effects.session_did(ctx.effects)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{
+          errors: %{
+            "space.records.list" => %{
+              status: 404,
+              code: "SpaceNotFound",
+              message: "Space not found"
+            }
+          }
+        })
+      )
+
+      # list_notes reads a missing space as no notes yet, as it did.
+      assert {:ok, %{notes: []}} = AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+      refute AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "a first join from a host not yet known asks the host first; one without Spaces is refused before the group hears of it",
+         ctx do
+      delve(ctx)
+      start_group_host(:no_spaces_join_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # The account the Spaces calls are made as (the fake helper's).
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      # Its PDS's describeServer says no spacesAlpha, as one on the Spaces
+      # release, or one without them, does.
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      AtMcp.Spaces.Host.forget(did)
+      assert AtMcp.Spaces.Host.spaces?(did) == :unknown
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{not_implemented: ["space.list"]})
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_spaces_host, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :join_group, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      assert message =~ "Nothing was asked of the group"
+      # Asked of the account's own host, filtered to a type its sign-in may
+      # read (an unfiltered listing needs a wildcard grant).
+      assert [%{"type" => "org.atgrp.members", "limit" => 1}] =
+               for(%{"method" => "space.list", "params" => p} <- calls(ctx.log), do: p)
+
+      refute_received {:joined, _}
+      assert AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "a host that answers the join's question is known to have Spaces, and isn't asked again",
+         ctx do
+      delve(ctx)
+      start_group_host(:spaces_join_host)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      AtMcp.Spaces.Host.forget(did)
+
+      assert :ok = AtMcp.Spaces.can_confirm(session_of())
+      assert AtMcp.Spaces.Host.spaces?(did) == true
+      assert :ok = AtMcp.Spaces.can_confirm(session_of())
+      assert length(for(%{"method" => "space.list"} <- calls(ctx.log), do: 1)) == 1
+    end
+
+    test "an answer from another account's host says nothing about this account's own" do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      mod = AtMcp.Spaces
+
+      # Reads of another repo, or of a space another account holds, aren't
+      # this account's host answering.
+      refute apply(mod, :__own_host_call__, [
+               "space.records.get",
+               %{repo: "did:plc:otherxxxxxxxxxxxxxxxxxxx"},
+               did
+             ])
+
+      refute apply(mod, :__own_host_call__, [
+               "space.get",
+               %{space: "at:space/did:plc:otherxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/x"},
+               did
+             ])
+
+      refute apply(mod, :__own_host_call__, ["space.pull", %{}, did])
+      assert apply(mod, :__own_host_call__, ["space.records.list", %{}, did])
+      assert apply(mod, :__own_host_call__, ["space.records.get", %{repo: did}, did])
+
+      assert apply(mod, :__own_host_call__, [
+               "space.members.list",
+               %{space: "at:space/#{did}/town.delve.space.agent/x"},
+               did
+             ])
     end
   end
 
