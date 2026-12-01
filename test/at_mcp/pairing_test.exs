@@ -62,9 +62,14 @@ defmodule AtMcp.PairingTest do
         n = Agent.get_and_update(tries, &{&1 + 1, &1 + 1})
 
         cond do
-          n <= limited -> {:error, Failure.new(:refused, detail: "rate_limited", message: "429")}
-          n > known_after -> {:ok, %{"did" => @agent}}
-          true -> {:error, Failure.new(:refused, detail: login_error, message: "refused")}
+          n <= limited ->
+            {:error, Failure.new(:refused, status: 429, detail: "rate_limited", message: "429")}
+
+          n > known_after ->
+            {:ok, %{"did" => @agent}}
+
+          true ->
+            {:error, Failure.new(:refused, detail: login_error, message: "refused")}
         end
 
       "oauth.logout", _ ->
@@ -171,6 +176,7 @@ defmodule AtMcp.PairingTest do
 
         {:error,
          Failure.new(:indeterminate,
+           status: 429,
            detail: "rate_limited",
            message: "429",
            retry_after: 1_764_560_000
@@ -188,7 +194,36 @@ defmodule AtMcp.PairingTest do
     assert base.now_ms.() <= 20 * 60_000 + 60_000
 
     assert_received {:said,
-                     "Delvetown is limiting sign-ins from this address; trying again in 300 s."}
+                     "The PDS is limiting sign-ins from this address: retry after 86400 s. Still waiting."}
+  end
+
+  # The day's 300 used up: the PDS's wait is hours. setup says that wait,
+  # not its own next look (at most 5 minutes), and keeps waiting.
+  test "a held sign-in says the PDS's own wait, not setup's next look" do
+    base = fakes()
+
+    helper = fn
+      "oauth.login", _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           status: 429,
+           detail: "rate_limited",
+           message: "429",
+           retry_after: 3_600
+         )}
+
+      method, params ->
+        base.helper.(method, params)
+    end
+
+    opts = %{setup_opts() | wait_ms: 10 * 60_000}
+    assert {:error, :pairing_timeout} = AtMcp.Pairing.setup(opts, %{base | helper: helper})
+
+    assert_received {:said,
+                     "The PDS is limiting sign-ins from this address: retry after 3600 s. Still waiting."}
+
+    refute_received {:said,
+                     "The PDS is limiting sign-ins from this address: retry after 300 s." <> _}
   end
 
   # Jitter is added before the caps: no pause after a limit passes the
@@ -203,7 +238,12 @@ defmodule AtMcp.PairingTest do
         base.sleep.(120_000)
 
         {:error,
-         Failure.new(:indeterminate, detail: "rate_limited", message: "429", retry_after: 300)}
+         Failure.new(:indeterminate,
+           status: 429,
+           detail: "rate_limited",
+           message: "429",
+           retry_after: 300
+         )}
 
       method, params ->
         base.helper.(method, params)
@@ -242,7 +282,11 @@ defmodule AtMcp.PairingTest do
 
           2 ->
             {:error,
-             Failure.new(:indeterminate, detail: "rate_limited", message: "429", retry_after: 112)}
+             Failure.new(:indeterminate,
+               detail: "rate_limited",
+               message: "budget",
+               retry_after: 112
+             )}
 
           _ ->
             {:ok, %{"did" => @agent}}
@@ -268,7 +312,7 @@ defmodule AtMcp.PairingTest do
              AtMcp.Pairing.setup(setup_opts(), %{base | helper: helper, get_json: get_json})
 
     assert_received {:said,
-                     "Delvetown is limiting sign-ins from this address; trying again in 112 s."}
+                     "at_mcp is pacing its key sign-ins to stay under the PDS's limit: retry after 112 s. Still waiting."}
 
     assert base.now_ms.() - started >= 112_000
   end
@@ -2414,7 +2458,14 @@ defmodule AtMcp.PairingTest do
     msgs = drain()
     sleeps = for {:slept, ms} <- msgs, do: ms
     assert sleeps == [60_000, 120_000, 240_000, 300_000, 60_000]
-    assert Enum.any?(msgs, &match?({:said, "Delvetown is limiting sign-ins" <> _}, &1))
+
+    assert Enum.any?(
+             msgs,
+             &match?(
+               {:said, "The PDS is limiting sign-ins from this address: retry after " <> _},
+               &1
+             )
+           )
   end
 
   describe "setup in one command" do

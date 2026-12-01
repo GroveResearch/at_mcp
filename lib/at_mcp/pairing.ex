@@ -402,8 +402,15 @@ defmodule AtMcp.Pairing do
           {:error, %Failure{detail: "rate_limited"} = failure} ->
             backoff = limited_wait(failure, wait)
 
+            # The same line as reload and a client get (AtMcp.Accounts.Unavailable):
+            # whose limit it met, and the wait it gave (at most a day), not
+            # this command's own next look, which is never more than 5 minutes.
             deps.say.(
-              "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
+              AtMcp.Accounts.Unavailable.limited_sentence(
+                failure.status,
+                said_wait(failure, backoff)
+              ) <>
+                " Still waiting."
             )
 
             nap(limited_nap(backoff, deadline, deps), opts, deps)
@@ -427,7 +434,15 @@ defmodule AtMcp.Pairing do
     do: min(s * 1000, @limit_window_ms)
 
   defp limited_wait(_failure, {:limited, ms}), do: min(ms * 2, @limit_window_ms)
+
   defp limited_wait(_failure, _wait), do: @limited_ms
+
+  # The wait a held sign-in was given, in seconds, as said: the limit's own
+  # (at most a day, the PDS's longest), or this command's when it gave none.
+  defp said_wait(%Failure{retry_after: s}, _backoff) when is_integer(s) and s > 0,
+    do: min(s, 86_400)
+
+  defp said_wait(_failure, backoff), do: div(backoff, 1000)
 
   defp jitter(ms, deps), do: deps.jitter.(ms)
 
