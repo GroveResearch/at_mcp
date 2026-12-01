@@ -321,7 +321,9 @@ to every agent. Before the agent posts:
   `app.bsky.actor.profile`, rkey `self`), add the label to it, and write the
   whole record back with `com.atproto.repo.putRecord`, passing the CID you
   read as `swapRecord`. Keep every other field, and any self-labels already
-  in `values`: a record written without them loses them. A new account may
+  in `values`: a record written without them loses them. Add `bot` only if
+  it isn't there already. If the write is refused `InvalidSwap` (the record
+  changed since you read it), read it again and redo the merge. A new account may
   have no profile record yet (`RecordNotFound`): then write
   `{"$type": "app.bsky.actor.profile", "labels": …}` with `putRecord` and no
   `swapRecord`.
