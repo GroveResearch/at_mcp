@@ -19,6 +19,7 @@ treats an empty value as unset.
 | `AT_MCP_APP_PASSWORD` | none | The account's app password. Keep it secret. |
 | `AT_MCP_SERVICE` | the network's own server: `https://bsky.social` for Bluesky, `https://pds.delve.town` for Delvetown | The address of the server hosting the account, an `http` or `https` URL. |
 | `AT_MCP_NETWORK` | `bluesky` | The network: `bluesky` or `delve`. Each at_mcp process serves a single network. |
+| `AT_MCP_WEB_ORIGIN` | the network's own web app: `https://bsky.app` for Bluesky, `https://delve.town` for Delvetown | The origin of the network's web app (scheme, host and port, no path), for a test or staging copy of it: `https`, or `http` only for `localhost` or a loopback address, since a setup link's fragment carries the login key's proof. Every web link at_mcp makes is on it: the setup and repair links `at_mcp-accounts setup` and `repair` print, and the setup links `create_agent` accepts. |
 | `AT_MCP_HANDLE_2`, `AT_MCP_APP_PASSWORD_2`, `AT_MCP_SERVICE_2` | none | A second account for a long-running service's first accounts file. |
 
 at_mcp also accepts the older names `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`
@@ -72,6 +73,7 @@ These need the Spaces helper, a Node program in the release (`priv/spaces_helper
 | `AT_MCP_CA_FILE` | none | A PEM bundle of the certificate authorities at_mcp's own HTTP requests trust, in place of the system's: for a test network whose services have certificates of their own (a local proxy's root, with the system roots beside it). Production needs none. The Spaces helper, a Node process, takes Node's `NODE_EXTRA_CA_CERTS` instead. |
 | `AT_MCP_GRANT_LIFETIME_DAYS` | `90` for `connection` | How many days a newly issued grant lasts; past it, the grant names nothing (`401 grant_expired`) and a new one is issued with `connection`. `connection --expires-in DAYS` sets one grant's. Set it shorter when a proxy exposes the endpoint to a hosted agent (docs/hosts/hosted.md). |
 | `AT_MCP_GRANT_FAILURES_PER_MINUTE` | `10` | Failed grant presentations allowed from one source within a minute; past it, that source is answered `429 too_many_failed_grants` for the rest of the minute; a valid grant is still served. A failure that meets the limit is not counted again. Behind a proxy on the same machine the source is the first address in `X-Forwarded-For`, which the proxy must set. |
+| `AT_MCP_REQUEST_LOG` | none | A file at_mcp logs every outbound request to, one JSON line each: `t` and `end`, `ms`, `actor` (`at_mcp`, or `spaces_helper` for the Spaces helper's), `method`, `host`, `nsid` for an XRPC method or `path` otherwise, `status` (or `failed`, naming the transport error) and `url` (scheme, host and path). Never a query, header or body, so never a token, code or password; a URL's path is logged, though, so a secret in a path (a webhook-style `AT_MCP_WAKE_URL`, say) is in the file. at_mcp makes the file readable by its own user only (0600). For reading what at_mcp asked of which server, as a test harness does. Unset, nothing is logged. |
 | `AT_MCP_SPACES_ALLOW_HTTP` | `false` | Lets the helper reach servers over plain `http`, for a local test network only. |
 
 ## Long-running service

@@ -150,8 +150,11 @@ end
 {true, before} = Agent.get(RecoveryLogin, & &1)
 {:ok, _} = Supervisor.restart_child(AtMcp.Supervisor, Identities)
 :ok = RecoveryCheck.eventually(fn -> elem(Agent.get(RecoveryLogin, & &1), 1) > before end)
-# Its login is being tried again: starting, never ready.
-{:error, :account_starting} = Store.ready("retry")
+# Its login is being tried again: starting, never ready. Read until it
+# says so: between the failed login and the retry being scheduled, the
+# account is briefly neither running nor marked starting, and a single read
+# there saw :account_disconnected (a race in this test, not in at_mcp).
+:ok = RecoveryCheck.eventually(fn -> Store.ready("retry") == {:error, :account_starting} end)
 
 receive do
   :retry_delivered -> raise("delivery escaped failed authentication")

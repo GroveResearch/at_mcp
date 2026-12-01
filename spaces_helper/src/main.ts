@@ -14,6 +14,7 @@ import { Spaces } from './spaces.ts'
 import { asGroup } from './group.ts'
 import { readOnlySpaces } from './scopes.ts'
 import { verifiedRecord } from './records.ts'
+import { logged } from './requestlog.ts'
 
 export const PROTOCOL = 1
 export const HELPER_VERSION = '0.1.0'
@@ -27,6 +28,8 @@ type Init = {
   inboxReaders?: string[]
   tosHash?: string
   signInBudget?: { max?: number; windowMs?: number }
+  /** A file each request is logged to, one JSON line each (requestlog.ts). */
+  requestLog?: string
 }
 
 type Handler = (params: Record<string, any>) => Promise<unknown>
@@ -50,7 +53,8 @@ export class Helper {
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
       }
-      return this.baseFetch(req, init?.redirect ? { redirect: init.redirect } : undefined)
+      const sent = this.baseFetch(req, init?.redirect ? { redirect: init.redirect } : undefined)
+      return config.requestLog ? logged(config.requestLog, req, sent) : sent
     }
     this.fetch = fetch
     this.allowHttp = !!config.allowHttp

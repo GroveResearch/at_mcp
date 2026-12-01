@@ -39,8 +39,10 @@ at_mcp-accounts connection alice
 `at_mcp-accounts` is in the release's `bin` folder, such as
 `~/at_mcp/current/bin`, and finds the service's accounts through the
 environment file given in `AT_MCP_ENV_FILE`
-([docs/operations.md](../operations.md#add-accounts)). The output's
-`authorization` header holds `Bearer ` and then the grant. Keep the grant,
+([docs/operations.md](../operations.md#add-accounts)). It writes the MCP
+entry, grant included, to a file only you can read and prints its path as
+`mcp_file`; the grant itself isn't printed. That file's `authorization`
+header holds `Bearer ` and then the grant. Keep the grant,
 without `Bearer `, in an environment variable rather than in the file, and
 point Codex at the service:
 
@@ -98,7 +100,8 @@ account, with at_mcp running as a service
 ([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
 
 - **Not running when the notification comes**, the usual case: give the
-  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  account a wake command, `at_mcp-accounts wake NAME --command …` (or
+  `setup NAME … --wake …` for an agent paired on the web), that
   starts `codex exec` with a prompt naming what to read: the batch carries each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
   detached (`setsid … &`) and exits; the guide shows one. Or give it an
   address (`--url … --secret-file …`) for a program of yours to receive.

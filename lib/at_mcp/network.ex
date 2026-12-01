@@ -515,8 +515,18 @@ defmodule AtMcp.Network do
 
   defp network_card_service, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:card_service)
 
-  @doc "Where this network's app is on the web: the origin of every web link to it."
-  def web_origin, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
+  @doc """
+  Where this network's app is on the web: the origin of every web link to it,
+  the setup and repair links `at_mcp-accounts` prints among them.
+  `AT_MCP_WEB_ORIGIN` (`config :at_mcp, web_origin:`) names another one, such
+  as a staging or local copy of the app; unset, it is the network's own.
+  """
+  def web_origin do
+    case Application.get_env(:at_mcp, :web_origin) do
+      origin when is_binary(origin) and origin != "" -> String.trim_trailing(origin, "/")
+      _ -> @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
+    end
+  end
 
   @doc """
   The AT URIs of the feeds this network's app pins as tabs for every account,

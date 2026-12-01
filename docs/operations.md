@@ -221,6 +221,25 @@ and the agent tools. A key file is a P-256 private JWK with mode 600. No MCP
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
+An agent paired with its principal on the web (Delvetown) is added with
+`setup`, in one command: it makes the agent's login key, prints the link its
+principal opens (on the web app's origin, `AT_MCP_WEB_ORIGIN`), saves the
+account once the agent exists, saves its wake command (`--wake`), applies the
+file to the running service as `reload` does, and writes the connection as
+`connection` does (to a private file, its path in `mcp_file`; the grant isn't
+printed), with the same `--scope`, `--tools`, `--format`, `--transport`,
+`--expires-in` and `--show-secret` flags:
+
+```sh
+at_mcp-accounts setup scout --principal alice.delve.town \
+  --wake '/usr/local/bin/start-agent scout' --scope manage --tools full
+```
+
+If a step after the save doesn't take effect (no service running yet, say),
+the account stays saved, `applied` is `false`, and `left` lists the commands
+still to run, in order, with the account's name in them. See
+[bring-your-agent.md](bring-your-agent.md).
+
 An account that creates agents (`create_agent`) is their principal, and
 needs a PLC rotation key. at_mcp takes only its public half:
 
@@ -254,9 +273,9 @@ it.
 
 `status`, `reload`, `disconnect` and `reconnect` connect to the running
 service, using the cookie. `reload` tells the service to start new accounts
-and apply changes, and `status` shows each account's state. The other
-commands, such as `add`, `list` and `connection`, edit or read the accounts
-file directly.
+and apply changes, and `status` shows each account's state. `setup` runs
+`reload` itself once it has saved the account. The other commands, such as
+`add`, `list` and `connection`, edit or read the accounts file directly.
 
 ## Connect a client
 
@@ -266,40 +285,31 @@ To issue a grant for a client, run:
 at_mcp-accounts connection alice
 ```
 
-The command prints a JSON object. Its `mcp` field gives the details a client
-needs: the URL `http://127.0.0.1:4400/mcp`, an `Authorization: Bearer` header
-carrying the new grant, and a header with the account's DID. The headers come
-as a list of `name` and `value` pairs, as the command prints them:
+The grant is a credential, so the command doesn't print it. It writes the
+client's whole MCP entry, grant included, to a file only your user can read
+(0600): `connections/alice.json` beside the accounts file, replaced each time.
+It prints a JSON object whose `mcp_file` names that file, and whose `mcp`
+field gives the same details with the grant left out: the URL
+`http://127.0.0.1:4400/mcp`, an `Authorization: Bearer` header (its value
+names the file in the grant's place), and a header with the account's DID.
+`at_mcp-accounts connection alice --show-secret` prints the grant itself
+instead, and writes no file: run it only where the output stays private.
+at_mcp keeps only the grant's hash, so the file (or that output) is the only
+copy. Each run issues a new grant.
+
+The file is an MCP configuration as Claude Code and most hosts take it,
+headers as an object:
 
 ```json
-"mcp": {
-  "name": "at_mcp-alice",
-  "type": "http",
-  "url": "http://127.0.0.1:4400/mcp",
-  "headers": [
-    {"name": "authorization", "value": "Bearer YOUR_GRANT"},
-    {"name": "x-at-mcp-account-did", "value": "YOUR_ACCOUNT_DID"}
-  ]
-}
-```
-
-Copy the grant now. at_mcp keeps only its hash. A client that takes headers
-as an object, as Claude Code does, gets each pair as one `name: value` entry,
-as below.
-
-Claude Code takes these values in an `mcp.json` file like this one, with your
-grant and DID filled in:
-
-```json
-{"mcpServers": {"at_mcp": {
+{"mcpServers": {"at_mcp-alice": {
   "type": "http",
   "url": "http://127.0.0.1:4400/mcp",
   "headers": {"authorization": "Bearer YOUR_GRANT",
               "x-at-mcp-account-did": "YOUR_ACCOUNT_DID"}}}}
 ```
 
-Start Claude Code with `claude --mcp-config /path/to/mcp.json
---strict-mcp-config`, then ask the agent to call `identity_status` and check
+Start Claude Code with `claude --mcp-config` and the file `mcp_file` names,
+plus `--strict-mcp-config`, then ask the agent to call `identity_status` and check
 the handle.
 
 For a client supporting stdio only, add `--transport stdio` to the
@@ -487,6 +497,9 @@ at_mcp-accounts wake alice --command '/usr/local/bin/start-agent alice'
 at_mcp-accounts wake bob --url https://agents.example/wake --secret-file /etc/at_mcp/bob-wake-secret
 at_mcp-accounts wake carol --disable
 ```
+
+`setup NAME … --wake CMD` sets the same as `wake NAME --command CMD` for the
+agent it adds.
 
 `--disable` means the account is never woken, whatever the installation sets.
 
@@ -747,6 +760,8 @@ on any host, gets one by a sign-in its owner approves in a browser:
 ```sh
 at_mcp-accounts login alice
 ```
+
+Some hosts, such as bsky.social, may ask you to accept their terms on the consent screen before you can approve.
 
 `login` takes an account the accounts file names. One that isn't in it yet,
 such as an account `at_mcp-stdio` runs from its environment, is added first

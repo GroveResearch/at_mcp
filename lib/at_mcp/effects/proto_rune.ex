@@ -27,8 +27,9 @@ defmodule AtMcp.Effects.ProtoRune do
         do: AtMcp.Spaces.Login.login(opts),
         else: password_login(opts)
 
-    # Whether this account's own host serves Spaces, read at each sign-in
-    # where the network has them (`AtMcp.Spaces.Host`).
+    # This account's own host, recorded at each sign-in where the network
+    # has Spaces (`AtMcp.Spaces.Host`); whether it serves them is learnt from
+    # real calls only.
     with {:ok, session} <- result,
          true <- AtMcp.Network.spaces() != nil do
       AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))
@@ -50,8 +51,9 @@ defmodule AtMcp.Effects.ProtoRune do
   @impl true
   def refresh(session), do: session |> refresh_session() |> recheck_spaces()
 
-  # A host that starts serving Spaces comes back into the tool list: the
-  # check runs again on each refresh as at sign-in.
+  # The host's name is recorded again on each refresh as at sign-in. A host
+  # marked without Spaces comes back into the tool list when the mark lapses
+  # (`AtMcp.Spaces.Host`).
   defp recheck_spaces({:ok, session} = result) do
     if AtMcp.Network.spaces() != nil,
       do: AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))

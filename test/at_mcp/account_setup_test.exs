@@ -38,21 +38,25 @@ defmodule AtMcp.AccountSetupTest do
 
     assert {:ok, result} = AtMcp.AccountSetup.execute(["--file", path, "connection", "reader"])
 
+    # What is printed holds no grant: the entry with it is in a 0600 file.
     assert %{
              name: "at_mcp-reader",
              type: "http",
              url: ^endpoint,
              headers: [
-               %{name: "authorization", value: "Bearer " <> reader_token},
+               %{name: "authorization", value: "Bearer <in " <> _},
                %{name: "x-at-mcp-account-did", value: "did:plc:reader"}
              ]
            } = result.mcp
+
+    assert Bitwise.band(File.stat!(result.mcp_file).mode, 0o777) == 0o600
+    reader_token = token_in(result.mcp_file, "at_mcp-reader")
 
     # Same URL, different identity: what distinguishes the two attachments is
     # the credential, which is the whole point of there being one endpoint.
     assert {:ok, other} = AtMcp.AccountSetup.execute(["--file", path, "connection", "grug"])
     assert other.mcp.url == endpoint
-    assert [%{name: "authorization", value: "Bearer " <> grug_token} | _] = other.mcp.headers
+    grug_token = token_in(other.mcp_file, "at_mcp-grug")
 
     assert AtMcp.Grants.resolve(reader_token, path: grants) == {:ok, "reader"}
     assert AtMcp.Grants.resolve(grug_token, path: grants) == {:ok, "grug"}
@@ -74,9 +78,13 @@ defmodule AtMcp.AccountSetupTest do
              name: "at_mcp-reader",
              command: "/opt/at_mcp/bin/at_mcp-connect",
              args: ["--url", ^endpoint, "--did", "did:plc:reader"],
-             env: %{"AT_MCP_GRANT" => stdio_token}
+             env: %{"AT_MCP_GRANT" => "<in " <> _}
            } = stdio.mcp
 
+    %{"mcpServers" => %{"at_mcp-reader" => %{"env" => %{"AT_MCP_GRANT" => stdio_token}}}} =
+      Jason.decode!(File.read!(stdio.mcp_file))
+
+    refute Jason.encode!(stdio) =~ stdio_token
     # Not in argv, where every process on the machine could read it.
     refute Enum.any?(stdio.mcp.args, &(&1 =~ stdio_token))
     assert AtMcp.Grants.resolve(stdio_token, path: grants) == {:ok, "reader"}
@@ -95,7 +103,7 @@ defmodule AtMcp.AccountSetupTest do
              ])
 
     assert json.grant == %{scope: :write, format: "json", expires_in_days: 90}
-    [%{value: "Bearer " <> json_token} | _] = json.mcp.headers
+    json_token = token_in(json.mcp_file, json.mcp.name)
     assert {:ok, %{format: "json"}} = AtMcp.Grants.request(json_token, path: grants)
 
     assert {:error, :invalid_format} =
@@ -111,7 +119,7 @@ defmodule AtMcp.AccountSetupTest do
     # A connection's grant is write and ends in 90 days unless asked
     # otherwise; manage only on request.
     assert {:ok, plain} = AtMcp.AccountSetup.execute(["--file", path, "connection", "reader"])
-    [%{value: "Bearer " <> plain_token} | _] = plain.mcp.headers
+    plain_token = token_in(plain.mcp_file, plain.mcp.name)
     assert {:ok, %{scope: :write}} = AtMcp.Grants.request(plain_token, path: grants)
     {:ok, listed} = AtMcp.Grants.list(path: grants)
 
@@ -142,7 +150,7 @@ defmodule AtMcp.AccountSetupTest do
              ])
 
     assert full.grant == %{scope: :write, tools: "full", expires_in_days: 90}
-    [%{value: "Bearer " <> full_token} | _] = full.mcp.headers
+    full_token = token_in(full.mcp_file, full.mcp.name)
     assert {:ok, %{tools: "full"}} = AtMcp.Grants.request(full_token, path: grants)
 
     assert {:error, :invalid_tools} =
@@ -474,5 +482,41 @@ defmodule AtMcp.AccountSetupTest do
                  not_public
                ])
     end
+  end
+
+  # The grant in a connection file, as the agent's MCP client reads it.
+  defp token_in(file, name) do
+    %{"mcpServers" => %{^name => %{"headers" => %{"authorization" => "Bearer " <> token}}}} =
+      Jason.decode!(File.read!(file))
+
+    token
+  end
+
+  test "connection prints no grant, for a text or a JSON grant; --show-secret prints it", %{
+    path: path
+  } do
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(
+               ["--file", path, "add", "quiet", "--handle", "quiet.test"],
+               password: fn -> "private-password" end,
+               login: fn handle, _, _ -> {:ok, %{did: "did:plc:quiet", handle: handle}} end
+             )
+
+    # What main/1 prints is this result as JSON: no grant in it.
+    for extra <- [[], ["--format", "json"]] do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(["--file", path, "connection", "quiet"] ++ extra)
+
+      token = token_in(result.mcp_file, "at_mcp-quiet")
+      refute Jason.encode!(result) =~ token
+      assert result.secret_note =~ "--show-secret"
+    end
+
+    assert {:ok, shown} =
+             AtMcp.AccountSetup.execute(["--file", path, "connection", "quiet", "--show-secret"])
+
+    assert [%{name: "authorization", value: "Bearer " <> token} | _] = shown.mcp.headers
+    assert {:ok, "quiet"} = AtMcp.Grants.resolve(token, path: AtMcp.Grants.path_for(path))
+    refute Map.has_key?(shown, :mcp_file)
   end
 end

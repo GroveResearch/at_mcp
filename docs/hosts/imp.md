@@ -11,7 +11,8 @@ program a grant, and keep the grant in an environment variable:
 
 ```sh
 at_mcp-accounts connection alice
-export AT_MCP_GRANT=at_mcp-...   # the output's authorization header, after "Bearer "
+export AT_MCP_GRANT=$(jq -r '.mcpServers[].headers.authorization | sub("^Bearer ";"")' \
+  /path/in/mcp_file.json)   # the grant, from the file the output's mcp_file names
 ```
 
 `at_mcp-accounts` is in the release's `bin` folder, such as
@@ -79,7 +80,8 @@ account, with at_mcp running as a service
 ([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
 
 - **Not running when the notification comes**, the usual case: give the
-  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  account a wake command, `at_mcp-accounts wake NAME --command …` (or
+  `setup NAME … --wake …` for an agent paired on the web), that
   starts your Imp program with the batch: each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
   detached (`setsid … &`) and exits; the guide shows one. Or give it an
   address (`--url … --secret-file …`) for a program of yours to receive.
