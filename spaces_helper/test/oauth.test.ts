@@ -356,6 +356,31 @@ test('an outside app signs in as the account: previewed, then approved with the 
   assert.equal(session.did, pds.did)
 })
 
+// Held by the budget (the PDS limited sign-ins from this address), an
+// approval sends nothing, not even the preview, for another client's
+// request as for this helper's own.
+test('a held budget holds approveApp and approveFor before their preview', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const saved = helper.oauth!.budget
+  const held = new SignInBudget(100_000)
+  held.limited(60)
+  helper.oauth!.budget = held
+  try {
+    const before = pds.previews
+    const url = `${pds.url}/oauth/authorize?request_uri=urn:held&client_id=${encodeURIComponent("http://localhost")}`
+    for (const [method, params] of [
+      ['oauth.approveApp', { keyFile, account: pds.handle, authorizationUrl: url, clientId: 'http://localhost', scope: 'atproto', redirectUri: 'http://127.0.0.1/cb' }],
+      ['oauth.approveFor', { keyFile, account: pds.did, clientId: 'http://localhost', scope: 'atproto', authorizationUrl: url }],
+    ] as const) {
+      const out = await call(method, params)
+      assert.equal(out.error?.data?.code, 'rate_limited', method)
+    }
+    assert.equal(pds.previews, before)
+  } finally {
+    helper.oauth!.budget = saved
+  }
+})
+
 // A logout says whether the server confirmed the revoke, and drops the
 // session here either way.
 test('a logout says whether its server revoked the session', async () => {

@@ -222,9 +222,27 @@ class Install:
         return {row["id"]: row for row in self.accounts(["status"])["accounts"]}
 
     def grant(self, name):
-        """A new grant for `name`, from `at_mcp-accounts connection`."""
-        headers = self.accounts(["connection", name])["mcp"]["headers"]
-        return next(h["value"] for h in headers if h["name"] == "authorization")
+        """A new grant for `name`, from `at_mcp-accounts connection`.
+
+        The command doesn't print the grant: it writes the client's MCP entry,
+        grant included, to a 0600 file and prints that file's path
+        (`mcp_file`). The grant is read from there, as a client would. An
+        older release, which printed it and wrote no file, is read as it
+        printed it.
+        """
+        printed = self.accounts(["connection", name])
+        if "mcp_file" not in printed:
+            # A release from before connections went to a file (the upgrade
+            # check starts the newest published one) prints the grant: take
+            # it from there.
+            headers = printed["mcp"]["headers"]
+            return next(h["value"] for h in headers if h["name"] == "authorization")
+        # A release that writes the file must not also print the grant.
+        if "Bearer at_mcp" in json.dumps(printed):
+            raise AssertionError("connection printed a grant as well as writing it to mcp_file")
+        with open(printed["mcp_file"]) as f:
+            (entry,) = json.load(f)["mcpServers"].values()
+        return entry["headers"]["authorization"]
 
     def rpc(self, expression):
         """The last line `bin/at_mcp rpc` prints for an expression."""

@@ -319,6 +319,10 @@ export class OAuthSessions {
       priority?: boolean
     },
   ): Promise<URL> {
+    // Held by the budget: send nothing, not even the preview. login()
+    // checks before its own unsigned requests; approveFor and approveApp
+    // come straight here.
+    this.budget.check()
     // A host that can't be reached is said in plain words: nothing was
     // signed or sent.
     const fetch: typeof this.config.fetch = async (input, init) => {

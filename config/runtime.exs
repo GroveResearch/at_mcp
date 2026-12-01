@@ -81,6 +81,32 @@ if config_env() != :test do
     end
   end
 
+  # An origin alone: scheme, host and port, no path, query or fragment.
+  # http only on this machine (localhost or a loopback address): the setup
+  # link's fragment carries the login key's proof, which must not cross a
+  # network in the clear.
+  loopback? = fn host ->
+    host == "localhost" or String.ends_with?(host, ".localhost") or
+      case :inet.parse_address(String.to_charlist(String.trim(host, "[]"))) do
+        {:ok, {127, _, _, _}} -> true
+        {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> true
+        _ -> false
+      end
+  end
+
+  origin = fn name, value ->
+    case URI.parse(value) do
+      %URI{scheme: scheme, host: host, path: path, query: nil, fragment: nil}
+      when scheme in ["http", "https"] and host not in [nil, ""] and path in [nil, "", "/"] ->
+        if scheme == "http" and not loopback?.(host),
+          do: invalid.(name, value, "https, or http only for localhost or a loopback address"),
+          else: String.trim_trailing(value, "/")
+
+      _ ->
+        invalid.(name, value, "an http or https origin, such as https://app.example")
+    end
+  end
+
   text = fn _name, value -> value end
 
   # {variable, check, default}. A nil default means unset, which the module
@@ -90,6 +116,8 @@ if config_env() != :test do
     {"AT_MCP_PORT", port, 4400},
     {"AT_MCP_CONTROL_PORT", port, nil},
     {"AT_MCP_NETWORK", one_of.(AtMcp.Network.names()), :bluesky},
+    # The web app's origin, in place of the network's own (AtMcp.Network.web_origin/0).
+    {"AT_MCP_WEB_ORIGIN", origin, nil},
     {"AT_MCP_APPVIEW_READS", one_of.([:proxy, :direct]), :proxy},
     {"AT_MCP_ACCOUNTS_FILE", text, nil},
     {"AT_MCP_STATE_DIR", text, nil},
@@ -146,6 +174,10 @@ if config_env() != :test do
     # Failed grant presentations allowed from one source a minute before it
     # is refused for a while (AtMcp.MCP.GrantAttempts).
     {"AT_MCP_GRANT_FAILURES_PER_MINUTE", positive, 10},
+    # A file each outbound request is logged to, one JSON line each: method,
+    # host, NSID (or path), status and time, never a query, header or body
+    # (AtMcp.RequestLog). Unset, nothing is logged.
+    {"AT_MCP_REQUEST_LOG", text, nil},
     # Waking an account's agent when something needs it (AtMcp.Wake): a
     # command given the batch on stdin, or an address given a signed POST.
     {"AT_MCP_WAKE_COMMAND", text, nil},
@@ -250,6 +282,7 @@ if config_env() != :test do
     mcp_port: value["AT_MCP_PORT"],
     control_port: value["AT_MCP_CONTROL_PORT"],
     network: value["AT_MCP_NETWORK"],
+    web_origin: value["AT_MCP_WEB_ORIGIN"],
     appview_reads: value["AT_MCP_APPVIEW_READS"],
     accounts_file: value["AT_MCP_ACCOUNTS_FILE"],
     inbound_state_dir: value["AT_MCP_STATE_DIR"],
@@ -285,6 +318,7 @@ if config_env() != :test do
     ca_file: value["AT_MCP_CA_FILE"],
     grant_lifetime_days: value["AT_MCP_GRANT_LIFETIME_DAYS"],
     grant_failures_per_minute: value["AT_MCP_GRANT_FAILURES_PER_MINUTE"],
+    request_log: value["AT_MCP_REQUEST_LOG"],
     wake: [
       command: value["AT_MCP_WAKE_COMMAND"],
       url: value["AT_MCP_WAKE_URL"],

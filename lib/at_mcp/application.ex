@@ -11,6 +11,8 @@ defmodule AtMcp.Application do
     :ok = AtMcp.UserAgent.install()
     # The key a group feed's cursors are sealed with, made before any read.
     _ = AtMcp.Spaces.init_cursor_key()
+    # Every outbound request to AT_MCP_REQUEST_LOG, when it is set.
+    :ok = AtMcp.RequestLog.attach()
     # An installation configured only by AT_MCP_HANDLE / AT_MCP_APP_PASSWORD
     # writes itself the accounts file it is missing, then runs the one
     # configured path like any other.
@@ -101,6 +103,8 @@ defmodule AtMcp.Application do
         AtMcp.MCP.GrantAttempts,
         AtMcp.Spaces.Previews,
         AtMcp.Spaces.Hearing,
+        # What each account's own host showed of Spaces (marks, not a hint).
+        AtMcp.Spaces.Host,
         # Why each account last failed to start, for reload and account_unavailable.
         AtMcp.Accounts.Unavailable,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.

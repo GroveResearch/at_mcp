@@ -1789,10 +1789,6 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "True when the town AppView no longer reads the group (its grant is gone): members get no notifications until approve_group_app reconnects it"
           ),
-        "appview_request" =>
-          nullable_string(
-            "Deprecated: always null. The AppView's request is no longer offered, as it may have lapsed; appview_checked_at says when at_mcp last found it not reading the group"
-          ),
         "appview_check_stale" =>
           nullable_boolean(
             "True when that check is more than an hour old: not checked since appview_checked_at"
@@ -1800,22 +1796,6 @@ defmodule AtMcp.MCP.Schemas do
         "appview_checked_at" =>
           nullable_string(
             "When at_mcp last found the town AppView not reading the group, at its sync"
-          ),
-        "appview_request_used" =>
-          nullable_boolean(
-            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
-          ),
-        "appview_delivery" =>
-          nullable_string(
-            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
-          ),
-        "appview_request_expired" =>
-          nullable_boolean(
-            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
-          ),
-        "appview_request_unavailable" =>
-          nullable_boolean(
-            "Deprecated: always null. get_my_groups no longer checks the AppView's request on a read; appview_checked_at says when the sync last found it not reading the group"
           ),
         "added_by_group" =>
           nullable_boolean(

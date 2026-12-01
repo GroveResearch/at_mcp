@@ -385,6 +385,8 @@ defmodule AtMcp.Spaces.Helper do
     |> put_present(:plcDirectoryUrl, plc)
     |> put_present(:handleResolver, handle_resolver)
     |> put_present(:signInBudget, Application.get_env(:at_mcp, :spaces_sign_in_budget))
+    # The helper logs its own requests to the same file (AtMcp.RequestLog).
+    |> put_present(:requestLog, AtMcp.RequestLog.path())
   end
 
   defp put_present(map, _key, nil), do: map

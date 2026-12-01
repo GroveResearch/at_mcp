@@ -4888,27 +4888,22 @@ defmodule AtMcp.Spaces do
 
       # The page, and where it ended: the next page starts after its last
       # place in the full order, whatever was shown or withheld on this one.
-      # (`shown/5` builds the skeleton and calls pick once, in this process.)
-      ended = make_ref()
-
+      # pick answers both ({:page, chosen, ended}); `shown/5` hands the
+      # ended place back beside what it shows.
       pick = fn skeleton ->
         page = skeleton |> ordered.() |> Enum.take(n + 1)
-        if length(page) > n, do: Process.put(ended, page |> Enum.at(n - 1) |> elem(0))
-        page |> Enum.take(n) |> Enum.map(fn {_, uri} -> {uri, nil} end)
+        ended = if length(page) > n, do: page |> Enum.at(n - 1) |> elem(0)
+        {:page, page |> Enum.take(n) |> Enum.map(fn {_, uri} -> {uri, nil} end), ended}
       end
 
-      {shown, hidden} = shown(session, space, all, pick, nil)
+      {shown, hidden, ended} = shown(session, space, all, pick, nil)
 
       items =
         for {view, _} <- shown,
             do:
               view |> redact(hidden, Session.did(session)) |> AtMcp.Effects.ProtoRune.post_view()
 
-      next =
-        case Process.delete(ended) do
-          nil -> nil
-          key -> encode_feed_cursor(key, space)
-        end
+      next = if ended, do: encode_feed_cursor(ended, space)
 
       {:ok, %{count: length(items), items: items, cursor: next}}
     else
@@ -5123,7 +5118,14 @@ defmodule AtMcp.Spaces do
       ) ++
         for uri <- absent, MapSet.member?(replied, uri), do: %{"uri" => uri, "record" => %{}}
 
-    chosen = pick.(skeleton)
+    # A pick may also say where its page ended ({:page, chosen, ended}), which
+    # is handed back beside what is shown.
+    {chosen, ended} =
+      case pick.(skeleton) do
+        {:page, chosen, ended} -> {chosen, {:ended, ended}}
+        chosen -> {chosen, nil}
+      end
+
     skel = Map.new(skeleton, &{&1["uri"], &1})
 
     named =
@@ -5202,7 +5204,10 @@ defmodule AtMcp.Spaces do
         {view, beside}
       end
 
-    {shown, hidden}
+    case ended do
+      {:ended, place} -> {shown, hidden, place}
+      nil -> {shown, hidden}
+    end
   end
 
   defp bare_view(p) do

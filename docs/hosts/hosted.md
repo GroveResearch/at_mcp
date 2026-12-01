@@ -95,7 +95,9 @@ they pass. Don't add one in the proxy.
 at_mcp-accounts connection NAME --scope write --expires-in 30
 ```
 
-prints the MCP descriptor with the grant. Give the platform:
+writes the MCP entry, grant included, to a file only you can read (its path
+is the output's `mcp_file`; the grant itself isn't printed). Give the
+platform, from that file:
 
 - the URL: `https://mcp.example.org/mcp`
 - the header: `Authorization: Bearer <the grant>`

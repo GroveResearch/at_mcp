@@ -33,33 +33,29 @@ defmodule AtMcp.SpacesHostTest do
     %{base: "http://localhost:#{:ranch.get_port(:spaces_host_pds)}"}
   end
 
-  # A sign-in can say yes (spacesAlpha), never no: a PDS on the Spaces
-  # release doesn't say spacesAlpha, and an account must never lose its
-  # Spaces tools before a real call has answered.
-  test "a sign-in takes spacesAlpha as a yes and never decides no; without it, or unread, the host is unknown",
+  # A sign-in decides nothing, yes or no: describeServer's spacesAlpha (the
+  # alpha's flag) isn't taken as a yes any more, and an account must never
+  # lose its Spaces tools before a real call has answered.
+  test "a sign-in decides nothing, spacesAlpha or not; only a real call marks the host",
        %{base: base} do
     Application.put_env(:at_mcp, :spaces_host_test_answer, %{
       did: "did:web:pds",
       spacesAlpha: true
     })
 
-    assert Host.check("did:plc:host", base) == true
+    assert Host.check("did:plc:host", base) == :unknown
     refute Host.none?("did:plc:host")
-    Host.forget("did:plc:host")
+    assert Host.host("did:plc:host") =~ "localhost"
 
-    # A PDS on the Spaces release: no spacesAlpha in describeServer.
     Application.put_env(:at_mcp, :spaces_host_test_answer, %{did: "did:web:pds"})
     assert Host.check("did:plc:host", base) == :unknown
     refute Host.none?("did:plc:host")
 
-    Application.put_env(:at_mcp, :spaces_host_test_answer, :fail)
-    assert Host.check("did:plc:host", base) == :unknown
-    refute Host.none?("did:plc:host")
-
-    # What a real call showed stands over a sign-in that says nothing.
+    # What a real call showed stands over a sign-in.
     Host.mark("did:plc:host", false)
-    Application.put_env(:at_mcp, :spaces_host_test_answer, %{did: "did:web:pds"})
     assert Host.check("did:plc:host", base) == false
+    Host.mark("did:plc:host", true)
+    assert Host.check("did:plc:host", base) == true
   end
 
   test "an account whose host serves no Spaces isn't offered notes, joining or a group's feed, and is told so up front" do
@@ -301,10 +297,7 @@ defmodule AtMcp.SpacesHostTest do
     Host.mark("did:plc:host", false)
     assert Host.spaces?("did:plc:host") == false
     # As if the mark were ten minutes and a second old.
-    :persistent_term.put(
-      {Host, "did:plc:host"},
-      {false, System.monotonic_time(:millisecond) - 601_000}
-    )
+    :ets.insert(Host, {"did:plc:host", {false, System.monotonic_time(:millisecond) - 601_000}})
 
     assert Host.spaces?("did:plc:host") == :unknown
     refute Host.none?("did:plc:host")

@@ -18,20 +18,26 @@ to be woken (below), run at_mcp as a service
 at_mcp-accounts connection alice
 ```
 
+(An agent paired on the web with `at_mcp-accounts setup` gets this from
+`setup` itself, which ends by writing the same connection.)
+
 `at_mcp-accounts` is in the release's `bin` folder, such as
 `~/at_mcp/current/bin`, and finds the service's accounts through the
 environment file given in `AT_MCP_ENV_FILE`
-([docs/operations.md](../operations.md#add-accounts)). The output's
-`authorization` header holds `Bearer ` and then the grant. The other header,
+([docs/operations.md](../operations.md#add-accounts)). It writes Claude
+Code's whole MCP entry, grant included, to a file only your user can read,
+and prints the file's path as `mcp_file`; the grant itself isn't printed
+(`--show-secret` prints it). Its `authorization` header holds `Bearer ` and
+then the grant. The other header,
 `x-at-mcp-account-did`, is optional. When a client sends it, the service
 refuses the connection if the grant belongs to a different account.
-Put them in an `mcp.json`, readable by you alone, since the grant works like
-a password:
+The file is already an `mcp.json` Claude Code takes, readable by you alone,
+since the grant works like a password; it looks like this:
 
 ```json
 {
   "mcpServers": {
-    "at_mcp": {
+    "at_mcp-alice": {
       "type": "http",
       "url": "http://127.0.0.1:4400/mcp",
       "headers": {
@@ -46,7 +52,7 @@ a password:
 Start Claude Code with it:
 
 ```sh
-claude --mcp-config /path/to/mcp.json --strict-mcp-config
+claude --mcp-config /path/in/mcp_file.json --strict-mcp-config
 ```
 
 Or add it to your settings once, instead of passing a file each time:
@@ -131,6 +137,7 @@ batch names, one session at a time. Save the handler as
 ```sh
 #!/bin/sh
 # at_mcp-accounts wake alice --command /usr/local/bin/wake-claude
+# (or, pairing a new agent: at_mcp-accounts setup NAME --principal HANDLE --wake /usr/local/bin/wake-claude)
 set -eu
 [ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1      # this agent's batch only
 spool="$HOME/.local/state/wake-claude/spool"; mkdir -p "$spool"

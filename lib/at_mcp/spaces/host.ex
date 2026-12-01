@@ -2,52 +2,48 @@ defmodule AtMcp.Spaces.Host do
   @moduledoc """
   Whether each account's own host serves Spaces, as far as at_mcp knows:
 
-    * `true` when its PDS's `com.atproto.server.describeServer` says
-      `spacesAlpha: true` (as Spaces PDSes said before the Spaces release),
-      or a Spaces call succeeded;
+    * `true` once a Spaces call to it succeeded;
     * `false` only when a real Spaces call was answered that the host has no
-      such method (`MethodNotImplemented`, `XRPCNotSupported`, 404 or 501),
-      and only for #{div(10 * 60_000, 60_000)} minutes, so a host that gains Spaces
+      such method (`MethodNotImplemented`, `XRPCNotSupported`, or a bare 404
+      or 501), and only for #{div(10 * 60_000, 60_000)} minutes, so a host that gains Spaces
       later serves them again without a restart;
     * otherwise `:unknown`, which hides nothing.
 
-  A sign-in never decides `false`: a PDS on the Spaces release doesn't say
-  `spacesAlpha`, and a host in front of an authenticated proxy answers 401
-  to any method, a made-up one too, so neither proves anything. Spaces are
-  used directly; a host without them says so on the first call, and the
-  tool says so plainly.
+  A sign-in decides nothing: it only records the host's name. Its
+  describeServer isn't read for a hint (`spacesAlpha` was the alpha's flag,
+  and a released Spaces PDS doesn't send it). Spaces are used directly; a
+  host without them says so on the first call, and the tool says so
+  plainly.
+
+  The marks are in an ETS table this process owns, so a mark costs one row,
+  not a copy of every process's view as `:persistent_term` did.
   """
+  use GenServer
+
+  @table __MODULE__
+
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @impl true
+  def init(nil) do
+    :ets.new(@table, [:named_table, :public, read_concurrency: true])
+    {:ok, nil}
+  end
 
   @unsupported_ttl_ms 10 * 60_000
 
-  @doc "Reads `base`'s describeServer for `did` and keeps the answer."
+  @doc "Records the account\'s host, at a sign-in, and says what is known of it."
   def check(did, base) when is_binary(did) and is_binary(base) do
     root = base |> String.trim_trailing("/") |> String.trim_trailing("/xrpc")
-    :persistent_term.put({__MODULE__, :host, did}, host_name(root))
-    url = root <> "/xrpc/com.atproto.server.describeServer"
-
-    # Only a yes is taken from a sign-in; anything else leaves what a real
-    # call showed (or nothing).
-    case Req.get(url, retry: false, receive_timeout: 5_000, connect_options: [timeout: 5_000]) do
-      {:ok, %{status: 200, body: %{"spacesAlpha" => true}}} ->
-        :persistent_term.put({__MODULE__, did}, true)
-
-      _ ->
-        :ok
-    end
-
+    put({:host, did}, host_name(root))
     spaces?(did)
-  rescue
-    _ -> :unknown
-  catch
-    :exit, _ -> :unknown
   end
 
   def check(_did, _base), do: :unknown
 
   @doc "`true`, `false` (a Spaces call just showed its host has none), or `:unknown`."
   def spaces?(did) when is_binary(did) do
-    case :persistent_term.get({__MODULE__, did}, :unknown) do
+    case get(did, :unknown) do
       {false, at} ->
         if System.monotonic_time(:millisecond) - at < @unsupported_ttl_ms,
           do: false,
@@ -64,7 +60,7 @@ defmodule AtMcp.Spaces.Host do
   def spaces?(_did), do: :unknown
 
   @doc "The account's PDS, as `host` or `host:port`, from its last sign-in; nil before one."
-  def host(did) when is_binary(did), do: :persistent_term.get({__MODULE__, :host, did}, nil)
+  def host(did) when is_binary(did), do: get({:host, did}, nil)
   def host(_did), do: nil
 
   defp host_name(url) do
@@ -81,10 +77,10 @@ defmodule AtMcp.Spaces.Host do
   def none?(did), do: spaces?(did) == false
 
   @doc "Records what a Spaces call itself showed about `did`'s host."
-  def mark(did, true) when is_binary(did), do: :persistent_term.put({__MODULE__, did}, true)
+  def mark(did, true) when is_binary(did), do: put(did, true)
 
   def mark(did, false) when is_binary(did),
-    do: :persistent_term.put({__MODULE__, did}, {false, System.monotonic_time(:millisecond)})
+    do: put(did, {false, System.monotonic_time(:millisecond)})
 
   @doc """
   Whether a Spaces call's failure says the host has no such method:
@@ -105,9 +101,27 @@ defmodule AtMcp.Spaces.Host do
 
   @doc false
   def forget(did) do
-    :persistent_term.erase({__MODULE__, did})
-    :persistent_term.erase({__MODULE__, :host, did})
+    if table?() do
+      :ets.delete(@table, did)
+      :ets.delete(@table, {:host, did})
+    end
+
+    :ok
   end
+
+  defp put(key, value) do
+    if table?(), do: :ets.insert(@table, {key, value})
+    :ok
+  end
+
+  defp get(key, default) do
+    case table?() && :ets.lookup(@table, key) do
+      [{_, value}] -> value
+      _ -> default
+    end
+  end
+
+  defp table?, do: :ets.whereis(@table) != :undefined
 
   @doc "What an account whose host serves no Spaces is told, in one line."
   def none_sentence,

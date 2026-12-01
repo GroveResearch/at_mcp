@@ -422,7 +422,17 @@ defmodule AtMcp.Accounts do
         stop: stop_ids,
         previously_disconnected: previously_disconnected,
         changed_fields: fields,
-        unchanged: Enum.sort(Map.keys(configs) -- (changed ++ Map.keys(fields)))
+        unchanged: Enum.sort(Map.keys(configs) -- (changed ++ Map.keys(fields))),
+        # Each account's DID as the file the service read names it, so a
+        # caller can tell its own account from a namesake in another file.
+        dids:
+          for(
+            {id, entry} <- entries,
+            Map.has_key?(configs, id),
+            is_binary(entry["did"]),
+            into: %{},
+            do: {id, entry["did"]}
+          )
       }
 
       {:noreply, launch(state, affected ++ stop_ids, {:reload, plan}, from)}

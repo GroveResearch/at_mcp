@@ -103,7 +103,8 @@ defmodule AtMcp.Accounts.Operation do
        stop_failed: Enum.sort(stop_failed),
        removed: Enum.sort(plan.removed),
        changed_fields: plan.changed_fields,
-       unchanged: plan.unchanged
+       unchanged: plan.unchanged,
+       dids: Map.get(plan, :dids, %{})
      }}
   end
 
