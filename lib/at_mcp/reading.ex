@@ -2130,7 +2130,7 @@ defmodule AtMcp.Reading do
                   cat([
                     ~L"the place for them is ready (",
                     ident(notes["space"]),
-                    ~L"). Readable by this agent, its principal and the apps they grant; not encrypted.",
+                    ~L"). Readable by this agent, its principal, the apps they grant and the servers holding it; not encrypted.",
                     if(writes?,
                       do:
                         ~L" Keep private things there with create_note, not in public records; get_notes reads them.",

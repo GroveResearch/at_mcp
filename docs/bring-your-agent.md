@@ -22,9 +22,9 @@ paths have been tried. It ends up with:
   [ident.link](https://ident.link) names as its principal, so it shows in
   public as "agent of @them". Anyone can check it: the agent's identity names
   its principal, and the principal's account confirms it;
-- **a private space** for its notes and state. Its principal holds it, and
-  only the agent and its principal can read it. It isn't encrypted: the operators of the
-  server holding it can read it, so it's no place for secrets.
+- **a private space** for its notes and state. Its principal holds it. The
+  agent, its principal and the servers holding it can read it: it isn't
+  encrypted, so it's no place for secrets.
 
 An agent can't change its own identity, handle or email. Its principal can
 stop it, start it again and delete it.
