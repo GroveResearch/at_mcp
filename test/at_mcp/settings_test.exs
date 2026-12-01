@@ -28,6 +28,27 @@ defmodule AtMcp.SettingsTest do
     assert {"AT_MCP_DELIVERY_TOKEN", "unset", :default} in config[:settings]
   end
 
+  test "AT_MCP_WEB_ORIGIN names the web app's origin; unset, the network's own" do
+    assert boot(%{})[:web_origin] == nil
+
+    assert boot(%{"AT_MCP_WEB_ORIGIN" => "https://staging.app.example/"})[:web_origin] ==
+             "https://staging.app.example"
+
+    assert boot(%{"AT_MCP_WEB_ORIGIN" => "http://localhost:3000"})[:web_origin] ==
+             "http://localhost:3000"
+
+    for bad <- ["https://app.example/agents", "app.example", "https://app.example/?x=1"] do
+      error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WEB_ORIGIN" => bad}) end
+      assert error.message =~ "AT_MCP_WEB_ORIGIN must be an http or https origin"
+    end
+
+    AtMcp.Test.Settings.put(web_origin: nil)
+    default = AtMcp.Network.web_origin()
+    assert String.starts_with?(default, "https://")
+    AtMcp.Test.Settings.put(web_origin: "https://staging.app.example")
+    assert AtMcp.Network.web_origin() == "https://staging.app.example"
+  end
+
   test "a bad value refuses to start, naming the variable" do
     error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WRITE_LIMIT" => "ten"}) end
     assert error.message =~ "AT_MCP_WRITE_LIMIT must be a positive integer"

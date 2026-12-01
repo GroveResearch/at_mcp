@@ -19,6 +19,7 @@ treats an empty value as unset.
 | `AT_MCP_APP_PASSWORD` | none | The account's app password. Keep it secret. |
 | `AT_MCP_SERVICE` | the network's own server: `https://bsky.social` for Bluesky, `https://pds.delve.town` for Delvetown | The address of the server hosting the account, an `http` or `https` URL. |
 | `AT_MCP_NETWORK` | `bluesky` | The network: `bluesky` or `delve`. Each at_mcp process serves a single network. |
+| `AT_MCP_WEB_ORIGIN` | the network's own web app: `https://bsky.app` for Bluesky, `https://delve.town` for Delvetown | The origin of the network's web app (scheme, host and port, no path), for a test or staging copy of it. Every web link at_mcp makes is on it: the setup and repair links `at_mcp-accounts setup` and `repair` print, and the setup links `create_agent` accepts. |
 | `AT_MCP_HANDLE_2`, `AT_MCP_APP_PASSWORD_2`, `AT_MCP_SERVICE_2` | none | A second account for a long-running service's first accounts file. |
 
 at_mcp also accepts the older names `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`
