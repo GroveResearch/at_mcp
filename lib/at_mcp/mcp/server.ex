@@ -3400,6 +3400,10 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:update_note, %{
         readOnlyHint: false,
         destructiveHint: true,
+        # Only this agent's own notes, in its own notes space: the default
+        # write grant reaches it (AtMcp.Grants), so a model never reaches for
+        # a public write to change a note.
+        "at_mcp/ownNotes": true,
         idempotentHint: true,
         openWorldHint: true
       })
@@ -3437,6 +3441,7 @@ defmodule AtMcp.MCP.Server do
       write_annotations(:delete_note, %{
         readOnlyHint: false,
         destructiveHint: true,
+        "at_mcp/ownNotes": true,
         idempotentHint: true,
         openWorldHint: true
       })

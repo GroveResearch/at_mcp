@@ -440,6 +440,10 @@ defmodule AtMcp.Grants do
       required =
         cond do
           Map.get(annotations, :"at_mcp/undoesOwn") == true -> :write
+          # Changing or deleting this agent's own notes, in its own notes
+          # space: write, though destructive (a model without it published a
+          # note with put_record instead).
+          Map.get(annotations, :"at_mcp/ownNotes") == true -> :write
           Map.get(annotations, :destructiveHint) == true -> :manage
           Map.get(annotations, :readOnlyHint) == true -> :read
           true -> :write

@@ -234,9 +234,9 @@ shows. Put them in your host's configuration. The address answers only while the
 runs ([operations.md](operations.md#start-the-service)).
 
 - `--scope write`, the default, lets the agent read and write, but not use
-  the tools that delete or change what it already wrote: it can keep new
-  notes, but changing or deleting a note (`update_note`, `delete_note`)
-  needs `manage`. A call outside the grant is refused, saying which grant it
+  the tools that delete or change what it already wrote, except its own
+  notes: it can keep, change and delete them (`create_note`, `update_note`,
+  `delete_note`). A call outside the grant is refused, saying which grant it
   needs. Use `manage` only for an agent
   that needs those, and `read` for one that only reads. The tools for
   creating and managing agents also need `--tools full`, and so do founding
