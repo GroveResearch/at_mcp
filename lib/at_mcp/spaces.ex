@@ -2490,7 +2490,9 @@ defmodule AtMcp.Spaces do
            group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
              "group" => group,
              "subject" => subject,
-             "limit" => limit,
+             # at_mcp's own default, as every paged read's; the group host's
+             # is 50.
+             "limit" => limit || AtMcp.Effects.page_limits().default,
              "cursor" => cursor
            })
            |> moderation_read() do

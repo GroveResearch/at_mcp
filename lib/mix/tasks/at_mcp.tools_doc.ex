@@ -90,6 +90,13 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     post gets one line: the author, the time, the first line of the text, the \
     counts and the uri. `get_posts` returns a post in full.
 
+    Every paged read takes `limit` from #{AtMcp.Effects.page_limits().min} to \
+    #{AtMcp.Effects.page_limits().max} (#{AtMcp.Effects.page_limits().default} \
+    when it is left out; the suggestion and trend reads at most \
+    #{AtMcp.Effects.short_page_max()}), as its schema says; a larger `limit` \
+    is refused, never cut down to fit. Read further with the `cursor` a page \
+    returns.
+
     at_mcp remembers how far the account has read in the timeline, each list \
     feed and each author feed. For the notifications, the network's seen \
     marker is that point: the one the app counts unread from. A read of one of these with \
