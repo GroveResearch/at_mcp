@@ -819,13 +819,32 @@ defmodule AtMcp.ATProto do
         procedure(session, "com.atproto.repo.putRecord", @repo_put, params)
       end)
 
+  # The town's and the group protocol's authorities hold records that live
+  # in spaces: only the collections at_mcp itself writes publicly there
+  # (`AtMcp.Network.known_collection?/1`) pass; any other, however its
+  # authority is capitalised, is refused.
+  @space_authorities ~w(town.delve. org.atgrp.)
+
+  @doc false
+  def public_collection?(collection) when is_binary(collection) do
+    normal = AtMcp.Effects.nsid_normal(collection)
+
+    cond do
+      AtMcp.Effects.space_collection?(collection) -> false
+      String.starts_with?(normal, @space_authorities) -> AtMcp.Network.known_collection?(normal)
+      true -> true
+    end
+  end
+
+  def public_collection?(_collection), do: true
+
   # Every write to a public repository goes through here (create_record,
   # put_record, write_record_as_given, apply_writes): a record that lives
   # only in a space is never written to one, whatever path asked, so a
   # private note can't be published by mistake. Deletes are let through, so
   # a copy written there before can be taken back.
   defp public_only(collections, write) do
-    case Enum.find(collections, &AtMcp.Effects.space_collection?/1) do
+    case Enum.find(collections, &(not public_collection?(&1))) do
       nil ->
         write.()
 

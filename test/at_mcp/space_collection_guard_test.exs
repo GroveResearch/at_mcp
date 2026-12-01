@@ -24,8 +24,24 @@ defmodule AtMcp.SpaceCollectionGuardTest do
     end
   end
 
+  # An NSID's authority is case-insensitive.
+  test "capitals in the authority don't get a space collection or an own collection past the refusal" do
+    for collection <-
+          ~w(Town.delve.notes.note TOWN.DELVE.notes.note town.Delve.space.agent Org.atgrp.membership town.delve.futurething.record) do
+      assert {:error, {:space_collection, ^collection}} =
+               AtMcp.Effects.put_record(nil, collection, nil, %{}),
+             collection
+    end
+
+    assert {:error, {:own_collection, _, _}} =
+             AtMcp.Effects.put_record(nil, "Town.delve.feed.post", nil, %{})
+
+    assert {:error, {:own_collection, _, _}} =
+             AtMcp.Effects.put_record(nil, "App.Bsky.feed.post", nil, %{})
+  end
+
   test "collections of other applications aren't caught" do
-    for c <- ~w(sh.tangled.repo.issue town.delve.feed.post town.delvenotes.note org.atgrpx.thing) do
+    for c <- ~w(sh.tangled.repo.issue town.delvenotes.note org.atgrpx.thing) do
       refute AtMcp.Effects.space_collection?(c), c
     end
   end
@@ -68,7 +84,8 @@ defmodule AtMcp.SpaceCollectionGuardTest do
     session = %{did: "did:plc:a", pds: "http://unused.invalid"}
     note = %{"$type" => "town.delve.notes.note", "text" => "private"}
 
-    for collection <- ~w(town.delve.notes.note town.delve.space.notes org.atgrp.membership) do
+    for collection <-
+          ~w(town.delve.notes.note town.delve.space.notes org.atgrp.membership Town.delve.notes.note TOWN.DELVE.notes.note town.Delve.space.agent Org.atgrp.membership town.delve.futurething.record) do
       assert {:error,
               %AtMcp.Effects.Failure{kind: :refused, detail: {:space_collection, ^collection}}} =
                AtMcp.ATProto.create_record(session, %{
@@ -105,6 +122,13 @@ defmodule AtMcp.SpaceCollectionGuardTest do
                  {:create, "app.bsky.feed.like", "l", %{}},
                  {:update, collection, "x", note}
                ])
+    end
+  end
+
+  test "the collections at_mcp itself writes publicly in those authorities still pass" do
+    for c <-
+          ~w(town.delve.feed.post town.delve.feed.like town.delve.actor.profile town.delve.graph.follow app.bsky.feed.post link.ident.endorsement sh.tangled.repo.issue) do
+      assert AtMcp.ATProto.public_collection?(c), c
     end
   end
 end
