@@ -78,6 +78,11 @@ defmodule AtMcp.Effects do
 
   # Messages between a caller, the owner and the owner's tasks.
   @call :at_mcp_effects_call
+  # How long a call doesn't sign in again with a login key the PDS refused
+  # (`:key_refused_hold_ms` only for tests).
+  @key_refused_hold_ms 10 * 60_000
+  defp key_refused_hold_ms,
+    do: Application.get_env(:at_mcp, :key_refused_hold_ms, @key_refused_hold_ms)
 
   @doc """
   Start the owner of one account.
@@ -141,6 +146,9 @@ defmodule AtMcp.Effects do
       # Why the account's own way in was last refused (its login key, or
       # the account deactivated), until it next signs in: `stopped/1`.
       stopped: nil,
+      # The refusal of its login key and when (`key_refused`): a call doesn't
+      # sign in again with that key for `@key_refused_hold_ms`.
+      key_refused: nil,
       backend: backend,
       backend_state: backend_state,
       login_count: if(logged_in?, do: 1, else: 0),
@@ -4418,7 +4426,24 @@ defmodule AtMcp.Effects do
   defp session_work(%{session_task: %{} = task} = state, _work, waiter),
     do: %{state | session_task: %{task | waiters: [waiter | task.waiters]}}
 
-  defp session_work(state, work, waiter) do
+  # A call's sign-in with a login key the PDS refused (its principal stopped
+  # the agent, or replaced its key) isn't tried again for a while: each try
+  # is a signed authorize the PDS counts against the address, and the key
+  # stays refused until `repair` enrols a new one and `reload` gives it to
+  # the account (a new runtime, without this hold). An explicit login (the
+  # account owner starting or reconnecting it) still tries.
+  defp session_work(%{key_refused: {failure, at}} = state, work, {from, :session} = waiter) do
+    if System.monotonic_time(:millisecond) - at < key_refused_hold_ms() do
+      GenServer.reply(from, session_answer(state, {:error, failure}, :session))
+      state
+    else
+      start_session_work(%{state | key_refused: nil}, work, waiter)
+    end
+  end
+
+  defp session_work(state, work, waiter), do: start_session_work(state, work, waiter)
+
+  defp start_session_work(state, work, waiter) do
     backend = state.backend
     credentials = state.credentials
     can_login? = can_login?(state)
@@ -4514,6 +4539,13 @@ defmodule AtMcp.Effects do
   # next one succeeds, for `at_mcp-accounts status`.
   @stopped_details ~w(key_refused AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = failure}),
+    do: %{
+      state
+      | stopped: "key_refused",
+        key_refused: {failure, System.monotonic_time(:millisecond)}
+    }
+
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
        when detail in @stopped_details,
        do: %{state | stopped: detail}
@@ -4535,6 +4567,7 @@ defmodule AtMcp.Effects do
           logged_in?: true,
           identity_error: nil,
           stopped: nil,
+          key_refused: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
 
