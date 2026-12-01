@@ -256,6 +256,50 @@ defmodule AtMcp.WriteOutcomeTest do
     assert Agent.get(ledger, & &1.records) |> Enum.member?("back")
   end
 
+  # A principal starts its agent again on this installation: the new key is
+  # enrolled here, so the agent doesn't wait out its old key's hold.
+  test "a key enrolled here ends the old key's hold at once" do
+    reenrolled = {__MODULE__, make_ref()}
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+      :persistent_term.erase(reenrolled)
+    end)
+
+    {effects, ledger} =
+      fixture(:auth_refused_permanently,
+        handle: "scout.test",
+        key_file: "/nonexistent/key.json",
+        expected_did: "did:plc:fixture"
+      )
+
+    Application.put_env(:at_mcp, :write_outcome_login, {:takedown, self(), reenrolled, ledger})
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "stopped")
+
+    assert_received :signed_in_with_key
+    # The new key is enrolled at the PDS; the hold would keep it unused.
+    :persistent_term.put(reenrolled, true)
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "still held")
+
+    refute_received :signed_in_with_key
+
+    # Another agent's new key changes nothing here.
+    AtMcp.Effects.key_enrolled(effects, "did:plc:someoneelse")
+    assert AtMcp.Effects.stopped(effects) == "key_refused"
+
+    AtMcp.Effects.key_enrolled(effects, "did:plc:fixture")
+    assert AtMcp.Effects.stopped(effects) == nil
+    assert {:ok, _} = AtMcp.Effects.post(effects, "started again")
+    assert_received :signed_in_with_key
+    assert "started again" in Agent.get(ledger, & &1.records)
+  end
+
   # A key that stays refused: each hold doubles, so it is tried less and less.
   test "a key that stays refused is tried again less and less often" do
     Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})

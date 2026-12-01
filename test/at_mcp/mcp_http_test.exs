@@ -464,6 +464,9 @@ defmodule AtMcp.MCP.HTTPTest do
     text = hd(response.body["result"]["content"])["text"]
     assert text =~ "disconnected"
     refute text =~ "try again"
+    refute text =~ "paused"
+    # Said once, not twice.
+    assert length(Regex.scan(~r/nothing was done/i, text)) == 1
   end
 
   test "a rate-limited account's tool call says to retry after the wait, with retry_after" do
@@ -483,7 +486,7 @@ defmodule AtMcp.MCP.HTTPTest do
              result.structuredContent
 
     assert {:ok, _, _} = DateTime.from_iso8601(at)
-    assert hd(result.content).text =~ "try again in about 90 s"
+    assert hd(result.content).text =~ "Try again in about 90 s"
 
     refused =
       AtMcp.MCP.HTTP.unavailable_result(

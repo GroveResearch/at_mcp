@@ -257,6 +257,27 @@ defmodule AtMcp.Effects do
   """
   def stopped(effects), do: Map.get(state(effects), :stopped)
 
+  @doc """
+  A new login key for `did` was just enrolled on this installation (its
+  principal started it again, or enrolled a key): every running account
+  bound to `did` drops its hold on the old key's refusal, so its next call
+  or sweep signs in with the new key at once instead of waiting out the
+  hold. Nothing is signed here; an account that isn't running, or a
+  runtime without accounts, is left alone.
+  """
+  def key_enrolled(did) when is_binary(did) do
+    if Process.whereis(AtMcp.Identity.Registry) do
+      AtMcp.Identity.Registry
+      |> Registry.select([{{{:effects, :_}, :"$1", :_}, [], [:"$1"]}])
+      |> Enum.each(&key_enrolled(&1, did))
+    end
+
+    :ok
+  end
+
+  @doc false
+  def key_enrolled(effects, did), do: GenServer.cast(effects, {:key_enrolled, did})
+
   @doc "Whether the account's first sign-in is still under way: it has never had a session yet."
   def starting?(effects) do
     case state(effects) do
@@ -4158,6 +4179,21 @@ defmodule AtMcp.Effects do
   # own (`guarded/1`), and the owner unlinks a task before stopping it.
   @impl true
   def init(state), do: {:ok, state}
+
+  @impl true
+  def handle_cast({:key_enrolled, did}, state) do
+    bound = state.expected_did || did_of(state.backend_state)
+
+    if bound == did and not is_nil(state.key_refused),
+      do:
+        {:noreply,
+         %{
+           state
+           | key_refused: nil,
+             stopped: if(state.stopped == "key_refused", do: nil, else: state.stopped)
+         }},
+      else: {:noreply, state}
+  end
 
   @impl true
   def handle_call(:state, _from, state),

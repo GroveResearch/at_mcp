@@ -1999,7 +1999,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_record",
        write_description(
          :delete_record,
-         "Delete a record from this account's own repository by collection and key. Use it for records of other applications. Posts, likes and the other records at_mcp has its own tools for are refused, and the error tells you which tool to use. If there is no record at that key, nothing is sent, nothing counts against the quota, and the result has unchanged: true."
+         "Delete a record from this account's own repository by collection and key. Use it for records of other applications. Posts, likes and the other records at_mcp has its own tools for are refused, and the error tells you which tool to use; notes: delete_note. If there is no record at that key, nothing is sent or counted, and the result says nothing was there."
        ) do
     annotations(
       write_annotations(:delete_record, %{

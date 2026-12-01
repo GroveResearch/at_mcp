@@ -904,6 +904,12 @@ commands at once, can pass it: their sign-ins then wait, and say how long.
 Once signed in, an account isn't signed in again at a restart: its session
 is refreshed, which doesn't count.
 
+The PDS also allows 300 a day from one address. Each at_mcp process sends
+at most 250 a day, an operator's sign-ins included; past that, a sign-in
+waits for the next day's allowance and says when. The count is kept in
+memory: a restart starts a fresh 250, so a service restarted many times in
+a day can still meet the PDS's own limit, which then says how long to wait.
+
 ## Troubleshooting
 
 ### At startup

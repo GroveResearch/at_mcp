@@ -71,7 +71,7 @@ defmodule AtMcp.Accounts.Unavailable do
     |> Map.reject(fn {_, v} -> is_nil(v) end)
     |> Map.merge(%{
       retried: retried?,
-      message: sentence(name, f.status, retry_after) <> next(retried?)
+      message: sentence(name, f.status, retry_after, daily?(f)) <> next(retried?)
     })
   end
 
@@ -86,6 +86,13 @@ defmodule AtMcp.Accounts.Unavailable do
       retried: retried?,
       message: sentence("unknown", nil, nil) <> next(retried?)
     }
+
+  # at_mcp's own daily cap, which its helper names in the message (no
+  # credential is in it: it is at_mcp's own sentence).
+  defp daily?(%AtMcp.Effects.Failure{status: nil, message: m}) when is_binary(m),
+    do: String.contains?(m, "key sign-ins a day")
+
+  defp daily?(_failure), do: false
 
   defp limiter(429), do: "The PDS is limiting sign-ins from this address"
 
@@ -108,13 +115,20 @@ defmodule AtMcp.Accounts.Unavailable do
 
   # A 429 is the PDS's own answer; without one, the refusal was at_mcp's
   # own sign-in budget keeping it under the PDS's limit.
-  defp sentence("rate_limited", status, n),
+  defp sentence(name, status, n, daily? \\ false)
+
+  defp sentence("rate_limited", nil, n, true),
+    do:
+      "at_mcp has sent as many key sign-ins today as it allows itself, to stay under the PDS's daily limit" <>
+        if(is_integer(n), do: ": retry after #{n} s.", else: ".")
+
+  defp sentence("rate_limited", status, n, _daily?),
     do: limiter(status) <> if(is_integer(n), do: ": retry after #{n} s.", else: ".")
 
-  defp sentence(name, status, _) when is_integer(status),
+  defp sentence(name, status, _, _) when is_integer(status),
     do: "Its sign-in failed: HTTP #{status} (#{name})."
 
-  defp sentence(name, _status, _),
+  defp sentence(name, _status, _, _),
     do: "It couldn't start (#{name})."
 
   @impl true

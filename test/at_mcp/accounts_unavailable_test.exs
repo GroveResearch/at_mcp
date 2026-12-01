@@ -62,6 +62,26 @@ defmodule AtMcp.Accounts.UnavailableTest do
     refute reason.message =~ "The PDS is limiting"
   end
 
+  # The PDS's daily limit, once reached, refuses the address for up to a
+  # day: at_mcp's own daily cap keeps it under, and says it's that cap.
+  test "at_mcp's daily sign-in cap is said as the daily cap" do
+    reason =
+      Unavailable.reason(
+        {:error,
+         {:authentication_failed,
+          AtMcp.Effects.Failure.new(:indeterminate,
+            detail: "rate_limited",
+            message:
+              "Sign-in not sent: at_mcp sends at most 250 key sign-ins a day, to stay under the PDS's daily limit; retry after 3600 s",
+            retry_after: 3600
+          )}}
+      )
+
+    assert reason.message =~ "as many key sign-ins today as it allows itself"
+    assert reason.message =~ "daily limit"
+    assert reason.retry_after_s == 3600
+  end
+
   test "the reason is kept until the account starts" do
     Unavailable.put("acct-u", {:error, Failure.new(:indeterminate, status: 429, retry_after: 5)})
     assert %{reason: "rate_limited", retry_after_s: 5} = Unavailable.get("acct-u")
