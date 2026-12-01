@@ -942,86 +942,13 @@ defmodule AtMcp.MCP.Tools do
   # search that got no answer doesn't look like a search with no matches.
   def respond({:error, %AtMcp.Effects.Failure{kind: kind} = upstream}, state)
       when kind in [:refused, :auth_refused, :indeterminate] do
-    status = upstream.status
-    detail = upstream_detail(upstream)
-
-    {code, guidance, advice} =
-      cond do
-        # Nothing about the request is wrong: the account may not act now.
-        # Retrying won't help until a person does something; say who.
-        suspended?(upstream) ->
-          {"agents_suspended",
-           ~L"The server has suspended agents' sign-ins (its agent kill switch). Nothing was applied.",
-           stop(
-             ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
-           )}
-
-        # A pause revokes nothing: the same session works again once the
-        # principal's account is reactivated.
-        paused?(upstream) ->
-          {"agent_paused",
-           ~L"This agent is paused: its principal's account is deactivated. Nothing was applied.",
-           stop(
-             ~L"A running agent resumes by itself when its principal's account is reactivated; trying again before then will not help. Tell the person who runs you: if at_mcp started this account while it was paused, it needs at_mcp-accounts reload once the principal reactivates."
-           )}
-
-        stopped?(upstream) ->
-          {"agent_stopped",
-           ~L"This agent can't act now: its principal stopped it, revoked its sessions or replaced its key. Nothing was applied.",
-           stop(
-             ~L"Trying again will not help until its principal starts it again or enrolls a new key: tell the person who runs you."
-           )}
-
-        kind == :auth_refused ->
-          {"credentials_refused",
-           ~L"The account's service refused its credentials. Nothing was applied.",
-           stop(
-             ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
-           )}
-
-        status == 501 ->
-          {"upstream_not_implemented",
-           ~L"The account's service does not implement this operation.",
-           stop(~L"Trying again will not help: the service does not offer it.")}
-
-        status == 429 ->
-          {"upstream_rate_limited", ~L"The account's service is rate limiting this client.",
-           wait(60)}
-
-        is_integer(status) and status >= 500 ->
-          {"upstream_unavailable",
-           ~L"The account's service is unavailable. The request was not applied.", wait(30)}
-
-        is_integer(status) and status in 400..499 ->
-          {"upstream_rejected", ~L"The account's service rejected this request.",
-           change_any(
-             ~L"Change the request before trying again, because the same request will be refused again."
-           )}
-
-        # A failure with no status: a read that got no answer, or a request
-        # refused before it was sent (a write that may have been sent is a
-        # write_outcome_unknown, not this).
-        kind == :indeterminate ->
-          {"upstream_failed",
-           ~L"The request to the account's service did not complete, so nothing was changed and no results were read.",
-           now()}
-
-        true ->
-          {"upstream_rejected", ~L"The request was refused before it was applied.",
-           change_any(
-             ~L"Change the request before trying again, because the same request will be refused again."
-           )}
-      end
-
-    error(
-      state,
-      code,
-      cat([~L"error: ", detail, ~L" ", guidance]),
-      advice,
-      Map.reject(%{http_status: status, upstream_message: upstream.message}, fn {_, v} ->
-        is_nil(v)
-      end)
-    )
+    cond do
+      suspended?(upstream) -> respond_upstream(upstream, state)
+      paused?(upstream) -> respond_paused(upstream, state)
+      stopped?(upstream) -> respond_stopped(upstream, state)
+      rate_limited?(upstream) -> respond_rate_limited(upstream, state)
+      true -> respond_upstream(upstream, state)
+    end
   end
 
   # A reason with no shape of its own. A string is AtMcp refusing an argument
@@ -2083,6 +2010,274 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp own_words(%{detail: detail}), do: cat([ident(Atom.to_string(detail)), ~L"."])
+
+  defp respond_upstream(upstream, state) do
+    kind = upstream.kind
+    status = upstream.status
+    detail = upstream_detail(upstream)
+
+    {code, guidance, advice} =
+      cond do
+        # Nothing about the request is wrong: the account may not act now.
+        # Retrying won't help until a person does something; say who.
+        suspended?(upstream) ->
+          {"agents_suspended",
+           ~L"The server has suspended agents' sign-ins (its agent kill switch). Nothing was applied.",
+           stop(
+             ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
+           )}
+
+        kind == :auth_refused ->
+          {"credentials_refused",
+           ~L"The account's service refused its credentials. Nothing was applied.",
+           stop(
+             ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you."
+           )}
+
+        status == 501 ->
+          {"upstream_not_implemented",
+           ~L"The account's service does not implement this operation.",
+           stop(~L"Trying again will not help: the service does not offer it.")}
+
+        status == 429 ->
+          {"upstream_rate_limited", ~L"The account's service is rate limiting this client.",
+           wait(60)}
+
+        is_integer(status) and status >= 500 ->
+          {"upstream_unavailable",
+           ~L"The account's service is unavailable. The request was not applied.", wait(30)}
+
+        is_integer(status) and status in 400..499 ->
+          {"upstream_rejected", ~L"The account's service rejected this request.",
+           change_any(
+             ~L"Change the request before trying again, because the same request will be refused again."
+           )}
+
+        # A failure with no status: a read that got no answer, or a request
+        # refused before it was sent (a write that may have been sent is a
+        # write_outcome_unknown, not this).
+        kind == :indeterminate ->
+          {"upstream_failed",
+           ~L"The request to the account's service did not complete, so nothing was changed and no results were read.",
+           now()}
+
+        true ->
+          {"upstream_rejected", ~L"The request was refused before it was applied.",
+           change_any(
+             ~L"Change the request before trying again, because the same request will be refused again."
+           )}
+      end
+
+    error(
+      state,
+      code,
+      cat([~L"error: ", detail, ~L" ", guidance]),
+      advice,
+      Map.reject(%{http_status: status, upstream_message: upstream.message}, fn {_, v} ->
+        is_nil(v)
+      end)
+    )
+  end
+
+  # A paused or stopped agent: only its principal can lift it, so the words
+  # name that person and what they can do, at_mcp's meaning first and the
+  # service's own words last. Every call fails, so the agent can't look its
+  # principal up itself. What only the agent's operator can do goes in
+  # `operator_hint`, never in the sentence a model passes on to a person.
+  # (Wording measured with cold models: their replies to people no longer
+  # blame "my login key" or pass on operator commands.)
+  defp respond_paused(upstream, state) do
+    who = principal_said(state)
+
+    text =
+      cat([
+        ~L"error: This agent is paused: its principal",
+        who.after_principal,
+        ~L" has deactivated their account. Nothing was applied. It resumes by itself when ",
+        who.name,
+        ~L" reactivates the account, but doesn't keep what it was just asked to do: ask again then; trying again before then will not help. Tell the person you're talking to",
+        who.if_that_is.(~L"reactivating their account brings this agent back"),
+        ~L"."
+      ])
+
+    error(
+      state,
+      "agent_paused",
+      text,
+      stop(service_said(upstream)),
+      upstream_fields(upstream)
+      |> Map.put(
+        :operator_hint,
+        "if at_mcp started this account while it was paused, run at_mcp-accounts reload once the principal reactivates"
+      )
+      |> put_principal(who)
+    )
+  end
+
+  # A refused login key: its principal stopped the agent or gave it a new
+  # key (a key refusal from a backend that names no detail says so in its
+  # message).
+  defp respond_stopped(upstream, state) when is_map(upstream) do
+    if key_refusal?(upstream),
+      do: respond_key_refused(upstream, state),
+      else: respond_account_stopped(upstream, state)
+  end
+
+  defp key_refusal?(%AtMcp.Effects.Failure{detail: "key_refused"}), do: true
+
+  defp key_refusal?(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
+    do: String.contains?(message, "refused this account's login key")
+
+  defp key_refusal?(_), do: false
+
+  defp respond_key_refused(upstream, state) do
+    who = principal_said(state)
+    page = agents_page()
+
+    text =
+      cat([
+        ~L"error: This agent was stopped by its principal",
+        who.after_principal,
+        ~L" (Stop on ",
+        page,
+        ~L", or stop_agent), or its principal gave it a new key: its sessions are ended and it can't sign in with this key. Nothing was applied. Trying again will not help until ",
+        who.name,
+        ~L" starts it again (Start on ",
+        page,
+        ~L") and its operator saves the new key. Tell the person you're talking to",
+        who.if_that_is.(~L"they can start it again"),
+        ~L"."
+      ])
+
+    error(
+      state,
+      "agent_stopped",
+      text,
+      stop(service_said(upstream)),
+      upstream_fields(upstream)
+      |> Map.put(
+        :operator_hint,
+        "once the principal has pressed Start, run at_mcp-accounts repair, then at_mcp-accounts reload"
+      )
+      |> put_principal(who)
+    )
+  end
+
+  # The agent's own account deactivated or taken down at its PDS.
+  defp respond_account_stopped(upstream, state) do
+    error(
+      state,
+      "agent_stopped",
+      cat([
+        ~L"error: This agent's own account is deactivated or taken down at its server, so it can't act. Nothing was applied. Trying again will not help: tell the person you're talking to."
+      ]),
+      stop(service_said(upstream)),
+      upstream_fields(upstream)
+    )
+  end
+
+  # A sign-in held for a rate limit: the PDS's own (status 429) or at_mcp
+  # pacing its sign-ins to stay under it. It may pass once the wait is over.
+  defp respond_rate_limited(upstream, state) do
+    said =
+      if upstream.status == 429,
+        do:
+          ~L"error: at_mcp couldn't sign this account in: its server is limiting sign-ins from this address. Nothing was applied.",
+        else:
+          ~L"error: at_mcp is pacing this account's sign-ins to stay under its server's limit, so it isn't signed in yet. Nothing was applied."
+
+    advice =
+      case upstream.retry_after do
+        s when is_integer(s) and s > 0 ->
+          at =
+            DateTime.utc_now()
+            |> DateTime.add(s, :second)
+            |> DateTime.truncate(:second)
+            |> DateTime.to_iso8601()
+
+          # How long first: a model whose host doesn't give it the time can
+          # still say it. `retry_after` keeps the time itself.
+          %{
+            later(at)
+            | sentence: cat([~L"Try again in about ", int(s), ~L" s (after ", time(at), ~L")."])
+          }
+
+        _ ->
+          wait(60)
+      end
+
+    error(state, "upstream_rate_limited", said, advice, upstream_fields(upstream))
+  end
+
+  defp rate_limited?(%AtMcp.Effects.Failure{detail: "rate_limited"}), do: true
+
+  defp rate_limited?(%AtMcp.Effects.Failure{status: 429, retry_after: s}) when is_integer(s),
+    do: true
+
+  defp rate_limited?(_), do: false
+
+  defp upstream_fields(upstream),
+    do:
+      Map.reject(%{http_status: upstream.status, upstream_message: upstream.message}, fn {_, v} ->
+        is_nil(v)
+      end)
+
+  # The service's own words, last and in parentheses.
+  defp service_said(%{message: message, status: status})
+       when is_binary(message) and message != "" and is_integer(status),
+       do: cat([~L"(The service answered ", int(status), ~L": ", literal(message), ~L".)"])
+
+  defp service_said(%{message: message}) when is_binary(message) and message != "",
+    do: cat([~L"(The service answered: ", literal(message), ~L".)"])
+
+  defp service_said(%{status: status}) when is_integer(status),
+    do: cat([~L"(The service answered ", int(status), ~L".)"])
+
+  defp service_said(_), do: ~L""
+
+  # The principal by handle when at_mcp knows it, else "its principal"
+  # (and no "if that's them" clause).
+  defp principal_said(state) do
+    effects = if is_map(state), do: Map.get(state, :effects)
+
+    case AtMcp.MCP.PrincipalName.handle(effects) do
+      handle when is_binary(handle) ->
+        name = ident("@" <> handle)
+
+        %{
+          handle: handle,
+          name: name,
+          after_principal: cat([~L" ", name]),
+          if_that_is: fn rest -> cat([~L"; if that's ", name, ~L", ", rest]) end
+        }
+
+      _ ->
+        %{
+          handle: nil,
+          name: ~L"its principal",
+          after_principal: ~L"",
+          if_that_is: fn _ -> ~L"" end
+        }
+    end
+  end
+
+  defp put_principal(fields, %{handle: handle}) when is_binary(handle),
+    do: Map.put(fields, :principal, handle)
+
+  defp put_principal(fields, _), do: fields
+
+  # Where a principal stops and starts their agents: the town's agents page
+  # on Delvetown, which has one; elsewhere said without a place.
+  defp agents_page do
+    case AtMcp.Network.name() do
+      :delve ->
+        host = URI.parse(AtMcp.Network.web_origin()).host || "delve.town"
+        cat([ident(host), ~L"/agents"])
+
+      _ ->
+        ~L"its principal's agents page"
+    end
+  end
 
   defp upstream_detail(%{message: message, status: status})
        when is_binary(message) and message != "" and is_integer(status),

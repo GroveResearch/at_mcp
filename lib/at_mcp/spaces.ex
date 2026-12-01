@@ -8446,11 +8446,23 @@ defmodule AtMcp.Spaces do
              rkey: agent,
              signingKey: key
            }) do
-        {:ok, %{"found" => true, "record" => %{"agent" => ^agent}}} -> "confirmed"
-        {:ok, %{"found" => _}} -> "not_endorsed"
-        {:error, %Failure{detail: "ProofInvalid"}} -> "proof_invalid"
-        {:error, %Failure{detail: "KeyUnreadable"}} -> "key_unreadable"
-        _ -> "unavailable"
+        {:ok, %{"found" => true, "record" => %{"agent" => ^agent}}} ->
+          "confirmed"
+
+        # A principal whose account is deactivated (or taken down) has a
+        # repository nothing can be read from now: that isn't a missing
+        # endorsement, and no one needs to write one.
+        {:ok, %{"found" => _}} ->
+          if account_state(doc) == "deactivated", do: "unavailable", else: "not_endorsed"
+
+        {:error, %Failure{detail: "ProofInvalid"}} ->
+          "proof_invalid"
+
+        {:error, %Failure{detail: "KeyUnreadable"}} ->
+          "key_unreadable"
+
+        _ ->
+          "unavailable"
       end
     else
       {:error, :key_unreadable} -> "key_unreadable"

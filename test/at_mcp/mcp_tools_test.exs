@@ -314,6 +314,60 @@ defmodule AtMcp.MCP.ToolsTest do
     refute Map.has_key?(s, :stopped)
   end
 
+  # A sign-in held for a rate limit says when to try again, as `retry:
+  # "after"` with `retry_after`, never "now": at_mcp's own pacing and the
+  # PDS's 429 alike, with the wait the helper was given.
+  test "a sign-in held for a rate limit says retry after, with the wait it was given" do
+    for {failure, said} <- [
+          {AtMcp.Effects.Failure.new(:indeterminate,
+             detail: "rate_limited",
+             message:
+               "Sign-in not sent: at_mcp sends at most 20 key sign-ins per 5 minutes; retry after 37 s",
+             retry_after: 37
+           ), "pacing this account's sign-ins"},
+          {AtMcp.Effects.Failure.new(:indeterminate,
+             status: 429,
+             detail: "rate_limited",
+             message:
+               "the PDS is limiting sign-ins from this address (HTTP 429); retry after 42 s",
+             retry_after: 42
+           ), "limiting sign-ins from this address"}
+        ] do
+      before = DateTime.utc_now()
+
+      assert {:ok,
+              %{
+                structuredContent: %{
+                  code: "upstream_rate_limited",
+                  retry: "after",
+                  retry_after: at
+                },
+                content: [%{text: text}]
+              }, :state} = AtMcp.MCP.Tools.respond({:error, failure}, :state)
+
+      assert text =~ said
+      refute text =~ "now is safe"
+      # How long first, for a model that isn't told the time.
+      assert text =~ "Try again in about #{failure.retry_after} s (after "
+      {:ok, at, _} = DateTime.from_iso8601(at)
+      wait = DateTime.diff(at, before)
+      assert wait >= failure.retry_after - 1 and wait <= failure.retry_after + 2, "#{wait}"
+    end
+  end
+
+  test "a key refusal said only in its message reads as a refused key" do
+    failure =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        message: "the PDS refused this account's login key (invalid_token)"
+      )
+
+    assert {:ok, %{structuredContent: %{code: "agent_stopped"}, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, failure}, :state)
+
+    assert text =~ "or its principal gave it a new key"
+    refute text =~ "own account is deactivated"
+  end
+
   test "a stopped agent, or agents suspended by the server, is told who must act, not to change the request" do
     cases = [
       {AtMcp.Effects.Failure.new(:auth_refused,

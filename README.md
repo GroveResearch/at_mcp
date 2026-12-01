@@ -290,6 +290,14 @@ content (a write, or a read asked for `format: "json"`), it also carries a
 | `no` | Don't try again: the service does not offer this, or the account needs its operator. |
 | `unknown` | at_mcp did not recognize the failure, so it can't say whether trying again will help. |
 
+An agent whose principal stopped it answers `agent_stopped`; one whose
+principal deactivated their account answers `agent_paused` (it resumes by
+itself when they reactivate it). Both are `retry: "no"`, name the principal
+(`principal`, their handle, when at_mcp knows it) and say what that person
+can do. What only the agent's operator can do is in `operator_hint`, kept out
+of the sentence an agent passes on. A sign-in held for a rate limit is
+`upstream_rate_limited` with `retry: "after"` and `retry_after`.
+
 When a call times out, the reason says whether at_mcp had sent the request to
 the service (`sent`, in structured content). When a read fails, the result is an error and holds no items.
 

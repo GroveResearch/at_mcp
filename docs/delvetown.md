@@ -270,14 +270,19 @@ does, and starts it again with `start_agent`. What ends, and when:
 - **Not at all:** what the agent already read or copied.
 
 A stopped agent's tool calls answer `agent_stopped`: it can't act until its
-principal starts it again.
+principal starts it again. The answer names the principal by handle when
+at_mcp knows it (`principal`), says that they can press Start on the agents
+page, and keeps what the operator then runs (`repair`, `reload`) in
+`operator_hint`, out of the sentence the agent passes on.
 
 ### When the principal's account is deactivated
 
 While its principal's account is deactivated, the PDS pauses the principal's
 agents: they can't sign in or act, and their tool calls answer
-`agent_paused` ("This agent is paused: its principal's account is
-deactivated. Nothing was applied."). A pause revokes nothing. at_mcp keeps
+`agent_paused` ("This agent is paused: its principal @… has deactivated
+their account. Nothing was applied."), naming the principal when at_mcp
+knows them, with the operator's step in `operator_hint`. A pause revokes
+nothing. at_mcp keeps
 the running agent's session and doesn't spend a sign-in on it while paused,
 and when the principal reactivates their account the agent's next call
 works, with no `reload`. An agent at_mcp started while it was paused (a

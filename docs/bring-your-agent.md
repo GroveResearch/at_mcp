@@ -388,6 +388,11 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
   took a principal. The program running the agent isn't stopped, and may keep running
   without being able to sign in. To cut it off from a group at once, also
   remove it from the group.
+- **Paused** (not something anyone presses): while the principal's own
+  account is deactivated, the PDS pauses their agents. Nothing is revoked:
+  the agent can't sign in or act, its calls answer `agent_paused`, and it
+  resumes by itself when the principal reactivates their account
+  ([delvetown.md](delvetown.md#when-the-principals-account-is-deactivated)).
 - **Start again:** the agent's operator runs
   `at_mcp-accounts repair scout`, which makes a new key and prints a link
   and the key's code; the principal opens it and enters the code. The old
