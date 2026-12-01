@@ -568,11 +568,16 @@ test('a 429 on a signed authorize holds every later sign-in for its Retry-After:
   assert.equal(pds.signedLimited, 1)
   pds.signedLimit = undefined
   const signed = pds.signedAuthorizes
+  const sent = { pars: pds.pars, previews: pds.previews }
   now += 299_000
   const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.equal(held.error.data.code, 'rate_limited')
   assert.equal(held.error.data.local, true)
+  // The PDS's own limit being waited out: said as the PDS's.
+  assert.equal(held.error.data.status, 429)
   assert.equal(pds.signedAuthorizes, signed)
+  // Held, it sends nothing at all: no pushed request, no preview.
+  assert.deepEqual({ pars: pds.pars, previews: pds.previews }, sent)
   now += 1_000
   const after = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.ok(after.result, JSON.stringify(after.error))
@@ -592,7 +597,7 @@ test('a 429 on the pushed authorization request holds later sign-ins, and says h
   const signed = pds.signedAuthorizes
   const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.equal(held.error.data.local, true)
-  assert.equal(held.error.data.status, undefined)
+  assert.equal(held.error.data.status, 429)
   assert.equal(pds.signedAuthorizes, signed)
   helper.oauth!.budget = new SignInBudget(100_000)
 })
@@ -655,11 +660,16 @@ test('40 sign-ins by key from one process never reach the PDS limit: 20 go, the 
   pds.signedLimit = start + 30
   pds.signedLimited = 0
   const outcomes: string[] = []
+  const pars = pds.pars
   for (let i = 0; i < 40; i++) {
     const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
     outcomes.push(out.result ? 'ok' : `${out.error.data.code}${out.error.data.local ? ':local' : ''}`)
+    // at_mcp's own budget, not the PDS's limit: no status.
+    if (!out.result) assert.equal(out.error.data.status, undefined)
     now += 1_000
   }
+  // The 20 held sent nothing: 20 pushed requests in all.
+  assert.equal(pds.pars - pars, 20)
   assert.equal(outcomes.filter((o) => o === 'ok').length, 20, outcomes.join(' '))
   assert.equal(outcomes.filter((o) => o === 'rate_limited:local').length, 20, outcomes.join(' '))
   assert.equal(pds.signedLimited, 0)

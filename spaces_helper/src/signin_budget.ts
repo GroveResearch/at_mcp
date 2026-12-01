@@ -32,25 +32,40 @@ export class SignInBudget {
 
   /** Takes a slot for one signed authorize, or fails `rate_limited`. */
   take(): void {
+    this.check()
+    this.#sent.push(this.now())
+  }
+
+  /**
+   * Fails `rate_limited` when a signed authorize couldn't go now, taking
+   * nothing: a sign-in checks this before it sends anything at all (its
+   * pushed authorization request, its preview), so a sign-in held here
+   * sends no request.
+   */
+  check(): void {
     const now = this.now()
     this.#sent = this.#sent.filter((t) => now - t < this.windowMs)
     let waitMs = 0
     let why = ''
+    let pds = false
     if (now < this.#blockedUntil) {
       waitMs = this.#blockedUntil - now
       why = 'the PDS limited sign-ins from this address'
+      pds = true
     } else if (this.#sent.length >= this.max) {
       waitMs = this.#sent[0] + this.windowMs - now
       why = `at_mcp sends at most ${this.max} key sign-ins per ${Math.round(this.windowMs / 60_000)} minutes, to stay under the PDS's limit`
     }
     if (waitMs > 0) {
       const retryAfter = Math.max(1, Math.ceil(this.jitter(waitMs) / 1000))
+      // Held for the PDS's own 429 still carries its status: it is the
+      // PDS's limit being waited out, not at_mcp's budget.
       throw indeterminate('rate_limited', `Sign-in not sent: ${why}; retry after ${retryAfter} s`, {
         retryAfter,
         local: true,
+        ...(pds ? { status: 429 } : {}),
       })
     }
-    this.#sent.push(now)
   }
 
   /**

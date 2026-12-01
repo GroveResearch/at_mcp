@@ -29,6 +29,8 @@ export type MockPds = {
   limitPar?: number
   /** Signed authorizes received (each counts against the address, as the PDS's limit counts them). */
   signedAuthorizes: number
+  /** Pushed authorization requests received. */
+  pars: number
   /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
   signedLimit?: number
   signedLimited: number
@@ -97,6 +99,7 @@ export async function startMockPds(): Promise<MockPds> {
       }
       if (url.pathname === '/.well-known/oauth-authorization-server') return send(200, asMetadata())
       if (url.pathname === '/oauth/par' && req.method === 'POST') {
+        state.pars++
         if (state.limitPar) {
           state.limitPar--
           return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
@@ -313,6 +316,7 @@ export async function startMockPds(): Promise<MockPds> {
     liveRefreshTokens: () => refreshTokens.size,
     previews: 0,
     signedAuthorizes: 0,
+    pars: 0,
     signedLimited: 0,
     consents: 0,
     tokensIssued: 0,

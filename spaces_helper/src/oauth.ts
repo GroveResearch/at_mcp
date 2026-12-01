@@ -254,6 +254,9 @@ export class OAuthSessions {
   async login({ account, keyFile, scope }: Relogin) {
     const key = await loadKey(keyFile)
     const client = this.client(scope)
+    // Held by the budget: send nothing, not even the unsigned requests
+    // before the signed one (the PDS limits those too).
+    this.budget.check()
     let url: URL
     try {
       url = await client.authorize(account, { scope })
