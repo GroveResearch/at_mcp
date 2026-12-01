@@ -2131,6 +2131,13 @@ defmodule AtMcp.MCP.Server do
         {:ok, at} ->
           result = AtMcp.Effects.update_seen(e, at)
 
+          # The marker at_mcp wrote, so a read can tell it from the AppView's
+          # stand-in for an account that never marked anything seen.
+          with {:ok, %{seen_at: written}} when is_binary(written) <- result,
+               did when is_binary(did) <- AtMcp.Effects.account_did(e) do
+            AtMcp.ReadPositions.put(did, "seen-written", written)
+          end
+
           # Said when the time used isn't the one given.
           result =
             case result do

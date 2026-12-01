@@ -460,6 +460,93 @@ defmodule AtMcp.ReadPositionTest do
       assert again =~ uri(1) and again =~ uri(2)
     end
 
+    # getUnreadCount counts every notification of an account that never
+    # marked them seen; the AppView's list calls only the newest unread, read
+    # against its stand-in. The list says them all unread, so an agent told
+    # "3 unread" is shown 3, with since and without, in text and in JSON.
+    test "a never-marked account's rows are all unread, as get_unread_count counts them", ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+
+      for seen_at <- [at.(3), "2026-10-29T10:02:59.999Z"] do
+        Application.put_env(:at_mcp, :read_position_test_seen_at, seen_at)
+
+        Application.put_env(:at_mcp, :read_position_test_notifications, [
+          Map.merge(reply(3, at.(3), at.(3)), %{"reason" => "mention", "isRead" => false}),
+          Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "space-post", "isRead" => true}),
+          Map.put(reply(1, at.(1), at.(1)), "isRead", true)
+        ])
+
+        for args <- [%{}, %{"since" => "last_read"}] do
+          json = notifications(ctx.state, Map.put(args, "format", "json"))
+          rows = json.structuredContent["items"]
+          assert length(rows) == 3
+          assert Enum.all?(rows, &(&1["is_read"] == false)), inspect(rows)
+
+          text = hd(notifications(ctx.state, args).content).text
+          assert length(Regex.scan(~r/· unread/, text)) == 3, text
+        end
+      end
+
+      # An account with a real marker keeps the AppView's read state.
+      Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:02:30.000Z")
+      json = notifications(ctx.state, %{"format" => "json"})
+      assert Enum.map(json.structuredContent["items"], & &1["is_read"]) == [false, true, true]
+    end
+
+    # Later pages of a never-seen read are all unread too.
+    test "a never-marked account's later pages are unread too", ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, "2026-10-29T10:02:59.999Z")
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.merge(reply(3, at.(3), at.(3)), %{"reason" => "mention", "isRead" => false}),
+        Map.merge(reply(2, at.(2), at.(2)), %{"reason" => "mention", "isRead" => true}),
+        Map.merge(reply(1, at.(1), at.(1)), %{"reason" => "mention", "isRead" => true})
+      ])
+
+      for args <- [%{}, %{"since" => "last_read"}] do
+        first = notifications(ctx.state, Map.merge(args, %{"limit" => 2, "format" => "json"}))
+        assert Enum.map(first.structuredContent["items"], & &1["is_read"]) == [false, false]
+        cursor = first.structuredContent["cursor"]
+        assert is_binary(cursor)
+
+        rest =
+          notifications(
+            ctx.state,
+            Map.merge(args, %{"limit" => 2, "cursor" => cursor, "format" => "json"})
+          )
+
+        assert Enum.map(rest.structuredContent["items"], & &1["is_read"]) == [false]
+      end
+    end
+
+    # A real marker at_mcp's own update_seen wrote can sit a millisecond
+    # below the newest notification, as the stand-in does: kept before a
+    # notification still being delivered. It is a marker: the rows the
+    # agent marked seen stay read.
+    test "a marker update_seen wrote just below the newest isn't taken for the stand-in", ctx do
+      at = &"2026-10-29T10:0#{&1}:00.000Z"
+      Application.put_env(:at_mcp, :read_position_test_seen_at, at.(0))
+      Application.put_env(:at_mcp, :read_position_test_compute_read, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :read_position_test_compute_read) end)
+
+      Application.put_env(:at_mcp, :read_position_test_notifications, [
+        Map.put(reply(3, at.(3), at.(3)), "reason", "mention"),
+        Map.put(reply(2, at.(2), at.(2)), "reason", "mention"),
+        Map.put(reply(1, at.(1), at.(1)), "reason", "mention")
+      ])
+
+      mark_seen(ctx.state, "2026-10-29T10:02:59.999Z")
+      assert_received {:seen, "2026-10-29T10:02:59.999Z"}
+
+      json = notifications(ctx.state, %{"format" => "json"})
+      assert Enum.map(json.structuredContent["items"], & &1["is_read"]) == [false, true, true]
+
+      text = hd(notifications(ctx.state, %{"since" => "last_read"}).content).text
+      refute text =~ "never marked"
+      assert length(Regex.scan(~r/· unread/, text)) <= 1, text
+    end
+
     # With only the stand-in, there is no previous marker to reach: a mark
     # is offered only once the read has paged to the end of the list.
     test "a never-marked account is offered a mark only after reading to the end", ctx do

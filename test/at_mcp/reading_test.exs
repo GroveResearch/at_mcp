@@ -1239,7 +1239,7 @@ defmodule AtMcp.ReadingTest do
              "\"Pat\" @p.test did:plc:p as its principal (confirmed: its endorsement, as its repository proves it, completes the pair)."
   end
 
-  test "an account that never marked its notifications seen reads so, with the AppView's stand-in marker at, or 1 ms before, the newest" do
+  test "an account that never marked its notifications seen reads so, as at_mcp tells it (never_seen)" do
     item = %{
       "reason" => "reply",
       "uri" => "at://did:plc:a/town.delve.feed.post/3k",
@@ -1255,7 +1255,8 @@ defmodule AtMcp.ReadingTest do
           "seen_at" => seen,
           "since" => seen,
           "since_asked" => "last_read",
-          "seen_marker" => true
+          "seen_marker" => true,
+          "never_seen" => true
         })
 
       assert text =~ "never marked its notifications seen", seen
@@ -1273,6 +1274,20 @@ defmodule AtMcp.ReadingTest do
       })
 
     assert marked =~ "Seen in the app up to 2026-11-28T10:04:59.000Z"
+
+    # A marker 1 ms below the newest that at_mcp didn't call the stand-in
+    # (its own update_seen wrote it) is a marker too.
+    close =
+      AtMcp.Reading.notifications(%{
+        "items" => [item],
+        "seen_at" => "2026-11-28T10:04:59.999Z",
+        "since" => "2026-11-28T10:04:59.999Z",
+        "since_asked" => "last_read",
+        "seen_marker" => true
+      })
+
+    refute close =~ "never marked"
+    assert close =~ "Seen in the app up to 2026-11-28T10:04:59.999Z"
   end
 
   test "the first view of the account says each part, and what it couldn't read as unavailable, not none" do

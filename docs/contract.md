@@ -919,6 +919,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -965,6 +966,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1050,6 +1052,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1251,6 +1254,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1450,6 +1454,7 @@ Structured content:
 - `items` (array)
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `notice` (string): Said once, after at_mcp made this account's invite inbox: how the town AppView reads it, read-only (through the grant this account approves, or the tokens at_mcp hands it while it runs), or, where the installation lists it as a reader, that it is one and how to remove it
@@ -1512,6 +1517,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1645,6 +1651,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1728,6 +1735,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -1962,6 +1970,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.
@@ -2866,6 +2875,7 @@ Structured content:
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
+- `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
 - `new_total_exact` (boolean): False when at_mcp stopped counting before it got back to since. new_total is then a minimum.
 - `over_bound` (boolean): True when the text of this page is longer than 40000 characters and at_mcp could not get a shorter page that continues it.

@@ -1675,6 +1675,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean(
             "true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)"
           ),
+        "never_seen" =>
+          nullable_boolean(
+            "true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them"
+          ),
         "mark_seen_at" =>
           nullable_string(
             "Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself"
