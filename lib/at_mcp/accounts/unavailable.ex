@@ -113,6 +113,10 @@ defmodule AtMcp.Accounts.Unavailable do
   """
   def limited_sentence(status, retry_after_s), do: sentence("rate_limited", status, retry_after_s)
 
+  @doc "The same line for `failure` itself: at_mcp's daily cap said as that."
+  def limited_sentence(%AtMcp.Effects.Failure{} = failure, status, retry_after_s),
+    do: sentence("rate_limited", status, retry_after_s, daily?(failure))
+
   # A 429 is the PDS's own answer; without one, the refusal was at_mcp's
   # own sign-in budget keeping it under the PDS's limit.
   defp sentence(name, status, n, daily? \\ false)
