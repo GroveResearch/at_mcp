@@ -165,6 +165,36 @@ defmodule AtMcp.WriteOutcomeTest do
     assert_received :signed_in_with_key
   end
 
+  # The hold counts from the refused sign-in, not from the calls answered
+  # from it: calls that keep coming don't push the next try later.
+  test "calls answered from the hold don't move the next sign-in later" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "the stop")
+
+    assert_received :signed_in_with_key
+    started = System.monotonic_time(:millisecond)
+
+    # A call every 50 ms, past the hold: one of them signs in again.
+    Stream.repeatedly(fn ->
+      Process.sleep(50)
+      AtMcp.Effects.post(effects, "again")
+    end)
+    |> Enum.take_while(fn _ -> System.monotonic_time(:millisecond) - started < 600 end)
+
+    assert_received :signed_in_with_key
+  end
+
   test "a paused agent's call says agent_paused, keeps its session and signs in nowhere" do
     {effects, ledger} = fixture(:pausable)
     Agent.update(ledger, &Map.put(&1, :paused, true))

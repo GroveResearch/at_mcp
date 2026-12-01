@@ -4198,7 +4198,7 @@ defmodule AtMcp.Effects do
   @impl true
   def handle_info({ref, result}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, state |> note_stopped(result) |> finish_call(ref, result)}
+    {:noreply, state |> note_stopped_by_call(result) |> finish_call(ref, result)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{tasks: tasks} = state)
@@ -4551,6 +4551,16 @@ defmodule AtMcp.Effects do
        do: %{state | stopped: detail}
 
   defp note_stopped(state, _answer), do: state
+
+  # A call's own result: it says why the account is stopped, but starts no
+  # hold. A hold starts only when a sign-in is refused (`finish_session`),
+  # so a call answered from the hold, which carries the same refusal, never
+  # moves the next try later.
+  defp note_stopped_by_call(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+       when detail in @stopped_details,
+       do: %{state | stopped: detail}
+
+  defp note_stopped_by_call(state, _answer), do: state
 
   # A recovery that ended without a session has already given up the old one.
   defp forget_session_on_recover(state, {:recover, _}),
