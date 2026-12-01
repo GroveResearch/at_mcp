@@ -2284,13 +2284,32 @@ defmodule AtMcp.MCP.Tools do
     effects = if is_map(state), do: Map.get(state, :effects)
 
     case AtMcp.MCP.PrincipalName.handle(effects) do
-      handle when is_binary(handle) ->
+      {:verified, handle} ->
         name = ident("@" <> handle)
 
         %{
           handle: handle,
           name: name,
           after_principal: cat([~L" ", name]),
+          if_that_is: fn rest -> cat([~L"; if that's ", name, ~L", ", rest]) end
+        }
+
+      # Their handle doesn't resolve now (a deactivated account's doesn't):
+      # the one at_mcp last verified, said as that.
+      {:kept, handle, at} ->
+        name = ident("@" <> handle)
+
+        %{
+          handle: handle,
+          name: name,
+          after_principal:
+            cat([
+              ~L" ",
+              name,
+              ~L" (its handle when at_mcp last verified it",
+              if(is_binary(at), do: cat([~L", ", ident(at)]), else: ~L""),
+              ~L"; it doesn't resolve now)"
+            ]),
           if_that_is: fn rest -> cat([~L"; if that's ", name, ~L", ", rest]) end
         }
 

@@ -50,3 +50,8 @@ config :logger, level: :warning
 # doesn't depend on whether this checkout has the helper built; a test that
 # needs one starts its own (test/support/fake_spaces_helper.mjs).
 config :at_mcp, spaces_enabled: false
+
+# Tests never look a principal's handle up on the network in the background
+# (AtMcp.MCP.PrincipalName.warm/2): their DIDs would go to the real PLC
+# directory.
+config :at_mcp, principal_name_warm: false

@@ -603,12 +603,14 @@ defmodule AtMcp.Spaces do
           case AtMcp.Spaces.StateHome.principal(did) do
             previous when previous in [nil, principal] ->
               AtMcp.Spaces.StateHome.bind(did, principal)
+              AtMcp.MCP.PrincipalName.warm(did, principal)
               :ok
 
             previous ->
               case carry(session, previous, principal) do
                 :ok ->
                   AtMcp.Spaces.StateHome.bind(did, principal)
+                  AtMcp.MCP.PrincipalName.warm(did, principal)
                   :ok
 
                 other ->
