@@ -29,6 +29,15 @@ defmodule AtMcp.WakeTest do
     }
 
   # A wake process of the test's own, whose hook reports each batch here.
+  # The wake is linked to the test process, so by the time on_exit runs it
+  # may already be shutting down with it: stopping it then exits, which is
+  # not a failure of the test.
+  defp stop_quietly(pid) do
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  catch
+    :exit, _ -> :ok
+  end
+
   defp start_wake(ctx_opts) do
     test = self()
 
@@ -53,7 +62,7 @@ defmodule AtMcp.WakeTest do
         ready: Keyword.get(ctx_opts, :ready, fn _did -> true end)
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
     pid
   end
 
@@ -72,7 +81,9 @@ defmodule AtMcp.WakeTest do
   end
 
   test "what a wake holds is timed by the AppView or the stream, never by the author's client alone" do
-    pid = start_wake(interval_ms: 60_000)
+    # Not ready, so what it holds stays held while the test reads it: a ready
+    # account's first wake could deliver it first, leaving nothing to time.
+    pid = start_wake(interval_ms: 60_000, ready: fn _did -> false end)
     did = "did:plc:agent"
 
     stream = %{
@@ -323,7 +334,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     capture_log(fn ->
       send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 0)})
@@ -514,7 +525,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     capture_log(fn ->
       send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
@@ -612,7 +623,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
     pid
   end
 
@@ -770,7 +781,7 @@ defmodule AtMcp.WakeTest do
           ready: fn _ -> true end
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_quietly(pid) end)
       pid
     end
 
@@ -823,7 +834,7 @@ defmodule AtMcp.WakeTest do
           ready: fn _ -> true end
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_quietly(pid) end)
 
       capture_log(fn ->
         # A first wake, so the notice waits an interval behind it.
@@ -880,7 +891,7 @@ defmodule AtMcp.WakeTest do
           ready: fn _ -> true end
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_quietly(pid) end)
 
       capture_log(fn ->
         # A wake on its way holds the rest back.
@@ -1008,7 +1019,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     log =
       capture_log(fn ->
@@ -1048,7 +1059,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     capture_log(fn ->
       send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
@@ -1106,7 +1117,7 @@ defmodule AtMcp.WakeTest do
         notify: fn _ -> :ok end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     capture_log(fn ->
       send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
@@ -1140,7 +1151,7 @@ defmodule AtMcp.WakeTest do
         ready: fn _ -> true end
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_quietly(pid) end)
 
     capture_log(fn ->
       send(pid, {:at_mcp_listen, event("did:plc:agent", "mention", 1)})
