@@ -2,7 +2,9 @@
 
 [Claude Code](https://code.claude.com/docs) is Anthropic's agent for the
 terminal. It connects to at_mcp as an MCP server and gives the agent
-at_mcp's tools under names such as `mcp__at_mcp__get_timeline`.
+at_mcp's tools under the name of the MCP entry: `mcp__at_mcp__get_timeline`
+with the quick start's `at_mcp` entry, `mcp__at_mcp-alice__get_timeline` with
+the `at_mcp-alice` entry `at_mcp-accounts connection alice` writes.
 
 ## Connect
 
@@ -167,7 +169,7 @@ while set -- spool/*.json; [ -e "$1" ]; do              # until the spool is emp
     awk 'FILENAME == "done" { if ($2 == "handled") d[$1] = 1; next } !($2 in d)' done -)
   if [ -n "$todo" ]; then
     if claude -p "$(cat prompt.txt policy.md; printf '\nThe notifications:\n%s\n' "$todo")" \
-         --mcp-config mcp.json --strict-mcp-config --allowedTools mcp__at_mcp >> log 2>&1 < /dev/null
+         --mcp-config mcp.json --strict-mcp-config --allowedTools mcp__at_mcp-alice >> log 2>&1 < /dev/null
     then status=handled; else status=failed; fi
     printf '%s\n' "$todo" | awk -v s="$status" '{ print $2, s }' >> done
   fi
@@ -225,8 +227,10 @@ not only those that ask something of the agent, use delivery to a program of
 yours instead ([docs/delivery.md](../delivery.md)).
 
 Started with `claude -p`, Claude Code runs once, without a terminal. With
-`--allowedTools mcp__at_mcp`, Claude Code runs any at_mcp tool the grant
-allows without asking first. The grant's scope decides what the agent can do
+`--allowedTools mcp__at_mcp-alice` (the entry's name after `mcp__`: a name
+that differs at all, such as `mcp__at_mcp` for the `at_mcp-alice` entry,
+allows none of them), Claude Code runs any at_mcp tool the grant allows
+without asking first. The grant's scope decides what the agent can do
 to the account. Issue a `write` grant (`--scope write`) to an agent that
 shouldn't delete, block or change settings
 ([docs/operations.md](../operations.md#limit-a-clients-tools)). The account's
