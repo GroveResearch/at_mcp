@@ -84,6 +84,51 @@ defmodule AtMcp.ReadPositions do
   @pause_ms 10
 
   @doc """
+  Hold `at` for `did` under `feed` as it is, with nothing pending: a time
+  at_mcp itself wrote elsewhere (the seen marker `update_seen` set, under
+  "seen-written"), so a later read can tell it from one it didn't write.
+  """
+  @spec put(binary(), binary(), binary(), binary()) :: :ok | {:error, term()}
+  def put(did, feed, at, path \\ path())
+      when is_binary(did) and is_binary(feed) and is_binary(at) do
+    {:ok, _, _} = DateTime.from_iso8601(at)
+    put(did, feed, at, path, @attempts)
+  end
+
+  defp put(did, feed, at, path, attempts) do
+    case AtMcp.PrivateFile.mutate(path, &replace(&1, did, feed, at)) do
+      {:error, :config_busy} when attempts > 1 ->
+        Process.sleep(@pause_ms)
+        put(did, feed, at, path, attempts - 1)
+
+      {:ok, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  defp replace(current, did, feed, at) do
+    data =
+      case current do
+        :missing -> {:ok, %{"version" => @version, "accounts" => %{}}}
+        contents -> decode(contents)
+      end
+
+    with {:ok, data} <- data do
+      row = %{"at" => at, "pending" => nil}
+
+      accounts =
+        data["accounts"]
+        |> Map.update(did, %{feed => row}, &Map.put(&1, feed, row))
+        |> without_notification_positions()
+
+      {:ok, Jason.encode!(%{data | "accounts" => accounts}), :ok}
+    end
+  end
+
+  @doc """
   Record that a read of `did`'s `feed` returned items up to `newest` (an ISO
   8601 time).
 

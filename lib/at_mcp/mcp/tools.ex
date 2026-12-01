@@ -1260,6 +1260,8 @@ defmodule AtMcp.MCP.Tools do
   # later read that gets back to the position commits it.
   defp positioned({:ok, %{items: items} = page}, args, state, "notifications", fetch, started)
        when is_list(items) do
+    page = never_seen_unread(page, args, state)
+
     if seen_marker?(),
       do: seen_positioned(page, args, state, fetch, started),
       else: local_positioned(page, args, state, "notifications", fetch, started)
@@ -1523,9 +1525,7 @@ defmodule AtMcp.MCP.Tools do
   defp seen_positioned(page, args, state, fetch, started) do
     asked = Map.get(args, :since)
 
-    stand_in =
-      Map.get(page, :seen_stand_in) == true or stand_in?(page) or
-        continuing_stand_in?(account(state), seen(page, "notifications"), Map.get(args, :cursor))
+    stand_in = never_seen?(page, args, state)
 
     page = Map.delete(page, :seen_stand_in)
     held = if stand_in, do: nil, else: seen(page, "notifications")
@@ -1626,6 +1626,49 @@ defmodule AtMcp.MCP.Tools do
   # starts from its newest item.
   defp seen(page, "notifications"), do: if(is_binary(page[:seen_at]), do: page[:seen_at])
   defp seen(_page, _feed), do: nil
+
+  # An account that never marked its notifications seen has every one of
+  # them unread: getUnreadCount counts them all. The AppView's list reads
+  # each row against its stand-in marker (1 ms before the newest row), so
+  # it calls only the newest unread. Every row of such a page, and of the
+  # later pages of the same read, is said unread here, so the list agrees
+  # with the count, in text and in JSON.
+  defp never_seen_unread(page, args, state) do
+    if never_seen?(page, args, state),
+      do:
+        page
+        |> Map.update!(:items, &Enum.map(&1, fn item -> unread(item) end))
+        |> Map.put(:never_seen, true),
+      else: page
+  end
+
+  # The page's marker is the AppView's stand-in, not a marker: the stand-in
+  # test, unless the marker is one at_mcp's own update_seen wrote, which may
+  # sit just as close below the newest row (kept before a notification still
+  # being delivered).
+  defp never_seen?(page, args, state) do
+    did = account(state)
+    seen = seen(page, "notifications")
+
+    not written_here?(did, seen) and
+      (Map.get(page, :seen_stand_in) == true or stand_in?(page) or
+         continuing_stand_in?(did, seen, Map.get(args, :cursor)))
+  end
+
+  defp written_here?(did, seen) when is_binary(did) and is_binary(seen) do
+    with {:ok, %{at: at}} when is_binary(at) <- AtMcp.ReadPositions.get(did, "seen-written"),
+         {:ok, a, _} <- DateTime.from_iso8601(at),
+         {:ok, s, _} <- DateTime.from_iso8601(seen) do
+      DateTime.compare(a, s) == :eq
+    else
+      _ -> false
+    end
+  end
+
+  defp written_here?(_did, _seen), do: false
+
+  defp unread(%{is_read: _} = item), do: %{item | is_read: false}
+  defp unread(item), do: item
 
   # Whether the page's seen marker is the AppView's stand-in for an account
   # that never marked its notifications seen: the newest notification's own

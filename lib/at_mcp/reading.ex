@@ -4224,26 +4224,9 @@ defmodule AtMcp.Reading do
   defp notification_news(page), do: news(page)
 
   # An account that never marked its notifications seen: the AppView gives a
-  # stand-in seenAt at the newest notification's time (27deddaf6), or 1 ms
-  # before it (once its list counts an item at the marker as read), and
-  # counts that one unread. Said as what it is, not as a marker there.
-  defp never_seen?(%{"seen_at" => seen, "items" => [first | _]}) when is_binary(seen) do
-    indexed = first["indexed_at"]
-
-    first["is_read"] == false and is_binary(indexed) and
-      (indexed == seen or just_before?(seen, indexed))
-  end
-
-  defp never_seen?(_page), do: false
-
-  defp just_before?(seen, indexed) do
-    with {:ok, s, _} <- DateTime.from_iso8601(seen),
-         {:ok, i, _} <- DateTime.from_iso8601(indexed) do
-      DateTime.diff(i, s, :millisecond) == 1
-    else
-      _ -> false
-    end
-  end
+  # stand-in seenAt just below the newest notification, and at_mcp, which
+  # tells it from a marker its own update_seen wrote, says so (`never_seen`).
+  defp never_seen?(page), do: page["never_seen"] == true
 
   # A last_read read moves only at_mcp's position; the app's seen marker stays
   # behind until update_seen. Each item says whether the app counts it read.
