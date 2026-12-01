@@ -26,6 +26,7 @@ type Init = {
   allowHttp?: boolean
   inboxReaders?: string[]
   tosHash?: string
+  signInBudget?: { max?: number; windowMs?: number }
 }
 
 type Handler = (params: Record<string, any>) => Promise<unknown>
@@ -61,6 +62,7 @@ export class Helper {
       handleResolver: config.handleResolver,
       allowHttp: config.allowHttp,
       tosHash: config.tosHash,
+      signInBudget: config.signInBudget,
     })
     this.spaces = new Spaces(
       {

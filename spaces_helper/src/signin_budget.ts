@@ -1,0 +1,58 @@
+// How many signed authorizes this process sends, so it stays under the
+// PDS's limit on them. The reference limit (the `agent-authorization`
+// rate-limit policy) is 30 per 5 minutes and 300 a day per client address,
+// counted alike for known and unknown keys. This process takes at most
+// `max` per `windowMs` (20 per 5 minutes by default), leaving room for the
+// address's other sign-ins: another at_mcp process, a pairing, a person.
+//
+// A sign-in past the budget isn't sent: it fails at once as `rate_limited`,
+// `indeterminate`, with the seconds until a slot frees (plus a little
+// jitter, so many accounts waiting don't all come back at once). A 429 from
+// the PDS stops every sign-in here until its Retry-After has passed.
+import { indeterminate } from './errors.ts'
+
+export const DEFAULT_MAX = 20
+export const DEFAULT_WINDOW_MS = 5 * 60_000
+// A 429 that doesn't say how long: a minute.
+const DEFAULT_RETRY_MS = 60_000
+
+export class SignInBudget {
+  #sent: number[] = []
+  #blockedUntil = 0
+
+  constructor(
+    readonly max = DEFAULT_MAX,
+    readonly windowMs = DEFAULT_WINDOW_MS,
+    readonly now: () => number = Date.now,
+    readonly jitter: (ms: number) => number = (ms) => Math.round(ms * (1 + Math.random() * 0.25)),
+  ) {}
+
+  /** Takes a slot for one signed authorize, or fails `rate_limited`. */
+  take(): void {
+    const now = this.now()
+    this.#sent = this.#sent.filter((t) => now - t < this.windowMs)
+    let waitMs = 0
+    let why = ''
+    if (now < this.#blockedUntil) {
+      waitMs = this.#blockedUntil - now
+      why = 'the PDS limited sign-ins from this address'
+    } else if (this.#sent.length >= this.max) {
+      waitMs = this.#sent[0] + this.windowMs - now
+      why = `at_mcp sends at most ${this.max} key sign-ins per ${Math.round(this.windowMs / 60_000)} minutes, to stay under the PDS's limit`
+    }
+    if (waitMs > 0) {
+      const retryAfter = Math.max(1, Math.ceil(this.jitter(waitMs) / 1000))
+      throw indeterminate('rate_limited', `Sign-in not sent: ${why}; retry after ${retryAfter} s`, {
+        retryAfter,
+        local: true,
+      })
+    }
+    this.#sent.push(now)
+  }
+
+  /** A 429 from the PDS: no sign-in until `retryAfter` seconds have passed. */
+  limited(retryAfter: number | null): void {
+    const ms = retryAfter && retryAfter > 0 ? retryAfter * 1000 : DEFAULT_RETRY_MS
+    this.#blockedUntil = Math.max(this.#blockedUntil, this.now() + ms)
+  }
+}

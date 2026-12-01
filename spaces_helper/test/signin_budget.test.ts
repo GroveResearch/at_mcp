@@ -1,0 +1,53 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { SignInBudget } from '../src/signin_budget.ts'
+import { HelperError } from '../src/errors.ts'
+
+const refusal = (fn: () => void) => {
+  try {
+    fn()
+  } catch (err) {
+    return err as HelperError
+  }
+  return null
+}
+
+test('20 sign-ins per 5 minutes; the 21st waits until the first leaves the window', () => {
+  let now = 0
+  const b = new SignInBudget(undefined, undefined, () => now, (ms) => ms)
+  for (let i = 0; i < 20; i++) {
+    b.take()
+    now += 10_000
+  }
+  const err = refusal(() => b.take())
+  assert.ok(err)
+  assert.equal(err!.code, 'rate_limited')
+  assert.equal(err!.failureClass, 'indeterminate')
+  assert.equal(err!.details?.retryAfter, 100)
+  assert.match(err!.message, /at most 20 key sign-ins per 5 minutes, to stay under the PDS.s limit; retry after 100 s/)
+  now = 5 * 60_000
+  b.take()
+})
+
+test('a 429 stops every sign-in for its Retry-After, or a minute when it says none', () => {
+  let now = 0
+  const b = new SignInBudget(undefined, undefined, () => now, (ms) => ms)
+  b.limited(42)
+  assert.equal(refusal(() => b.take())?.details?.retryAfter, 42)
+  now = 42_000
+  b.take()
+  b.limited(null)
+  assert.equal(refusal(() => b.take())?.details?.retryAfter, 60)
+})
+
+test('jitter spreads the waits, never shortening them', () => {
+  const b = new SignInBudget(1, 60_000, () => 0)
+  b.take()
+  const waits = new Set<number>()
+  for (let i = 0; i < 20; i++) {
+    const s = refusal(() => b.take())!.details!.retryAfter as number
+    assert.ok(s >= 60 && s <= 75, String(s))
+    waits.add(s)
+  }
+  assert.ok(waits.size > 1)
+})

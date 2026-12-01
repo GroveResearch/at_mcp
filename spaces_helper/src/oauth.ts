@@ -25,6 +25,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
 import { dpopProof, loadKey, type LoginKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
+import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
 import { withFileLock } from './lock.ts'
 import { join } from 'node:path'
@@ -40,6 +41,8 @@ export type OAuthConfig = {
   handleResolver?: string
   allowHttp?: boolean
   tosHash?: string
+  /** How many signed authorizes this process sends per window (`SignInBudget`). */
+  signInBudget?: { max?: number; windowMs?: number }
 }
 
 export type Credentials = {
@@ -71,6 +74,8 @@ export class OAuthSessions {
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
+  /** Every signed authorize this process sends takes a slot here first. */
+  budget: SignInBudget
   // The DIDs whose session last failed to refresh, so that is logged once.
   #refreshFailing = new Set<string>()
   // Sign-ins a person approves in a browser (`begin`), by their state, until
@@ -84,6 +89,7 @@ export class OAuthSessions {
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
     this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
+    this.budget = new SignInBudget(config.signInBudget?.max, config.signInBudget?.windowMs)
   }
 
   // One client per scope, since a loopback client's id carries its scope.
@@ -253,7 +259,8 @@ export class OAuthSessions {
       url = await client.authorize(account, { scope })
     } catch (err) {
       if (/\b429\b|rate.?limit/i.test(String((err as Error).message))) {
-        throw refused('rate_limited', `the PDS is limiting sign-ins from this address: ${(err as Error).message}`, { retryAfter: null })
+        this.budget.limited(null)
+        throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address: ${(err as Error).message}`, { retryAfter: null })
       }
       const cause = (err as { cause?: Error }).cause
       throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
@@ -313,7 +320,7 @@ export class OAuthSessions {
       headers: { accept: 'application/json' },
       redirect: 'manual',
     })
-    if (preview.status === 429) throw rateLimited(preview)
+    if (preview.status === 429) throw this.#limited(preview)
     const type = preview.headers.get('content-type') ?? ''
     if (!preview.ok || !type.includes('application/json')) {
       throw refused(
@@ -350,6 +357,9 @@ export class OAuthSessions {
 
     let nonce = preview.headers.get('dpop-nonce') ?? undefined
     for (let attempt = 0; attempt < 2; attempt++) {
+      // The PDS counts every signed authorize against the address, a refused
+      // one too: none is sent past this process's budget.
+      this.budget.take()
       const token = await wmToken(key, url.origin, { tosHash: this.config.tosHash })
       const proof = await dpopProof(key, 'GET', url, { accessToken: token, nonce })
       const res = await fetch(url, {
@@ -365,7 +375,7 @@ export class OAuthSessions {
         }
         return new URL(location)
       }
-      if (res.status === 429) throw rateLimited(res)
+      if (res.status === 429) throw this.#limited(res)
       const err = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }
       if (res.status === 401 && err.error === 'use_dpop_nonce' && attempt === 0) {
         nonce = res.headers.get('dpop-nonce') ?? nonce
@@ -526,6 +536,13 @@ export class OAuthSessions {
     }
   }
 
+  // A 429: no signed authorize leaves this process until it has passed.
+  #limited(res: Response) {
+    const err = rateLimited(res)
+    this.budget.limited((err.details?.retryAfter as number | null) ?? null)
+    return err
+  }
+
   async status(did: string) {
     const saved = await this.sessions.get(did)
     if (!saved) return { did, held: false }
@@ -631,5 +648,6 @@ function rateLimited(res: Response) {
   const after = Number(res.headers.get('retry-after'))
   const reset = Number(res.headers.get('ratelimit-reset'))
   const retryAfter = Number.isFinite(after) && after > 0 ? after : Number.isFinite(reset) && reset > 0 ? reset : null
-  return refused('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter })
+  // Indeterminate: the same sign-in may pass once the wait is over.
+  return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter })
 }

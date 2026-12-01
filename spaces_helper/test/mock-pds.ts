@@ -23,6 +23,11 @@ export type MockPds = {
   noExtension?: boolean
   /** Answer this many authorize fetches 429, as the PDS's per-address limit does. */
   limitAuthorize?: number
+  /** Signed authorizes received (each counts against the address, as the PDS's limit counts them). */
+  signedAuthorizes: number
+  /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
+  signedLimit?: number
+  signedLimited: number
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
@@ -186,6 +191,11 @@ export async function startMockPds(): Promise<MockPds> {
       return send(200, { consent_request: preview, how_to_consent: 'sign it' })
     }
     if (!auth.startsWith('DPoP ')) return send(401, { error: 'invalid_token' })
+    state.signedAuthorizes++
+    if (state.signedLimit != null && state.signedAuthorizes > state.signedLimit) {
+      state.signedLimited++
+      return send(429, { error: 'rate_limit_exceeded' }, { 'retry-after': '300' })
+    }
     const wm = auth.slice(5)
     const proof = String(req.headers.dpop ?? '')
     const header = decodeProtectedHeader(proof)
@@ -289,6 +299,8 @@ export async function startMockPds(): Promise<MockPds> {
     revokesRefused: 0,
     liveRefreshTokens: () => refreshTokens.size,
     previews: 0,
+    signedAuthorizes: 0,
+    signedLimited: 0,
     consents: 0,
     tokensIssued: 0,
     refreshes: 0,

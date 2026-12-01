@@ -627,6 +627,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # A commit the merge queue lands on main (or one run by hand) keeps
+      # the Linux tarball it built and tested, with its sha256, named by the
+      # commit: so every machine that runs a main commit before it is
+      # released runs these same bytes, and none builds its own. Not a
+      # release: nothing is published.
+      - name: Keep the Linux tarball of a queued commit
+        if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: at_mcp-linux-x86_64-${{ github.sha }}
+          path: |
+            ${{ steps.pack.outputs.path }}
+            ${{ steps.pack.outputs.path }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
   # The macos-arm64 release (macos-15 runners are Apple silicon), run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
   # against it, and under the example launchd plist, upgraded to from the

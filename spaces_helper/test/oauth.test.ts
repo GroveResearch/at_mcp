@@ -4,6 +4,7 @@ import { mkdtemp, stat, writeFile, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Helper } from '../src/main.ts'
+import { SignInBudget } from '../src/signin_budget.ts'
 import { startMockPds, type MockPds } from './mock-pds.ts'
 
 const SCOPE = 'atproto transition:generic'
@@ -30,6 +31,9 @@ before(async () => {
     allowHttp: true,
   })
   assert.equal(init.result.protocol, 1)
+  // These tests sign in far more often than the PDS's limit allows a real
+  // address; the budget has tests of its own below.
+  helper.oauth!.budget = new SignInBudget(100_000)
 })
 
 after(() => pds.close())
@@ -522,6 +526,59 @@ test('a sign-in the PDS limits is rate_limited, with how long to wait, never a m
   const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.equal(out.error.data.code, 'rate_limited')
   assert.equal(out.error.data.retryAfter, 42)
+  assert.equal(out.error.data.class, 'indeterminate')
   pds.limitAuthorize = 0
+  // Until the 42 s have passed, no sign-in leaves this process at all.
+  const before = { previews: pds.previews, signed: pds.signedAuthorizes }
+  const again = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(again.error.data.code, 'rate_limited')
+  assert.equal(again.error.data.local, true)
+  assert.ok(again.error.data.retryAfter > 0 && again.error.data.retryAfter <= 42 * 1.25 + 1, String(again.error.data.retryAfter))
+  assert.equal(pds.signedAuthorizes, before.signed)
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('40 sign-ins by key from one process never reach the PDS limit: 20 go, the rest wait for the window and then go', async () => {
+  const keyFile = join(dir, 'paired.json')
+  let now = 1_000_000
+  helper.oauth!.budget = new SignInBudget(undefined, undefined, () => now, (ms) => ms)
+  const start = pds.signedAuthorizes
+  // The PDS's own window: 30 signed authorizes from this address, then 429.
+  pds.signedLimit = start + 30
+  pds.signedLimited = 0
+  const outcomes: string[] = []
+  for (let i = 0; i < 40; i++) {
+    const out = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+    outcomes.push(out.result ? 'ok' : `${out.error.data.code}${out.error.data.local ? ':local' : ''}`)
+    now += 1_000
+  }
+  assert.equal(outcomes.filter((o) => o === 'ok').length, 20, outcomes.join(' '))
+  assert.equal(outcomes.filter((o) => o === 'rate_limited:local').length, 20, outcomes.join(' '))
+  assert.equal(pds.signedLimited, 0)
+  assert.equal(pds.signedAuthorizes - start, 20)
+  // Five minutes after the first, the window has room again.
+  now += 5 * 60_000
+  pds.signedLimit = undefined
+  const later = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.ok(later.result, JSON.stringify(later.error))
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('reloading 40 accounts that hold sessions sends no signed authorize: each session is restored and refreshed', async () => {
+  const keyFile = join(dir, 'paired.json')
+  const login = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.ok(login.result, JSON.stringify(login.error))
+  const signed = pds.signedAuthorizes
+  helper.oauth!.budget = new SignInBudget(1)
+  for (let i = 0; i < 40; i++) {
+    const out = await call('oauth.credentials', {
+      did: login.result.did,
+      refresh: i % 2 === 0,
+      relogin: { account: login.result.did, keyFile, scope: SCOPE },
+    })
+    assert.ok(out.result, JSON.stringify(out.error))
+  }
+  assert.equal(pds.signedAuthorizes, signed)
+  helper.oauth!.budget = new SignInBudget(100_000)
 })
 

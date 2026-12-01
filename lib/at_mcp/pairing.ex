@@ -18,6 +18,13 @@ defmodule AtMcp.Pairing do
   thumbprint, and the token's `sub` is its DID. Until the principal has
   acted, the key is unknown and each try is refused (`key_refused`).
 
+  The PDS counts every signed sign-in against the address it comes from, a
+  refused one too (30 per 5 minutes, 300 a day). So `setup` doesn't wait by
+  signing in: it asks the PDS, with no credential, whether the agent's
+  handle exists yet, and signs in once it does. A `repair` has nothing
+  public to look at (enrolling a key changes no public record), so it signs
+  in about once a minute.
+
   Everything outside (the helper, HTTP, time, output) comes in through
   `deps`, so the flow is tested without a network.
   """
@@ -31,10 +38,13 @@ defmodule AtMcp.Pairing do
   @link_ms 4 * 60_000
   # The PDS allows 30 signed-authorize attempts per 5 minutes and 300 a day
   # from one address, for unknown keys as for known ones (the
-  # `agent-authorization` rate-limit policy). Every 20 s is 15 per 5 minutes,
-  # leaving room for the address's other sign-ins, and at most 90 over the
-  # default 30-minute wait.
-  @poll_ms 20_000
+  # `agent-authorization` rate-limit policy). A setup looks for its handle,
+  # which costs no sign-in, every 5 s. A sign-in that can't wait on the
+  # handle (a repair, or a PDS that doesn't say) is tried every minute: 5 per
+  # 5 minutes, at most 30 over the default 30-minute wait. Each wait has up
+  # to a quarter added at random, so many waiting don't come back together.
+  @look_ms 5_000
+  @poll_ms 60_000
   @limited_ms 60_000
   # How often a wait looks for a cancel from another terminal.
   @nap_ms 250
@@ -48,6 +58,7 @@ defmodule AtMcp.Pairing do
           required(:get_json) => (String.t() -> {:ok, map()} | {:error, term()}),
           optional(:say) => (String.t() -> any()),
           optional(:sleep) => (non_neg_integer() -> any()),
+          optional(:jitter) => (non_neg_integer() -> non_neg_integer()),
           optional(:now_ms) => (-> integer())
         }
 
@@ -90,6 +101,7 @@ defmodule AtMcp.Pairing do
       # agent at its first look asks for no code.
       opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
       intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
+      opts = Map.put(opts, :ready?, fn -> handle_made(handle, opts.service, deps) end)
 
       with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
         {:ok,
@@ -149,7 +161,7 @@ defmodule AtMcp.Pairing do
     end
   end
 
-  # Prints a link, then tries a key sign-in every 20 s; a fresh link every
+  # Prints a link, then waits for the account (see `loop/8`); a fresh link every
   # 4 minutes; gives up after `wait_ms`.
   defp await(opts, proof, link, account, deps) do
     # What tell_failure/2 has said, for this wait only.
@@ -171,9 +183,10 @@ defmodule AtMcp.Pairing do
       {:error, %Failure{detail: code} = failure} when code in @fatal ->
         if Map.get(opts, :resume), do: {:error, failure}, else: {:error, {:before_link, failure}}
 
-      {:error, %Failure{detail: "rate_limited"}} ->
-        nap(@limited_ms, opts, deps)
-        loop(opts, proof, link, account, deps, deadline, nil, @limited_ms)
+      {:error, %Failure{detail: "rate_limited"} = failure} ->
+        wait = limited_wait(failure, @poll_ms)
+        nap(jitter(wait, deps), opts, deps)
+        loop(opts, proof, link, account, deps, deadline, nil, {:limited, wait})
 
       {:error, failure} ->
         tell_failure(failure, deps)
@@ -302,9 +315,10 @@ defmodule AtMcp.Pairing do
   defp directory("did:web:" <> host), do: URI.decode(host)
   defp directory(_), do: "its directory"
 
-  # `wait` is the pause after a refused try: 20 s, or after a 429 from the
-  # PDS, 60 s doubling up to its 5-minute window, back to 20 s once a try
-  # is answered.
+  # `wait` is the pause after a refused try: a minute, or after a 429 from
+  # the PDS, its Retry-After, or a minute doubling up to its 5-minute window,
+  # back to a minute once a try is answered. A setup signs in only once its
+  # handle exists (`ready?`), looking every 5 s.
   defp loop(opts, proof, link, account, deps, deadline, minted_at, wait) do
     now = deps.now_ms.()
 
@@ -364,6 +378,10 @@ defmodule AtMcp.Pairing do
             error
         end
 
+      not_yet?(opts) ->
+        nap(jitter(@look_ms, deps), opts, deps)
+        loop(opts, proof, link, account, deps, deadline, minted_at, wait)
+
       true ->
         case try_login(opts, account, deps) do
           {:ok, _} = found ->
@@ -375,22 +393,57 @@ defmodule AtMcp.Pairing do
           {:error, %Failure{detail: code}} = error when code in @fatal ->
             error
 
-          {:error, %Failure{detail: "rate_limited"}} ->
-            backoff =
-              if wait < @limited_ms, do: @limited_ms, else: min(wait * 2, @limit_window_ms)
+          {:error, %Failure{detail: "rate_limited"} = failure} ->
+            backoff = limited_wait(failure, wait)
 
             deps.say.(
               "Delvetown is limiting sign-ins from this address; trying again in #{div(backoff, 1000)} s."
             )
 
-            nap(backoff, opts, deps)
-            loop(opts, proof, link, account, deps, deadline, minted_at, backoff)
+            nap(jitter(backoff, deps), opts, deps)
+            loop(opts, proof, link, account, deps, deadline, minted_at, {:limited, backoff})
 
           {:error, failure} ->
             tell_failure(failure, deps)
-            nap(@poll_ms, opts, deps)
+            nap(jitter(@poll_ms, deps), opts, deps)
             loop(opts, proof, link, account, deps, deadline, minted_at, @poll_ms)
         end
+    end
+  end
+
+  # How long to wait after a sign-in was limited: what the PDS (or at_mcp's
+  # own budget) said, else a minute doubling up to the PDS's window; with
+  # jitter added by the caller's nap.
+  defp limited_wait(%Failure{retry_after: s}, _wait) when is_integer(s) and s > 0,
+    do: s * 1000
+
+  defp limited_wait(_failure, {:limited, ms}), do: min(ms * 2, @limit_window_ms)
+  defp limited_wait(_failure, _wait), do: @limited_ms
+
+  defp jitter(ms, deps), do: deps.jitter.(ms)
+
+  # Whether a setup should keep looking, not sign in: its handle doesn't
+  # exist yet. When the PDS can't say, sign in (once a minute).
+  defp not_yet?(opts) do
+    case Map.get(opts, :ready?) do
+      nil -> false
+      ready? -> ready?.() == :no
+    end
+  end
+
+  # Whether the agent's account exists yet, from the PDS's public
+  # resolveHandle: no credential, so no sign-in is spent on it. `:yes` once
+  # it names a DID, `:no` while the PDS says it has no such handle (400),
+  # `:unknown` otherwise.
+  defp handle_made(handle, service, deps) do
+    url =
+      String.trim_trailing(service, "/") <>
+        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+
+    case deps.get_json.(url) do
+      {:ok, %{"did" => "did:" <> _}} -> :yes
+      {:error, {:http, 400}} -> :no
+      _ -> :unknown
     end
   end
 
@@ -708,6 +761,7 @@ defmodule AtMcp.Pairing do
     deps
     |> Map.put_new(:say, &IO.puts(:stderr, &1))
     |> Map.put_new(:sleep, &Process.sleep/1)
+    |> Map.put_new(:jitter, fn ms -> ms + :rand.uniform(div(ms, 4) + 1) - 1 end)
     |> Map.put_new(:now_ms, fn -> System.monotonic_time(:millisecond) end)
   end
 
