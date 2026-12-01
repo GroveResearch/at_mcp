@@ -50,9 +50,13 @@ export class SignInBudget {
     this.#sent.push(now)
   }
 
-  /** A 429 from the PDS: no sign-in until `retryAfter` seconds have passed. */
-  limited(retryAfter: number | null): void {
+  /**
+   * A 429 from the PDS: no sign-in until `retryAfter` seconds have passed
+   * (a minute when it gave none). Answers the seconds now waited.
+   */
+  limited(retryAfter: number | null): number {
     const ms = retryAfter && retryAfter > 0 ? retryAfter * 1000 : DEFAULT_RETRY_MS
     this.#blockedUntil = Math.max(this.#blockedUntil, this.now() + ms)
+    return Math.ceil((this.#blockedUntil - this.now()) / 1000)
   }
 }

@@ -25,6 +25,8 @@ export type MockPds = {
   noExtension?: boolean
   /** Answer this many authorize fetches 429, as the PDS's per-address limit does. */
   limitAuthorize?: number
+  /** Answer this many pushed authorization requests 429. */
+  limitPar?: number
   /** Signed authorizes received (each counts against the address, as the PDS's limit counts them). */
   signedAuthorizes: number
   /** Answer every signed authorize past this many 429, as the PDS's per-address window does; and how many it did. */
@@ -93,6 +95,10 @@ export async function startMockPds(): Promise<MockPds> {
       }
       if (url.pathname === '/.well-known/oauth-authorization-server') return send(200, asMetadata())
       if (url.pathname === '/oauth/par' && req.method === 'POST') {
+        if (state.limitPar) {
+          state.limitPar--
+          return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
+        }
         const params = new URLSearchParams(await read(req))
         const requestUri = `urn:ietf:params:oauth:request_uri:req-${randomBytes(8).toString('hex')}`
         requests.set(requestUri, { params, used: false })

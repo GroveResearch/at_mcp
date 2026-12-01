@@ -259,8 +259,10 @@ export class OAuthSessions {
       url = await client.authorize(account, { scope })
     } catch (err) {
       if (/\b429\b|rate.?limit/i.test(String((err as Error).message))) {
-        this.budget.limited(null)
-        throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address: ${(err as Error).message}`, { retryAfter: null })
+        // The client doesn't hand over the answer's headers: wait the
+        // budget's default, and say so.
+        const retryAfter = this.budget.limited(null)
+        throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429); retry after ${retryAfter} s`, { retryAfter, status: 429 })
       }
       const cause = (err as { cause?: Error }).cause
       throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
@@ -544,7 +546,12 @@ export class OAuthSessions {
   // A 429: no signed authorize leaves this process until it has passed.
   #limited(res: Response) {
     const err = rateLimited(res)
-    this.budget.limited((err.details?.retryAfter as number | null) ?? null)
+    const waited = this.budget.limited((err.details?.retryAfter as number | null) ?? null)
+    // A 429 that said no wait: the budget's own, said.
+    if (err.details && err.details.retryAfter == null) {
+      err.details.retryAfter = waited
+      return indeterminate('rate_limited', `${err.message}; retry after ${waited} s`, err.details)
+    }
     return err
   }
 
@@ -648,11 +655,25 @@ export function isServiceUrl(account: string): boolean {
   return /^https?:\/\//.test(account)
 }
 
+/**
+ * Retry-After's seconds: a number of seconds, or an HTTP date (RFC 9110),
+ * counted from `now`. Null when it says neither, or a time already past.
+ */
+export function retryAfterSeconds(value: string | null, now = Date.now()): number | null {
+  if (value == null || value.trim() === '') return null
+  const v = value.trim()
+  if (/^\d+$/.test(v)) return Number(v) > 0 ? Number(v) : null
+  const at = Date.parse(v)
+  if (Number.isNaN(at)) return null
+  const s = Math.ceil((at - now) / 1000)
+  return s > 0 ? s : null
+}
+
 /** A 429: the PDS limits signed authorizes per address. Says how long to wait, when it says. */
 function rateLimited(res: Response) {
-  const after = Number(res.headers.get('retry-after'))
   const reset = Number(res.headers.get('ratelimit-reset'))
-  const retryAfter = Number.isFinite(after) && after > 0 ? after : Number.isFinite(reset) && reset > 0 ? reset : null
-  // Indeterminate: the same sign-in may pass once the wait is over.
-  return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter })
+  const retryAfter = retryAfterSeconds(res.headers.get('retry-after')) ?? (Number.isFinite(reset) && reset > 0 ? reset : null)
+  // Indeterminate: the same sign-in may pass once the wait is over. The
+  // status says the PDS answered so, not at_mcp's own budget.
+  return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter, status: 429 })
 }

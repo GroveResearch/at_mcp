@@ -141,6 +141,24 @@ defmodule AtMcp.PairingTest do
     assert length(for {:looked, _} <- msgs, do: 1) >= 50
   end
 
+  # A 400 from resolveHandle may not mean "no such handle": a setup still
+  # signs in every 5 minutes, so it finds the account all the same.
+  test "a setup whose handle lookup always answers 400 still finds the account, signing in every 5 minutes" do
+    base = fakes(known_after: 1)
+
+    get_json = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.example" ->
+        {:error, {:http, 400}}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, %{did: @agent}} = AtMcp.Pairing.setup(setup_opts(), %{base | get_json: get_json})
+    assert length(for {:login, _} <- drain(), do: 1) == 2
+    assert base.now_ms.() >= 5 * 60_000 and base.now_ms.() < 6 * 60_000
+  end
+
   test "a sign-in the PDS limits waits for its Retry-After" do
     test = self()
     {:ok, tries} = Agent.start_link(fn -> 0 end)

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Helper } from '../src/main.ts'
 import { SignInBudget } from '../src/signin_budget.ts'
+import { retryAfterSeconds } from '../src/oauth.ts'
 import { startMockPds, type MockPds } from './mock-pds.ts'
 
 const SCOPE = 'atproto transition:generic'
@@ -576,6 +577,34 @@ test('a 429 on a signed authorize holds every later sign-in for its Retry-After:
   const after = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
   assert.ok(after.result, JSON.stringify(after.error))
   helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('a 429 on the pushed authorization request holds later sign-ins, and says how long', async () => {
+  const keyFile = join(dir, 'paired.json')
+  let now = 4_000_000
+  helper.oauth!.budget = new SignInBudget(100_000, undefined, () => now, (ms) => ms)
+  pds.limitPar = 1
+  const first = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  pds.limitPar = 0
+  assert.equal(first.error.data.code, 'rate_limited', JSON.stringify(first.error))
+  assert.equal(first.error.data.status, 429)
+  assert.equal(first.error.data.retryAfter, 60)
+  const signed = pds.signedAuthorizes
+  const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(held.error.data.local, true)
+  assert.equal(held.error.data.status, undefined)
+  assert.equal(pds.signedAuthorizes, signed)
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('Retry-After in seconds or as an HTTP date', () => {
+  const now = Date.parse('2026-12-01T04:00:00Z')
+  assert.equal(retryAfterSeconds('120', now), 120)
+  assert.equal(retryAfterSeconds('Tue, 01 Dec 2026 04:01:30 GMT', now), 90)
+  assert.equal(retryAfterSeconds('Tue, 01 Dec 2026 03:59:00 GMT', now), null)
+  assert.equal(retryAfterSeconds('0', now), null)
+  assert.equal(retryAfterSeconds('soon', now), null)
+  assert.equal(retryAfterSeconds(null, now), null)
 })
 
 test('a 429 before anything is signed (the PAR or the preview) holds later sign-ins too', async () => {

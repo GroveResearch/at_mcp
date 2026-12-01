@@ -95,7 +95,8 @@ made. That's what tells them the link came from you.
 
 Leave the command running. It waits for the account, looking every 5
 seconds for the agent's handle on the PDS (a public lookup, not a sign-in:
-the PDS limits sign-ins from one address), and prints a new link every 4 minutes, since each link works for up
+the PDS limits sign-ins from one address; it also signs in every 5 minutes,
+in case the lookup can't say), and prints a new link every 4 minutes, since each link works for up
 to 5 minutes and only once: always send the newest. It stops after 30 minutes (change that with
 `--wait-minutes`), but it keeps the key: the principal may still act, or may
 have already. Run the same command again to carry on. Its first step is to

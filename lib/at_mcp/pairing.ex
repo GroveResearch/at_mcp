@@ -44,6 +44,10 @@ defmodule AtMcp.Pairing do
   # 5 minutes, at most 30 over the default 30-minute wait. Each wait has up
   # to a quarter added at random, so many waiting don't come back together.
   @look_ms 5_000
+  # A 400 from resolveHandle is read as "no such handle yet", but a PDS may
+  # answer 400 for other reasons: a setup signs in at least this often
+  # whatever the lookup says, so it never waits on a lookup that can't say.
+  @fallback_ms 5 * 60_000
   @poll_ms 60_000
   @limited_ms 60_000
   # How often a wait looks for a cancel from another terminal.
@@ -221,6 +225,8 @@ defmodule AtMcp.Pairing do
   defp failure_said(other), do: inspect(other)
 
   defp try_login(opts, account, deps) do
+    Process.put({__MODULE__, :signed_at}, deps.now_ms.())
+
     case deps.helper.("oauth.login", %{
            account: account,
            keyFile: opts.key_file,
@@ -378,7 +384,7 @@ defmodule AtMcp.Pairing do
             error
         end
 
-      not_yet?(opts) ->
+      not_yet?(opts, now) ->
         nap(jitter(@look_ms, deps), opts, deps)
         loop(opts, proof, link, account, deps, deadline, minted_at, wait)
 
@@ -424,17 +430,21 @@ defmodule AtMcp.Pairing do
 
   # Whether a setup should keep looking, not sign in: its handle doesn't
   # exist yet. When the PDS can't say, sign in (once a minute).
-  defp not_yet?(opts) do
+  defp not_yet?(opts, now) do
     case Map.get(opts, :ready?) do
-      nil -> false
-      ready? -> ready?.() == :no
+      nil ->
+        false
+
+      ready? ->
+        now - Process.get({__MODULE__, :signed_at}, now) < @fallback_ms and ready?.() == :no
     end
   end
 
   # Whether the agent's account exists yet, from the PDS's public
   # resolveHandle: no credential, so no sign-in is spent on it. `:yes` once
   # it names a DID, `:no` while the PDS says it has no such handle (400),
-  # `:unknown` otherwise.
+  # `:unknown` otherwise. A 400 isn't only "no such handle", so `not_yet?/2`
+  # still signs in every `@fallback_ms`.
   defp handle_made(handle, service, deps) do
     url =
       String.trim_trailing(service, "/") <>
