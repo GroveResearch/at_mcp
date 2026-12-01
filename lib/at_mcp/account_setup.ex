@@ -29,7 +29,8 @@ defmodule AtMcp.AccountSetup do
     limit: :integer,
     window_seconds: :integer,
     default: :boolean,
-    remove_reader: :boolean
+    remove_reader: :boolean,
+    wake: :string
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -75,35 +76,9 @@ defmodule AtMcp.AccountSetup do
   # connection issues a new credential every time it is run. `revoke` removes
   # the ones nobody holds.
   defp dispatch(["connection", id], opts, dependencies) do
-    with {:ok, scope} <- scope(opts),
-         {:ok, format} <- format(opts),
-         {:ok, tools} <- tool_set(opts),
-         {:ok, accounts} <- AccountConfig.load(path(opts)),
-         {:ok, account} <- find(accounts, id),
-         {:ok, descriptor} <-
-           descriptor(
-             account,
-             opts[:transport] || "http",
-             [
-               scope: scope,
-               format: format,
-               tools: tools,
-               path: grants_path(opts),
-               expires_in_days: lifetime(opts)
-             ] ++
-               dependencies
-           ) do
-      {:ok,
-       %{
-         account: public(account),
-         mcp: descriptor,
-         grant:
-           Map.reject(
-             %{scope: scope, format: format, tools: tools, expires_in_days: lifetime(opts)},
-             fn {_, v} -> is_nil(v) end
-           ),
-         service_configuration: %{AT_MCP_ACCOUNTS_FILE: path(opts)}
-       }}
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, account} <- find(accounts, id) do
+      connection(account, opts, dependencies)
     end
   end
 
@@ -317,6 +292,16 @@ defmodule AtMcp.AccountSetup do
          :ok <- if(opts[:cancel], do: :cancel, else: :ok),
          principal when is_binary(principal) <- opts[:principal] || :usage,
          :ok <- wait_valid(opts),
+         # The connection it ends with, checked before the pairing waits.
+         {:ok, _} <- scope(opts),
+         {:ok, _} <- format(opts),
+         {:ok, _} <- tool_set(opts),
+         :ok <- setup_wake_valid(opts),
+         :ok <-
+           if(opts[:transport] in [nil, "http", "stdio"],
+             do: :ok,
+             else: {:error, :invalid_transport}
+           ),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          false <- Enum.any?(accounts, &(&1["id"] == id)),
          :ok <- name_valid(id, opts[:handle]),
@@ -376,23 +361,27 @@ defmodule AtMcp.AccountSetup do
              )
            end)
            |> found_but_cancelled("setup", id, paired.handle, paired.did, pending["key_file"]) do
-      {:ok,
-       %{
-         account: public(saved),
-         principal: paired.principal,
-         principal_confirmed: paired.confirmed,
-         fingerprint: paired.fingerprint,
-         file: path(opts),
-         key_file: key_file,
-         next:
-           reload_message() <>
-             " Then connect your MCP client: at_mcp-accounts connection #{id}." <>
-             if(paired.confirmed,
-               do: "",
-               else:
-                 " ident.link does not confirm the principal yet: its endorsement of the agent is missing. The principal can write it (endorse_agent), or the agents page will offer to."
-             )
-       }}
+      %{
+        account: public(saved),
+        principal: paired.principal,
+        principal_confirmed: paired.confirmed,
+        fingerprint: paired.fingerprint,
+        file: path(opts),
+        key_file: key_file
+      }
+      |> Map.merge(finish_setup(saved, opts, dependencies))
+      |> then(fn result ->
+        if paired.confirmed,
+          do: result,
+          else:
+            Map.update!(
+              result,
+              :next,
+              &(&1 <>
+                  " ident.link does not confirm the principal yet: its endorsement of the agent is missing. The principal can write it (endorse_agent), or the agents page will offer to.")
+            )
+      end)
+      |> then(&{:ok, &1})
     else
       :cancel -> cancel_pairing(id, "setup", opts, dependencies)
       true -> {:error, :duplicate_id}
@@ -636,6 +625,38 @@ defmodule AtMcp.AccountSetup do
 
   defp dispatch(_, _, _), do: {:error, :usage}
 
+  # What `connection` prints for an account, and what `setup` ends with.
+  defp connection(account, opts, dependencies) do
+    with {:ok, scope} <- scope(opts),
+         {:ok, format} <- format(opts),
+         {:ok, tools} <- tool_set(opts),
+         {:ok, descriptor} <-
+           descriptor(
+             account,
+             opts[:transport] || "http",
+             [
+               scope: scope,
+               format: format,
+               tools: tools,
+               path: grants_path(opts),
+               expires_in_days: lifetime(opts)
+             ] ++
+               dependencies
+           ) do
+      {:ok,
+       %{
+         account: public(account),
+         mcp: descriptor,
+         grant:
+           Map.reject(
+             %{scope: scope, format: format, tools: tools, expires_in_days: lifetime(opts)},
+             fn {_, v} -> is_nil(v) end
+           ),
+         service_configuration: %{AT_MCP_ACCOUNTS_FILE: path(opts)}
+       }}
+    end
+  end
+
   defp rotation_key_valid(:ok), do: :ok
   defp rotation_key_valid(_), do: {:error, :invalid_rotation_key}
 
@@ -727,6 +748,133 @@ defmodule AtMcp.AccountSetup do
 
   defp same_identity(%{did: did}, did), do: :ok
   defp same_identity(_, _), do: {:error, :account_identity_changed}
+
+  # What `setup` does once the account is saved, so one command leaves it
+  # running: the wake command (--wake) saved, the file applied to the running
+  # service (as `reload`), and the connection printed (as `connection`). The
+  # account is saved by then, so a step that fails doesn't undo it: the
+  # result says what is left, as commands with the account's name in them.
+  defp finish_setup(account, opts, dependencies) do
+    id = account["id"]
+    wake = finish_wake(id, opts)
+    applied = finish_reload(dependencies)
+    connection = finish_connection(account, opts, dependencies)
+
+    left =
+      [
+        match?({:error, _}, wake) && wake_command(id, opts),
+        match?({:error, _}, applied) && "at_mcp-accounts reload",
+        match?({:error, _}, connection) && connection_command(id, opts)
+      ]
+      |> Enum.filter(&is_binary/1)
+
+    %{wake: wake_result(wake)}
+    |> Map.merge(applied_result(applied))
+    |> Map.merge(
+      case connection do
+        {:ok, c} -> Map.take(c, [:mcp, :grant, :service_configuration])
+        {:error, reason} -> %{connection: %{error: message(reason)}}
+      end
+    )
+    |> Map.put(
+      :next,
+      case left do
+        [] ->
+          "Set up. Give the mcp entry to the agent's MCP client; its grant is shown only now."
+
+        commands ->
+          "Saved, but not all of it took effect. What is left, in order: " <>
+            Enum.join(commands, " ; ")
+      end
+    )
+    |> then(&if(left == [], do: &1, else: Map.put(&1, :left, left)))
+  end
+
+  defp finish_wake(id, opts) do
+    case opts[:wake] do
+      nil -> :unchanged
+      command -> AccountConfig.set_wake(path(opts), id, %{"command" => command})
+    end
+  end
+
+  defp wake_result(:unchanged), do: "unchanged (the installation's, if any)"
+  defp wake_result({:ok, _}), do: "command"
+  defp wake_result({:error, reason}), do: %{error: message(reason)}
+
+  # The running service reads the accounts file again, as `at_mcp-accounts
+  # reload` has it do (`AtMcp.AccountControl`).
+  defp finish_reload(dependencies) do
+    case AtMcp.AccountControl.execute(
+           ["reload"],
+           Keyword.take(dependencies, [:release_root, :rpc])
+         ) do
+      {:ok, %{"ok" => true} = response} -> {:ok, response}
+      {:ok, response} -> {:error, response}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp applied_result({:ok, _}), do: %{applied: true}
+
+  defp applied_result({:error, %{} = response}),
+    do: %{applied: false, applied_note: "The service refused the reload.", service: response}
+
+  defp applied_result({:error, :release_required}),
+    do: %{
+      applied: false,
+      applied_note: "Not run from a release: start or restart the service on this file."
+    }
+
+  defp applied_result({:error, _}),
+    do: %{
+      applied: false,
+      applied_note:
+        "No running service answered: start it on this file (AT_MCP_ACCOUNTS_FILE), or run at_mcp-accounts reload once it runs."
+    }
+
+  defp finish_connection(account, opts, dependencies) do
+    connection(account, opts, dependencies)
+  rescue
+    _ -> {:error, :setup_failed}
+  end
+
+  defp setup_wake_valid(opts) do
+    case opts[:wake] do
+      nil -> :ok
+      command when is_binary(command) and command != "" -> :ok
+      _ -> {:error, :usage}
+    end
+  end
+
+  defp wake_command(id, opts),
+    do: "at_mcp-accounts wake #{id} --command #{shell_quote(opts[:wake])}" <> file_flag(opts)
+
+  # The same connection flags `setup` was given.
+  defp connection_command(id, opts) do
+    flags =
+      [
+        transport: opts[:transport],
+        scope: opts[:scope],
+        format: opts[:format],
+        tools: opts[:tools],
+        expires_in: opts[:expires_in]
+      ]
+      |> Enum.reject(fn {_, v} -> is_nil(v) end)
+      |> Enum.map(fn {k, v} ->
+        " --" <> String.replace(Atom.to_string(k), "_", "-") <> " " <> shell_quote(to_string(v))
+      end)
+
+    "at_mcp-accounts connection #{id}" <> Enum.join(flags) <> file_flag(opts)
+  end
+
+  defp file_flag(opts),
+    do: if(opts[:file], do: " --file " <> shell_quote(path(opts)), else: "")
+
+  defp shell_quote(value) do
+    if value =~ ~r/\A[A-Za-z0-9_@%+=:,.\/-]+\z/,
+      do: value,
+      else: "'" <> String.replace(value, "'", "'\\''") <> "'"
+  end
 
   defp reload_message do
     "Saved configuration changed. The running service is unchanged; apply this file with at_mcp-accounts reload, or restart it."
@@ -1580,7 +1728,12 @@ defmodule AtMcp.AccountSetup do
       key NAME --key-file ABSOLUTE_PATH
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
       setup NAME | --name NAME --principal HANDLE [--handle HANDLE] [--service URL]
-                 [--wait-minutes N] [--cancel [--force]]
+                 [--wait-minutes N] [--wake CMD]
+                 [--transport http|stdio] [--scope read|write|manage]
+                 [--format text|json] [--tools default|full] [--expires-in DAYS]
+                 [--cancel [--force]]
+                 (saves the agent and its wake command, reloads the running
+                 service, and prints its connection, as connection does)
       repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
                   [--cancel [--force]]
       rotation-key NAME --did-key did:key:...

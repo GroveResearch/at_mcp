@@ -100,7 +100,8 @@ account, with at_mcp running as a service
 ([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
 
 - **Not running when the notification comes**, the usual case: give the
-  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  account a wake command, `at_mcp-accounts wake NAME --command …` (or
+  `setup NAME … --wake …` for an agent paired on the web), that
   runs the script with the batch on its standard input: each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
   detached (`setsid … &`) and exits; the guide shows one. Or give it an
   address (`--url … --secret-file …`) for a program of yours to receive.

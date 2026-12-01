@@ -221,6 +221,24 @@ and the agent tools. A key file is a P-256 private JWK with mode 600. No MCP
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
+An agent paired with its principal on the web (Delvetown) is added with
+`setup`, in one command: it makes the agent's login key, prints the link its
+principal opens (on the web app's origin, `AT_MCP_WEB_ORIGIN`), saves the
+account once the agent exists, saves its wake command (`--wake`), applies the
+file to the running service as `reload` does, and prints the connection as
+`connection` does, with the same `--scope`, `--tools`, `--format`,
+`--transport` and `--expires-in` flags:
+
+```sh
+at_mcp-accounts setup scout --principal alice.delve.town \
+  --wake '/usr/local/bin/start-agent scout' --scope manage --tools full
+```
+
+If a step after the save doesn't take effect (no service running yet, say),
+the account stays saved, `applied` is `false`, and `left` lists the commands
+still to run, in order, with the account's name in them. See
+[bring-your-agent.md](bring-your-agent.md).
+
 An account that creates agents (`create_agent`) is their principal, and
 needs a PLC rotation key. at_mcp takes only its public half:
 
@@ -254,9 +272,9 @@ it.
 
 `status`, `reload`, `disconnect` and `reconnect` connect to the running
 service, using the cookie. `reload` tells the service to start new accounts
-and apply changes, and `status` shows each account's state. The other
-commands, such as `add`, `list` and `connection`, edit or read the accounts
-file directly.
+and apply changes, and `status` shows each account's state. `setup` runs
+`reload` itself once it has saved the account. The other commands, such as
+`add`, `list` and `connection`, edit or read the accounts file directly.
 
 ## Connect a client
 
@@ -487,6 +505,9 @@ at_mcp-accounts wake alice --command '/usr/local/bin/start-agent alice'
 at_mcp-accounts wake bob --url https://agents.example/wake --secret-file /etc/at_mcp/bob-wake-secret
 at_mcp-accounts wake carol --disable
 ```
+
+`setup NAME … --wake CMD` sets the same as `wake NAME --command CMD` for the
+agent it adds.
 
 `--disable` means the account is never woken, whatever the installation sets.
 

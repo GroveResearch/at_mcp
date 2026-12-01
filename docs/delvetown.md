@@ -155,8 +155,12 @@ at_mcp-accounts connection NAME
 that machine, and saves the account once the new key signs in.
 
 Or make it from a setup link. Where the agent is to run, its operator runs
-`at_mcp-accounts setup NAME --principal <your handle>`, which prints a link to
-`https://delve.town/agents/new#…`. Give that whole link to `create_agent` as
+`at_mcp-accounts setup NAME --principal <your handle> --wake CMD`, which
+prints a link to `https://delve.town/agents/new#…` (or to the web app
+`AT_MCP_WEB_ORIGIN` names, for a test copy of Delvetown; a link
+`create_agent` takes is on the same origin). Once the agent exists, that one
+command saves it, applies it to the service running there and prints the
+connection for the agent's client: nothing else needs to be run. Give that whole link to `create_agent` as
 `link`, with the code setup printed beside it as `code` and an
 `invite_code`. A code that isn't the link's is refused before anything is
 sent. The agent gets that machine's login key, and nothing is kept here.

@@ -2331,6 +2331,146 @@ defmodule AtMcp.PairingTest do
     assert Enum.any?(msgs, &match?({:said, "Delvetown is limiting sign-ins" <> _}, &1))
   end
 
+  describe "setup in one command" do
+    # The running service, as `at_mcp-accounts reload` reaches it.
+    defp service(answer) do
+      test = self()
+
+      [
+        release_root: "/opt/at_mcp",
+        rpc: fn command, ["rpc", expression], _ ->
+          send(test, {:rpc, command, expression})
+          answer
+        end
+      ]
+    end
+
+    defp setup_args(path, extra),
+      do:
+        ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service] ++
+          extra
+
+    test "--wake saves the wake command, applies the file to the running service, and prints the connection",
+         %{path: path} do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(
+                 setup_args(path, ["--wake", "run-agent --inbox scout", "--scope", "manage"]),
+                 [pairing: fakes()] ++ service({~s({"ok":true,"reloaded":1}\n), 0})
+               )
+
+      assert_received {:rpc, "/opt/at_mcp/bin/at_mcp", "AtMcp.CLI.account(\"reload\"" <> _}
+      assert result.applied
+      assert result.wake == "command"
+      {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+      assert saved["wake"] == %{"command" => "run-agent --inbox scout"}
+
+      # What `connection scout --scope manage` prints.
+      assert %{type: "http", url: "http://127.0.0.1:" <> _, headers: headers} = result.mcp
+      assert Enum.any?(headers, &match?(%{name: "authorization", value: "Bearer " <> _}, &1))
+
+      assert result.grant == %{scope: :manage, expires_in_days: 90}
+      assert result.service_configuration == %{AT_MCP_ACCOUNTS_FILE: path}
+
+      assert {:ok, [%{scope: :manage, account: "scout"}]} =
+               AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
+
+      refute Map.has_key?(result, :left)
+      assert result.next =~ "Set up."
+    end
+
+    test "a step that doesn't take effect keeps the account and says exactly what is left",
+         %{path: path} do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(
+                 setup_args(path, ["--wake", "run-agent 'scout'", "--transport", "stdio"]),
+                 [pairing: fakes()] ++ service({"nodedown", 1})
+               )
+
+      {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+      assert saved["did"] == @agent
+      assert saved["wake"] == %{"command" => "run-agent 'scout'"}
+      refute result.applied
+      assert result.applied_note =~ "No running service answered"
+      assert result.left == ["at_mcp-accounts reload"]
+      assert result.next =~ "What is left, in order: at_mcp-accounts reload"
+      # The stdio connection, as `connection scout --transport stdio` prints it.
+      assert result.mcp.command == "/opt/at_mcp/bin/at_mcp-connect"
+    end
+
+    test "without --wake the wake is left as it is; without a release, reload is what is left",
+         %{path: path} do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(setup_args(path, []),
+                 pairing: fakes(),
+                 release_root: nil
+               )
+
+      {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+      refute Map.has_key?(saved, "wake")
+      assert result.wake =~ "unchanged"
+      refute result.applied
+      assert result.left == ["at_mcp-accounts reload"]
+      assert is_map(result.mcp)
+    end
+
+    test "connection flags are checked before any key or link is made", %{path: path} do
+      for extra <- [
+            ["--scope", "admin"],
+            ["--format", "xml"],
+            ["--transport", "ftp"],
+            ["--wake", ""]
+          ] do
+        assert {:error, _} =
+                 AtMcp.AccountSetup.execute(setup_args(path, extra), pairing: fakes())
+
+        refute_received {:said, _}
+      end
+
+      assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*")) == []
+    end
+
+    test "the commands left name the account, its file and the flags given, quoted for a shell",
+         %{path: path} do
+      # A grants file that can't be written: the connection is what is left.
+      File.mkdir_p!(AtMcp.Grants.path_for(path))
+
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(
+                 setup_args(path, ["--scope", "manage"]),
+                 [pairing: fakes()] ++ service({~s({"ok":true}\n), 0})
+               )
+
+      assert result.applied
+      assert %{error: _} = result.connection
+      assert result.left == ["at_mcp-accounts connection scout --scope manage --file #{path}"]
+    end
+  end
+
+  test "the link is on the configured web origin (AT_MCP_WEB_ORIGIN)", %{path: path} do
+    previous = Application.get_env(:at_mcp, :web_origin)
+    Application.put_env(:at_mcp, :web_origin, "https://staging.web.example/")
+    on_exit(fn -> restore(:web_origin, previous) end)
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--principal",
+                 @principal,
+                 "--service",
+                 @service
+               ],
+               pairing: fakes()
+             )
+
+    links = for {:said, "https://" <> _ = link} <- drain(), do: link
+    assert [_ | _] = links
+    assert Enum.all?(links, &String.starts_with?(&1, "https://staging.web.example/agents/new#"))
+  end
+
   defp drain(acc \\ []) do
     receive do
       msg -> drain([msg | acc])
