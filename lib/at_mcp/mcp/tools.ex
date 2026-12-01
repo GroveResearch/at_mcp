@@ -2735,6 +2735,40 @@ defmodule AtMcp.MCP.Tools do
     :exit, _ -> status
   end
 
+  # Logged out: no read can ask the server, but the account's own last
+  # sign-in may have been refused for the account itself (Effects keeps why
+  # until it next signs in), and that is said, as when logged in.
+  defp standing(%{logged_in: false} = status, effects) do
+    case AtMcp.Effects.stopped(effects) do
+      "key_refused" ->
+        Map.merge(status, %{
+          can_act: false,
+          stopped:
+            "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
+        })
+
+      "AgentPaused" ->
+        Map.merge(status, %{
+          can_act: false,
+          stopped:
+            "This agent is paused: its principal's account is deactivated. Running, it resumes by itself when that account is reactivated."
+        })
+
+      detail
+      when detail in ~w(AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown) ->
+        Map.merge(status, %{
+          can_act: false,
+          stopped:
+            "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
+        })
+
+      _ ->
+        status
+    end
+  catch
+    :exit, _ -> status
+  end
+
   defp standing(status, _effects), do: status
 
   # Said plainly when the account is logged out, beside logged_in: false.

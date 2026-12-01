@@ -185,6 +185,30 @@ defmodule AtMcp.WriteOutcomeTest do
     assert_received :signed_in_with_key
   end
 
+  # A stopped agent's call ends its session (the key is refused at the
+  # sign-in that follows): identity_status, logged out, still says why.
+  test "a stopped agent's identity_status says it was stopped, though logged out" do
+    Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :write_outcome_login)
+      Application.delete_env(:at_mcp, :key_refused_hold_ms)
+    end)
+
+    {effects, _ledger} =
+      fixture(:auth_refused_permanently, handle: "scout.test", key_file: "/nonexistent/key.json")
+
+    assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} =
+             AtMcp.Effects.post(effects, "after the stop")
+
+    assert {:ok, %{logged_in: false, can_act: false, stopped: stopped} = status} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert stopped =~ "principal stopped it"
+    refute Map.has_key?(status, :logged_out)
+  end
+
   test "calls answered from the hold don't move the next sign-in later" do
     Application.put_env(:at_mcp, :write_outcome_login, {:key_refused, self()})
     Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
