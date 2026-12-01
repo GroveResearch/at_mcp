@@ -527,11 +527,18 @@ export class OAuthSessions {
    * refusal of the key itself is `auth_refused`.
    */
   async credentials(did: string, { refresh = false, relogin }: { refresh?: boolean; relogin?: Relogin } = {}): Promise<Credentials> {
+    // Agent authorization switched off on the server: nothing is tried
+    // again for this account until its hold has passed (30 s, doubling to
+    // 10 min), not a refresh nor a sign-in at every call and sweep.
+    const off = this.#off.get(did)
+    if (off && Date.now() < off.until && !relogin?.priority) throw this.#suspended(off)
     try {
       const session = await this.#restore(did, refresh ? true : 'auto')
       await session.getTokenInfo(refresh ? true : 'auto')
       this.#refreshFailing.delete(did)
+      this.#off.delete(did)
     } catch (err) {
+      if (agentAuthorizationOff(err)) throw this.#suspended(this.#holdOff(did))
       if (err instanceof HelperError && err.code !== 'no_session') throw err
       if (!relogin) {
         throw authRefused('session_lost', `the OAuth session for ${did} can no longer be refreshed (${(err as Error).message}), and no login key was given to log in again`)
@@ -545,7 +552,10 @@ export class OAuthSessions {
           cause: (err as Error).message,
         })
       }
-      const again = await this.login(relogin)
+      const again = await this.login(relogin).catch((e) => {
+        throw agentAuthorizationOff(e) ? this.#suspended(this.#holdOff(did)) : e
+      })
+      this.#off.delete(did)
       if (again.did !== did) {
         throw refused('wrong_account', `the login key logged in as ${again.did}, not ${did}`)
       }
@@ -562,6 +572,26 @@ export class OAuthSessions {
       scope: tokenSet.scope,
       expiresAt: tokenSet.expires_at ?? null,
     }
+  }
+
+  // Accounts held while agent authorization is off on their server.
+  #off = new Map<string, { until: number; hold: number }>()
+
+  #holdOff(did: string) {
+    const previous = this.#off.get(did)
+    const hold = previous ? Math.min(previous.hold * 2, OFF_CAP_MS) : OFF_FIRST_MS
+    const held = { until: Date.now() + hold, hold }
+    this.#off.set(did, held)
+    return held
+  }
+
+  #suspended(held: { until: number }) {
+    const retryAfter = Math.max(1, Math.ceil((held.until - Date.now()) / 1000))
+    return refused(
+      'AgentAuthorizationOff',
+      `Agent authorization is off on this server: agent sessions are suspended. at_mcp tries this account again in ${retryAfter} s, and sends nothing meanwhile`,
+      { retryAfter },
+    )
   }
 
   // A 429: no signed authorize leaves this process until it has passed.
@@ -680,6 +710,22 @@ export function isServiceUrl(account: string): boolean {
  * Retry-After's seconds: a number of seconds, or an HTTP date (RFC 9110),
  * counted from `now`. Null when it says neither, or a time already past.
  */
+// How long an account is held while agent authorization is off: 30 s
+// first, doubling at each further refusal, up to 10 minutes.
+const OFF_FIRST_MS = 30_000
+const OFF_CAP_MS = 10 * 60_000
+
+// The server's agent kill switch (AgentAuthorizationOff), as a refresh, the
+// pushed authorization request or the authorize answers it.
+export function agentAuthorizationOff(err: unknown): boolean {
+  for (let e: unknown = err, i = 0; e && i < 4; e = (e as { cause?: unknown }).cause, i++) {
+    const x = e as { error?: unknown; code?: unknown; message?: unknown }
+    if (x.error === 'AgentAuthorizationOff' || x.code === 'AgentAuthorizationOff') return true
+    if (typeof x.message === 'string' && /Agent authorization is off/i.test(x.message)) return true
+  }
+  return false
+}
+
 export function retryAfterSeconds(value: string | null, now = Date.now()): number | null {
   if (value == null || value.trim() === '') return null
   const v = value.trim()

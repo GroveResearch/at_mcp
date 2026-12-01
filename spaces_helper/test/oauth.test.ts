@@ -182,6 +182,42 @@ test('a paused agent (its principal deactivated) is refused AgentPaused, not key
   }
 })
 
+test('with agent authorization off, an account is held: no refresh, no sign-in, until the hold passes', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const { result: key } = await call('key.public', { keyFile })
+  pds.enroll(key.jkt)
+  const relogin = { account: pds.handle, keyFile, scope: SCOPE }
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true, relogin })).error)
+  pds.switchOff(true)
+  try {
+    const first = await call('oauth.credentials', { did: pds.did, refresh: true, relogin })
+    assert.equal(first.error.data.class, 'refused')
+    assert.equal(first.error.data.code, 'AgentAuthorizationOff')
+    assert.match(first.error.message, /Agent authorization is off on this server/)
+    assert.ok(first.error.data.retryAfter >= 29 && first.error.data.retryAfter <= 30)
+    // Held: every call and sweep meanwhile sends nothing at all.
+    const sent = { refreshes: pds.refreshes, pars: pds.pars, consents: pds.consents }
+    for (let i = 0; i < 5; i++) {
+      const again = await call('oauth.credentials', { did: pds.did, refresh: true, relogin })
+      assert.equal(again.error.data.code, 'AgentAuthorizationOff')
+    }
+    assert.deepEqual({ refreshes: pds.refreshes, pars: pds.pars, consents: pds.consents }, sent)
+    // An operator's own sign-in (priority) still tries.
+    const operator = await call('oauth.credentials', { did: pds.did, refresh: true, relogin: { ...relogin, priority: true } })
+    assert.equal(operator.error.data.code, 'AgentAuthorizationOff')
+    // Each refusal doubles the hold.
+    assert.ok(operator.error.data.retryAfter > 30)
+  } finally {
+    pds.switchOff(false)
+  }
+  // Switched back on, an operator's sign-in works and ends the hold.
+  const back = await call('oauth.credentials', { did: pds.did, refresh: true, relogin: { ...relogin, priority: true } })
+  assert.ifError(back.error)
+  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true, relogin })).error)
+  // As the tests before left it: no key enrolled, no session to refresh.
+  pds.revokeKey()
+})
+
 test('without a key to log in again, a lost session is auth_refused', async () => {
   const out = await call('oauth.credentials', { did: pds.did, refresh: true })
   assert.equal(out.error.data.class, 'auth_refused')
