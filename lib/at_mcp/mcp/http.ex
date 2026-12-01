@@ -266,6 +266,15 @@ defmodule AtMcp.MCP.HTTP do
   # service's status and error name, and how long a rate limit asked to wait
   # (AtMcp.Accounts.Unavailable, which keeps no credential).
   defp unavailable(account) do
+    # Its operator's disconnect, or no configuration, comes first: an older
+    # failed start on record says nothing about either.
+    case not_running(account) do
+      %{retried: false} = said -> said
+      _ -> unavailable_since_start(account)
+    end
+  end
+
+  defp unavailable_since_start(account) do
     case AtMcp.Accounts.Unavailable.get(account) do
       # No failed start on record: the account is starting, its operator
       # disconnected it, or it isn't configured here. Each says so, and only

@@ -420,6 +420,50 @@ defmodule AtMcp.MCP.HTTPTest do
     refute hd(call.body["result"]["content"])["text"] =~ "try again"
   end
 
+  # An operator's disconnect comes first: a failed start on record from
+  # before it (a rate limit) doesn't make the account say it will be retried.
+  test "a disconnected account's tool call says its operator disconnected it, not to retry" do
+    id = "http_disconnected"
+
+    {:ok, _} =
+      AtMcp.Identities.start_identity(
+        id: id,
+        listen_enabled: false,
+        backend: AtMcp.Test.MockBackend,
+        backend_state: %{did: "did:plc:httpdisconnected", mock: true}
+      )
+
+    on_exit(fn -> AtMcp.Identities.stop_identity(id) end)
+    token = Grant.token(id)
+
+    AtMcp.Accounts.Unavailable.put(
+      id,
+      {:error,
+       {:authentication_failed,
+        AtMcp.Effects.Failure.new(:indeterminate,
+          detail: "rate_limited",
+          status: 429,
+          retry_after: 90
+        )}}
+    )
+
+    :ok = AtMcp.Accounts.disconnect(id)
+
+    response =
+      Req.post!(Grant.url(),
+        headers: Grant.headers(token),
+        json: request("identity_status", %{"format" => "json"}),
+        retry: false
+      )
+
+    assert %{"code" => "account_unavailable", "retry" => "no", "reason" => "disconnected"} =
+             response.body["result"]["structuredContent"]
+
+    text = hd(response.body["result"]["content"])["text"]
+    assert text =~ "disconnected"
+    refute text =~ "try again"
+  end
+
   test "a rate-limited account's tool call says to retry after the wait, with retry_after" do
     result =
       AtMcp.MCP.HTTP.unavailable_result(
