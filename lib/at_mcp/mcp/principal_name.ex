@@ -14,16 +14,59 @@ defmodule AtMcp.MCP.PrincipalName do
   @ttl_ms 10 * 60_000
   @lookup_ms 3_000
 
-  @doc "The principal's handle for the account `effects` runs, or nil."
+  @doc """
+  The principal's handle for the account `effects` runs: `{:verified,
+  handle}` when it resolves back to them now, `{:kept, handle, at}` for the
+  one last verified (at `at`) when it doesn't, or nil.
+  """
   def handle(effects) do
     with did when is_binary(did) <- account_did(effects),
          principal when is_binary(principal) and principal != did <-
            AtMcp.Spaces.StateHome.principal(did) do
-      cached(principal)
+      named(did, principal)
     else
       _ -> nil
     end
   end
+
+  @doc """
+  `principal`'s handle, verified now, else the one last verified while
+  `did` was bound to it (`AtMcp.Spaces.StateHome`). A deactivated
+  principal's handle doesn't resolve, and `agent_paused` is said exactly
+  then: the handle verified while the account was active still names them.
+  """
+  def named(did, principal, get_json \\ &AtMcp.Pairing.get_json/1) do
+    case cached(principal, get_json) do
+      {handle, verified_at} when is_binary(handle) ->
+        # Kept for this account with the time it was verified (the lookup's
+        # own, cached or fresh): each agent of one principal keeps it, and
+        # the time is always that of a real verification.
+        AtMcp.Spaces.StateHome.remember_handle(did, principal, handle, verified_at)
+        {:verified, handle}
+
+      {nil, _} ->
+        case AtMcp.Spaces.StateHome.principal_handle_kept(did, principal) do
+          {handle, at} -> {:kept, handle, at}
+          nil -> nil
+        end
+    end
+  end
+
+  @doc """
+  Verifies and keeps `principal`'s handle for `did` in the background, when
+  none is kept yet: done as the binding is confirmed, while the principal is
+  active, so a later pause can name them.
+  """
+  def warm(did, principal) when did != principal do
+    if Application.get_env(:at_mcp, :principal_name_warm, true) and
+         is_nil(AtMcp.Spaces.StateHome.principal_handle(did, principal)) do
+      Task.start(fn -> named(did, principal) end)
+    end
+
+    :ok
+  end
+
+  def warm(_did, _principal), do: :ok
 
   defp account_did(nil), do: nil
 
@@ -35,21 +78,27 @@ defmodule AtMcp.MCP.PrincipalName do
     _, _ -> nil
   end
 
-  defp cached(principal) do
+  # The lookup and the wall-clock time it was made, kept 10 minutes per
+  # principal.
+  defp cached(principal, get_json) do
     now = System.monotonic_time(:millisecond)
 
     case :persistent_term.get({__MODULE__, principal}, nil) do
+      {handle, at, verified_at} when now - at < @ttl_ms ->
+        {handle, verified_at}
+
       {handle, at} when now - at < @ttl_ms ->
-        handle
+        {handle, wall_now()}
 
       _ ->
-        handle = lookup(principal)
-        :persistent_term.put({__MODULE__, principal}, {handle, now})
-        handle
+        handle = lookup(principal, get_json)
+        verified_at = wall_now()
+        :persistent_term.put({__MODULE__, principal}, {handle, now, verified_at})
+        {handle, verified_at}
     end
   end
 
-  defp lookup(principal), do: lookup(principal, &AtMcp.Pairing.get_json/1)
+  defp wall_now, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
   # The handle the principal's DID document claims, only once its PDS
   # resolves that handle back to the same DID: a document can claim any

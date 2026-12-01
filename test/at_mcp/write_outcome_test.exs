@@ -502,6 +502,55 @@ defmodule AtMcp.WriteOutcomeTest do
     refute elsewhere =~ "/agents"
   end
 
+  # A paused agent's principal is deactivated, and a deactivated account's
+  # handle doesn't resolve: the handle at_mcp last verified names them, said
+  # as that, never as verified now.
+  test "a paused agent whose principal's handle no longer resolves names the handle last verified, as that" do
+    dir = Path.join(System.tmp_dir!(), "principal-kept-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    Application.put_env(:at_mcp, :state_home_path, Path.join(dir, "agent-state-spaces.json"))
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :state_home_path)
+      :persistent_term.erase({AtMcp.MCP.PrincipalName, "did:plc:principalfixture"})
+      File.rm_rf!(dir)
+    end)
+
+    :ok = AtMcp.Spaces.StateHome.bind("did:plc:fixture", "did:plc:principalfixture")
+
+    :ok =
+      AtMcp.Spaces.StateHome.remember_handle(
+        "did:plc:fixture",
+        "did:plc:principalfixture",
+        "maya.test",
+        "2026-12-01T08:00:00Z"
+      )
+
+    # Looked up just now: it didn't resolve.
+    :persistent_term.put(
+      {AtMcp.MCP.PrincipalName, "did:plc:principalfixture"},
+      {nil, System.monotonic_time(:millisecond)}
+    )
+
+    {effects, _ledger} = fixture(:pausable)
+    state = %{effects: effects}
+
+    paused =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "AgentPaused",
+        message: "This agent is paused: its principal's account is deactivated"
+      )
+
+    assert {:ok, %{structuredContent: out, content: [%{text: text}]}, ^state} =
+             AtMcp.MCP.Tools.respond({:error, paused}, state)
+
+    assert text =~
+             ~r/This agent is paused: its principal @maya\.test \(its handle when at_mcp last verified it, 2026-12-01T08:00:00Z; it doesn't resolve now\) has deactivated their account/
+
+    assert %{code: "agent_paused", principal: "maya.test"} = out
+  end
+
   test "a sign-in refused AgentPaused says agent_paused, not agent_stopped or account_authentication_failed" do
     {effects, _ledger} = fixture(:paused_sign_in)
 

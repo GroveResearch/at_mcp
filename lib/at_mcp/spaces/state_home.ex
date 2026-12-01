@@ -34,6 +34,73 @@ defmodule AtMcp.Spaces.StateHome do
   end
 
   @doc """
+  The handle last verified (resolving back to its DID) for the principal
+  `did` is bound to, or nil: kept with the binding, so a principal whose
+  handle no longer resolves (its account deactivated) can still be named.
+  """
+  def principal_handle(did, principal) when is_binary(did) and is_binary(principal) do
+    case principal_handle_kept(did, principal) do
+      {handle, _at} -> handle
+      nil -> nil
+    end
+  end
+
+  @doc "That handle and when it was verified (ISO 8601), or nil."
+  def principal_handle_kept(did, principal) when is_binary(did) and is_binary(principal) do
+    case AtMcp.PrivateFile.read(path()) do
+      {:ok, contents} ->
+        case decode(contents)[did] do
+          %{"principal" => ^principal, "principal_handle" => handle} = row
+          when is_binary(handle) ->
+            {handle, row["principal_handle_at"]}
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc """
+  Keeps `handle`, verified at `verified_at` (ISO 8601), as `principal`'s
+  while `did` is bound to it: written only when none is kept, it differs,
+  or the one kept was verified earlier, so the time kept is always the last
+  real verification.
+  """
+  def remember_handle(did, principal, handle, verified_at)
+      when is_binary(did) and is_binary(principal) and is_binary(handle) and
+             is_binary(verified_at) do
+    case principal_handle_kept(did, principal) do
+      {^handle, at} when is_binary(at) and at >= verified_at ->
+        :ok
+
+      _ ->
+        if principal(did) == principal do
+          change(fn data ->
+            case data[did] do
+              %{"principal" => ^principal} = row ->
+                Map.put(
+                  data,
+                  did,
+                  Map.merge(row, %{
+                    "principal_handle" => handle,
+                    "principal_handle_at" => verified_at
+                  })
+                )
+
+              _ ->
+                data
+            end
+          end)
+        else
+          :ok
+        end
+    end
+  end
+
+  @doc """
   The records already carried for `did` during a hand-off still under way:
   the space they came from, and their `collection/rkey` keys. A record
   carried once is never carried again, so a note the agent deleted in its
