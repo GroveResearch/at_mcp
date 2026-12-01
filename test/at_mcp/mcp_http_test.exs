@@ -409,8 +409,15 @@ defmodule AtMcp.MCP.HTTPTest do
     assert %{
              "isError" => true,
              "content" => [%{"text" => "error: " <> _}],
-             "structuredContent" => %{"code" => "account_unavailable", "retry" => "after"}
+             "structuredContent" => %{
+               "code" => "account_unavailable",
+               "retry" => "no",
+               "reason" => "not_configured"
+             }
            } = call.body["result"]
+
+    # Not configured here: no "try again in a minute".
+    refute hd(call.body["result"]["content"])["text"] =~ "try again"
   end
 
   test "a rate-limited account's tool call says to retry after the wait, with retry_after" do

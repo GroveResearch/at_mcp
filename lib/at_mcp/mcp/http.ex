@@ -267,13 +267,47 @@ defmodule AtMcp.MCP.HTTP do
   # (AtMcp.Accounts.Unavailable, which keeps no credential).
   defp unavailable(account) do
     case AtMcp.Accounts.Unavailable.get(account) do
+      # No failed start on record: the account is starting, its operator
+      # disconnected it, or it isn't configured here. Each says so, and only
+      # a start under way is worth trying again.
       nil ->
-        %{error: "account_unavailable"}
+        not_running(account)
 
       reason ->
         Map.put(reason, :error, "account_unavailable")
         |> Map.put(:upstream_error, reason[:error])
         |> Map.reject(fn {_, v} -> is_nil(v) end)
+    end
+  end
+
+  defp not_running(account) do
+    configured? =
+      try do
+        Map.has_key?(AtMcp.Inbound.Store.accounts(), account)
+      catch
+        :exit, _ -> true
+      end
+
+    cond do
+      not configured? ->
+        %{
+          error: "account_unavailable",
+          reason: "not_configured",
+          retried: false,
+          message:
+            "This connection's account isn't configured on this at_mcp, so nothing was done."
+        }
+
+      AtMcp.Inbound.Store.ready(account) == {:error, :account_disconnected} ->
+        %{
+          error: "account_unavailable",
+          reason: "disconnected",
+          retried: false,
+          message: "Its operator has disconnected (paused) this account, so nothing was done."
+        }
+
+      true ->
+        %{error: "account_unavailable", reason: "starting"}
     end
   end
 
