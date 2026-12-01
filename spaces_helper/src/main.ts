@@ -169,6 +169,28 @@ export class Helper {
 
 const strip = ({ didKey, jkt }: { didKey: string; jkt: string }) => ({ didKey, jkt })
 
+const SESSION_ERRORS = ['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError', 'AuthMethodUnsatisfiableError']
+
+// The name of an OAuth session error among `err`'s causes, if any.
+function sessionErrorIn(err: unknown): string | null {
+  let e = (err as { cause?: unknown })?.cause
+  for (let i = 0; e && i < 4; i++) {
+    const n = errorName(e)
+    if (SESSION_ERRORS.includes(n)) return n
+    e = (e as { cause?: unknown }).cause
+  }
+  return null
+}
+
+// An error's class name: oauth-client's TokenRefreshError leaves `name` as
+// "Error", so its constructor's name says what it is.
+function errorName(e: unknown): string {
+  const n = (e as { name?: unknown })?.name
+  const c = (e as { constructor?: { name?: unknown } })?.constructor?.name
+  if (typeof c === 'string' && SESSION_ERRORS.includes(c)) return c
+  return typeof n === 'string' ? n : ''
+}
+
 /**
  * Each failure in at_mcp's classes. An XRPC error from a server is a
  * refusal (it answered, and said no), with its name as the code; 401s and
@@ -180,9 +202,19 @@ export function classify(err: unknown) {
     return { code: -32000, message: err.message, data: { class: err.failureClass, code: err.code, ...(err.details ?? {}) } }
   }
   const e = err as { name?: string; message?: string; error?: string; status?: number; code?: string }
-  const name = e?.name ?? ''
-  if (['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError', 'AuthMethodUnsatisfiableError'].includes(name)) {
+  const name = errorName(err)
+  if (SESSION_ERRORS.includes(name)) {
     return { code: -32000, message: e.message ?? name, data: { class: 'auth_refused', code: name } }
+  }
+  // The same session error, from inside an XRPC call's fetch: lex-rpc wraps
+  // what the OAuth session's fetchHandler threw ("Unexpected fetchHandler()
+  // error: The session was deleted by another process"). The session's
+  // tokens are got (or refreshed after a 401) before the request is sent or
+  // once it was refused, so nothing was applied: auth_refused, as unwrapped,
+  // not indeterminate.
+  const sessionCause = sessionErrorIn(err)
+  if (name === 'XrpcFetchError' && sessionCause) {
+    return { code: -32000, message: e.message ?? name, data: { class: 'auth_refused', code: sessionCause } }
   }
   // A DID the directory has no identity for (as for a made-up group): its
   // answer, so a refusal, not a failure to get one. A directory that fails
