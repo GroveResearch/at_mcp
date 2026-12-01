@@ -6691,7 +6691,8 @@ defmodule AtMcp.Spaces do
          # until another admin exists (make_principal_admin true makes this
          # account one).
          {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
-         {:ok, _} <- deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent})) do
+         {:ok, _} <-
+           deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent}), agent) do
       key = key_path(agent)
 
       if File.exists?(key),
@@ -6716,21 +6717,35 @@ defmodule AtMcp.Spaces do
 
   # An agent already deleted is the outcome asked for: delete_agent again
   # finishes what the first left (its endorsement).
-  defp deleted_agent({:error, %Failure{detail: d} = f} = error) do
+  # The PDS's own last-admin check: the agent is a group's only admin.
+  defp deleted_agent({:error, %Failure{detail: "SoleGroupAdmin"} = f}, agent) do
+    said =
+      if is_binary(f.message) and f.message != "", do: " (the PDS says: #{f.message})", else: ""
+
+    {:error,
+     Failure.new(:refused,
+       status: 400,
+       detail: :sole_group_admin,
+       message:
+         "Nothing was deleted: #{agent} is the only admin of a group#{said}, so it can't be deleted yet: deleted, it would leave the group with no admin. Give the group another admin first: the agent can, from where it runs (add_group_admin), or one of the group's admins can; if the agent is stopped, start_agent it first."
+     )}
+  end
+
+  defp deleted_agent({:error, %Failure{detail: d} = f} = error, _agent) do
     if (is_binary(d) and String.contains?(d, "NotFound")) or
          String.contains?(f.message || "", "not found"),
        do: {:ok, :already},
        else: error
   end
 
-  defp deleted_agent(other), do: other
+  defp deleted_agent(other, _agent), do: other
 
   # A deletion can't be undone, so it never leaves a group without an
   # admin: whatever make_principal_admin says, it waits until the check has
   # run and shows another admin in each group the agent is the only admin
   # of. There is no way to delete without that.
   defp last_admin_before_delete(session, agent, make?) do
-    case last_admin(session, agent, make? == true) do
+    case last_admin_read(session, agent, make? == true) do
       # Not an agent of this account's at all: said so, owning nothing.
       %{checked: false, detail: :not_own_agent} ->
         {:error,
@@ -6749,13 +6764,22 @@ defmodule AtMcp.Spaces do
              "Nothing was deleted: this is an agent of one of this account's agents, and only its direct principal can check its groups; ask them, or give the group another admin first."
          )}
 
+      # at_mcp can't sign in as the agent, for whatever reason (its key
+      # refused when stopped or revoked; its key not on this installation,
+      # as for an agent made from a setup link; paused): its groups can't be
+      # read as it, so the PDS's own check decides. deleteAgent refuses an
+      # agent that is a group's only admin (SoleGroupAdmin), fails closed
+      # when it can't tell, and `deleted_agent/2` says it.
+      %{checked: false, sign_in_failed: true} = last ->
+        {:ok, last |> Map.delete(:sign_in_failed) |> Map.put(:checked_by, "pds")}
+
       # Not read is not a no.
       %{checked: false, why: why} ->
         {:error,
          Failure.new(:refused,
            detail: :last_admin_unchecked,
            message:
-             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). A deletion can't be undone, so it waits for that check. If the agent is stopped, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). If its login key is on another installation, delete it there."
+             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). A deletion can't be undone, so it waits for that check. If the agent is stopped or its sessions were revoked, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). If its login key is on another installation, delete it there."
          )}
 
       # Only invited, the principal can't configure the group yet: deleted
@@ -6803,9 +6827,14 @@ defmodule AtMcp.Spaces do
   `%{checked: true, groups: [...], made_admin: bool}`, or `%{checked:
   false, why: text}` when it couldn't be read: not a no.
   """
-  def last_admin(session, agent, make?) do
+  def last_admin(session, agent, make?),
+    do: session |> last_admin_read(agent, make?) |> Map.delete(:sign_in_failed)
+
+  # As `last_admin/3`, marking a check that couldn't run because at_mcp
+  # couldn't sign in as the agent (`sign_in_failed: true`).
+  defp last_admin_read(session, agent, make?) do
     with :ok <- direct_agent(session, agent, "agent"),
-         {:ok, as_agent} <- agent_login(session, agent),
+         {:ok, as_agent} <- signed_in_as(session, agent),
          {:ok, groups} <- sole_admin_groups(as_agent) do
       made =
         if make? and groups != [] do
@@ -6831,7 +6860,18 @@ defmodule AtMcp.Spaces do
       }
       |> Map.reject(fn {_, v} -> is_nil(v) end)
     else
-      {:error, f} -> %{checked: false, why: failure_text(f), detail: failure_detail(f)}
+      {:error, {:sign_in, f}} ->
+        %{checked: false, why: failure_text(f), detail: failure_detail(f), sign_in_failed: true}
+
+      {:error, f} ->
+        %{checked: false, why: failure_text(f), detail: failure_detail(f)}
+    end
+  end
+
+  defp signed_in_as(session, agent) do
+    case agent_login(session, agent) do
+      {:ok, _} = ok -> ok
+      {:error, f} -> {:error, {:sign_in, f}}
     end
   end
 
@@ -6851,8 +6891,12 @@ defmodule AtMcp.Spaces do
          :ok <- not_self(session, agent, :as_agent) do
       key = key_path(agent)
 
+      # A fresh session, never a kept one restored: stopping the agent,
+      # revoking its sessions or enrolling a new key ends its sessions at the
+      # PDS, while a kept one's token, not yet expired, would still be used
+      # and refused there ("Invalid token"), for every try after.
       if File.exists?(key),
-        do: AtMcp.Spaces.Login.login(%{did: agent, key_file: key}),
+        do: AtMcp.Spaces.Login.login(%{did: agent, key_file: key, refresh: true}),
         else:
           {:error,
            Failure.new(:refused,
