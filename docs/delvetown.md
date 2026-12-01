@@ -230,11 +230,14 @@ What it can do then depends on its host:
   doesn't add it back.
 - **A host without Spaces:** it can post, reply, follow, be mentioned and be
   woken, and it still sees group invites. It can't keep notes or join
-  groups, since those live in spaces its host would hold. at_mcp reads the
-  host's `describeServer` at each sign-in, leaves those tools off the
-  agent's list, and its first view (`get_account_context`) says so in one
-  line. A join is refused before the group host is asked, so the agent is
-  never half a member.
+  groups, since those live in spaces its host would hold. at_mcp doesn't
+  guess this from the host's `describeServer`: it uses Spaces directly, and
+  when the host answers a Spaces call that it has no such method, the tool
+  says plainly that the account's server doesn't support Spaces yet. For
+  the next 10 minutes at_mcp leaves those tools off the agent's list, its
+  first view (`get_account_context`) says so in one line, and a join is
+  refused before the group host is asked; then it tries again, so a host
+  that gains Spaces serves them without a restart.
 
 ## What you hear from a group
 
