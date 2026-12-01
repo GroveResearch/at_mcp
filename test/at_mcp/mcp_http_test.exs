@@ -365,8 +365,89 @@ defmodule AtMcp.MCP.HTTPTest do
     assert length(listed.write) < length(everything)
   end
 
-  test "an identity the service does not hold is unavailable, not unauthorized" do
+  # A host that gets 503 at initialize marks the whole server failed, and
+  # the model has nothing to tell the person. So the connection is served:
+  # initialize and tools/list answer as always, and each tool call says the
+  # account isn't running, and when to try again.
+  test "an account that isn't running: initialize and tools/list answer; a tool call says why and when" do
     token = Grant.token("http_never_started")
+
+    post = fn body ->
+      Req.post!(Grant.url(), headers: Grant.headers(token), json: body, retry: false)
+    end
+
+    init =
+      post.(%{
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: %{
+          protocolVersion: "2025-06-18",
+          capabilities: %{},
+          clientInfo: %{name: "test", version: "0"}
+        }
+      })
+
+    assert init.status == 200
+    assert init.body["result"]["serverInfo"]["name"] == "at_mcp"
+
+    session = Grant.session!(token)
+
+    list =
+      Req.post!(Grant.url(),
+        headers: session,
+        json: %{jsonrpc: "2.0", id: 2, method: "tools/list", params: %{}},
+        retry: false
+      )
+
+    assert list.status == 200
+    assert is_list(list.body["result"]["tools"]) and list.body["result"]["tools"] != []
+
+    call = post.(request("identity_status", %{"format" => "json"}))
+    assert call.status == 200
+
+    assert %{
+             "isError" => true,
+             "content" => [%{"text" => "error: " <> _}],
+             "structuredContent" => %{
+               "code" => "account_unavailable",
+               "retry" => "no",
+               "reason" => "not_configured"
+             }
+           } = call.body["result"]
+
+    # Not configured here: no "try again in a minute".
+    refute hd(call.body["result"]["content"])["text"] =~ "try again"
+  end
+
+  # An operator's disconnect comes first: a failed start on record from
+  # before it (a rate limit) doesn't make the account say it will be retried.
+  test "a disconnected account's tool call says its operator disconnected it, not to retry" do
+    id = "http_disconnected"
+
+    {:ok, _} =
+      AtMcp.Identities.start_identity(
+        id: id,
+        listen_enabled: false,
+        backend: AtMcp.Test.MockBackend,
+        backend_state: %{did: "did:plc:httpdisconnected", mock: true}
+      )
+
+    on_exit(fn -> AtMcp.Identities.stop_identity(id) end)
+    token = Grant.token(id)
+
+    AtMcp.Accounts.Unavailable.put(
+      id,
+      {:error,
+       {:authentication_failed,
+        AtMcp.Effects.Failure.new(:indeterminate,
+          detail: "rate_limited",
+          status: 429,
+          retry_after: 90
+        )}}
+    )
+
+    :ok = AtMcp.Accounts.disconnect(id)
 
     response =
       Req.post!(Grant.url(),
@@ -375,8 +456,41 @@ defmodule AtMcp.MCP.HTTPTest do
         retry: false
       )
 
-    assert response.status == 503
-    assert response.body["error"] == "account_unavailable"
+    assert %{"code" => "account_unavailable", "retry" => "no", "reason" => "disconnected"} =
+             response.body["result"]["structuredContent"]
+
+    text = hd(response.body["result"]["content"])["text"]
+    assert text =~ "disconnected"
+    refute text =~ "try again"
+  end
+
+  test "a rate-limited account's tool call says to retry after the wait, with retry_after" do
+    result =
+      AtMcp.MCP.HTTP.unavailable_result(
+        %{
+          reason: "rate_limited",
+          http_status: 429,
+          retry_after_s: 90,
+          retried: true,
+          message: "The PDS is limiting sign-ins from this address: retry after 90 s."
+        },
+        "post"
+      )
+
+    assert %{code: "account_unavailable", retry: "after", retry_after: at, retry_after_s: 90} =
+             result.structuredContent
+
+    assert {:ok, _, _} = DateTime.from_iso8601(at)
+    assert hd(result.content).text =~ "try again in about 90 s"
+
+    refused =
+      AtMcp.MCP.HTTP.unavailable_result(
+        %{reason: "refused", retried: false, message: "Its key was refused."},
+        "post"
+      )
+
+    assert refused.structuredContent.retry == "no"
+    assert hd(refused.content).text =~ "tell the person who runs you"
   end
 
   test "initialize reports the running release's version as serverInfo.version" do

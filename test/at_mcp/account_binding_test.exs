@@ -21,7 +21,15 @@ defmodule AtMcp.AccountBindingTest do
 
     # Nor does the header reach the other identity when the grant's own account
     # is not running: the credential is resolved first, and it names one account.
-    assert refused(Grant.token("absent"), "did:plc:other") == %{"error" => "account_unavailable"}
+    # Its tool call answers that its account isn't running, and nothing of
+    # another account.
+    assert %{
+             "result" => %{
+               "isError" => true,
+               "structuredContent" => %{"code" => "account_unavailable"}
+             }
+           } =
+             refused(Grant.token("absent"), "did:plc:other")
   end
 
   test "an account with no fixed identity cannot be claimed as a bound one" do

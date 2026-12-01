@@ -63,7 +63,17 @@ defmodule AtMcp.MCP.GrantAttemptsTest do
     plug = AtMcp.MCP.HTTP.init(effects: :unused, port: 4499)
 
     call = fn token ->
-      Plug.Test.conn(:post, "/mcp", "{}")
+      Plug.Test.conn(
+        :post,
+        "/mcp",
+        Jason.encode!(%{
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: %{name: "identity_status", arguments: %{}}
+        })
+      )
+      |> Plug.Conn.put_req_header("content-type", "application/json")
       |> Map.put(:remote_ip, {127, 0, 0, 1})
       |> Plug.Conn.put_req_header("authorization", "Bearer " <> token)
       |> AtMcp.MCP.HTTP.call(plug)
@@ -74,7 +84,10 @@ defmodule AtMcp.MCP.GrantAttemptsTest do
     assert Jason.decode!(bad.resp_body)["error"] == "too_many_failed_grants"
 
     served = call.(good.token)
-    assert Jason.decode!(served.resp_body)["error"] == "account_unavailable"
+
+    assert Jason.decode!(served.resp_body)["result"]["structuredContent"]["code"] ==
+             "account_unavailable"
+
     _ = ctx
   end
 end
