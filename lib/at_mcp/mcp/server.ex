@@ -3349,10 +3349,8 @@ defmodule AtMcp.MCP.Server do
     param(:tags, {:array, :string}, description: "Up to 16 tags")
 
     run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :create_note, [Map.take(a, [:text, :title, :tags])]),
-        state
-      )
+      AtMcp.Effects.spaces(state.effects, :create_note, [Map.take(a, [:text, :title, :tags])])
+      |> AtMcp.MCP.Tools.respond(state)
     end)
   end
 
@@ -3383,11 +3381,8 @@ defmodule AtMcp.MCP.Server do
     param(:cursor, :string, description: "Continuation cursor returned by the previous page")
 
     run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :list_notes, [a[:limit], a[:cursor]]),
-        state,
-        :notes
-      )
+      AtMcp.Effects.spaces(state.effects, :list_notes, [a[:limit], a[:cursor]])
+      |> AtMcp.MCP.Tools.respond(state, :notes)
     end)
   end
 

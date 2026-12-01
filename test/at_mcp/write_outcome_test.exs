@@ -150,7 +150,7 @@ defmodule AtMcp.WriteOutcomeTest do
   # update_seen is documented as not counting against the write quota. Its recovery retry must not
   # take one either, or marking notifications seen would spend an account's
   # writes and be refused once they ran out.
-  @paused_text "This agent is paused: its principal's account is deactivated. Nothing was applied."
+  @paused_text "This agent is paused: its principal has deactivated their account. Nothing was applied."
 
   # Each sign-in with a key is a signed authorize the PDS counts against the
   # address: a key it refused (the agent stopped) isn't tried again on every
@@ -365,13 +365,97 @@ defmodule AtMcp.WriteOutcomeTest do
             }, :state} = AtMcp.MCP.Tools.respond({:error, paused}, :state)
 
     assert text =~ @paused_text
-    assert text =~ "resumes by itself when its principal's account is reactivated"
+    assert text =~ "It resumes by itself when its principal reactivates the account"
     refute text =~ "stopped"
+    # What only the operator can do is a field, never in the sentence a model
+    # passes on to a person.
+    refute text =~ "at_mcp-accounts"
 
     # Reactivated: the same session acts again, with no reload or sign-in.
     Agent.update(ledger, &Map.put(&1, :paused, false))
     assert {:ok, _} = AtMcp.Effects.post(effects, "after reactivation")
     assert Agent.get(ledger, & &1.refreshes) == 0
+  end
+
+  # Every call of a paused or stopped agent fails, so it can't look its
+  # principal up: the refusal names them, and what that person can do.
+  test "a paused or stopped agent's refusal names its principal and what they can do" do
+    dir = Path.join(System.tmp_dir!(), "principal-name-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    Application.put_env(:at_mcp, :state_home_path, Path.join(dir, "agent-state-spaces.json"))
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :state_home_path)
+      File.rm_rf!(dir)
+    end)
+
+    :ok = AtMcp.Spaces.StateHome.bind("did:plc:fixture", "did:plc:principalfixture")
+    network = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if network,
+        do: Application.put_env(:at_mcp, :network, network),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    :persistent_term.put(
+      {AtMcp.MCP.PrincipalName, "did:plc:principalfixture"},
+      {"maya.test", System.monotonic_time(:millisecond)}
+    )
+
+    {effects, _ledger} = fixture(:pausable)
+    state = %{effects: effects}
+
+    paused =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "AgentPaused",
+        message: "This agent is paused: its principal's account is deactivated"
+      )
+
+    assert {:ok, %{structuredContent: paused_out, content: [%{text: text}]}, ^state} =
+             AtMcp.MCP.Tools.respond({:error, paused}, state)
+
+    assert text =~
+             "This agent is paused: its principal @maya.test has deactivated their account. Nothing was applied. It resumes by itself when @maya.test reactivates the account"
+
+    assert text =~ "if that's @maya.test, reactivating their account brings this agent back"
+    refute text =~ "at_mcp-accounts"
+
+    assert %{code: "agent_paused", retry: "no", principal: "maya.test", operator_hint: hint} =
+             paused_out
+
+    assert hint =~ "at_mcp-accounts reload"
+
+    stopped =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "key_refused",
+        message: "the PDS refused this account's login key (invalid_token)"
+      )
+
+    assert {:ok, %{structuredContent: stopped_out, content: [%{text: text}]}, ^state} =
+             AtMcp.MCP.Tools.respond({:error, stopped}, state)
+
+    # at_mcp's meaning first; the service's own words last.
+    assert text =~
+             ~r/^error: This agent was stopped by its principal @maya\.test \(Stop on [^)]+\/agents, or stop_agent\)/
+
+    assert text =~ "if that's @maya.test, they can start it again"
+    refute text =~ "login key refused"
+    assert String.ends_with?(String.trim(text), ".)")
+    assert %{code: "agent_stopped", retry: "no", principal: "maya.test"} = stopped_out
+    assert text =~ "Start on delve.town/agents"
+
+    # Elsewhere, no page that doesn't exist is named.
+    Application.put_env(:at_mcp, :network, :bluesky)
+
+    assert {:ok, %{content: [%{text: elsewhere}]}, ^state} =
+             AtMcp.MCP.Tools.respond({:error, stopped}, state)
+
+    assert elsewhere =~ "Start on its principal's agents page"
+    refute elsewhere =~ "/agents"
   end
 
   test "a sign-in refused AgentPaused says agent_paused, not agent_stopped or account_authentication_failed" do
