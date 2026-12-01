@@ -2612,6 +2612,17 @@ defmodule AtMcp.Effects.ProtoRune do
   defp still_at(_current, nil, _session, _collection, _rkey), do: :ok
   defp still_at(cid, cid, _session, _collection, _rkey), do: :ok
 
+  # A cid for a record that isn't there: nothing changed meanwhile; the cid
+  # names no record in this repository.
+  defp still_at(nil, _cid, session, collection, rkey),
+    do:
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         message:
+           "There is no record at #{record_uri(session, collection, rkey)} in this account's public repository, so the cid given matches nothing there. Nothing was written.",
+         detail: {:no_such_record, record_uri(session, collection, rkey)}
+       )}
+
   defp still_at(_current, _cid, session, collection, rkey),
     do: {:error, changed_meanwhile("The record at #{record_uri(session, collection, rkey)}")}
 

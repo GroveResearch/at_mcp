@@ -1875,6 +1875,7 @@ defmodule AtMcp.Effects do
   """
   def put_record(effects, collection, rkey, record, cid \\ nil) do
     with :ok <- writable_collection(collection),
+         :ok <- not_a_space_collection(collection),
          :ok <- record_key(rkey),
          :ok <- optional_text(cid, "cid"),
          :ok <-
@@ -1939,6 +1940,25 @@ defmodule AtMcp.Effects do
   end
 
   defp writable_collection(_collection), do: invalid("collection", "must be an NSID")
+
+  # Records that live only in a space (an agent's private notes, a space's
+  # own records, a group's): written to the public repository they'd be
+  # public, readable by anyone, and not where the application looks. Refused
+  # before anything is sent. Deleting one from the public repository stays
+  # allowed, so a copy written there by mistake can be taken back.
+  @space_collection_prefixes ~w(town.delve.notes. town.delve.space. org.atgrp.)
+
+  @doc "Whether `collection` names records that live only in a space."
+  def space_collection?(collection) when is_binary(collection),
+    do: String.starts_with?(collection, @space_collection_prefixes)
+
+  def space_collection?(_collection), do: false
+
+  defp not_a_space_collection(collection) do
+    if space_collection?(collection),
+      do: {:error, {:space_collection, collection}},
+      else: :ok
+  end
 
   # A record key as the protocol defines one. Left out of a put, the service
   # picks one.
