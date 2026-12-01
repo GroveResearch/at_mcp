@@ -555,6 +555,44 @@ test('a sign-in the PDS limits is rate_limited, with how long to wait, never a m
   helper.oauth!.budget = new SignInBudget(100_000)
 })
 
+test('a 429 on a signed authorize holds every later sign-in for its Retry-After: none reaches the PDS', async () => {
+  const keyFile = join(dir, 'paired.json')
+  let now = 2_000_000
+  helper.oauth!.budget = new SignInBudget(100_000, undefined, () => now, (ms) => ms)
+  pds.signedLimit = pds.signedAuthorizes
+  pds.signedLimited = 0
+  const first = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(first.error.data.code, 'rate_limited')
+  assert.equal(first.error.data.retryAfter, 300)
+  assert.equal(pds.signedLimited, 1)
+  pds.signedLimit = undefined
+  const signed = pds.signedAuthorizes
+  now += 299_000
+  const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(held.error.data.code, 'rate_limited')
+  assert.equal(held.error.data.local, true)
+  assert.equal(pds.signedAuthorizes, signed)
+  now += 1_000
+  const after = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.ok(after.result, JSON.stringify(after.error))
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
+test('a 429 before anything is signed (the PAR or the preview) holds later sign-ins too', async () => {
+  const keyFile = join(dir, 'paired.json')
+  let now = 3_000_000
+  helper.oauth!.budget = new SignInBudget(100_000, undefined, () => now, (ms) => ms)
+  pds.limitAuthorize = 1
+  const first = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(first.error.data.code, 'rate_limited')
+  pds.limitAuthorize = 0
+  const signed = pds.signedAuthorizes
+  const held = await call('oauth.login', { account: pds.url, keyFile, scope: SCOPE })
+  assert.equal(held.error.data.local, true)
+  assert.equal(pds.signedAuthorizes, signed)
+  helper.oauth!.budget = new SignInBudget(100_000)
+})
+
 test('40 sign-ins by key from one process never reach the PDS limit: 20 go, the rest wait for the window and then go', async () => {
   const keyFile = join(dir, 'paired.json')
   let now = 1_000_000

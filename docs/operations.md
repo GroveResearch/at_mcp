@@ -867,6 +867,15 @@ node name. For example, on a Mac:
 Rename the launchd label, paths and log file to match, such as
 `li.example.at_mcp.delve` and `at_mcp-delve.log`.
 
+Sign-ins with a login key count against the PDS's limit for the machine's
+address: 30 per 5 minutes on Delvetown, refused ones included. Each at_mcp
+process sends at most 20 per 5 minutes, so one service and one
+`at_mcp-accounts setup` or `repair` at a time stay under it. Two services
+signing in to the same PDS from one address, or several `setup` or `repair`
+commands at once, can pass it: their sign-ins then wait, and say how long.
+Once signed in, an account isn't signed in again at a restart: its session
+is refreshed, which doesn't count.
+
 ## Troubleshooting
 
 ### At startup
