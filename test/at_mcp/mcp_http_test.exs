@@ -166,6 +166,24 @@ defmodule AtMcp.MCP.HTTPTest do
 
     assert refused.status == 401
     assert refused.body["error"] == "unknown_grant"
+
+    # What `connection` prints in the grant's place, or no grant after
+    # Bearer: told where the grant is, and never counted as a failed grant,
+    # so a script reading the printed header isn't locked out (429) for it.
+    for header <- ["Bearer <in /tmp/x/connections/a.json>", "Bearer <not shown>", "Bearer "] do
+      for _ <- 1..12 do
+        placeholder =
+          Req.post!(Grant.url(),
+            headers: [{"authorization", header}],
+            json: request("identity_status", %{"format" => "json"}),
+            retry: false
+          )
+
+        assert placeholder.status == 401
+        assert placeholder.body["error"] == "grant_required"
+        assert placeholder.body["message"] =~ "mcp_file"
+      end
+    end
   end
 
   test "a grant's scope bounds the tools it reaches, from the tools' own hints" do
