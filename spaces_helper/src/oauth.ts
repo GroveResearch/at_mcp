@@ -297,6 +297,8 @@ export class OAuthSessions {
     await this.asked.set(session.did, { scope })
     // A new session has a new DPoP key: anything holding the old one goes.
     this.onNewSession(session.did)
+    // Signed in: agent authorization is on again for it.
+    this.#off.delete(session.did)
     const info = await session.getTokenInfo(false)
     this.config.log('info', 'oauth login approved by the account key', {
       did: session.did,

@@ -210,10 +210,11 @@ test('with agent authorization off, an account is held: no refresh, no sign-in, 
   } finally {
     pds.switchOff(false)
   }
-  // Switched back on, an operator's sign-in works and ends the hold.
-  const back = await call('oauth.credentials', { did: pds.did, refresh: true, relogin: { ...relogin, priority: true } })
+  // Switched back on, an operator's own sign-in (reload, reconnect) works
+  // and ends the hold: the next call isn't held.
+  const back = await call('oauth.login', { ...relogin, priority: true })
   assert.ifError(back.error)
-  assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true, relogin })).error)
+  assert.ifError((await call('oauth.credentials', { did: pds.did, relogin })).error)
   // As the tests before left it: no key enrolled, no session to refresh.
   pds.revokeKey()
 })
