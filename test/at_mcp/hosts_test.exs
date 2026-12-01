@@ -86,9 +86,13 @@ defmodule AtMcp.HostsTest do
       |> String.replace("YOUR_ACCOUNT_DID", "did:plc:mock")
     )
 
-    name = "mcp__at_mcp__" <> tool
-    # The page's own permission: every at_mcp tool the grant reaches.
-    assert File.read!(@page) =~ ~r/--allowedTools mcp__at_mcp\b/
+    # Claude Code names a tool after its MCP entry: the page's entry, and
+    # the page's own permission for every tool under it, which must name
+    # that same entry or allow none of them.
+    [server] = json |> Jason.decode!() |> Map.fetch!("mcpServers") |> Map.keys()
+    allowed = "mcp__" <> server
+    name = allowed <> "__" <> tool
+    assert File.read!(@page) =~ ~r/--allowedTools #{Regex.escape(allowed)}(\s|`)/
 
     {output, status} =
       System.cmd(
@@ -100,7 +104,7 @@ defmodule AtMcp.HostsTest do
           config,
           "--strict-mcp-config",
           "--allowedTools",
-          "mcp__at_mcp",
+          allowed,
           "--max-turns",
           "3",
           "--model",
