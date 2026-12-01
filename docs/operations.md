@@ -653,8 +653,14 @@ before saving. If the login fails, the file stays as it was.
 After `add`, `update` or `remove`, run `reload`. The service compares each
 account's saved configuration with the running one, restarts the changed
 accounts, and reports each as `ready`, `disconnected` or `unavailable`. A
-changed account failing to log in shows as `unavailable`, and `reload` exits
-with an error. Fix the file and run `reload` again.
+changed account failing to log in shows as `unavailable`, with why: `reason`
+(such as `rate_limited`), the service's `http_status` and `error`, for a rate
+limit `retry_after_s`, and a `message`, for example
+`"status":"unavailable","reason":"rate_limited","retry_after_s":30`. No
+credential is ever in it. `reload` then exits with an error, and at_mcp tries
+the account again by itself. An MCP client connecting to that account
+meanwhile gets `account_unavailable` with the same reason. If the reason is
+in the file, fix it and run `reload` again.
 
 `remove` deletes the saved password. The account's write quota count and
 undelivered notifications stay in the state folder. The app password stays

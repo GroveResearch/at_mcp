@@ -99,6 +99,8 @@ defmodule AtMcp.Application do
         AtMcp.MCP.GrantAttempts,
         AtMcp.Spaces.Previews,
         AtMcp.Spaces.Hearing,
+        # Why each account last failed to start, for reload and account_unavailable.
+        AtMcp.Accounts.Unavailable,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
         {AtMcp.Inbound, name: AtMcp.Inbound, receivers: :deliver},
         # N identities (Effects + Listen + optional MCP) — never communal login.
