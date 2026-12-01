@@ -9,6 +9,8 @@ defmodule AtMcp.Application do
   def start(_type, _args) do
     :ok = AtMcp.MCP.Input.load_validator()
     :ok = AtMcp.UserAgent.install()
+    # The key a group feed's cursors are sealed with, made before any read.
+    _ = AtMcp.Spaces.init_cursor_key()
     # An installation configured only by AT_MCP_HANDLE / AT_MCP_APP_PASSWORD
     # writes itself the accounts file it is missing, then runs the one
     # configured path like any other.

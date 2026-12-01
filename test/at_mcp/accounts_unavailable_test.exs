@@ -18,7 +18,7 @@ defmodule AtMcp.Accounts.UnavailableTest do
     assert %{reason: "rate_limited", http_status: 429, error: "rate_limited", retry_after_s: 42} =
              reason
 
-    assert reason.message =~ "retry after 42 s"
+    assert reason.message =~ "The PDS is limiting sign-ins from this address: retry after 42 s."
     assert reason.message =~ "tries it again by itself"
     assert reason.retried
 
@@ -43,6 +43,23 @@ defmodule AtMcp.Accounts.UnavailableTest do
 
     assert %{reason: "account_runtime_unavailable"} =
              Unavailable.reason({:error, :account_runtime_unavailable})
+  end
+
+  test "at_mcp's own sign-in budget isn't said to be the PDS's limit" do
+    reason =
+      Unavailable.reason(
+        {:error,
+         {:authentication_failed,
+          Failure.new(:indeterminate, detail: "rate_limited", retry_after: 7)}}
+      )
+
+    assert %{reason: "rate_limited", retry_after_s: 7} = reason
+    refute Map.has_key?(reason, :http_status)
+
+    assert reason.message =~
+             "at_mcp is pacing its key sign-ins to stay under the PDS's limit: retry after 7 s."
+
+    refute reason.message =~ "The PDS is limiting"
   end
 
   test "the reason is kept until the account starts" do

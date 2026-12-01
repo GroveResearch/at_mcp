@@ -2786,6 +2786,26 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{} = bad} = read.("not a cursor")
       assert inspect(bad) =~ "cursor"
+
+      # Opaque: a cursor names no post. The first page ends at post 5, whose
+      # URI and time aren't in it, encoded or not (a withheld post at the
+      # boundary would show nothing either).
+      raw = Base.url_decode64!(c1, padding: false)
+
+      for text <- [c1, raw],
+          leak <- ["3kp5", "2026-11-28T10:05", me, feed] do
+        refute String.contains?(text, leak), "the cursor carries #{leak}"
+      end
+
+      # It opens only for the feed it was given for, and not if changed.
+      other = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/other"
+
+      assert {:error, %AtMcp.Effects.Failure{}} =
+               AtMcp.Effects.spaces(ctx.effects, :space_feed, [other, 3, c1])
+
+      <<first, rest::binary>> = raw
+      tampered = Base.url_encode64(<<Bitwise.bxor(first, 1)>> <> rest, padding: false)
+      assert {:error, %AtMcp.Effects.Failure{}} = read.(tampered)
     end
 
     # As group-host's moderation and the web app's moderation read it: only

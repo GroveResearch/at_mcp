@@ -87,6 +87,11 @@ defmodule AtMcp.Accounts.Unavailable do
       message: sentence("unknown", nil, nil) <> next(retried?)
     }
 
+  defp limiter(429), do: "The PDS is limiting sign-ins from this address"
+
+  defp limiter(_status),
+    do: "at_mcp is pacing its key sign-ins to stay under the PDS's limit"
+
   defp next(true), do: " at_mcp tries it again by itself."
   defp next(false), do: " It isn't tried again until the account is reconnected or reloaded."
 
@@ -94,11 +99,10 @@ defmodule AtMcp.Accounts.Unavailable do
   defp retry_after(%{retry_after: n}) when is_float(n) and n >= 0, do: ceil(n)
   defp retry_after(_), do: nil
 
-  defp sentence("rate_limited", _status, n) when is_integer(n),
-    do: "Its PDS is rate limiting sign-ins: retry after #{n} s."
-
-  defp sentence("rate_limited", _status, _),
-    do: "Its PDS is rate limiting sign-ins."
+  # A 429 is the PDS's own answer; without one, the refusal was at_mcp's
+  # own sign-in budget keeping it under the PDS's limit.
+  defp sentence("rate_limited", status, n),
+    do: limiter(status) <> if(is_integer(n), do: ": retry after #{n} s.", else: ".")
 
   defp sentence(name, status, _) when is_integer(status),
     do: "Its sign-in failed: HTTP #{status} (#{name})."

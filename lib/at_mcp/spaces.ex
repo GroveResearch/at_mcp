@@ -4870,7 +4870,7 @@ defmodule AtMcp.Spaces do
   """
   def space_feed(session, space, limit, cursor \\ nil) do
     with {:space, space} <- space_uri(space) || :error,
-         {:ok, after_key} <- feed_cursor(cursor),
+         {:ok, after_key} <- feed_cursor(cursor, space),
          {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
       n = limit || AtMcp.Effects.page_limits().default
 
@@ -4905,7 +4905,7 @@ defmodule AtMcp.Spaces do
       next =
         case Process.delete(ended) do
           nil -> nil
-          key -> encode_feed_cursor(key)
+          key -> encode_feed_cursor(key, space)
         end
 
       {:ok, %{count: length(items), items: items, cursor: next}}
@@ -4919,21 +4919,57 @@ defmodule AtMcp.Spaces do
   # A post's place in a feed, newest first: its time, then its URI.
   defp feed_key(record), do: {record["indexedAt"] || "", record["uri"] || ""}
 
-  defp encode_feed_cursor({at, uri}), do: Base.url_encode64(at <> "\n" <> uri, padding: false)
+  # A cursor is opaque: the place it marks (a post's time and URI, which
+  # may be a post the page withheld) is sealed with a key this process makes
+  # once (AES-256-GCM), with the feed it was given for, so it says nothing
+  # of the post and opens only here, for that feed. A cursor from another
+  # process, another feed or tampered with doesn't open: an invalid argument.
+  defp encode_feed_cursor({at, uri}, space) do
+    iv = :crypto.strong_rand_bytes(12)
+    plain = :erlang.term_to_binary({at, uri})
 
-  defp feed_cursor(nil), do: {:ok, nil}
-  defp feed_cursor(""), do: {:ok, nil}
+    {sealed, tag} =
+      :crypto.crypto_one_time_aead(:aes_256_gcm, cursor_key(), iv, plain, space, 16, true)
 
-  defp feed_cursor(cursor) when is_binary(cursor) do
-    with {:ok, text} <- Base.url_decode64(cursor, padding: false),
-         [at, uri] <- String.split(text, "\n", parts: 2) do
+    Base.url_encode64(iv <> tag <> sealed, padding: false)
+  end
+
+  defp feed_cursor(nil, _space), do: {:ok, nil}
+  defp feed_cursor("", _space), do: {:ok, nil}
+
+  defp feed_cursor(cursor, space) when is_binary(cursor) do
+    with {:ok, <<iv::binary-12, tag::binary-16, sealed::binary>>} <-
+           Base.url_decode64(cursor, padding: false),
+         plain when is_binary(plain) <-
+           :crypto.crypto_one_time_aead(:aes_256_gcm, cursor_key(), iv, sealed, space, tag, false),
+         {at, uri} when is_binary(at) and is_binary(uri) <- :erlang.binary_to_term(plain, [:safe]) do
       {:ok, {at, uri}}
     else
       _ -> :bad_cursor
     end
+  rescue
+    _ -> :bad_cursor
   end
 
-  defp feed_cursor(_), do: :bad_cursor
+  defp feed_cursor(_, _space), do: :bad_cursor
+
+  @doc false
+  # Made once, when the application starts, and never written again.
+  def init_cursor_key, do: cursor_key()
+
+  # Made once per VM and never written again, so :persistent_term costs
+  # nothing after the first page.
+  defp cursor_key do
+    case :persistent_term.get({__MODULE__, :cursor_key}, nil) do
+      nil ->
+        key = :crypto.strong_rand_bytes(32)
+        :persistent_term.put({__MODULE__, :cursor_key}, key)
+        key
+
+      key ->
+        key
+    end
+  end
 
   @doc """
   The thread around a post in a space, as `get_thread` answers one: its
