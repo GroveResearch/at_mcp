@@ -9581,6 +9581,60 @@ defmodule AtMcp.SpacesSessionTest do
       assert message =~ "server doesn't support Spaces yet"
       assert AtMcp.Spaces.Host.none?(did)
     end
+
+    test "a named not-found from the account's own host is the route answering: it is handled as before, and Spaces stay",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      did = AtMcp.Effects.session_did(ctx.effects)
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+
+      File.write!(
+        System.get_env("FAKE_FIXTURE"),
+        Jason.encode!(%{
+          errors: %{
+            "space.records.list" => %{
+              status: 404,
+              code: "SpaceNotFound",
+              message: "Space not found"
+            }
+          }
+        })
+      )
+
+      # list_notes reads a missing space as no notes yet, as it did.
+      assert {:ok, %{notes: []}} = AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+      refute AtMcp.Spaces.Host.none?(did)
+    end
+
+    test "an answer from another account's host says nothing about this account's own" do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      on_exit(fn -> AtMcp.Spaces.Host.forget(did) end)
+      mod = AtMcp.Spaces
+
+      # Reads of another repo, or of a space another account holds, aren't
+      # this account's host answering.
+      refute apply(mod, :__own_host_call__, [
+               "space.records.get",
+               %{repo: "did:plc:otherxxxxxxxxxxxxxxxxxxx"},
+               did
+             ])
+
+      refute apply(mod, :__own_host_call__, [
+               "space.get",
+               %{space: "at:space/did:plc:otherxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/x"},
+               did
+             ])
+
+      refute apply(mod, :__own_host_call__, ["space.pull", %{}, did])
+      assert apply(mod, :__own_host_call__, ["space.records.list", %{}, did])
+      assert apply(mod, :__own_host_call__, ["space.records.get", %{repo: did}, did])
+
+      assert apply(mod, :__own_host_call__, [
+               "space.members.list",
+               %{space: "at:space/#{did}/town.delve.space.agent/x"},
+               did
+             ])
+    end
   end
 
   describe "a helper that stops mid-call" do

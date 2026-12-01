@@ -244,6 +244,12 @@ defmodule AtMcp.SpacesHostTest do
             status: 404,
             message: "Not Found",
             detail: nil
+          },
+          %AtMcp.Effects.Failure{
+            kind: :indeterminate,
+            status: 501,
+            message: "Not Implemented",
+            detail: nil
           }
         ],
         do: assert(Host.unsupported?(f), inspect(f))
@@ -273,7 +279,20 @@ defmodule AtMcp.SpacesHostTest do
             message: "scope",
             detail: "InsufficientScope"
           },
-          %AtMcp.Effects.Failure{kind: :indeterminate, status: 500, message: "boom", detail: nil}
+          %AtMcp.Effects.Failure{kind: :indeterminate, status: 500, message: "boom", detail: nil},
+          # A named not-found is the route answering.
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 404,
+            message: "Space not found",
+            detail: "SpaceNotFound"
+          },
+          %AtMcp.Effects.Failure{
+            kind: :refused,
+            status: 404,
+            message: "Record not found",
+            detail: "RecordNotFound"
+          }
         ],
         do: refute(Host.unsupported?(f), inspect(f))
   end

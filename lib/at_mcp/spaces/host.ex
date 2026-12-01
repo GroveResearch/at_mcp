@@ -88,14 +88,18 @@ defmodule AtMcp.Spaces.Host do
 
   @doc """
   Whether a Spaces call's failure says the host has no such method:
-  `MethodNotImplemented`, `XRPCNotSupported`, 404 or 501. A 401 (an
-  authenticated proxy in front answers that to any method) or a scope
-  refusal proves nothing.
+  `MethodNotImplemented` or `XRPCNotSupported`, or a bare 404 or 501 with no
+  error name. A named error (`SpaceNotFound`, …) is the route answering; a
+  401 (an authenticated proxy in front answers that to any method) or a
+  scope refusal proves nothing.
   """
-  def unsupported?(%{status: status}) when status in [404, 501], do: true
-
   def unsupported?(%{detail: detail}) when detail in ["MethodNotImplemented", "XRPCNotSupported"],
     do: true
+
+  # A bare 404 or 501, with no error name: the route isn't there. A named
+  # error (SpaceNotFound, RecordNotFound, …) is the route answering.
+  def unsupported?(%{status: status, detail: detail}) when status in [404, 501],
+    do: detail in [nil, "", "NotFound", "Not Found"]
 
   def unsupported?(_), do: false
 

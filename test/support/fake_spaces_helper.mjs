@@ -337,6 +337,9 @@ rl.on('line', async (line) => {
     // no such method for, answered as a pre-Spaces PDS answers them.
     if ((fixture().not_implemented ?? []).includes(msg.method))
       throw { class: 'indeterminate', code: 'MethodNotImplemented', status: 501, message: 'Method Not Implemented' }
+    // FAKE_FIXTURE's errors: a method answered with a given error.
+    const err = (fixture().errors ?? {})[msg.method]
+    if (err) throw { class: err.class ?? 'refused', code: err.code, status: err.status, message: err.message ?? err.code }
     const fn = methods[msg.method]
     if (!fn) throw { class: 'refused', code: 'unknown_method', message: msg.method }
     out = { jsonrpc: '2.0', id: msg.id, result: await fn(msg.params ?? {}) }
