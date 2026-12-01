@@ -2759,7 +2759,8 @@ defmodule AtMcp.MCP.Tools do
         Map.merge(status, %{
           can_act: false,
           stopped:
-            "Its PDS refuses to sign it in (#{detail}): the account is deactivated or taken down."
+            "Its PDS refuses to sign it in (" <>
+              detail <> "): the account is deactivated or taken down."
         })
 
       _ ->
