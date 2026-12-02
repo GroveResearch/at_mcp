@@ -56,6 +56,9 @@ test('a host that refuses for another reason, or names the same host again, is n
 
 test('the answers that say a space moved, and a DID document host as an origin', () => {
   assert.ok(movedAnswer(gone()))
+  // group-host's answer at the old host once `group move` deactivated it there.
+  assert.ok(movedAnswer(Object.assign(new Error('repo deactivated'), { status: 400, error: 'RepoDeactivated' })))
+  assert.ok(movedAnswer(Object.assign(new Error('x'), { status: 400, error: 'RepoTakendown' })))
   assert.ok(movedAnswer(Object.assign(new Error('x'), { status: 404, error: 'NotFound' })))
   assert.ok(movedAnswer(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })))
   assert.ok(!movedAnswer(Object.assign(new Error('x'), { status: 403, error: 'Forbidden' })))

@@ -1831,7 +1831,18 @@ defmodule AtMcp.Spaces do
 
     case our_group?(group) do
       true ->
-        our_member_groups(session, me)
+        # Our host's list without the group may only mean the group moved
+        # away (§11): our host no longer has it. Its host is looked up
+        # again before that is taken for "not a member".
+        case our_member_groups(session, me) do
+          {:ok, rows} = ours ->
+            if Enum.any?(rows, &(&1["did"] == group)) or not moved_away?(group),
+              do: ours,
+              else: member_groups_for(session, group)
+
+          other ->
+            other
+        end
 
       false ->
         member =
@@ -2192,9 +2203,20 @@ defmodule AtMcp.Spaces do
   def group_detail(session, group) do
     case GroupHosts.of(group) do
       {:ok, %{ours: true, url: url}} ->
-        with {:ok, body} <-
-               internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}),
-             do: {:ok, Map.merge(body, %{"host" => url, "ours" => true})}
+        case internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
+          {:ok, body} ->
+            {:ok, Map.merge(body, %{"host" => url, "ours" => true})}
+
+          # Our host says the group isn't here (any more): it may have
+          # moved, so its host is looked up again before that is taken.
+          {:error, %Failure{} = f} = error ->
+            if GroupHosts.moved?(f) and moved_away?(group),
+              do: group_detail(session, group),
+              else: error
+
+          error ->
+            error
+        end
 
       {:ok, %{url: url} = host} ->
         foreign_detail(session, group, host)
@@ -2390,12 +2412,32 @@ defmodule AtMcp.Spaces do
 
   # The groups listSpaces names that are on another host, each kept while
   # its membership holds (or can't be read now).
+  # A listed group still cached as ours, but missing from our host's list,
+  # is looked up again: it may have moved (§11).
   defp foreign_rows(session, dids) do
     for did <- dids,
-        our_group?(did) != true,
+        our_group?(did) != true or moved_away?(did),
         row = foreign_row(session, did),
         row != nil,
         do: row
+  end
+
+  # Whether `group`'s DID document now names another host than the one
+  # cached: the cached host is dropped and the group resolved again, once.
+  # Membership and everything else stays keyed by the group's DID; only
+  # the host is looked up.
+  defp moved_away?(group) do
+    before = GroupHosts.cached(group)
+    GroupHosts.forget(group)
+
+    case GroupHosts.of(group) do
+      {:ok, %{url: url}} when is_binary(before) and url != before ->
+        Logger.info(["group ", group, " moved from ", before, " to ", url])
+        true
+
+      _ ->
+        false
+    end
   end
 
   defp foreign_row(session, did) do

@@ -2135,9 +2135,25 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      # A group that moved away: this host refuses it at once, as
+      # group-host does once `group move` deactivated it here.
+      if conn.query_params["group"] in Application.get_env(
+           :at_mcp,
+           :spaces_session_test_moved_away,
+           []
+         ),
+         do:
+           conn
+           |> put_resp_content_type("application/json")
+           |> send_resp(400, ~s({"error":"RepoDeactivated","message":"repo deactivated"})),
+         else: get_group(conn)
+    end
+
+    defp get_group(conn) do
       # Each group's own read, told to a test that counts them.
       with pid when is_pid(pid) <- Application.get_env(:at_mcp, :spaces_session_test_group_reads) do
-        conn = Plug.Conn.fetch_query_params(conn)
         send(pid, {:group_read, conn.query_params["group"]})
       end
 
@@ -10953,6 +10969,87 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       refute Enum.any?(spec_calls(), &(elem(&1, 0) == :c))
+    end
+
+    test "a group that moves from our host to host B is followed at once when our host refuses it: post, read and list work without waiting",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      members = "at:space/#{group}/org.atgrp.members/self"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+
+      # A member of the group on our own host, resolved and cached there.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+      assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "before the move", space: feed)
+
+      # `group move` to host B: its DID document names B, our host no
+      # longer lists it and refuses it (RepoDeactivated); its records
+      # (membership, space index) are served from B now.
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_moved_away) end)
+      Application.put_env(:at_mcp, :spaces_session_test_moved_away, [group])
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      write_fixture(ctx, %{
+        spaces_list: [members],
+        records: %{
+          "#{members}/#{group}/org.atgrp.membership/#{@me}" => %{
+            cid: "bafymembership",
+            value: %{roles: ["member"], createdAt: "2026-12-02T00:00:00.000Z"}
+          }
+        },
+        lists: %{
+          "#{members} org.atgrp.space" => [
+            %{
+              collection: "org.atgrp.space",
+              rkey: "3kspace",
+              cid: "bafyspace",
+              value: %{space: feed, createdAt: "2026-12-01T00:00:00.000Z"}
+            }
+          ]
+        }
+      })
+
+      # Still cached at our host: nothing waits for the cache to run out.
+      assert AtMcp.Spaces.GroupHosts.cached(group) != ctx.hosts.b.url
+
+      assert {:ok, %{uri: uri}} = AtMcp.Effects.post(ctx.effects, "after the move", space: feed)
+      assert String.starts_with?(uri, feed)
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ctx.hosts.b.url
+
+      write_fixture(ctx, %{all: %{feed => [space_record_of(uri, "bafyfake")]}})
+      assert {:ok, %{items: [_]}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+
+      # get_my_groups, with the group cached at our host again (its DID
+      # document read just before the move): listed at B, with its feed,
+      # not dropped because our host no longer lists it.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => Application.get_env(:at_mcp, :group_host)
+      })
+
+      AtMcp.Spaces.GroupHosts.forget(group)
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert %{host: host, host_is_ours: false, feeds: [^feed]} =
+               Enum.find(groups, &(&1.did == group))
+
+      assert host == ctx.hosts.b.url
+
+      # Leaving goes to B, never to our host.
+      assert {:ok, %{left: true}} = AtMcp.Effects.spaces(ctx.effects, :leave_group, [group])
+      assert {:b, "org.atgrp.leaveGroup", %{"group" => ^group}} = List.last(spec_calls())
     end
 
     test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",

@@ -417,7 +417,18 @@ const DID_TTL_MS = 12 * 60 * 1000
 
 // The answers that say a space's host no longer has it, or that nothing
 // reached the host: the ones a group that moved gives at its old host.
-const MOVED_CODES = new Set(['SpaceNotFound', 'RepoNotFound', 'GroupNotFound', 'AccountDeactivated', 'RepoDeactivated', 'NotFound'])
+const MOVED_CODES = new Set([
+  'SpaceNotFound',
+  'RepoNotFound',
+  'GroupNotFound',
+  'AccountDeactivated',
+  'RepoDeactivated',
+  'RepoTakendown',
+  'AccountTakendown',
+  'RepoSuspended',
+  'AccountSuspended',
+  'NotFound',
+])
 
 export function movedAnswer(err: unknown): boolean {
   const { data } = classify(err) as { data: { class: string; code?: string; status?: number } }
