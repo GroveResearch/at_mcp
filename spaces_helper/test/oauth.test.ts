@@ -581,6 +581,19 @@ test('a browser sign-in begun with persist is finished by another helper on the 
   assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'not_pending')
 })
 
+test('two finishes of one persisted sign-in at once: one has it, the other finds nothing', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  const landed = await personApproves(begun.result.url)
+  const other = new Helper(() => {})
+  const otherCall = async (method: string, params: Record<string, unknown>) =>
+    JSON.parse((await other.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
+  await otherCall('init', { stateDir: dir, userAgent: 'at_mcp/9.9.9', plcDirectoryUrl: pds.url, handleResolver: pds.url, allowHttp: true })
+  const [a, b] = await Promise.all([call('oauth.finish', { url: landed }), otherCall('oauth.finish', { url: landed })])
+  const codes = [a, b].map((o) => o.error?.data?.code ?? 'ok').sort()
+  assert.deepEqual(codes, ['not_pending', 'ok'])
+})
+
 test('a persisted browser sign-in past its 10 minutes is refused, and dropped', async () => {
   await call('oauth.logout', { did: pds.did })
   const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
@@ -593,6 +606,27 @@ test('a persisted browser sign-in past its 10 minutes is refused, and dropped', 
 
   assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'expired')
   assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  // A finish drops any that lapsed, and so does a helper starting on the
+  // folder, with no begin after them.
+  const lapse = async () => {
+    const all = JSON.parse(await readFile(file, 'utf8'))
+    for (const k of Object.keys(all)) all[k].at -= 11 * 60 * 1000
+    await writeFile(file, JSON.stringify(all))
+    await chmod(file, 0o600)
+  }
+  await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  await lapse()
+  assert.equal((await call('oauth.finish', { url: 'http://127.0.0.1/callback?state=none-here&code=x' })).error.data.code, 'not_pending')
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {}, 'dropped by a finish')
+
+  await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  await lapse()
+  const starting = new Helper(() => {})
+  await starting.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'init', params: { stateDir: dir, userAgent: 'at_mcp/9.9.9', plcDirectoryUrl: pds.url, handleResolver: pds.url, allowHttp: true } }))
+  // The store serializes its calls: this one runs after the start's prune.
+  await starting.oauth!.persisted.keys()
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {}, 'dropped by a helper starting')
 
   // And a begin drops any other that lapsed.
   await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })

@@ -179,7 +179,7 @@ export class OAuthSessions {
    * takes that address.
    */
   async begin({ account, did, scope, persist = false }: { account: string; did: string; scope: string; persist?: boolean }) {
-    if (persist) await this.#dropExpiredPersisted()
+    if (persist) await this.dropExpiredPersisted()
     for (const [state, p] of this.#pending) {
       if (Date.now() - p.at > PENDING_MS) {
         this.#pending.delete(state)
@@ -218,21 +218,23 @@ export class OAuthSessions {
     return { url: url.toString(), expiresInSeconds: PENDING_MS / 1000 }
   }
 
-  // A persisted sign-in past PENDING_MS is dropped, finished or not.
-  async #dropExpiredPersisted() {
-    for (const state of await this.persisted.keys()) {
-      const p = await this.persisted.get(state)
-      if (!p || Date.now() - p.at > PENDING_MS) await this.persisted.del(state)
-    }
+  /**
+   * Persisted sign-ins past PENDING_MS are dropped, finished or not: at
+   * start, at each persisted begin and at each finish, so none outlives
+   * its time on disk while the helper runs.
+   */
+  async dropExpiredPersisted() {
+    const now = Date.now()
+    await this.persisted.prune((p) => !p || now - p.at > PENDING_MS)
   }
 
   // A sign-in another process began and persisted, taken out of the file
   // (once: a second finish with the same address finds nothing), as the
   // pending sign-in this process would hold.
   async #takePersisted(state: string) {
-    const p = await this.persisted.get(state)
+    // Taken in one locked read and write, so two finishes can't both have it.
+    const p = await this.persisted.take(state)
     if (!p) return undefined
-    await this.persisted.del(state)
     const sessions = new MemoryStore<NodeSavedSession>()
     const states = new MemoryStore<NodeSavedState>()
     if (p.state) await states.set(state, p.state)
@@ -259,6 +261,7 @@ export class OAuthSessions {
     }
     const state = url.searchParams.get('state') ?? ''
     const pending = this.#pending.get(state) ?? (state ? await this.#takePersisted(state) : undefined)
+    await this.dropExpiredPersisted()
     if (!state || !pending) throw refused('not_pending', 'that address is not from the sign-in started here: start it again')
     this.#pending.delete(state)
     const { client } = pending

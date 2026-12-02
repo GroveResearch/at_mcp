@@ -68,6 +68,9 @@ export class Helper {
       tosHash: config.tosHash,
       signInBudget: config.signInBudget,
     })
+    // A sign-in begun for another process and never finished goes once its
+    // 10 minutes are up, even if no begin or finish comes after.
+    void this.oauth.dropExpiredPersisted().catch(() => {})
     this.spaces = new Spaces(
       {
         stateDir: config.stateDir,
