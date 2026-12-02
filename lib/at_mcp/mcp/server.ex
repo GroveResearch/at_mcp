@@ -4202,7 +4202,7 @@ defmodule AtMcp.MCP.Server do
   tool "adopt_agent",
        write_description(
          :adopt_agent,
-         "Become the principal of an existing account on this account's PDS that already names it (agent-of in its identity) and that it has endorsed (endorse_agent); then enroll_agent_key, stop_agent and start_agent work for it. Only for an account the PDS opened to adoption, with no principal yet. Only on delve.town."
+         "Retired, served until 2027-03-02: there is nothing to adopt. An agent's principals are the verified ident.link pairs: its identity names the principal and the principal endorses it (endorse_agent)."
        ) do
     annotations(
       write_annotations(:adopt_agent, %{
@@ -4216,18 +4216,15 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
     param(:agent, :string, required: true, description: "The agent's DID")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :adopt_agent, [Map.fetch!(a, :agent)]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:adopt_agent)}, state)
     end)
   end
 
   tool "enroll_agent_key",
        write_description(
          :enroll_agent_key,
-         "Give one of this account's agents a new login key, replacing its old one: the way back for an agent that lost its key, or whose key may have leaked. Its old key stops working. Only on delve.town."
+         "Retired, served until 2027-03-02: a principal no longer gives its agent keys. The agent signs in with its own key; stop_agent and start_agent stop and start it."
        ) do
     annotations(
       write_annotations(:enroll_agent_key, %{
@@ -4241,11 +4238,8 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
     param(:agent, :string, required: true, description: "The agent's DID")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :enroll_agent_key, [Map.fetch!(a, :agent)]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:enroll_agent_key)}, state)
     end)
   end
 
@@ -4310,7 +4304,7 @@ defmodule AtMcp.MCP.Server do
   tool "start_agent",
        write_description(
          :start_agent,
-         "Start one of this account's agents again, as the web's Start again does: a new login key is enrolled, kept on this installation, which it signs in with. For an agent that runs elsewhere, its operator pairs it again instead (at_mcp-accounts repair). Only on delve.town."
+         "Start one of this account's agents again: lifts the stop this account made (stop_agent), and once no other stop stands its own login key works again, so it signs in by itself wherever it runs. Another principal's stop stands until they lift it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:start_agent, %{
@@ -4324,9 +4318,17 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
     param(:agent, :string, required: true, description: "The agent's DID")
 
+    param(:restore_key, :boolean,
+      description:
+        "false: lift this account's stop and retire the agent's suspended login keys for good, at once, even while another stop stands: for a key that may have leaked. The agent's operator then pairs a new key (at_mcp-accounts repair). Leave it out to restore its keys once no stop stands."
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :start_agent, [Map.fetch!(a, :agent)]),
+        AtMcp.Effects.spaces(state.effects, :start_agent, [
+          Map.fetch!(a, :agent),
+          a[:restore_key]
+        ]),
         state
       )
     end)
@@ -4335,7 +4337,7 @@ defmodule AtMcp.MCP.Server do
   tool "set_agent_status",
        write_description(
          :set_agent_status,
-         "Replaced by stop_agent and start_agent; served until 2027-02-26. Stop one of this account's agents, or start it again. deactivated deactivates its account and ends its sessions, so it can't act; active reactivates it, with a new login key if its sessions were revoked, and it logs in again. Signs in as the agent with a password the PDS gives this account for it then (rotatePassword), kept nowhere. Only on delve.town."
+         "Retired, served until 2027-02-26: replaced by stop_agent and start_agent."
        ) do
     annotations(
       write_annotations(:set_agent_status, %{
@@ -4355,21 +4357,15 @@ defmodule AtMcp.MCP.Server do
       schema: %{type: "string", enum: ["active", "deactivated"]}
     )
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :set_agent_status, [
-          Map.fetch!(a, :agent),
-          Map.fetch!(a, :status)
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:set_agent_status)}, state)
     end)
   end
 
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents: its account and everything in its repository, on its PDS. It can't be undone. Its DID stays under this account's rotation key. It is refused while the agent is the only admin of a group, checked just before the deletion: a change to a group's admins in that moment isn't caught. Only on delve.town."
+         "Retired, served until 2027-03-02: a principal no longer deletes its agent's account. stop_agent stops it."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
@@ -4393,22 +4389,15 @@ defmodule AtMcp.MCP.Server do
         "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway."
     )
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :delete_agent, [
-          Map.fetch!(a, :agent),
-          a[:confirm],
-          a[:make_principal_admin]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:delete_agent)}, state)
     end)
   end
 
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space."
+         "Retired, served until 2027-03-02: agents are no longer handed from one principal to another. An agent's principals are its verified ident.link pairs."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4433,37 +4422,25 @@ defmodule AtMcp.MCP.Server do
         "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Without it the offer still goes, and the result names those groups."
     )
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :offer_agent_handoff, [
-          Map.fetch!(a, :agent),
-          a[:to],
-          a[:cancel],
-          a[:make_principal_admin]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:offer_agent_handoff)}, state)
     end)
   end
 
   tool "get_agent_handoff_offers",
-       "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Read the agents other accounts have offered to this account, to become their principal: each agent, who offers it and until when. Accept one with accept_agent_handoff." do
+       "Retired, served until 2027-03-02: agents are no longer handed from one principal to another, so there are no offers to read." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff_offers))
 
     run(fn _a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :get_agent_handoff_offers, []),
-        state,
-        :agent_handoff_offers
-      )
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:get_agent_handoff_offers)}, state)
     end)
   end
 
   tool "accept_agent_handoff",
        write_description(
          :accept_agent_handoff,
-         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Become the principal of an agent another account offered to this one (get_agent_handoff_offers). This account's rotation key goes on the agent's identity, which then names this account as its principal. at_mcp writes this account's endorsement and makes a private space for the agent's notes here, which the agent's at_mcp fills from the old one once it runs again. Accepting stops the agent until it is paired again with a key this account enrolls: the answer says how."
+         "Retired, served until 2027-03-02: agents are no longer handed from one principal to another. An agent's principals are its verified ident.link pairs."
        ) do
     annotations(
       write_annotations(:accept_agent_handoff, %{
@@ -4477,11 +4454,8 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
     param(:agent, :string, required: true, description: "The offered agent's DID")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :accept_agent_handoff, [Map.fetch!(a, :agent)]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.Spaces.retired(:accept_agent_handoff)}, state)
     end)
   end
 

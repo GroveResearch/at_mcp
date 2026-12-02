@@ -81,8 +81,8 @@ defmodule AtMcp.Application do
 
     with {:ok, dirs} <-
            AtMcp.StateLock.acquire_all([AtMcp.Inbound.Store.default_dir(), quota_dir]) do
-      # No agent's password is kept any more: an earlier file of them goes.
-      :ok = AtMcp.Spaces.AgentRevocations.migrate()
+      # What earlier releases kept to act as an agent goes.
+      :ok = AtMcp.Spaces.RetiredState.clean()
 
       case with(:ok <- spaces_node(), do: start_runtime()) do
         {:ok, pid} ->

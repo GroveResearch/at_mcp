@@ -87,6 +87,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-02: +700 for declare_principal, an agent naming its own
   # principal from its app password (B1), and endorse_agent saying the
   # endorsement lets the agent name it and how it is withdrawn; full set only.
+  # 2026-12-02: the custody tools retired (enroll_agent_key, set_agent_status,
+  # delete_agent, adopt_agent and the three hand-off tools) are in no set, and
+  # start_agent gains restore_key: the full set shrinks.
   @full_bound 138_500
 
   setup do
@@ -114,7 +117,10 @@ defmodule AtMcp.ToolSetTest do
   defp names(tools), do: tools |> Enum.map(& &1.name) |> Enum.sort()
 
   # Every published tool the session's network serves, and those of `wanted`.
-  defp served, do: names(AtMcp.MCP.Served.offered(listed(:state)))
+  # Served on this network, but the retired tools, which no set offers.
+  defp served,
+    do: names(AtMcp.MCP.Served.offered(listed(:state))) -- AtMcp.MCP.ToolSet.retired()
+
   defp served(wanted), do: Enum.sort(wanted) -- (names(listed(:state)) -- served())
 
   test "a session is offered the default set, and it fits the bound on each network" do

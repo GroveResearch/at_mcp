@@ -258,11 +258,11 @@ defmodule AtMcp.Effects do
   def stopped(effects), do: Map.get(state(effects), :stopped)
 
   @doc """
-  A new login key for `did` was just enrolled on this installation (its
-  principal started it again, or enrolled a key): every running account
-  bound to `did` drops its hold on the old key's refusal, so its next call
-  or sweep signs in with the new key at once instead of waiting out the
-  hold. Nothing is signed here; an account that isn't running, or a
+  A login key for `did` works again: its principal started it again, which
+  restored its suspended keys, or a new key was enrolled on this
+  installation. Every running account bound to `did` drops its hold on the
+  key's refusal, so its next call or sweep signs in at once instead of
+  waiting out the hold. Nothing is signed here; an account that isn't running, or a
   runtime without accounts, is left alone.
   """
   def key_enrolled(did) when is_binary(did) do
@@ -1200,9 +1200,8 @@ defmodule AtMcp.Effects do
     # at_mcp's housekeeping at an agent's start, not the agent's writing.
     :automation_label_if_agent,
     :get_my_agents,
-    :get_agent_handoff_offers,
-    # Copies the agent's own records once after a hand-off: at_mcp's
-    # housekeeping, not the agent's writing, so no quota.
+    # Copies the agent's own records once after its principal changes:
+    # at_mcp's housekeeping, not the agent's writing, so no quota.
     :carry_agent_state,
     :preview_app_sign_in,
     :registration,

@@ -502,11 +502,7 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, [agent | _])
        when op in [
-              :adopt_agent,
-              :enroll_agent_key,
               :revoke_agent_sessions,
-              :set_agent_status,
-              :delete_agent,
               :stop_agent,
               :start_agent
             ],
@@ -530,24 +526,6 @@ defmodule AtMcp.Test.MockBackend do
           state: "active",
           sessions: 1,
           agents: [%{did: "did:plc:sub", handle: "b.test", state: "stopped", agents: []}]
-        }
-      ]
-    }
-
-  defp spaces_summary(:offer_agent_handoff, [agent, to, _cancel, _make_admin]),
-    do: %{did: agent, to: to, expires_at: "2026-12-05T00:00:00Z"}
-
-  defp spaces_summary(:accept_agent_handoff, [agent]),
-    do: %{did: agent, principal: "did:plc:principal", previous_principal: "did:plc:old"}
-
-  defp spaces_summary(:get_agent_handoff_offers, []),
-    do: %{
-      offers: [
-        %{
-          did: "did:plc:agent",
-          handle: "a.test",
-          from: "did:plc:old",
-          expires_at: "2026-12-05T00:00:00Z"
         }
       ]
     }

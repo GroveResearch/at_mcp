@@ -804,7 +804,7 @@ defmodule AtMcp.MCP.Tools do
       "sign_in_needed",
       cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
       stop(
-        ~L"Trying again won't help until the account's operator signs it in, or its principal enrolls a login key for it: tell the person who runs you."
+        ~L"Trying again won't help until the account's operator signs it in, or gives it a login key of its own: tell the person who runs you."
       )
     )
   end
@@ -906,73 +906,27 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
-  # The PDS refused to delete an agent that is a group's only admin
-  # (deleteAgent's SoleGroupAdmin): the request reached it, so it is said as
-  # the PDS's answer, never as a refusal before sending.
-  def respond(
-        {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin} = refusal},
-        state
-      ),
-      do:
-        error(
-          state,
-          "sole_group_admin",
-          cat([~L"error: ", own_words(refusal)]),
-          stop(~L"Trying again will not help until the group has another admin."),
-          %{http_status: 400}
-        )
-
-  # adopt_agent's refusals (`AtMcp.Spaces.adopt_agent/2`), each with the
-  # code docs/delvetown.md gives it, at_mcp's own words, and what retrying
-  # can do. The PDS's answers keep their HTTP status (400 or 403), so they
-  # are matched here, before the service's generic answer; nothing about the
-  # request changes any of them.
-  @adoption_refusals %{
-    not_allowlisted:
-      ~L"Trying again will not help until the PDS's operator opens this account to adoption.",
-    agent_not_found:
-      ~L"Trying again will not help: adoption works only for an active account on this account's own PDS.",
-    already_managed:
-      ~L"Don't adopt it again: a recorded principal is never replaced. If it is this account, use the agent tools now.",
-    not_declared:
-      ~L"Trying again will not help until the agent's identity names this account (its agent-of entry).",
-    endorsement_required: ~L"Endorse the agent first (endorse_agent), then adopt_agent again.",
-    principal_inactive:
-      ~L"Trying again will not help until this account is active (and an active member of the town).",
-    adopt_cycle: ~L"Trying again will not help: an account above this one can't be its agent.",
-    chain_too_deep: ~L"Trying again will not help: the chain below a person is at most 8 links.",
-    adoption_not_served: ~L"Trying again will not help: this PDS doesn't offer adoption.",
-    not_a_principal:
-      ~L"Trying again will not help until the account's operator sets its rotation key and signs it in again: tell the person who runs you.",
-    adoption_not_allowed:
-      ~L"Trying again will not help until the account's operator runs at_mcp-accounts login again: tell the person who runs you."
+  # start_agent's refusals (`AtMcp.Spaces.start_agent/3`, the PDS's
+  # startAgent) and a retired tool's (`AtMcp.Spaces.retired/1`): each its own
+  # code and at_mcp's words; nothing about the request changes them.
+  @start_refusals %{
+    start_not_stopper:
+      ~L"Trying again will not help until this account holds a stop of its own and its ident.link pair with the agent is verified.",
+    start_not_principal: ~L"Trying again will not help: an agent can't start itself.",
+    start_caller_stopped:
+      ~L"Trying again will not help until this account's own principal starts it.",
+    start_caller_paused:
+      ~L"Trying again will not help until this account's principal reactivates their account.",
+    tool_retired: ~L"Trying again will not help: use what the message names instead."
   }
 
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
-      when detail in [:endorsement_unconfirmed, :rate_limited] or
-             is_map_key(@adoption_refusals, detail) do
-    advice =
-      case detail do
-        :endorsement_unconfirmed ->
-          wait(60)
-
-        :rate_limited ->
-          %{
-            retry: "after",
-            sentence:
-              ~L"The PDS allows a limited number of adoptions each hour, per principal and per agent: try again later.",
-            fields: %{}
-          }
-
-        _ ->
-          stop(Map.fetch!(@adoption_refusals, detail))
-      end
-
+      when is_map_key(@start_refusals, detail) do
     error(
       state,
       Atom.to_string(detail),
       cat([~L"error: ", own_words(refusal)]),
-      advice,
+      stop(Map.fetch!(@start_refusals, detail)),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
     )
   end
@@ -2266,11 +2220,11 @@ defmodule AtMcp.MCP.Tools do
         who.after_principal,
         ~L" (Stop on ",
         page,
-        ~L", or stop_agent), or its principal gave it a new key: its sessions are ended and it can't sign in with this key. Nothing was applied. Trying again will not help until ",
+        ~L", or stop_agent), or its login key was replaced: its sessions are ended and it can't sign in with this key. Nothing was applied. Trying again will not help until ",
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L") and its operator saves the new key. Tell the person you're talking to",
+        ~L"), which makes its own key work again. Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
@@ -2283,7 +2237,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "once the principal has pressed Start, run at_mcp-accounts repair, then at_mcp-accounts reload"
+        "once the principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was replaced instead, at_mcp-accounts repair gives it a new one"
       )
       |> put_principal(who)
     )

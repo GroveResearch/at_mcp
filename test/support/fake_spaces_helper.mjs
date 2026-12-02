@@ -26,7 +26,7 @@ let currentScope = 'atproto transition:generic'
 
 // As the PDS grants it: the agent routes' permission set expanded into one
 // rpc permission naming every method.
-const agentMethods = ['acceptTransfer', 'createAgent', 'deleteAgent', 'enrollKey', 'listAgents', 'offerTransfer', 'revokeSessions', 'rotatePassword']
+const agentMethods = ['createAgent', 'listAgents', 'revokeSessions', 'startAgent']
 const expandSets = (scope) =>
   scope.replace(/include:town\.delve\.authManageAgents\?aud=(\S+)/g, (_, aud) =>
     `rpc?${agentMethods.map((m) => `lxm=town.delve.agent.${m}`).join('&')}&aud=${aud}`)

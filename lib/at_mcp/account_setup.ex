@@ -1458,7 +1458,7 @@ defmodule AtMcp.AccountSetup do
             else:
               " Run the same command again without --cancel to save it here (a setup still waiting saves it at its next look)."
           ) <>
-          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can delete its account (delete_agent, or Delete on the agents page)."
+          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can stop it (stop_agent, or Stop on the agents page)."
     }
   end
 
