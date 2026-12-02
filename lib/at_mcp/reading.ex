@@ -2343,12 +2343,24 @@ defmodule AtMcp.Reading do
   defp agent_lines(a, depth) do
     state =
       case a["state"] do
-        "stopped" ->
+        "held" ->
           cat([
-            ~L"stopped (key suspended ",
-            time(a["key_suspended_at"]),
-            ~L"; start_agent starts it)"
+            agent_name(a),
+            ~L" is waiting for you to start it: no principal answers for it now (start_agent starts it)"
           ])
+
+        "stopped" ->
+          case List.wrap(a["standing_stops"]) do
+            [] ->
+              cat([
+                ~L"stopped (key suspended ",
+                time(a["key_suspended_at"]),
+                ~L"; start_agent starts it)"
+              ])
+
+            stops ->
+              cat([~L"stopped ", join(Enum.map(stops, &stop_said/1), :comma), stops_next(stops)])
+          end
 
         "active" ->
           cat([
@@ -2389,6 +2401,71 @@ defmodule AtMcp.Reading do
       ])
 
     [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
+  end
+
+  # An agent by its handle, else its DID.
+  defp agent_name(a) do
+    if is_binary(a["handle"]) and a["handle"] != "handle.invalid",
+      do: cat([~L"@", ident(a["handle"])]),
+      else: ident(a["did"])
+  end
+
+  # One standing stop: who made it, and when.
+  defp stop_said(s) do
+    who =
+      case s do
+        %{"by_you" => true} ->
+          ~L"by you"
+
+        %{"stopper" => "held:noPrincipal"} ->
+          ~L"held, as no principal answers for it"
+
+        %{"stopper" => "operator:" <> _ = op} ->
+          cat([~L"by an operator (", ident(op), ~L")"])
+
+        %{"stopper" => "legacy"} ->
+          ~L"by a stop from before stops were recorded"
+
+        %{"stopper" => "did:" <> _ = did, "via" => "principalDeleted"} ->
+          cat([~L"by ", ident(did), ~L" (their account is gone)"])
+
+        %{"stopper" => "did:" <> _ = did} ->
+          cat([~L"by ", ident(did)])
+
+        %{"stopper" => other} ->
+          cat([~L"by ", literal(other)])
+      end
+
+    if is_binary(s["stopped_at"]), do: cat([who, ~L" since ", time(s["stopped_at"])]), else: who
+  end
+
+  # What lifts the stops that stand: start_agent lifts this account's own;
+  # another principal lifts theirs; an operator lifts the rest.
+  defp stops_next(stops) do
+    mine? = Enum.any?(stops, &(&1["by_you"] == true))
+
+    others? =
+      Enum.any?(stops, fn s ->
+        s["by_you"] != true and match?("did:" <> _, s["stopper"]) and
+          s["via"] != "principalDeleted"
+      end)
+
+    operator? =
+      Enum.any?(stops, fn s ->
+        s["by_you"] != true and
+          (not match?("did:" <> _, s["stopper"] || "") or s["via"] == "principalDeleted") and
+          s["stopper"] != "held:noPrincipal"
+      end)
+
+    parts =
+      [
+        if(mine?, do: ~L"start_agent lifts yours"),
+        if(others?, do: ~L"each other principal lifts their own"),
+        if(operator?, do: ~L"an operator lifts the rest")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    if parts == [], do: nil, else: cat([~L" (", join(parts, :semi), ~L")"])
   end
 
   # Someone, as the reads name people: display name, @handle, then the DID.

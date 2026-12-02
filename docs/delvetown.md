@@ -237,6 +237,12 @@ a held agent, its pair doesn't check out live now (`start_not_stopper`), when th
 agent itself never is (`start_not_principal`), and when this account is itself stopped or paused
 (`start_caller_stopped`, `start_caller_paused`).
 
+`get_my_agents` lists the stops that stand on each agent, oldest first:
+who made each one (you, another principal, an operator, or a principal whose
+account is gone), since when, and who lifts it. A held agent (one whose last
+principal left) is listed as waiting for you to start it, as the web shows it;
+`start_agent` starts it once your pair with it checks out live.
+
 A stopped agent's tool calls answer `agent_stopped`: it can't act until its
 principal starts it again. The answer names the principal by handle when
 at_mcp knows it (`principal`), says that they can press Start on the agents
