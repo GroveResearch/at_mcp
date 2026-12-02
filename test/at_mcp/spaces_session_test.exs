@@ -8038,6 +8038,10 @@ defmodule AtMcp.SpacesSessionTest do
         did == "did:plc:brokenxxxxxxxxxxxxxxxxxx" or String.ends_with?(did, "broken") ->
           send_resp(conn, 503, "unavailable")
 
+        # A directory failing for the DIDs a test names.
+        did in Application.get_env(:at_mcp, :spaces_session_test_plc_down, []) ->
+          send_resp(conn, 503, "unavailable")
+
         # A group: its host is the one a test names for it, else the group
         # host the test runs (`AtMcp.Spaces.GroupHosts` resolves it here).
         group_doc?(did) ->
@@ -11032,7 +11036,7 @@ defmodule AtMcp.SpacesSessionTest do
         group => Application.get_env(:at_mcp, :group_host)
       })
 
-      AtMcp.Spaces.GroupHosts.forget(group)
+      AtMcp.Spaces.GroupHosts.forget_all()
       assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
 
       Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
@@ -11047,9 +11051,55 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert host == ctx.hosts.b.url
 
+      # The group's details, with it cached at our host and our host
+      # refusing it: read from B.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => Application.get_env(:at_mcp, :group_host)
+      })
+
+      AtMcp.Spaces.GroupHosts.forget_all()
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      assert {:ok, %{"ours" => false, "host" => ^host}} =
+               AtMcp.Spaces.group_detail(session_of(), group)
+
       # Leaving goes to B, never to our host.
       assert {:ok, %{left: true}} = AtMcp.Effects.spaces(ctx.effects, :leave_group, [group])
       assert {:b, "org.atgrp.leaveGroup", %{"group" => ^group}} = List.last(spec_calls())
+    end
+
+    test "a group on our host this account isn't in stays cached there: looking it up again can't lose the host, and happens at most once a minute",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      ours = Application.get_env(:at_mcp, :group_host)
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      assert {:ok, %{url: ^ours}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      # The directory fails while the check looks again: the cached host
+      # stays, and the answer is a plain "not a member", not "unknown".
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_plc_down) end)
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [group])
+
+      for _ <- 1..2 do
+        assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member}} =
+                 AtMcp.Effects.post(ctx.effects, "hello", space: feed)
+
+        assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+      end
+
+      # The directory back, naming another host: within the minute it isn't
+      # asked again, so nothing moves yet.
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{group => ctx.hosts.b.url})
+      assert AtMcp.Spaces.GroupHosts.recheck(group) == :same
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ours
     end
 
     test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",

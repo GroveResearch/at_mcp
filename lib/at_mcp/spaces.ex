@@ -1826,7 +1826,7 @@ defmodule AtMcp.Spaces do
   # with listSpaces saying whether the account ever wrote in its members
   # space (a non-member can't read that space at all). So a question about
   # one group isn't refused because the other source is down.
-  defp member_groups_for(session, group) do
+  defp member_groups_for(session, group, retried \\ false) do
     me = Session.did(session)
 
     case our_group?(group) do
@@ -1836,9 +1836,9 @@ defmodule AtMcp.Spaces do
         # again before that is taken for "not a member".
         case our_member_groups(session, me) do
           {:ok, rows} = ours ->
-            if Enum.any?(rows, &(&1["did"] == group)) or not moved_away?(group),
+            if retried or Enum.any?(rows, &(&1["did"] == group)) or not moved_away?(group),
               do: ours,
-              else: member_groups_for(session, group)
+              else: member_groups_for(session, group, true)
 
           other ->
             other
@@ -2200,7 +2200,7 @@ defmodule AtMcp.Spaces do
   # ours (`ours`).
 
   @doc false
-  def group_detail(session, group) do
+  def group_detail(session, group, retried \\ false) do
     case GroupHosts.of(group) do
       {:ok, %{ours: true, url: url}} ->
         case internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
@@ -2210,8 +2210,8 @@ defmodule AtMcp.Spaces do
           # Our host says the group isn't here (any more): it may have
           # moved, so its host is looked up again before that is taken.
           {:error, %Failure{} = f} = error ->
-            if GroupHosts.moved?(f) and moved_away?(group),
-              do: group_detail(session, group),
+            if not retried and GroupHosts.moved?(f) and moved_away?(group),
+              do: group_detail(session, group, true),
               else: error
 
           error ->
@@ -2423,19 +2423,18 @@ defmodule AtMcp.Spaces do
   end
 
   # Whether `group`'s DID document now names another host than the one
-  # cached: the cached host is dropped and the group resolved again, once.
-  # Membership and everything else stays keyed by the group's DID; only
-  # the host is looked up.
+  # cached (`GroupHosts.recheck/1`: at most once a minute per group, and a
+  # read that fails keeps the cached host). Membership and everything else
+  # stays keyed by the group's DID; only the host is looked up.
   defp moved_away?(group) do
     before = GroupHosts.cached(group)
-    GroupHosts.forget(group)
 
-    case GroupHosts.of(group) do
-      {:ok, %{url: url}} when is_binary(before) and url != before ->
-        Logger.info(["group ", group, " moved from ", before, " to ", url])
+    case GroupHosts.recheck(group) do
+      {:moved, %{url: url}} ->
+        Logger.info(["group ", group, " moved from ", to_string(before), " to ", url])
         true
 
-      _ ->
+      :same ->
         false
     end
   end
@@ -6752,7 +6751,9 @@ defmodule AtMcp.Spaces do
   defp member_call(session, group, verb, method, payload) do
     with {:ok, host} <- GroupHosts.of(group) do
       case host_call(session, host, verb, method, payload) do
-        {:error, %Failure{} = f} = error ->
+        # Only the group host's own answer says the group moved: a refusal
+        # of the account's own (its PDS declining service auth) doesn't.
+        {:error, %Failure{service: :group_host} = f} = error ->
           if GroupHosts.moved?(f),
             do: moved_call(session, group, host, verb, method, payload, error),
             else: error
@@ -6763,11 +6764,11 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # The group's DID document read again (`GroupHosts.recheck/1`): a read
+  # that fails keeps the cached host, and only another host is asked.
   defp moved_call(session, group, host, verb, method, payload, error) do
-    GroupHosts.forget(group)
-
-    case GroupHosts.of(group) do
-      {:ok, %{url: url} = now} when url != host.url ->
+    case GroupHosts.recheck(group) do
+      {:moved, %{url: url} = now} when url != host.url ->
         Logger.info([
           "group ",
           group,

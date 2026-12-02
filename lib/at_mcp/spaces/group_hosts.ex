@@ -130,6 +130,45 @@ defmodule AtMcp.Spaces.GroupHosts do
     end
   end
 
+  @recheck_every 60_000
+
+  @doc """
+  Whether `group` has moved away from its cached host: its DID document is
+  read again (at most once a minute per group, whoever asks), and only an
+  answer naming another host replaces the cached one, `{:moved, host}`. A
+  read that fails, or names the same host, leaves the cache as it was,
+  `:same`; so does a group with nothing cached.
+  """
+  def recheck(group) when is_binary(group) do
+    now = now()
+
+    with url when is_binary(url) <- cached(group),
+         true <- recheck_due?(group, now),
+         {:ok, new, handle} when new != url <- resolve(group) do
+      :ets.insert(@table, {{:group, group}, {:host, new, handle}, now + @host_ttl})
+
+      case host(new, handle) do
+        {:ok, host} -> {:moved, host}
+        _ -> :same
+      end
+    else
+      _ -> :same
+    end
+  end
+
+  def recheck(_group), do: :same
+
+  defp recheck_due?(group, now) do
+    case lookup({:recheck, group}) do
+      {:ok, _, until} when until > now ->
+        false
+
+      _ ->
+        :ets.insert(@table, {{:recheck, group}, :recheck, now + @recheck_every})
+        true
+    end
+  end
+
   @doc "Drops `group`'s cached host, so the next call resolves it again."
   def forget(group) do
     :ets.delete(@table, {:group, group})
