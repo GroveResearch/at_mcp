@@ -367,8 +367,10 @@ defmodule AtMcp.Accounts do
 
   defp handle_request(:reload, from, state) do
     with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
-         :ok <- AtMcp.Network.Detect.still(accounts),
-         :ok <- validate_saved_identities(specs) do
+         :ok <- validate_saved_identities(specs),
+         # Last of the checks: a reload refused for another reason doesn't
+         # switch the network of a service that started with no account.
+         :ok <- AtMcp.Network.Detect.still(accounts) do
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
 
       disconnected_running =

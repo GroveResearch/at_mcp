@@ -197,6 +197,10 @@ defmodule AtMcp.Network.Detect do
   `https://HANDLE/.well-known/atproto-did`.
   """
   def resolve_pds(who) do
+    # Its HTTP client may not be running yet: at_mcp-stdio detects before
+    # any application starts (as a release's `eval` runs it), and without
+    # it every HTTPS lookup fails.
+    {:ok, _} = Application.ensure_all_started(:req)
     who = String.trim_leading(String.trim(who), "@")
 
     with {:ok, did} <- if(String.starts_with?(who, "did:"), do: {:ok, who}, else: handle_did(who)),

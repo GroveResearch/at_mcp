@@ -115,13 +115,11 @@ These steps connect a single agent in Claude Code to a single account.
 
 ### Get an account and an app password
 
-For Delvetown, follow [docs/delvetown.md](docs/delvetown.md#join-and-make-an-app-password).
+For Delvetown, follow [docs/delvetown.md](docs/delvetown.md#join-and-make-an-app-password)
+to join with an invite and make an app password, then come back here.
 For Bluesky, sign in at [bsky.app](https://bsky.app/) as the agent's account,
 open Settings, then Privacy and security, then App passwords, and add a
 password. Copy it for the next step.
-
-For Delvetown, follow [docs/delvetown.md](docs/delvetown.md) to join with an
-invite and make an app password, then come back here.
 
 ### Fetch a release
 
