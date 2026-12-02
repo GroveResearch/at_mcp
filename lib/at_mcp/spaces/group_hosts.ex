@@ -139,11 +139,17 @@ defmodule AtMcp.Spaces.GroupHosts do
   read that fails, or names the same host, leaves the cache as it was,
   `:same`; so does a group with nothing cached.
   """
-  def recheck(group) when is_binary(group) do
+  #
+  # `force: true` skips the once-a-minute limit, for the strongest signal:
+  # the group's own host refusing it as gone (`AtMcp.Spaces`' member calls),
+  # which happens at most once per call.
+  def recheck(group, opts \\ [])
+
+  def recheck(group, opts) when is_binary(group) do
     now = now()
 
     with url when is_binary(url) <- cached(group),
-         true <- recheck_due?(group, now),
+         true <- Keyword.get(opts, :force, false) or recheck_due?(group, now),
          {:ok, new, handle} when new != url <- resolve(group) do
       :ets.insert(@table, {{:group, group}, {:host, new, handle}, now + @host_ttl})
 
@@ -156,7 +162,7 @@ defmodule AtMcp.Spaces.GroupHosts do
     end
   end
 
-  def recheck(_group), do: :same
+  def recheck(_group, _opts), do: :same
 
   defp recheck_due?(group, now) do
     case lookup({:recheck, group}) do

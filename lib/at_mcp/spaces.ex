@@ -6767,7 +6767,7 @@ defmodule AtMcp.Spaces do
   # The group's DID document read again (`GroupHosts.recheck/1`): a read
   # that fails keeps the cached host, and only another host is asked.
   defp moved_call(session, group, host, verb, method, payload, error) do
-    case GroupHosts.recheck(group) do
+    case GroupHosts.recheck(group, force: true) do
       {:moved, %{url: url} = now} when url != host.url ->
         Logger.info([
           "group ",

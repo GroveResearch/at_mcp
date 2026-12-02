@@ -10920,6 +10920,9 @@ defmodule AtMcp.SpacesSessionTest do
       # Resolved and cached at host B.
       assert {:ok, %{url: b}} = AtMcp.Spaces.GroupHosts.of(@foreign)
       assert b == ctx.hosts.b.url
+      # A look within the last minute found it unchanged: the host's own
+      # refusal below is still followed at once.
+      assert AtMcp.Spaces.GroupHosts.recheck(@foreign) == :same
 
       # The group moves to host C: its DID document says so, and host B no
       # longer has it.
