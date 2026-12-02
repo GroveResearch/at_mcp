@@ -804,7 +804,24 @@ defmodule AtMcp.MCP.Tools do
       "sign_in_needed",
       cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
       stop(
-        ~L"Trying again won't help until the account's operator signs it in: tell the person who runs you."
+        ~L"Trying again won't help until the account's operator signs it in, or its principal enrolls a login key for it: tell the person who runs you."
+      )
+    )
+  end
+
+  # A group founded whose founder's confirmation wasn't written
+  # (`AtMcp.Spaces.create_group/2`): a failure, never a founding, and never
+  # one to repeat, since the group exists.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{detail: {:founder_unconfirmed, _group}} = failure},
+        state
+      ) do
+    error(
+      state,
+      "group_founder_unconfirmed",
+      cat([~L"error: ", own_words(failure)]),
+      stop(
+        ~L"The group exists: don't call create_group again. confirm_group_membership finishes the founding once the account can write its confirmation."
       )
     )
   end

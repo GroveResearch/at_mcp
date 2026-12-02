@@ -3500,6 +3500,10 @@ defmodule AtMcp.Spaces do
 
     with {:ok, display_name} <- display_name_arg(args[:display_name]),
          {:ok, handle} <- group_handle(args[:name]),
+         # The founder's confirmation is the last write: one it can't make
+         # leaves a group whose roster doesn't list its founder, so it is
+         # asked first, before the group host is told anything (#406).
+         :ok <- can_found(session),
          same_name = same_name_note(session, display_name),
          {:ok, made} <-
            group_host_post(
@@ -3561,93 +3565,137 @@ defmodule AtMcp.Spaces do
            }}
         ])
 
-      confirmed = confirm_membership(session, group)
-      effective = effective_join_policy(session, group, made["meta"])
-      # The founder decides before the call (`town_notifications`, which
-      # names the client and the read scope): true, the AppView's grant is
-      # approved when it asks (grantNeeded); false, nothing is granted, and
-      # the members space isn't registered with it. Only an AppView without
-      # grants (the fallback) is admitted as a bot member, and only when
-      # asked for.
-      town? = args[:town_notifications] != false
+      # Founded, but with its founder unconfirmed: never said as a founding.
+      with {:ok, _} = confirmed <-
+             founder_confirmed(confirm_membership(session, group), group, handle) do
+        effective = effective_join_policy(session, group, made["meta"])
+        # The founder decides before the call (`town_notifications`, which
+        # names the client and the read scope): true, the AppView's grant is
+        # approved when it asks (grantNeeded); false, nothing is granted, and
+        # the members space isn't registered with it. Only an AppView without
+        # grants (the fallback) is admitted as a bot member, and only when
+        # asked for.
+        town? = args[:town_notifications] != false
 
-      grant =
-        cond do
-          not town? ->
-            :ok = AtMcp.Spaces.TownChoice.decline(group)
-            :off
+        grant =
+          cond do
+            not town? ->
+              :ok = AtMcp.Spaces.TownChoice.decline(group)
+              :off
 
-          true ->
-            case register_space(session, %{space: members}) do
-              {:ok, %{grant: grant}} -> grant
-              _ -> nil
-            end
-        end
+            true ->
+              case register_space(session, %{space: members}) do
+                {:ok, %{grant: grant}} -> grant
+                _ -> nil
+              end
+          end
 
-      # The AppView reads a group through the read grant a member approves.
-      # Only with the member path on (`member_path?/0`) is it admitted as a
-      # bot member where it holds no grant; an invite-only group turns its
-      # request to join away for good.
-      if is_nil(grant) and policy != "invite" and member_path?(),
-        do: add_notifications_member_later(session, group, members)
+        # The AppView reads a group through the read grant a member approves.
+        # Only with the member path on (`member_path?/0`) is it admitted as a
+        # bot member where it holds no grant; an invite-only group turns its
+        # request to join away for good.
+        if is_nil(grant) and policy != "invite" and member_path?(),
+          do: add_notifications_member_later(session, group, members)
 
-      {:ok,
-       %{
-         group: %{did: group, handle: handle, display_name: display_name},
-         name_note: same_name,
-         role: "admin",
-         members_space: members,
-         feeds: if(match?({:ok, _}, feed_made), do: [feed], else: []),
-         feed_note:
-           case feed_made do
-             {:ok, _} -> nil
-             {:error, _} -> "The group was made, but its feed wasn't."
-           end,
-         # The service's words, apart from at_mcp's, so a reading quotes them.
-         feed_error:
-           case feed_made do
-             {:error, f} -> to_failure(f).message
-             _ -> nil
-           end,
-         confirmed: match?({:ok, _}, confirmed),
-         join_policy: effective || policy,
-         join_policy_confirmed: effective == policy,
-         join_policy_note:
-           cond do
-             effective == policy ->
-               nil
+        {:ok,
+         %{
+           group: %{did: group, handle: handle, display_name: display_name},
+           name_note: same_name,
+           role: "admin",
+           members_space: members,
+           feeds: if(match?({:ok, _}, feed_made), do: [feed], else: []),
+           feed_note:
+             case feed_made do
+               {:ok, _} -> nil
+               {:error, _} -> "The group was made, but its feed wasn't."
+             end,
+           # The service's words, apart from at_mcp's, so a reading quotes them.
+           feed_error:
+             case feed_made do
+               {:error, f} -> to_failure(f).message
+               _ -> nil
+             end,
+           confirmed: match?({:ok, _}, confirmed),
+           join_policy: effective || policy,
+           join_policy_confirmed: effective == policy,
+           join_policy_note:
+             cond do
+               effective == policy ->
+                 nil
 
-             is_nil(effective) ->
-               "The group host didn't say the group's join policy; check it in its console before you rely on #{policy}."
+               is_nil(effective) ->
+                 "The group host didn't say the group's join policy; check it in its console before you rely on #{policy}."
 
-             true ->
-               "The group host has the join policy #{effective}, not #{policy}: set it in its console."
-           end,
-         appview: appview_outcome(grant, policy),
-         notifications_member:
-           cond do
-             grant == :off ->
-               nil
+               true ->
+                 "The group host has the join policy #{effective}, not #{policy}: set it in its console."
+             end,
+           appview: appview_outcome(grant, policy),
+           notifications_member:
+             cond do
+               grant == :off ->
+                 nil
 
-             grant ->
-               nil
+               grant ->
+                 nil
 
-             not member_path?() ->
-               "The town AppView sends the group's members their notifications once its read grant, which gives it read-only access, is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
+               not member_path?() ->
+                 "The town AppView sends the group's members their notifications once its read grant, which gives it read-only access, is approved: at_mcp approves it for this account when the AppView asks, at its next sync, and any member can approve it on the group's page or with approve_group_app."
 
-             policy == "invite" ->
-               "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
+               policy == "invite" ->
+                 "The town AppView sends the group's members their notifications once a member approves its read grant; an invite-only group doesn't take its request to join."
 
-             true ->
-               "The town AppView, which sends the group's members their notifications, is being added as a bot member: it asks to join, and at_mcp admits it in the next two minutes. An admin can remove it at any time; removed, it isn't added back."
-           end,
-         next:
-           "Invite people with invite_to_group (group: #{group}); see who asks to join with get_join_requests.",
-         # One admin is one account away from a group nobody runs.
-         second_admin:
-           "This account is the group's only admin: once someone you trust is a member, make them an admin too with add_group_admin, so the group isn't left without one."
-       }}
+               true ->
+                 "The town AppView, which sends the group's members their notifications, is being added as a bot member: it asks to join, and at_mcp admits it in the next two minutes. An admin can remove it at any time; removed, it isn't added back."
+             end,
+           next:
+             "Invite people with invite_to_group (group: #{group}); see who asks to join with get_join_requests.",
+           # One admin is one account away from a group nobody runs.
+           second_admin:
+             "This account is the group's only admin: once someone you trust is a member, make them an admin too with add_group_admin, so the group isn't left without one."
+         }}
+      end
     end
+  end
+
+  # What founding needs of the founder before the group host is told
+  # anything: the same check a join makes (`can_confirm/1`), said as a
+  # founding's.
+  defp can_found(session) do
+    case can_confirm(session) do
+      :ok ->
+        :ok
+
+      {:error, %Failure{message: message} = f} ->
+        {:error,
+         %{
+           f
+           | message:
+               String.replace_prefix(
+                 message,
+                 "Nothing was asked of the group: ",
+                 "No group was founded: "
+               )
+               |> then(&if(&1 == message, do: "No group was founded. " <> message, else: &1))
+         }}
+    end
+  end
+
+  # The founder's confirmation, written last: a group whose founder couldn't
+  # confirm exists without it in its roster, and the call says so as a
+  # failure with what is left to do, never as a founding.
+  defp founder_confirmed({:ok, _} = ok, _group, _handle), do: ok
+
+  defp founder_confirmed({:error, failure}, group, handle) do
+    f = to_failure(failure)
+
+    # Said as at_mcp's own refusal, whatever the confirmation's kind: the
+    # founding's outcome is known, and the message says what isn't.
+    {:error,
+     Failure.new(:refused,
+       detail: {:founder_unconfirmed, group},
+       message:
+         "The group @#{handle} (#{group}) was founded, with this account as its admin, but this account's confirmation as its founder #{if f.kind == :indeterminate, do: "may not have been written", else: "wasn't written"} (#{failure_text(f)}), so the group's roster may not list it. Don't found it again: confirm_group_membership with group #{group} writes the confirmation once the account can."
+     )}
   end
 
   @doc """
@@ -8955,8 +9003,20 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}; it signs in here with an app password, and at_mcp-accounts login gives it one. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation."
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
         )
+    end
+  end
+
+  # The other way to Spaces, where the network has agent routes: a login key
+  # its principal enrolls, which signs it in with no browser.
+  defp key_instead do
+    case AtMcp.Network.spaces() do
+      %{} ->
+        " Or have its principal enroll a login key for it (adopt_agent, then enroll_agent_key; docs/delvetown.md, \"Adopting an agent that already names you\"), which signs it in with no browser and no password."
+
+      nil ->
+        ""
     end
   end
 

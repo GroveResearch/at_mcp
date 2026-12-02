@@ -79,6 +79,8 @@ const methods = {
   // installation holds one for.
   'oauth.status': (p) => {
     const asked = p?.did ?? did
+    // This account's own session gone, where a test says so (unheld).
+    if (asked === did && fixture().unheld) return { did: asked, held: false }
     return { did: asked, held: asked === did || (fixture().held ?? []).includes(asked) }
   },
   'oauth.approveFor': (p) => ({ approved: true, delivered: true, status: 200 }),
@@ -175,6 +177,8 @@ const methods = {
   // a group's members space, say. FAKE_REFUSE_PUT refuses every put.
   'space.records.put': (p) => {
     if (process.env.FAKE_REFUSE_PUT) throw { class: 'refused', code: 'Forbidden', status: 403, message: 'not a member' }
+    // A members-space confirmation the PDS refuses, where a test says so.
+    if (fixture().refuse_confirmation && p.collection === 'org.atgrp.confirmation') throw { class: 'refused', code: 'Forbidden', status: 403, message: 'confirmation refused' }
     const known = fixture().existing
     if (known && String(p.space).includes('/town.delve.space.agent/') && !String(p.space).startsWith(`at:space/${did}/`) && !known.includes(p.space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }

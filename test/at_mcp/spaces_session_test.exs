@@ -6444,6 +6444,63 @@ defmodule AtMcp.SpacesSessionTest do
     # As the web app founds a group on Dec 1: the town AppView reads it
     # through the read grant a member approves, never as a member, unless
     # the member path is switched on (AT_MCP_SPACES_MEMBER_PATH).
+    # #406: an account that can't write its founder's confirmation (here,
+    # no OAuth session and no login key) is refused before the group host
+    # is told anything, with what is missing; never a group without its
+    # founder in its roster.
+    test "create_group from an account that can't confirm founds nothing, and says what's missing",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{unheld: true}))
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :sign_in_needed, message: message} = f} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "garden-club", display_name: "Garden Club"}
+               ])
+
+      assert message =~ "No group was founded"
+      assert message =~ "at_mcp-accounts login"
+      assert message =~ "have its principal enroll a login key"
+      refute_received {:created, _}
+
+      assert {:ok, %{isError: true, structuredContent: %{code: "sign_in_needed"}}, _} =
+               AtMcp.MCP.Tools.respond({:error, f}, %{effects: ctx.effects})
+    end
+
+    # #406: a confirmation refused after the group was founded is a failure
+    # that names the group and what finishes it, never a founding.
+    test "create_group whose founder's confirmation is refused reports a failure, not a founding",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{refuse_confirmation: true}))
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                detail: {:founder_unconfirmed, "did:plc:newgroupxxxxxxxxxxxxxxxx"},
+                message: message
+              } = f} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "garden-club", display_name: "Garden Club"}
+               ])
+
+      assert_received {:created, _}
+      assert message =~ "was founded"
+      assert message =~ "wasn't written (confirmation refused)"
+      assert message =~ "confirm_group_membership with group did:plc:newgroupxxxxxxxxxxxxxxxx"
+
+      assert {:ok,
+              %{
+                isError: true,
+                structuredContent: %{code: "group_founder_unconfirmed", retry: "no"},
+                content: [%{text: text}]
+              }, _} = AtMcp.MCP.Tools.respond({:error, f}, %{effects: ctx.effects})
+
+      assert text =~ "don't call create_group again"
+      refute text =~ "Founded the group"
+    end
+
     test "create_group admits the AppView as a bot member only with the member path on", ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
