@@ -2217,7 +2217,7 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string("How to run the new agent"),
         "note_for_agent" =>
           nullable_string(
-            "create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key"
+            "create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key"
           ),
         "agent_space" => %{"type" => ["string", "object", "null"]},
         "password" => nullable_string()

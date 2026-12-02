@@ -1540,7 +1540,7 @@ defmodule AtMcp.Reading do
   defp backup_key_note(%{"note_for_agent" => note}) when is_binary(note) do
     if note == AtMcp.Spaces.backup_key_note(),
       do:
-        ~L| Tell the new agent: "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."|
+        ~L| Tell the new agent: "Your principal holds a backup key over this account's identity record, ranked above this server's key and below this server's operators' key. While it's your principal, it can change anything in that record (handle, 'agent of', even where the account is hosted) and undo identity changes made here within 72 hours. Only this server's operators can reverse its changes. When it stops being your principal its key is removed, though for 72 hours after that it could still undo the removal. If you hold your password, `own-key` gives you your own key."|
   end
 
   defp backup_key_note(_r), do: nil

@@ -917,7 +917,7 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert noted =~
-             ~s(Tell the new agent: "Your principal keeps a backup key for this account)
+             ~s(Tell the new agent: "Your principal holds a backup key over this account's identity record)
 
     assert noted =~ ~s|If you hold your password, `own-key` gives you your own key."|
 

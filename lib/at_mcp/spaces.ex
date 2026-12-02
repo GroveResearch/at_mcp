@@ -6239,9 +6239,9 @@ defmodule AtMcp.Spaces do
   def create_agent_link_next, do: @link_next
 
   # What a new agent is told once it is made (create_agent) or set up where
-  # it runs (setup): while its principal is its principal, they keep the
-  # backup key (createAgent's recoveryKey); at_mcp keeps no password.
-  @backup_key_note "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."
+  # it runs (setup): its principal holds a backup key over its identity
+  # record (createAgent's recoveryKey); at_mcp keeps no password.
+  @backup_key_note "Your principal holds a backup key over this account's identity record, ranked above this server's key and below this server's operators' key. While it's your principal, it can change anything in that record (handle, 'agent of', even where the account is hosted) and undo identity changes made here within 72 hours. Only this server's operators can reverse its changes. When it stops being your principal its key is removed, though for 72 hours after that it could still undo the removal. If you hold your password, `own-key` gives you your own key."
 
   @doc "The line a new agent is told about what its principal holds (`note_for_agent`)."
   def backup_key_note, do: @backup_key_note

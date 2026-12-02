@@ -37,7 +37,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -131,7 +131,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -361,7 +361,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -498,7 +498,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -754,7 +754,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -2701,7 +2701,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -2894,7 +2894,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -3219,7 +3219,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
@@ -3253,7 +3253,7 @@ Structured content:
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
-- `note_for_agent` (string): create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key
+- `note_for_agent` (string): create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
 - `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
