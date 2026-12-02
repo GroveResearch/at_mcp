@@ -2571,7 +2571,8 @@ defmodule AtMcp.PairingTest do
       refute Jason.encode!(result) =~ token
       assert Bitwise.band(File.stat!(result.mcp_file).mode, 0o777) == 0o600
 
-      assert result.grant == %{scope: :manage, expires_in_days: 90}
+      assert %{scope: :manage, expires_in_days: 90, id: setup_grant} = result.grant
+      assert is_binary(setup_grant)
       assert result.service_configuration == %{AT_MCP_ACCOUNTS_FILE: path}
 
       assert {:ok, [%{scope: :manage, account: "scout"}]} =

@@ -102,9 +102,43 @@ defmodule AtMcp.AccountSetupTest do
                "json"
              ])
 
-    assert json.grant == %{scope: :write, format: "json", expires_in_days: 90}
+    assert %{scope: :write, format: "json", expires_in_days: 90, id: json_id, expires_at: _} =
+             json.grant
+
     json_token = token_in(json.mcp_file, json.mcp.name)
     assert {:ok, %{format: "json"}} = AtMcp.Grants.request(json_token, path: grants)
+
+    # The id said is the grant's own: revoking it ends exactly that grant.
+    {:ok, before} = AtMcp.Grants.list(path: grants)
+    assert Enum.any?(before, &(&1.id == json_id and &1.format == "json"))
+
+    assert {:ok, %{revoked: true}} =
+             AtMcp.AccountSetup.execute(["--file", path, "revoke", json_id])
+
+    assert AtMcp.Grants.resolve(json_token, path: grants) == {:error, :unknown_grant}
+    assert AtMcp.Grants.resolve(reader_token, path: grants) == {:ok, "reader"}
+
+    # A stdio connection that can't be described outside a release leaves no
+    # grant behind.
+    {:ok, counted} = AtMcp.Grants.list(path: grants)
+    previous = System.get_env("RELEASE_ROOT")
+    System.delete_env("RELEASE_ROOT")
+
+    try do
+      assert {:error, :release_required} =
+               AtMcp.AccountSetup.execute([
+                 "--file",
+                 path,
+                 "connection",
+                 "reader",
+                 "--transport",
+                 "stdio"
+               ])
+    after
+      if previous, do: System.put_env("RELEASE_ROOT", previous)
+    end
+
+    assert AtMcp.Grants.list(path: grants) == {:ok, counted}
 
     assert {:error, :invalid_format} =
              AtMcp.AccountSetup.execute([
@@ -149,7 +183,7 @@ defmodule AtMcp.AccountSetupTest do
                "full"
              ])
 
-    assert full.grant == %{scope: :write, tools: "full", expires_in_days: 90}
+    assert %{scope: :write, tools: "full", expires_in_days: 90, id: _} = full.grant
     full_token = token_in(full.mcp_file, full.mcp.name)
     assert {:ok, %{tools: "full"}} = AtMcp.Grants.request(full_token, path: grants)
 

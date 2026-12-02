@@ -663,23 +663,24 @@ defmodule AtMcp.AccountSetup do
   defp dispatch(_, _, _), do: {:error, :usage}
 
   # What `connection` prints for an account, and what `setup` ends with.
+  # The grant is issued here, so its id is said beside it: a script that
+  # connects for one run revokes exactly that grant after
+  # (at_mcp-accounts revoke ID), never a guess at the newest.
   defp connection(account, opts, dependencies) do
     with {:ok, scope} <- scope(opts),
          {:ok, format} <- format(opts),
          {:ok, tools} <- tool_set(opts),
+         {:ok, issued} <-
+           issue_grant(account, dependencies,
+             scope: scope,
+             format: format,
+             tools: tools,
+             path: grants_path(opts),
+             expires_in_days: lifetime(opts)
+           ),
          {:ok, descriptor} <-
-           descriptor(
-             account,
-             opts[:transport] || "http",
-             [
-               scope: scope,
-               format: format,
-               tools: tools,
-               path: grants_path(opts),
-               expires_in_days: lifetime(opts)
-             ] ++
-               dependencies
-           ) do
+           descriptor(account, opts[:transport] || "http", [grant: issued] ++ dependencies)
+           |> unless_described(issued, opts) do
       {mcp, kept} = keep_secret(account, descriptor, opts)
 
       {:ok,
@@ -688,13 +689,42 @@ defmodule AtMcp.AccountSetup do
          mcp: mcp,
          grant:
            Map.reject(
-             %{scope: scope, format: format, tools: tools, expires_in_days: lifetime(opts)},
-             fn {_, v} -> is_nil(v) end
+             %{
+               id: grant_id(issued),
+               scope: scope,
+               format: format,
+               tools: tools,
+               expires_in_days: lifetime(opts),
+               expires_at: is_map(issued) && issued[:expires_at]
+             },
+             fn {_, v} -> v in [nil, false] end
            ),
          service_configuration: %{AT_MCP_ACCOUNTS_FILE: path(opts)}
        }
        |> Map.merge(kept)}
     end
+  end
+
+  # A grant given by the caller (a test's, or none) is used as it is.
+  defp issue_grant(account, dependencies, opts) do
+    case Keyword.fetch(dependencies, :grant) do
+      {:ok, given} -> {:ok, given}
+      :error -> AtMcp.Grants.issue(account["id"], Enum.reject(opts, fn {_, v} -> is_nil(v) end))
+    end
+  end
+
+  defp grant_id(%{id: id}) when is_binary(id), do: id
+  defp grant_id(_), do: nil
+
+  # A connection that couldn't be described (a stdio one outside a release)
+  # leaves no grant behind: the one just issued for it is revoked.
+  defp unless_described({:ok, _} = described, _issued, _opts), do: described
+
+  defp unless_described(error, issued, opts) do
+    with id when is_binary(id) <- grant_id(issued),
+         do: AtMcp.Grants.revoke_id(id, path: grants_path(opts))
+
+    error
   end
 
   # The grant is a credential: it isn't printed (scrollback, CI logs and
