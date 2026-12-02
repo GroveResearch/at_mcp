@@ -8336,7 +8336,10 @@ defmodule AtMcp.SpacesSessionTest do
             {"NotStopper", :start_not_stopper, "holds no stop of its own"},
             {"NotPrincipal", :start_not_principal, "this account isn't"},
             {"AgentStopped", :start_caller_stopped, "this account is itself stopped"},
-            {"AgentPaused", :start_caller_paused, "this account is itself paused"}
+            {"AgentPaused", :start_caller_paused, "this account is itself paused"},
+            {"OtherStopsStand", :start_other_stops_stand, "someone else has also stopped"},
+            {"WouldStrandAgent", :start_would_strand,
+             "would leave did:plc:newagentxxxxxxxxxxxxxxxx no way to sign in"}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_start_refusal, {400, error})
 

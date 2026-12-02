@@ -7503,6 +7503,8 @@ defmodule AtMcp.Spaces do
   the result names who holds them, and nothing is restored yet.
   `restore_key` false asks the PDS to retire those keys for good instead,
   at once, for a key that may have leaked: the agent then needs a new key.
+  The PDS refuses that, lifting nothing, while another stop stands or when
+  it would leave the agent no way to sign in.
   The result gives what the PDS's answer says (`keys_restored`,
   `keys_retired`), nil where it says nothing, so a request the PDS didn't
   honour is never reported as done.
@@ -7575,6 +7577,18 @@ defmodule AtMcp.Spaces do
     do:
       {:start_caller_paused,
        "Nothing changed: this account is itself paused (its principal's account is deactivated), so it can't start an agent until that account is reactivated."}
+
+  # restore_key false: refused, lifting nothing, while another stop stands
+  # or when retiring would leave the agent no way to sign in.
+  defp start_refusal("OtherStopsStand", agent),
+    do:
+      {:start_other_stops_stand,
+       "Nothing changed, and this account's stop stays: someone else has also stopped #{agent}, so its key can't be retired now. Start it without restore_key false, or ask an operator of its PDS to retire the key."}
+
+  defp start_refusal("WouldStrandAgent", agent),
+    do:
+      {:start_would_strand,
+       "Nothing changed, and this account's stop stays: retiring its key would leave #{agent} no way to sign in (no other live key, and no password it can use). Ask an operator of its PDS to retire it."}
 
   defp start_refusal(_detail, _agent), do: nil
 

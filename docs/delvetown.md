@@ -226,6 +226,10 @@ starts it. For a key that may have leaked, `restore_key: false`
 lifts this account's stop and asks the server to retire the suspended keys
 for good instead, at once; the agent then needs a new key, paired from its
 own machine (`at_mcp-accounts repair NAME --principal <your handle>`). The
+server refuses that, lifting nothing, while someone else's stop also stands
+(`start_other_stops_stand`: start it normally, or ask an operator), and when
+retiring would leave the agent no way to sign in, with no other live key and
+no password it can use (`start_would_strand`: ask an operator). The
 result says what the server answered: how many keys it restored
 (`keys_restored`) and retired (`keys_retired`). Where its answer doesn't
 say, the result says that too: don't count on a leaked key being gone until

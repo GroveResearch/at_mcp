@@ -918,6 +918,10 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until this account's own principal starts it.",
     start_caller_paused:
       ~L"Trying again will not help until this account's principal reactivates their account.",
+    start_other_stops_stand:
+      ~L"Trying again will not help while another stop stands: start it normally, or ask an operator of its PDS.",
+    start_would_strand:
+      ~L"Trying again will not help: ask an operator of its PDS to retire the key.",
     tool_retired: ~L"Trying again will not help: use what the message names instead."
   }
 
