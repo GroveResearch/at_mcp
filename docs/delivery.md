@@ -30,7 +30,7 @@ cost of steady download traffic. at_mcp's automated tests exercise the stream
 on Bluesky.
 
 Both collectors feed the same queue and share duplicate removal. For an
-account with a receiver (`AT_MCP_DELIVER_URL`, or a delivery address of its
+account with a receiver (`AT_MCP_DELIVERY_URL`, or a delivery address of its
 own), at_mcp keeps collected events on disk until a delivery succeeds. An
 account with none keeps nothing for delivery: each notification is only
 recorded as seen, so the queue can't fill with events nobody will take, and

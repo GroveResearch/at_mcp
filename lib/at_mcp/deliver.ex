@@ -119,7 +119,7 @@ defmodule AtMcp.Deliver do
 
   @doc """
   Whether `event` has a receiver: an account's own delivery address, or a
-  callback (`AT_MCP_DELIVER_URL` sets one). An event without one is never
+  callback (`AT_MCP_DELIVERY_URL` sets one). An event without one is never
   kept for delivery. A store used on its own, outside the service, keeps
   everything, for a host that sets its callback later.
   """
