@@ -28,7 +28,7 @@ import { FileStore, MemoryStore } from './store.ts'
 import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
 import { withFileLock } from './lock.ts'
-import { AcceptedTerms, TERMS_PATH, fetchTerms, notAccepted, reconsentCommands, serverName } from './terms.ts'
+import { AcceptedTerms, TERMS_PATH, fetchTerms, notAccepted, readBounded, reconsentCommands, serverName } from './terms.ts'
 import { join } from 'node:path'
 
 export const REDIRECT_URI = 'http://127.0.0.1/callback'
@@ -359,7 +359,7 @@ export class OAuthSessions {
    * server serves none.
    */
   async terms(service: string) {
-    const origin = this.#serviceOrigin(service)
+    const origin = await this.#termsOrigin(service)
     const terms = await fetchTerms(this.config.fetch, origin)
     const accepted = (await this.acceptedTerms.get(origin)) ?? null
     if (!terms) return { origin, terms: null, accepted }
@@ -380,7 +380,7 @@ export class OAuthSessions {
    * accepted is exactly what they read.
    */
   async acceptTerms(service: string, hash: string) {
-    const origin = this.#serviceOrigin(service)
+    const origin = await this.#termsOrigin(service)
     const terms = await fetchTerms(this.config.fetch, origin)
     if (!terms) throw refused('no_terms', `${origin} serves no agent terms (${TERMS_PATH} answered 404); there is nothing to accept`)
     if (terms.hash !== hash) {
@@ -394,6 +394,44 @@ export class OAuthSessions {
     await this.acceptedTerms.set(origin, hash)
     this.config.log('info', `${serverName(origin)}'s agent terms accepted by the person responsible`, { origin, hash, previous })
     return { origin, accepted: hash, previous }
+  }
+
+  /**
+   * Whose terms a sign-in to `service` consents to: its authorization
+   * server's, the origin the signed authorize goes to (`approve`), named by
+   * the resource server's metadata. A server with no such metadata (404) is
+   * taken as the authorization server itself. On Delvetown they are one
+   * origin; behind an entryway they would not be, and setup and sign-in must
+   * check the same one.
+   */
+  async #termsOrigin(service: string): Promise<string> {
+    const origin = this.#serviceOrigin(service)
+    const where = `${origin}/.well-known/oauth-protected-resource`
+    const unavailable = (why: string) =>
+      indeterminate('terms_unavailable', `couldn't find whose terms apply at ${origin}: ${where} ${why}`)
+    const res = await this.config.fetch(where, { headers: { accept: 'application/json' }, redirect: 'manual' })
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => {})
+      return origin
+    }
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {})
+      throw unavailable(`answered HTTP ${res.status}`)
+    }
+    let server: unknown
+    try {
+      const body = await readBounded(res, () => unavailable('is too large'), 64 * 1024)
+      server = (JSON.parse(new TextDecoder().decode(body)) as { authorization_servers?: unknown[] }).authorization_servers?.[0]
+    } catch (err) {
+      if (err instanceof HelperError) throw err
+      throw unavailable('is not JSON')
+    }
+    if (typeof server !== 'string') throw unavailable('names no authorization server')
+    try {
+      return this.#serviceOrigin(server)
+    } catch {
+      throw unavailable(`names ${server}, which is not an https URL`)
+    }
   }
 
   #serviceOrigin(service: string): string {

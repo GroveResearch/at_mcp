@@ -62,8 +62,10 @@ from the agent's side, with at_mcp as a loopback public client:
    `scope` and `login_hint`. Anything else is `preview_mismatch`, and nothing
    is signed.
 4. The server's terms read from `/tos` on its origin (Welcome Mat's ToS-gated
-   validity). A 404 means it has none. Any other failure, or anything but
-   `text/plain`, is `terms_unavailable`, and nothing is signed.
+   validity), on the authorization server's origin. A 404 means it has none.
+   Any other failure, anything but `text/plain`, and text with characters a
+   terminal wouldn't show as written are `terms_unavailable`, and nothing is
+   signed.
 5. The same URL fetched with `Authorization: DPoP <wm+jwt>` and a DPoP proof
    from the login key. The `wm+jwt` is self-signed, with `aud` the server's
    origin and `cnf.jkt` the key's thumbprint. Its `tos_hash` is base64url

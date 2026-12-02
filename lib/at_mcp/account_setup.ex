@@ -2081,7 +2081,9 @@ defmodule AtMcp.AccountSetup do
 
   # Setup and repair: the server's terms, if it serves any, accepted here.
   # Asked of the pairing's own helper, which is told the installation's
-  # accepted terms (`AtMcp.Spaces.Helper.terms_file/0`).
+  # accepted terms (`AtMcp.Spaces.Helper.terms_file/0`). The helper resolves
+  # the service to its authorization server, whose terms a sign-in consents
+  # to, so this checks the same origin the sign-in will.
   defp terms_accepted(service, dependencies) do
     pairing(dependencies, fn deps ->
       case deps.helper.("terms.get", %{service: service}) do

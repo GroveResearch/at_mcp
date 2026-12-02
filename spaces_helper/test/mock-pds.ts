@@ -53,6 +53,10 @@ export type MockPds = {
   termsType?: string
   /** Called after each /tos answer (to change the terms in between) */
   onTermsRead?: () => void
+  /** The authorization server the resource metadata names (default: itself) */
+  authServer?: string
+  /** Serve no resource metadata (404) */
+  noProtectedResource?: boolean
   /** Answer this many signed authorizes use_dpop_nonce, whatever their nonce */
   nonceRefusals?: number
   termsReads: number
@@ -116,7 +120,8 @@ export async function startMockPds(): Promise<MockPds> {
         return url.searchParams.get('handle') === handle ? send(200, { did }) : send(400, { error: 'InvalidRequest' })
       }
       if (url.pathname === '/.well-known/oauth-protected-resource') {
-        return send(200, { resource: origin, authorization_servers: [origin], scopes_supported: [], bearer_methods_supported: ['header'] })
+        if (state.noProtectedResource) return send(404, { error: 'NotFound' })
+        return send(200, { resource: origin, authorization_servers: [state.authServer ?? origin], scopes_supported: [], bearer_methods_supported: ['header'] })
       }
       if (url.pathname === '/.well-known/oauth-authorization-server') return send(200, asMetadata())
       if (url.pathname === '/tos' && req.method === 'GET') {

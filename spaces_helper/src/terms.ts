@@ -65,12 +65,48 @@ export async function fetchTerms(
   } catch {
     throw unavailable('are not UTF-8 text')
   }
+  // What the person accepting reads in a terminal must be what is hashed.
+  const hidden = hiddenCharacter(text)
+  if (hidden) {
+    throw unavailable(
+      `contain ${hidden.name} at character ${hidden.offset} (line ${hidden.line}), which a terminal would not show as written`,
+    )
+  }
   return { origin: new URL(origin).origin, url: url.toString(), text, hash: tosHashOf(text) }
 }
 
-async function readBounded(res: Response, tooLarge: () => HelperError): Promise<Uint8Array> {
+/**
+ * The first character that would make the terms read differently from what
+ * is hashed: a control character other than tab and newline (a carriage
+ * return only before a newline), or a bidirectional embedding, override or
+ * isolate. The PDS refuses the same set at start-up (`hiddenCharacter` in
+ * packages/pds/src/agent-terms.ts): keep them equal.
+ */
+export function hiddenCharacter(text: string): { name: string; offset: number; line: number } | undefined {
+  let line = 1
+  const chars = [...text]
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i].codePointAt(0)!
+    if (c === 0x0a) {
+      line++
+      continue
+    }
+    if (c === 0x09) continue
+    if (c === 0x0d && chars[i + 1] === '\n') continue
+    const control = c < 0x20 || (c >= 0x7f && c <= 0x9f)
+    const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+    if (control || bidi) return { name: `U+${c.toString(16).toUpperCase().padStart(4, '0')}`, offset: i, line }
+  }
+  return undefined
+}
+
+export async function readBounded(
+  res: Response,
+  tooLarge: () => HelperError,
+  max = TERMS_MAX_BYTES,
+): Promise<Uint8Array> {
   const declared = Number(res.headers.get('content-length'))
-  if (declared > TERMS_MAX_BYTES) {
+  if (declared > max) {
     await res.body?.cancel().catch(() => {})
     throw tooLarge()
   }
@@ -82,7 +118,7 @@ async function readBounded(res: Response, tooLarge: () => HelperError): Promise<
     const { done, value } = await reader.read()
     if (done) break
     size += value.byteLength
-    if (size > TERMS_MAX_BYTES) {
+    if (size > max) {
       await reader.cancel().catch(() => {})
       throw tooLarge()
     }

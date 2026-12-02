@@ -14,10 +14,12 @@ itself.
   - A server that refuses that (`tos_changed`) refuses the sign-in with the same message, and nothing is retried.
   - A server that serves no terms (404) gets no hash, as before.
   - Terms that can't be read are `terms_unavailable`, and nothing is signed. That covers any status other than 200 or 404, a content type other than `text/plain`, more than 256 KiB, or text that isn't UTF-8.
+  - Terms containing characters a terminal wouldn't show as written are also `terms_unavailable`, both to read and to sign, so what the person reads is what they accept. Those are control characters other than tab and newline (a carriage return only before a newline), and bidirectional embeddings, overrides and isolates. The message names the character and where it is.
+  - Terms are those of the server's authorization server, which its resource metadata names. That is where a sign-in signs, so `terms`, `setup` and sign-ins all check the same origin. On Delvetown it is the PDS itself.
 - **`setup` and `repair` check the server's terms first,** and stop before making a key or a link while they aren't accepted.
 - **A sign-in asked twice for a new DPoP nonce** is `consent_failed`, never `key_refused`.
 - The Spaces helper's unused `tosHash` setting is gone.
-- **Upgrade:** once Delvetown's PDS serves its agent terms, each installation's person responsible runs `at_mcp-accounts terms` and then `--reconsent HASH`. Until they do, sign-ins go on while the PDS doesn't enforce the terms, and are refused once it does. The PDS turns enforcement on only after this release is out and its counts show who hasn't accepted.
+- **Upgrade:** from the moment Delvetown's PDS serves its agent terms, even before it enforces them, an installation whose person responsible hasn't accepted them can't set up or repair an agent, including recovering a broken one. Once the PDS serves its agent terms, each installation's person responsible runs `at_mcp-accounts terms` and then `--reconsent HASH`. Until they do, sign-ins go on while the PDS doesn't enforce the terms, and are refused once it does. The PDS turns enforcement on only after this release is out and its counts show who hasn't accepted.
 
 ## 0.4.3
 

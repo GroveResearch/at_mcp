@@ -98,7 +98,7 @@ async function withTerms(setup: Partial<MockPds>, run: () => Promise<void>) {
   try {
     await run()
   } finally {
-    for (const k of ['terms', 'termsStatus', 'termsType', 'enforceTerms', 'alwaysTosChanged', 'onTermsRead', 'nonceRefusals'] as const)
+    for (const k of ['terms', 'termsStatus', 'termsType', 'enforceTerms', 'alwaysTosChanged', 'onTermsRead', 'nonceRefusals', 'authServer', 'noProtectedResource'] as const)
       delete pds[k]
   }
 }
@@ -233,6 +233,54 @@ test('a nonce asked for twice is consent_failed, and a tos_changed after a nonce
     assert.equal(out.error.data.class, 'refused')
     assert.equal(out.error.data.code, 'tos_changed')
   })
+})
+
+test('terms with characters a terminal would not show as written are refused, to read and to sign', async () => {
+  const keyFile = join(dir, 'agent.json')
+  for (const [terms, said] of [
+    ['Terms\nPay \u001b[8mhidden\u001b[0m.\n', /U\+001B at character 10 \(line 2\)/],
+    ['Terms v1\rTerms v2\n', /U\+000D at character 8 \(line 1\)/],
+    ['Fee: \u202E01$\n', /U\+202E at character 5/],
+    ['a\n\u2067x\u2069\n', /U\+2067 at character 2 \(line 2\)/],
+    ['c1\u009b31m\n', /U\+009B/],
+  ] as const) {
+    await withTerms({ terms }, async () => {
+      const read = await call('terms.get', { service: pds.url })
+      assert.equal(read.error.data.code, 'terms_unavailable')
+      assert.match(read.error.message, said)
+      assert.match(read.error.message, /which a terminal would not show as written/)
+      const signed = pds.signedAuthorizes
+      const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+      assert.equal(out.error.data.code, 'terms_unavailable')
+      assert.equal(pds.signedAuthorizes, signed)
+    })
+  }
+  // Tabs, CRLF and ordinary non-ASCII text read as written.
+  await withTerms({ terms: 'Terms\r\n\tCafé — “quoted” 日本語\r\n' }, async () => {
+    const read = await call('terms.get', { service: pds.url })
+    assert.ifError(read.error)
+    assert.equal(read.result.terms, 'Terms\r\n\tCafé — “quoted” 日本語\r\n')
+  })
+})
+
+test("terms are the authorization server's, as sign-ins are: read and accepted where the resource metadata points", async () => {
+  const other = await startMockPds()
+  try {
+    other.terms = 'Authorization server terms\n'
+    await withTerms({ terms: 'Resource server terms\n', authServer: other.url }, async () => {
+      const read = (await call('terms.get', { service: pds.url })).result
+      assert.equal(read.origin, other.url)
+      assert.equal(read.terms, 'Authorization server terms\n')
+      const ok = await accept(read.hash)
+      assert.equal(ok.result.origin, other.url)
+    })
+    // No resource metadata: the server is its own authorization server.
+    await withTerms({ terms: 'Terms v1\n', noProtectedResource: true }, async () => {
+      assert.equal((await call('terms.get', { service: pds.url })).result.origin, pds.url)
+    })
+  } finally {
+    await other.close()
+  }
 })
 
 test('terms that cannot be read are indeterminate, and nothing is signed', async () => {
