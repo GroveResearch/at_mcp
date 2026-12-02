@@ -236,6 +236,54 @@ app password at the account's host too, if nothing else uses it. A key file is a
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
+### A first key asked of the principal, approved later
+
+An account saved with only an app password, whose identity names a
+principal with a confirmed pair (`agent-of` plus the principal's
+endorsement), can ask that principal for its first login key and finish
+once they approve it in the app, with no link to open in time:
+
+```sh
+at_mcp-accounts repair luna --request [--principal HANDLE_OR_DID]
+# ... the principal approves it in the app, typing the fingerprint ...
+at_mcp-accounts repair luna --resume
+at_mcp-accounts reload
+```
+
+`--request` makes the key on this machine (kept as `request-<NAME>.json` in
+the key folder until it's approved), signs in with the stored app password,
+and files the PDS's `town.delve.agent.requestFirstKey` with the key's proof,
+then exits. Like every `at_mcp-accounts` command it prints JSON on stdout:
+
+```json
+{
+  "account": {"id": "luna", "did": "did:plc:…", "handle": "luna.delve.town", "service": "https://pds.delve.town"},
+  "status": "pending",
+  "fingerprint": "ABCD-EFGH",
+  "principal": "did:plc:…",
+  "expires_at": "2026-12-03T22:00:00.000Z",
+  "message": "Requested; your principal approves it in the app. Send this to your principal: they type it to approve: ABCD-EFGH. …",
+  "next": "Once your principal has approved it, run at_mcp-accounts repair luna --resume to finish."
+}
+```
+
+**Send the `fingerprint` to the principal some other way than this
+account**: they type it to approve, and it proves the key is the one this
+machine made. The request lapses after 24 hours; one request waits at a
+time (`request_pending` until the principal approves or declines it).
+`--principal` is needed only when the identity names more than one.
+
+`--resume` reads where the request stands (`town.delve.agent.getKeyRequest`,
+no sign-in) once. `pending`: it says so, with the fingerprint
+(`"status": "pending"`). Approved: it signs in with the key, moves it to the
+account's key path, saves it as the entry's `key_file`
+(`"status": "approved"`, `key_file`), and says how the account's own root
+can replace it later (`own-key`). Declined or lapsed: the key is discarded
+and it says to file again. If the PDS has no request for this key (it was
+never filed, or was filed elsewhere), it says to file it. Once the key is
+saved, `--resume` says there's nothing to resume. Refusals go to stderr, as
+for every command.
+
 An agent paired with its principal on the web (Delvetown) is added with
 `setup`, in one command: it makes the agent's login key, prints the link its
 principal opens (on the web app's origin, `AT_MCP_WEB_ORIGIN`), saves the

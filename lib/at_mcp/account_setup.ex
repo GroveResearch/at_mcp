@@ -34,7 +34,9 @@ defmodule AtMcp.AccountSetup do
     show_secret: :boolean,
     begin: :boolean,
     finish: :boolean,
-    address_stdin: :boolean
+    address_stdin: :boolean,
+    request: :boolean,
+    resume: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -400,72 +402,13 @@ defmodule AtMcp.AccountSetup do
   # the new key signs in. On a machine with no entry for NAME, --did names
   # the agent: its PDS and handle come from its DID document, and the
   # account is saved once the new key signs in.
+  # A first key asked of the principal, approved later in the app
+  # (`AtMcp.KeyRequest`): --request files it and exits; --resume checks once.
   defp dispatch(["repair", id], opts, dependencies) do
-    with :ok <- node_ready(dependencies, :always),
-         :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
-         :ok <- if(opts[:cancel], do: :cancel, else: :ok),
-         :ok <- wait_valid(opts),
-         {:ok, accounts} <- AccountConfig.load(path(opts)),
-         {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
-         service = current["service"],
-         wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
-         {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
-         {:ok, paired} <-
-           pairing(dependencies, fn deps ->
-             AtMcp.Pairing.repair(
-               %{
-                 did: current["did"],
-                 principal: opts[:principal],
-                 service: service,
-                 key_file: pending["key_file"],
-                 resume: resume,
-                 scope: AtMcp.Spaces.scope_for(current["did"], service),
-                 web_origin: AtMcp.Network.web_origin(),
-                 wait_ms: wait_ms(opts),
-                 # Cancelled from another terminal while this waits.
-                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id, pending["key_file"]) end,
-                 # Each link made under the pairing's lock, and recorded
-                 # before it is shown (`AtMcp.Pairing.Pending.link/2`).
-                 linking: &AtMcp.Pairing.Pending.link(id, pending["key_file"], &1, &2)
-               },
-               deps
-             )
-           end)
-           |> unsettled(id, pending["key_file"]),
-         key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
-         # As setup's: under the pairing's lock and the DID's, not after a
-         # cancel; the new key placed and the account saved before the
-         # pairing is forgotten (`install_key/5`).
-         {:ok, saved} <-
-           AtMcp.Pairing.Pending.commit(id, pending["key_file"], fn ->
-             install_key(
-               pending["key_file"],
-               key_file,
-               current["did"],
-               new? == false,
-               fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
-               fn -> saved_with(path(opts), current["did"], key_file) end
-             )
-           end)
-           |> found_but_cancelled("repair", id, nil, paired.did, pending["key_file"]) do
-      {:ok,
-       %{
-         account: public(saved),
-         key_file: key_file,
-         fingerprint: paired.fingerprint,
-         next:
-           "Done; this command exits now. The agent signs in with its new key when the service runs it. " <>
-             reload_message() <>
-             if(new? == :keyless,
-               do:
-                 " This key was approved by your principal. If you hold this account's password, run at_mcp-accounts own-key #{id} to replace it with a key under your own root.",
-               else: ""
-             )
-       }}
-    else
-      :cancel -> cancel_pairing(id, "repair", opts, dependencies)
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :usage}
+    cond do
+      opts[:request] -> request_first_key(id, opts, dependencies)
+      opts[:resume] -> resume_first_key(id, opts, dependencies)
+      true -> repair_paired(id, opts, dependencies)
     end
   end
 
@@ -673,6 +616,230 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(_, _, _), do: {:error, :usage}
+
+  # The pending first-key request's key, kept under the account's name until
+  # the principal approves it (a refiling reuses it: the PDS answers the
+  # same request for the same key).
+  defp request_key_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "request-#{id}.json")
+
+  defp request_first_key(id, opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         :ok <- if(is_binary(current["key_file"]), do: {:error, :has_login_key}, else: :ok),
+         password when is_binary(password) <- current["password"] || {:error, :no_app_password},
+         {:ok, session} <- login(current["handle"], password, current["service"], dependencies),
+         :ok <-
+           if(ProtoRune.Session.did(session) == current["did"],
+             do: :ok,
+             else: {:error, :account_identity_changed}
+           ),
+         {:ok, filed} <-
+           pairing(dependencies, fn deps ->
+             file = Keyword.get(dependencies, :file_key_request, &AtMcp.KeyRequest.file/4)
+             file.(session, request_key_file(id), opts[:principal], deps)
+           end) do
+      {:ok,
+       %{
+         account: public(current),
+         status: filed.status,
+         fingerprint: filed.fingerprint,
+         expires_at: filed.expires_at,
+         principal: filed.principal,
+         message:
+           "Requested; your principal approves it in the app. Send this to your principal: they type it to approve: #{filed.fingerprint}. " <>
+             "Send it some way other than this account (a message from you, not from the agent): it proves the key is the one this machine made. " <>
+             "The request lapses after 24 hours" <>
+             if(filed.expires_at, do: " (#{filed.expires_at})", else: "") <>
+             ". The key stays on this machine and isn't used until it's approved.",
+         next:
+           "Once your principal has approved it, run at_mcp-accounts repair #{id} --resume to finish."
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  defp resume_first_key(id, opts, dependencies) do
+    pending = request_key_file(id)
+
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         :ok <- if(is_binary(current["key_file"]), do: {:error, :already_keyed}, else: :ok),
+         :ok <- if(File.exists?(pending), do: :ok, else: {:error, :no_key_request}),
+         {:ok, did_key} <- pending_did_key(pending, dependencies),
+         status = Keyword.get(dependencies, :key_request_status, &AtMcp.KeyRequest.status/4),
+         {:ok, state} <-
+           pairing(dependencies, &status.(current["service"], current["did"], did_key, &1)) do
+      fingerprint = AtMcp.Pairing.fingerprint(did_key)
+
+      case state.status do
+        "approved" ->
+          finish_first_key(id, opts, current, pending, fingerprint, dependencies)
+
+        "pending" ->
+          {:ok,
+           %{
+             account: public(current),
+             status: "pending",
+             fingerprint: fingerprint,
+             message:
+               "Still waiting: your principal hasn't approved it yet (fingerprint #{fingerprint})" <>
+                 if(state.expires_at, do: "; it lapses at #{state.expires_at}", else: "") <>
+                 ". Run the same command again later."
+           }}
+
+        "declined" ->
+          request_over(pending, :key_request_declined)
+
+        "expired" ->
+          request_over(pending, :key_request_expired)
+
+        "none" ->
+          {:error, :key_request_unknown}
+      end
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  defp pending_did_key(pending, dependencies) do
+    case pairing(dependencies, & &1.helper.("key.public", %{keyFile: pending})) do
+      {:ok, %{"didKey" => "did:key:" <> _ = did_key}} ->
+        {:ok, did_key}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         AtMcp.Effects.Failure.new(:indeterminate,
+           message: "The Spaces helper's answer about the pending key wasn't a key."
+         )}
+    end
+  end
+
+  # A request that ended without approval: its key goes, so the next
+  # --request makes a new one.
+  defp request_over(pending, reason) do
+    File.rm(pending)
+    {:error, reason}
+  end
+
+  # Approved: the key signs in now, then it takes its place at the
+  # account's key path (never over another) and is added to the entry as it
+  # is now.
+  defp finish_first_key(id, opts, current, pending, fingerprint, dependencies) do
+    did = current["did"]
+    final = AtMcp.Spaces.key_path(did)
+
+    # Placed as every pairing's key is (`install_key/6`): under the DID's
+    # lock, never over another key, and taken back if the save fails. Only
+    # the key is added to the entry, as it is when it's saved.
+    with {:ok, _verified} <- key_login(did, pending, dependencies),
+         {:ok, saved} <-
+           install_key(
+             pending,
+             final,
+             did,
+             false,
+             fn ->
+               case AccountConfig.change(path(opts), id, fn
+                      %{"key_file" => k} when is_binary(k) -> {:error, :key_added_meanwhile}
+                      row -> {:ok, Map.put(row, "key_file", final)}
+                    end) do
+                 {:ok, _} = ok -> ok
+                 {:error, reason} -> {:error, {:first_key_not_saved, reason, pending}}
+               end
+             end,
+             fn -> saved_with(path(opts), did, final) end
+           ) do
+      File.rm(pending)
+
+      {:ok,
+       %{
+         account: public(saved),
+         status: "approved",
+         key_file: final,
+         fingerprint: fingerprint,
+         message:
+           "Approved: the key signs this account in, and it is saved as its key_file. This key was approved by your principal. If you hold this account's password, run at_mcp-accounts own-key #{id} to replace it with a key under your own root.",
+         next: reload_message()
+       }}
+    end
+  end
+
+  defp repair_paired(id, opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
+         :ok <- if(opts[:cancel], do: :cancel, else: :ok),
+         :ok <- wait_valid(opts),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
+         service = current["service"],
+         wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
+         {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
+         {:ok, paired} <-
+           pairing(dependencies, fn deps ->
+             AtMcp.Pairing.repair(
+               %{
+                 did: current["did"],
+                 principal: opts[:principal],
+                 service: service,
+                 key_file: pending["key_file"],
+                 resume: resume,
+                 scope: AtMcp.Spaces.scope_for(current["did"], service),
+                 web_origin: AtMcp.Network.web_origin(),
+                 wait_ms: wait_ms(opts),
+                 # Cancelled from another terminal while this waits.
+                 cancelled?: fn -> AtMcp.Pairing.Pending.cancelled?(id, pending["key_file"]) end,
+                 # Each link made under the pairing's lock, and recorded
+                 # before it is shown (`AtMcp.Pairing.Pending.link/2`).
+                 linking: &AtMcp.Pairing.Pending.link(id, pending["key_file"], &1, &2)
+               },
+               deps
+             )
+           end)
+           |> unsettled(id, pending["key_file"]),
+         key_file = current["key_file"] || AtMcp.Spaces.key_path(current["did"]),
+         # As setup's: under the pairing's lock and the DID's, not after a
+         # cancel; the new key placed and the account saved before the
+         # pairing is forgotten (`install_key/5`).
+         {:ok, saved} <-
+           AtMcp.Pairing.Pending.commit(id, pending["key_file"], fn ->
+             install_key(
+               pending["key_file"],
+               key_file,
+               current["did"],
+               new? == false,
+               fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
+               fn -> saved_with(path(opts), current["did"], key_file) end
+             )
+           end)
+           |> found_but_cancelled("repair", id, nil, paired.did, pending["key_file"]) do
+      {:ok,
+       %{
+         account: public(saved),
+         key_file: key_file,
+         fingerprint: paired.fingerprint,
+         next:
+           "Done; this command exits now. The agent signs in with its new key when the service runs it. " <>
+             reload_message() <>
+             if(new? == :keyless,
+               do:
+                 " This key was approved by your principal. If you hold this account's password, run at_mcp-accounts own-key #{id} to replace it with a key under your own root.",
+               else: ""
+             )
+       }}
+    else
+      :cancel -> cancel_pairing(id, "repair", opts, dependencies)
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
 
   # What `connection` prints for an account, and what `setup` ends with.
   # The grant is issued here, so its id is said beside it: a script that
@@ -2207,6 +2374,10 @@ defmodule AtMcp.AccountSetup do
                  service, and writes its connection, as connection does)
       repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
                   [--cancel [--force]]
+      repair NAME --request [--principal HANDLE_OR_DID]
+                             (asks the principal for a first key, approved
+                              later in the app; prints the fingerprint)
+      repair NAME --resume   (finishes it once approved)
       rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
@@ -2412,6 +2583,42 @@ defmodule AtMcp.AccountSetup do
   defp message({:saved_as, other}),
     do:
       "This network account is already saved here as #{other}. Run repair #{other} (without --did): an account saved without a login key gets its first one that way."
+
+  defp message(:has_login_key),
+    do:
+      "This account already has a login key here; a first-key request is for an account that has none. Nothing was changed."
+
+  defp message(:no_app_password),
+    do:
+      "A first-key request is filed with the account's stored app password, and this account has none. Add it first: update NAME --password-stdin."
+
+  defp message(:no_key_request),
+    do:
+      "There is no first-key request from this installation for this account. File one: repair NAME --request."
+
+  defp message(:key_request_declined),
+    do:
+      "Your principal declined the request, so its key was discarded. File again if you like: repair NAME --request (a new key is made)."
+
+  defp message(:key_request_expired),
+    do:
+      "The request lapsed without approval (after 24 hours), so its key was discarded. File again: repair NAME --request."
+
+  defp message(:key_request_unknown),
+    do:
+      "The PDS has no request for this key (it was never filed, or was filed elsewhere). File it: repair NAME --request."
+
+  defp message(:already_keyed),
+    do:
+      "This account already has its login key saved here: there is nothing to resume. Nothing was changed."
+
+  defp message({:first_key_not_saved, reason, key_file}),
+    do:
+      "The key was approved and signs in, but the account wasn't saved (#{message(reason)}); the key is kept at #{key_file}. Once that's fixed, run the same repair --resume again."
+
+  defp message(:key_added_meanwhile),
+    do:
+      "The account gained another login key meanwhile, so the approved one wasn't saved over it."
 
   defp message(:duplicate_did),
     do:

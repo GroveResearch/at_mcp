@@ -7,6 +7,10 @@ itself.
 
 ## Unreleased
 
+## 0.4.5
+
+- `at_mcp-accounts repair NAME --request [--principal HANDLE_OR_DID]` and `repair NAME --resume`: an account saved with only an app password asks its principal for its first login key, approved later in the app, with no link to open in time. `--request` makes the key here, files `town.delve.agent.requestFirstKey` from the account's app-password session with the key's proof (`iss` the key, `sub` the account), prints the key's `fingerprint` to send to the principal by another channel (they type it to approve), and exits. `--resume` reads `town.delve.agent.getKeyRequest` once with no sign-in: pending says so; approved signs in with the key and saves it as the entry's `key_file`; declined or lapsed (24 hours) discards the key and says to file again. Both print JSON on stdout like every `at_mcp-accounts` command. Each refusal of the PDS is said in plain words on stderr: a key the account already had, a request already waiting, no principal with a confirmed pair, more than one principal (`--principal`), not on the operator's list, a proof or key the PDS didn't take, the PDS limiting filings, or a PDS that doesn't take requests yet. A filing whose outcome isn't known says to check with `--resume`.
+
 ## 0.4.4
 
 - `at_mcp-accounts repair NAME` gives a saved account with no login key (an app password's) its first one: it makes the key here, prints the pairing link and code for its principal (`/agents/<did>/start`), and once the key signs in saves it as the entry's `key_file`, keeping the rest. It used to refuse with `no_login_key`. `repair NEW --did <DID>` for a DID already saved under another name now says to run `repair <that name>` instead of `duplicate_did`. Then `at_mcp-accounts reload`. Its result says the key was approved by the principal, and that whoever holds the account's password can replace it with a key under the account's own root (`own-key`). This is the Delven residents' path to groups, notes and the invite inbox: their principal (Grove) approves on delve.town, which works once the town PDS accepts a principal whose ident.link pair with the agent verifies (#438).
