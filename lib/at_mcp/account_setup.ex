@@ -442,7 +442,7 @@ defmodule AtMcp.AccountSetup do
                pending["key_file"],
                key_file,
                current["did"],
-               not new?,
+               new? == false,
                fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
                fn -> saved_with(path(opts), current["did"], key_file) end
              )
@@ -1478,17 +1478,21 @@ defmodule AtMcp.AccountSetup do
           do: {:ok, current, false},
           else: {:error, :account_identity_changed}
 
-      {:ok, _} ->
-        {:error, :no_login_key}
+      # A saved account with no login key yet (an app password's, say): the
+      # pairing gives it its first key, saved as its key_file.
+      {:ok, current} ->
+        if opts[:did] in [nil, current["did"]],
+          do: {:ok, current, :keyless},
+          else: {:error, :account_identity_changed}
 
       _ ->
         with "did:" <> _ = did <- opts[:did] || {:error, :not_found},
              :ok <- name_valid(id, "given"),
              :ok <-
-               if(Enum.any?(accounts, &(&1["did"] == did)),
-                 do: {:error, :duplicate_did},
-                 else: :ok
-               ),
+               (case Enum.find(accounts, &(&1["did"] == did)) do
+                  nil -> :ok
+                  saved -> {:error, {:saved_as, saved["id"]}}
+                end),
              {:ok, %{service: service, handle: handle}} <-
                pairing(dependencies, &AtMcp.Pairing.service_of(did, &1)) do
           {:ok,
@@ -1582,6 +1586,13 @@ defmodule AtMcp.AccountSetup do
          {:ok, _} = saved <- AccountConfig.add(file, account) do
       saved
     else
+      {:error, reason} -> {:error, {:not_saved_repair, reason}}
+    end
+  end
+
+  defp save_repaired(file, account, :keyless) do
+    case AccountConfig.update(file, account["id"], account) do
+      {:ok, _} = saved -> saved
       {:error, reason} -> {:error, {:not_saved_repair, reason}}
     end
   end
@@ -2382,6 +2393,10 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
+
+  defp message({:saved_as, other}),
+    do:
+      "This network account is already saved here as #{other}. Run repair #{other} (without --did): an account saved without a login key gets its first one that way."
 
   defp message(:duplicate_did),
     do:

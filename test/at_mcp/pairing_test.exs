@@ -2214,6 +2214,56 @@ defmodule AtMcp.PairingTest do
     assert saved["key_file"] == key_file
   end
 
+  # A saved account with no login key (an app password's): repair pairs its
+  # first key and saves it as the account's key_file, keeping the rest.
+  test "repair gives a saved account with no login key its first one", %{path: path} do
+    base = fakes()
+
+    get_json = fn
+      @plc <> "/" <> @agent ->
+        {:ok,
+         %{
+           "alsoKnownAs" => ["at://scout.example", "https://ident.link/agent-of/" <> @principal],
+           "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => @service}]
+         }}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    {:ok, _} =
+      AtMcp.AccountConfig.add(path, %{
+        "id" => "scout",
+        "did" => @agent,
+        "handle" => "scout.example",
+        "password" => "fixture-password",
+        "service" => @service
+      })
+
+    # Its DID under a new name points at the saved one.
+    assert {:error, {:saved_as, "scout"} = saved_as} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "other", "--did", @agent],
+               pairing: %{base | get_json: get_json}
+             )
+
+    assert AtMcp.AccountSetup.said(saved_as) =~ "Run repair scout"
+
+    assert {:ok, %{account: account, key_file: key_file}} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"],
+               pairing: %{base | get_json: get_json}
+             )
+
+    assert account["did"] == @agent
+    assert key_file == AtMcp.Spaces.key_path(@agent)
+    assert File.exists?(key_file)
+    assert_received {:proved, %{lxm: "town.delve.agent.enrollKey", sub: @agent}}
+
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == key_file
+    assert saved["password"] == "fixture-password"
+    assert saved["id"] == "scout"
+  end
+
   # The DID's directory unreachable is said as that, not as a document
   # naming no PDS, and doesn't send the operator to --service.
   test "repair --did with the directory unreachable says so", %{path: path} do
