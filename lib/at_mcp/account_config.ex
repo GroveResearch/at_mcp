@@ -209,6 +209,28 @@ defmodule AtMcp.AccountConfig do
     end
   end
 
+  @doc """
+  Change the account named `id` as it is in the file now, under the file's
+  lock: `change` gets the current row and answers `{:ok, new_row}` or
+  `{:error, reason}`. For a change decided long after the row was read (a
+  pairing that waited), so nothing written meanwhile is lost. The name and
+  DID can't change.
+  """
+  def change(path, id, change)
+      when is_binary(path) and is_binary(id) and is_function(change, 1) do
+    mutate(path, fn accounts ->
+      with %{} = current <- Enum.find(accounts, &(&1["id"] == id)) || {:error, :not_found},
+           {:ok, account} <- change.(current),
+           :ok <- validate(account),
+           true <-
+             (account["id"] == id and account["did"] == current["did"]) ||
+               {:error, :account_identity_changed} do
+        {:ok, Enum.map(accounts, fn row -> if row["id"] == id, do: account, else: row end),
+         account}
+      end
+    end)
+  end
+
   @doc "Remove saved credentials only; whether the account is running or disconnected, and its history, are separate."
   def remove(path, id) when is_binary(path) and is_binary(id) do
     mutate(path, fn accounts ->

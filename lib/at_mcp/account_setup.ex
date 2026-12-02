@@ -442,7 +442,7 @@ defmodule AtMcp.AccountSetup do
                pending["key_file"],
                key_file,
                current["did"],
-               not new?,
+               new? == false,
                fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
                fn -> saved_with(path(opts), current["did"], key_file) end
              )
@@ -455,7 +455,12 @@ defmodule AtMcp.AccountSetup do
          fingerprint: paired.fingerprint,
          next:
            "Done; this command exits now. The agent signs in with its new key when the service runs it. " <>
-             reload_message()
+             reload_message() <>
+             if(new? == :keyless,
+               do:
+                 " This key was approved by your principal. If you hold this account's password, run at_mcp-accounts own-key #{id} to replace it with a key under your own root.",
+               else: ""
+             )
        }}
     else
       :cancel -> cancel_pairing(id, "repair", opts, dependencies)
@@ -1478,17 +1483,21 @@ defmodule AtMcp.AccountSetup do
           do: {:ok, current, false},
           else: {:error, :account_identity_changed}
 
-      {:ok, _} ->
-        {:error, :no_login_key}
+      # A saved account with no login key yet (an app password's, say): the
+      # pairing gives it its first key, saved as its key_file.
+      {:ok, current} ->
+        if opts[:did] in [nil, current["did"]],
+          do: {:ok, current, :keyless},
+          else: {:error, :account_identity_changed}
 
       _ ->
         with "did:" <> _ = did <- opts[:did] || {:error, :not_found},
              :ok <- name_valid(id, "given"),
              :ok <-
-               if(Enum.any?(accounts, &(&1["did"] == did)),
-                 do: {:error, :duplicate_did},
-                 else: :ok
-               ),
+               (case Enum.find(accounts, &(&1["did"] == did)) do
+                  nil -> :ok
+                  saved -> {:error, {:saved_as, saved["id"]}}
+                end),
              {:ok, %{service: service, handle: handle}} <-
                pairing(dependencies, &AtMcp.Pairing.service_of(did, &1)) do
           {:ok,
@@ -1582,6 +1591,19 @@ defmodule AtMcp.AccountSetup do
          {:ok, _} = saved <- AccountConfig.add(file, account) do
       saved
     else
+      {:error, reason} -> {:error, {:not_saved_repair, reason}}
+    end
+  end
+
+  # Only the key is added, to the entry as it is now: anything changed while
+  # the pairing waited (its password, say) stays. An entry that gained a key
+  # meanwhile keeps it, and this one isn't saved.
+  defp save_repaired(file, account, :keyless) do
+    case AccountConfig.change(file, account["id"], fn
+           %{"key_file" => k} when is_binary(k) -> {:error, :key_added_meanwhile}
+           row -> {:ok, Map.put(row, "key_file", account["key_file"])}
+         end) do
+      {:ok, _} = saved -> saved
       {:error, reason} -> {:error, {:not_saved_repair, reason}}
     end
   end
@@ -2236,6 +2258,14 @@ defmodule AtMcp.AccountSetup do
     do:
       "#{message(reason)} Its key is in two places: #{pending_key}, which the pending pairing keeps, and a copy at #{target}, which couldn't be taken back. Run the same command again once that is fixed; it uses the same key."
 
+  defp message({:not_saved_repair, :not_found}),
+    do:
+      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept: run repair NAME --did <its DID> to save it under a name again; it signs in with the same key."
+
+  defp message({:not_saved_repair, :key_added_meanwhile}),
+    do:
+      "The account gained another login key while the pairing waited (key NAME --key-file, say), so this one wasn't saved over it. The pending pairing and its key are kept; nothing was changed."
+
   defp message({:not_saved_repair, reason}),
     do:
       "#{message(reason)} The agent's new key signs in, but the account wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same repair command again; it signs in with the same key and saves the account."
@@ -2359,10 +2389,6 @@ defmodule AtMcp.AccountSetup do
   defp message(:no_confirmed_principal),
     do: "ident.link confirms no principal for this agent. Give the principal with --principal."
 
-  defp message(:no_login_key),
-    do:
-      "This account has no login key, so it has nothing to repair. Use key NAME --key-file to give it one."
-
   defp message(:invalid_agent_name),
     do:
       "Without --handle, NAME is the start of the agent's handle: letters, digits and inner hyphens, at most 63."
@@ -2382,6 +2408,10 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
+
+  defp message({:saved_as, other}),
+    do:
+      "This network account is already saved here as #{other}. Run repair #{other} (without --did): an account saved without a login key gets its first one that way."
 
   defp message(:duplicate_did),
     do:
