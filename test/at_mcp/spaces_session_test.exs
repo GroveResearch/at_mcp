@@ -9943,6 +9943,106 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # #423: through the tool, as a client reads it. Each of the PDS's
+    # refusals, at the 400 or 403 it comes with, is its documented code with
+    # at_mcp's own words and what retrying can do, never upstream_rejected.
+    test "adopt_agent's refusals reach the client as their documented codes, at 400 and 403",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal) end)
+      state = %{effects: ctx.effects, tools: "full"}
+      args = %{"agent" => "did:plc:someagentxxxxxxxxxxxxxxx"}
+
+      cases = [
+        {"NotAllowlisted", "not_allowlisted", "no", "isn't open to adoption"},
+        {"AgentNotFound", "agent_not_found", "no", "isn't an active account"},
+        {"PrincipalRecorded", "already_managed", "no", "never replaces one"},
+        {"NotDeclared", "not_declared", "no", "ident.link/agent-of/"},
+        {"EndorsementRequired", "endorsement_required", "no", "endorse_agent"},
+        {"EndorsementUnconfirmed", "endorsement_unconfirmed", "after", "Trying again later"},
+        {"PrincipalInactive", "principal_inactive", "no", "active member"},
+        {"AdoptCycle", "adopt_cycle", "no", "its chain"},
+        {"ChainTooDeep", "chain_too_deep", "no", "8 links"}
+      ]
+
+      for status <- [400, 403], {error, code, retry, words} <- cases do
+        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
+
+        assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
+                 AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
+
+        assert structured.code == code, "#{error} at #{status}: #{inspect(structured)}"
+        assert structured.retry == retry, "#{error} at #{status}"
+        assert structured.http_status == status
+        assert text =~ words, "#{error}"
+        assert text =~ "Nothing changed"
+        refute text =~ "the account's service answered"
+        refute structured.code == "upstream_rejected"
+      end
+
+      # The PDS limiting adoptions, and a PDS without the method.
+      for {status, error, code, retry} <- [
+            {429, "RateLimitExceeded", "rate_limited", "after"},
+            {501, "MethodNotImplemented", "adoption_not_served", "no"},
+            {400, "MethodNotImplemented", "adoption_not_served", "no"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
+
+        assert {:ok, %{isError: true, structuredContent: structured}, _} =
+                 AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
+
+        assert {structured.code, structured.retry} == {code, retry}, "#{error} at #{status}"
+      end
+
+      # Accepted: a result, not an error.
+      Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal)
+
+      assert {:ok, %{content: [%{text: adopted}]} = result, _} =
+               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
+
+      refute Map.get(result, :isError)
+      assert adopted =~ "Adopted did:plc:someagentxxxxxxxxxxxxxxx"
+    end
+
+    test "adopt_agent's refusals made before sending reach the client as their documented codes",
+         ctx do
+      state = %{effects: ctx.effects, tools: "full"}
+      args = %{"agent" => "did:plc:someagentxxxxxxxxxxxxxxx"}
+
+      # Not a principal: no rotation key.
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
+               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
+
+      assert {structured.code, structured.retry} == {"not_a_principal", "no"}
+      assert text =~ "at_mcp-accounts rotation-key NAME"
+      refute_received {:agent_route, :adopt, _}
+
+      # A browser sign-in without adoptAgent, and no key to sign in again with.
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
+
+      {:ok, _} =
+        AtMcp.AccountConfig.update(AtMcp.AccountConfig.path(), "principal", %{
+          "id" => "principal",
+          "handle" => "agent.test",
+          "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
+          "service" => ctx.fake_service,
+          "password" => "app-pass-word",
+          "rotation_key" => @rotation
+        })
+
+      assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
+               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
+
+      assert {structured.code, structured.retry} == {"adoption_not_allowed", "no"}
+      assert text =~ "at_mcp-accounts login NAME again to allow adoption"
+      refute_received {:agent_route, :adopt, _}
+    end
+
     # Story 9's path: a principal starts its agent again on this
     # installation. The agent's own running account, held on its old key's
     # refusal, is told the new key is there (its hold ends on that:
