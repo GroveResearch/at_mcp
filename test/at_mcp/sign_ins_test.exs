@@ -104,6 +104,119 @@ defmodule AtMcp.SignInsTest do
              )
   end
 
+  # For a script that can't hold a prompt open: --begin prints the link, and
+  # --finish --address-stdin, in another process, takes the address the
+  # browser ended on. The helper keeps the sign-in's state between them
+  # (spaces_helper's own tests); here, what at_mcp-accounts asks of it and
+  # says, and that the address, a secret, is never said back.
+  describe "login in two steps" do
+    setup %{path: path} do
+      add_elsewhere(path)
+      log = Path.join(System.tmp_dir!(), "fake-log-#{System.unique_integer([:positive])}")
+      fixture = Path.join(System.tmp_dir!(), "fake-fixture-#{System.unique_integer([:positive])}")
+      System.put_env("FAKE_LOG", log)
+      System.put_env("FAKE_FIXTURE", fixture)
+
+      on_exit(fn ->
+        System.delete_env("FAKE_LOG")
+        System.delete_env("FAKE_FIXTURE")
+        File.rm(log)
+        File.rm(fixture)
+      end)
+
+      helper = [
+        script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__),
+        enabled: true,
+        state_dir: Path.join(System.tmp_dir!(), "two-step-#{System.unique_integer([:positive])}")
+      ]
+
+      calls = fn ->
+        log |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+      end
+
+      %{helper: helper, calls: calls, fixture: fixture}
+    end
+
+    test "--begin prints the link and asks the helper to keep the sign-in for another process",
+         %{path: path, helper: helper, calls: calls} do
+      assert {:ok, %{url: url, expires_at: expires_at, next: next}} =
+               AtMcp.AccountSetup.execute(["--file", path, "login", "remote", "--begin"],
+                 helper_opts: helper
+               )
+
+      assert url =~ "https://pds.invalid/oauth/authorize"
+      assert {:ok, _, _} = DateTime.from_iso8601(expires_at)
+      assert next =~ "at_mcp-accounts login remote --finish --address-stdin"
+
+      assert [%{"params" => %{"persist" => true, "did" => "did:plc:remote", "scope" => _}}] =
+               Enum.filter(calls.(), &(&1["method"] == "oauth.begin"))
+
+      # Nothing is recorded as signed in yet.
+      assert SignIns.status("did:plc:remote") == nil
+    end
+
+    test "--finish --address-stdin takes the address from standard input, records the sign-in, and never says the address",
+         %{path: path, helper: helper, calls: calls, fixture: fixture} do
+      address = "http://127.0.0.1/callback?state=st&code=secret-code-xyz&iss=https%3A%2F%2Fpds"
+      File.write!(fixture, Jason.encode!(%{signs_in_as: "did:plc:remote"}))
+
+      assert {:ok, %{signed_in: true, until: until} = done} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", path, "login", "remote", "--finish", "--address-stdin"],
+                 helper_opts: helper,
+                 address: fn -> address <> "\n" end
+               )
+
+      assert [%{"params" => %{"url" => ^address}}] =
+               Enum.filter(calls.(), &(&1["method"] == "oauth.finish"))
+
+      assert %{status: "active", until: ^until} = SignIns.status("did:plc:remote")
+      refute Jason.encode!(done) =~ "secret-code-xyz"
+
+      # Another account than the one named: nothing recorded, the address
+      # not said.
+      File.write!(fixture, Jason.encode!(%{signs_in_as: "did:plc:someone-else"}))
+
+      assert {:error, :account_identity_changed} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", path, "login", "remote", "--finish", "--address-stdin"],
+                 helper_opts: helper,
+                 address: fn -> address end
+               )
+
+      refute AtMcp.AccountSetup.said(:account_identity_changed) =~ "secret-code-xyz"
+    end
+
+    test "the two steps are asked for plainly: not both, --address-stdin with --finish, and an address given",
+         %{path: path} do
+      for args <- [
+            ["login", "remote", "--begin", "--finish", "--address-stdin"],
+            ["login", "remote", "--begin", "--address-stdin"]
+          ] do
+        assert {:error, :usage} = AtMcp.AccountSetup.execute(["--file", path | args])
+      end
+
+      assert {:error, :address_stdin_required} =
+               AtMcp.AccountSetup.execute(["--file", path, "login", "remote", "--finish"])
+
+      assert AtMcp.AccountSetup.said(:address_stdin_required) =~ "--address-stdin"
+
+      assert {:error, :no_address} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", path, "login", "remote", "--finish", "--address-stdin"],
+                 address: fn -> "  \n" end,
+                 finish_sign_in: fn _ -> flunk("nothing to finish with") end
+               )
+
+      assert {:error, :no_address} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", path, "login", "remote", "--finish", "--address-stdin"],
+                 address: fn -> :eof end,
+                 finish_sign_in: fn _ -> flunk("nothing to finish with") end
+               )
+    end
+  end
+
   # Not a refresh error deep in a pass: what it needs, and the command.
   test "an app-password account with no OAuth session is told what Spaces need, and how" do
     session = %ProtoRune.Atproto.Session{did: "did:plc:remote", handle: "remote.example"}

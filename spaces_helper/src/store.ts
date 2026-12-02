@@ -50,6 +50,27 @@ export class FileStore<V> {
   keys(): Promise<string[]> {
     return this.#serial(async () => Object.keys(await this.#read()))
   }
+
+  /** The value at `key`, removed in the same locked read and write: once. */
+  take(key: string): Promise<V | undefined> {
+    return this.#serial(async () => {
+      const all = await this.#read()
+      if (!(key in all)) return undefined
+      const value = all[key]
+      delete all[key]
+      await writePrivateJson(this.path, all)
+      return value
+    })
+  }
+
+  /** Removes every entry `drop` says to, in one locked read and write. */
+  prune(drop: (value: V) => boolean): Promise<void> {
+    return this.#serial(async () => {
+      const all = await this.#read()
+      const kept = Object.fromEntries(Object.entries(all).filter(([, v]) => !drop(v)))
+      if (Object.keys(kept).length !== Object.keys(all).length) await writePrivateJson(this.path, kept)
+    })
+  }
 }
 
 /** The same interface in memory, for state that lives only during a login. */
