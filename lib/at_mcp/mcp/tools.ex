@@ -912,7 +912,8 @@ defmodule AtMcp.MCP.Tools do
   @start_refusals %{
     start_not_stopper:
       ~L"Trying again will not help until this account holds a stop of its own, or the agent is held, and its ident.link pair with the agent is verified live.",
-    start_not_principal: ~L"Trying again will not help: an agent can't start itself.",
+    start_not_principal:
+      ~L"Trying again will not help: only one of the agent's principals can start it.",
     start_caller_stopped:
       ~L"Trying again will not help until this account's own principal starts it.",
     start_caller_paused:

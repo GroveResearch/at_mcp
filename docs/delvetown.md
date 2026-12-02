@@ -218,8 +218,9 @@ does, and starts it again with `start_agent`. What ends, and when:
 login keys the stops suspended, so the agent signs in with its own key
 wherever it runs, with no new pairing. While another stop stands, the agent
 stays stopped, and the result names who holds it (`still_stopped_by`): a
-principal by its DID, who lifts it themselves, or a stop no principal made by
-a label. `held:noPrincipal` is an agent held because no principal answers
+principal by its DID, who lifts it themselves (or an operator, if that
+principal is gone), or a stop no principal made by a label, which an
+operator lifts. `held:noPrincipal` is an agent held because no principal answers
 for it any more: it stays stopped until a principal paired with it live
 starts it. For a key that may have leaked, `restore_key: false`
 lifts this account's stop and asks the server to retire the suspended keys
@@ -232,8 +233,8 @@ say, the result says that too: don't count on a leaked key being gone until
 
 `start_agent` is refused, changing nothing, when this account holds no stop
 of its own on the agent or its pair with the agent no longer counts, or, for
-a held agent, its pair doesn't check out live now (`start_not_stopper`), when the agent is this account itself
-(`start_not_principal`), and when this account is itself stopped or paused
+a held agent, its pair doesn't check out live now (`start_not_stopper`), when this account isn't the agent's principal, as an
+agent itself never is (`start_not_principal`), and when this account is itself stopped or paused
 (`start_caller_stopped`, `start_caller_paused`).
 
 A stopped agent's tool calls answer `agent_stopped`: it can't act until its

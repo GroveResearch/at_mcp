@@ -1445,6 +1445,19 @@ defmodule AtMcp.Reading do
   # it; where the answer doesn't, unknown, never assumed.
   defp start_keys(%{"retire_requested" => true} = r) do
     case {r["keys_retired"], r["keys_restored"]} do
+      # The old keys retired, and a key enrolled while it was stopped came
+      # back with the last lift: both as the PDS says them.
+      {n, m} when is_integer(n) and n > 0 and is_integer(m) and m > 0 ->
+        cat([
+          ~L" The PDS retired ",
+          count(n, ~L"suspended login key", ~L"suspended login keys"),
+          ~L" (restore_key false). ",
+          count(m, ~L"login key", ~L"login keys"),
+          ~L" enrolled while it was stopped ",
+          if(m == 1, do: ~L"works", else: ~L"work"),
+          ~L" now."
+        ])
+
       {_, n} when is_integer(n) and n > 0 ->
         cat([
           ~L" restore_key was false, but the PDS restored ",
@@ -1983,7 +1996,7 @@ defmodule AtMcp.Reading do
           cat([
             ~L" Another principal's stop still stands (",
             join(Enum.map(dids, &ident/1), :comma),
-            ~L"): whoever holds it lifts it."
+            ~L"): whoever holds it lifts it, or an operator if that principal is gone."
           ])
 
         labels == [] ->
@@ -2004,7 +2017,7 @@ defmodule AtMcp.Reading do
           cat([
             ~L" The PDS also names a stop no principal made: ",
             join(Enum.map(other, &literal/1), :comma),
-            ~L"."
+            ~L"; an operator lifts it."
           ])
       end,
       start_keys(r)

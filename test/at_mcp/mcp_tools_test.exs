@@ -870,6 +870,20 @@ defmodule AtMcp.MCP.ToolsTest do
     assert said.(%{}) =~ "doesn't say it retired"
     refute said.(%{}) =~ "The PDS retired"
     assert said.(%{"keys_restored" => 2}) =~ "the PDS restored 2 login keys anyway"
+
+    # The old key retired, and a key enrolled while it was stopped back with
+    # the last lift: both said, and no warning.
+    rekeyed = said.(%{"keys_retired" => 1, "keys_restored" => 1})
+    assert rekeyed =~ "The PDS retired 1 suspended login key (restore_key false)."
+    assert rekeyed =~ "1 login key enrolled while it was stopped works now."
+    refute rekeyed =~ "anyway"
+
+    # A stop no principal made: an operator lifts it.
+    assert AtMcp.Reading.written("start_agent", %{
+             "did" => "did:plc:b",
+             "state" => "stopped",
+             "still_stopped_by" => ["operator:o"]
+           }) =~ ~s(a stop no principal made: "operator:o"; an operator lifts it.)
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do

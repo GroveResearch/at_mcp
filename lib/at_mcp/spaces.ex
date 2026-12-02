@@ -7564,7 +7564,7 @@ defmodule AtMcp.Spaces do
   defp start_refusal("NotPrincipal", agent),
     do:
       {:start_not_principal,
-       "Nothing changed: #{agent} is this account itself, and an agent can't lift a stop on itself."}
+       "Nothing changed: this account isn't #{agent}'s principal (an agent itself is never its own), so it can't lift a stop on it."}
 
   defp start_refusal("AgentStopped", _agent),
     do:

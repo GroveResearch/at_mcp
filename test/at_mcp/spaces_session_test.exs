@@ -8334,7 +8334,7 @@ defmodule AtMcp.SpacesSessionTest do
       # The PDS's refusals, each its own code, saying what would change it.
       for {error, code, said} <- [
             {"NotStopper", :start_not_stopper, "holds no stop of its own"},
-            {"NotPrincipal", :start_not_principal, "can't lift a stop on itself"},
+            {"NotPrincipal", :start_not_principal, "this account isn't"},
             {"AgentStopped", :start_caller_stopped, "this account is itself stopped"},
             {"AgentPaused", :start_caller_paused, "this account is itself paused"}
           ] do
