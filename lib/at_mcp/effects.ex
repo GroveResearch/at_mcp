@@ -1357,8 +1357,9 @@ defmodule AtMcp.Effects do
   # A reply to a post in a space goes in the same space.
   def reply(_effects, "hidden:" <> _, _text, _opts), do: hidden_ref("uri")
 
-  def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text),
-    do: space_reply(effects, uri, text, opts)
+  def reply(effects, "at:space/" <> _ = uri, text, opts) when is_binary(text) do
+    with :ok <- AtMcp.Spaces.post_address(uri, "uri"), do: space_reply(effects, uri, text, opts)
+  end
 
   def reply(effects, uri, text, opts) when is_binary(uri) and is_binary(text),
     do: publish(effects, :reply, text, Keyword.put(opts, :reply, uri))
@@ -1624,8 +1625,9 @@ defmodule AtMcp.Effects do
   # public like or repost is.
   def like(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
 
-  def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do: space_subject(effects, :like, uri, cid)
+  def like(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid) do
+    with :ok <- AtMcp.Spaces.post_address(uri, "uri"), do: space_subject(effects, :like, uri, cid)
+  end
 
   def like(effects, uri, cid) when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
     with {:ok, _} <-
@@ -1656,8 +1658,10 @@ defmodule AtMcp.Effects do
   # A repost of a post in a space is written in that space: its members see it.
   def repost(_effects, "hidden:" <> _, _cid), do: hidden_ref("uri")
 
-  def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid),
-    do: space_subject(effects, :repost, uri, cid)
+  def repost(effects, "at:space/" <> _ = uri, cid) when is_binary(cid) or is_nil(cid) do
+    with :ok <- AtMcp.Spaces.post_address(uri, "uri"),
+         do: space_subject(effects, :repost, uri, cid)
+  end
 
   def repost(effects, uri, cid)
       when is_binary(uri) and (is_binary(cid) or is_nil(cid)) do
@@ -1853,9 +1857,11 @@ defmodule AtMcp.Effects do
 
   # A post in a space (`at:space/` URI) is deleted there.
   def delete_post(effects, "at:space/" <> _ = post_uri) do
-    take_and_write(effects, :delete_post, fn backend, session ->
-      backend.spaces(session, :space_delete_post, [post_uri])
-    end)
+    with :ok <- AtMcp.Spaces.post_address(post_uri, "uri") do
+      take_and_write(effects, :delete_post, fn backend, session ->
+        backend.spaces(session, :space_delete_post, [post_uri])
+      end)
+    end
   end
 
   def delete_post(effects, post_uri) when is_binary(post_uri) do

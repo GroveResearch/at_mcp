@@ -4373,6 +4373,55 @@ defmodule AtMcp.Spaces do
 
   def space_uri(_), do: :error
 
+  @doc """
+  Whether `uri` is a well-formed address of a record in a space, checked
+  before anything is sent: `at:space/<authority DID>/<type>/<key>/<repo
+  DID>/<collection>/<rkey>`, each part as atproto's syntax allows. `:ok`, or
+  `field`'s refusal saying it isn't a valid post address and which part is
+  wrong. A server answers a malformed one with its own raw error, so the
+  group post tools (reply, like, repost, report_in_group, delete_post) ask
+  this first.
+  """
+  def post_address(uri, field) do
+    case space_uri(uri) do
+      {:record, "at:space/" <> space, repo, collection, rkey} ->
+        [authority, type, skey] = String.split(space, "/")
+
+        cond do
+          not did?(authority) ->
+            not_a_post_address(field, "its group #{authority} isn't a DID")
+
+          not nsid?(type) ->
+            not_a_post_address(field, "its space type #{type} isn't an NSID")
+
+          not record_key?(skey) ->
+            not_a_post_address(field, "its space key #{skey} isn't a valid key")
+
+          not did?(repo) ->
+            not_a_post_address(field, "its author #{repo} isn't a DID")
+
+          not nsid?(collection) ->
+            not_a_post_address(field, "its collection #{collection} isn't an NSID")
+
+          not record_key?(rkey) ->
+            not_a_post_address(field, "its record key #{rkey} isn't a valid record key")
+
+          true ->
+            :ok
+        end
+
+      _ ->
+        not_a_post_address(field, "it doesn't name a record in a space")
+    end
+  end
+
+  defp not_a_post_address(field, why),
+    do:
+      invalid(
+        field,
+        "isn't a valid post address (#{why}): a post in a group is at:space/<group DID>/<type>/<key>/<author DID>/<collection>/<record key>, as get_space_feed gives it. Nothing was sent."
+      )
+
   @doc "The checks of a space post that need no session (made before a slot is reserved)."
   def check(:post, [space, text, opts]) do
     with {:space, _} <- space_uri(space),
@@ -4403,14 +4452,21 @@ defmodule AtMcp.Spaces do
 
   # A report's reason and details, and an appeal's note, are refused before
   # anything is sent.
-  def check(:report_in_group, [_group, _subject, reason | rest]) do
-    with :ok <- group_reason(reason), do: moderation_text(Enum.at(rest, 0), "details")
+  def check(:report_in_group, [_group, subject, reason | rest]) do
+    with :ok <- group_reason(reason),
+         :ok <- moderation_text(Enum.at(rest, 0), "details"),
+         do: if(space_record?(subject), do: post_address(subject, "subject"), else: :ok)
   end
 
   def check(:appeal_group_moderation, [_group, _subject, note]),
     do: moderation_text(note, "note")
 
   def check(_op, _args), do: :ok
+
+  # A record in a space, as a report names a post: its parts are checked.
+  # Anything else (a space alone, an account) is report_in_group's own to
+  # refuse, in its own words.
+  defp space_record?(subject), do: match?({:record, _, _, _, _}, space_uri(subject))
 
   # What a space post can't carry yet. Each needs its own work in a space:
   # images and link cards are blobs, a quote is a record embed, and gates are
