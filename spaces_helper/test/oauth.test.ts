@@ -291,6 +291,24 @@ test("terms are the authorization server's, as sign-ins are: read and accepted w
   }
 })
 
+test("Delvetown's Terms of Service: read as served, accepted, and its tos_hash signed", async () => {
+  // test/fixtures/delvetown-tos.txt: deploy/public/tos.txt in
+  // GroveResearch/delvetown-web at 63417190a (delvetown-web#586).
+  const bytes = await readFile(new URL('./fixtures/delvetown-tos.txt', import.meta.url))
+  assert.equal(bytes.byteLength, 14_695)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e9dc42b95338d3786ff2f79d32d629478929e589865422edf061bc37348736a8')
+  const TOS_HASH = '6dxCuVM403hv8vedMtYpR4kp5YmGVCLt8GG8NzSHNqg'
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ terms: bytes, enforceTerms: true }, async () => {
+    const read = (await call('terms.get', { service: pds.url })).result
+    assert.ok(Buffer.from(read.terms, 'utf8').equals(bytes))
+    assert.equal(read.hash, TOS_HASH)
+    assert.ifError((await accept(TOS_HASH)).error)
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+    assert.equal(pds.lastTosHash, TOS_HASH)
+  })
+})
+
 test('terms that cannot be read are indeterminate, and nothing is signed', async () => {
   const keyFile = join(dir, 'agent.json')
   for (const setup of [
