@@ -7947,6 +7947,13 @@ defmodule AtMcp.SpacesSessionTest do
       )
 
       standing = Application.get_env(:at_mcp, :spaces_session_test_standing_stops, [])
+      # :takes_restore_key (the confirmed contract), :ignores_restore_key (a
+      # PDS that takes {did} only and restores), or :no_counts (an answer
+      # without keysRestored or keysRetired).
+      answers =
+        Application.get_env(:at_mcp, :spaces_session_test_start_answers, :takes_restore_key)
+
+      retire? = conn.body_params["restoreKey"] == false and answers == :takes_restore_key
 
       case Application.get_env(:at_mcp, :spaces_session_test_start_refusal) do
         {status, error} ->
@@ -7955,13 +7962,22 @@ defmodule AtMcp.SpacesSessionTest do
           |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
 
         nil ->
-          json(conn, %{
-            did: conn.body_params["did"],
-            stopped: standing != [],
-            standingStops: standing,
-            keysRestored:
-              if(standing == [] and conn.body_params["restoreKey"] != false, do: 1, else: 0)
-          })
+          counts =
+            if answers == :no_counts,
+              do: %{},
+              else:
+                Map.merge(
+                  %{keysRestored: if(standing == [] and not retire?, do: 1, else: 0)},
+                  if(retire?, do: %{keysRetired: 1}, else: %{})
+                )
+
+          json(
+            conn,
+            Map.merge(
+              %{did: conn.body_params["did"], stopped: standing != [], standingStops: standing},
+              counts
+            )
+          )
       end
     end
 
@@ -8024,9 +8040,11 @@ defmodule AtMcp.SpacesSessionTest do
       aud = URI.encode_www_form("did:web:pds.test#atproto_pds")
 
       # The PDS's permission set, which its consent screen says in words,
-      # and nothing outside it by name.
+      # and startAgent by name beside it, since the set may not list it.
       assert scope =~ "include:town.delve.authManageAgents?aud=#{aud}"
-      assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) == []
+
+      assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
+               ["rpc:town.delve.agent.startAgent?aud=#{aud}"]
 
       # Each route by name, for a PDS that can't resolve the set yet.
       Application.put_env(:at_mcp, :agent_scope, :rpc)
@@ -8043,6 +8061,44 @@ defmodule AtMcp.SpacesSessionTest do
       refute scope =~ "include:"
       refute scope =~ "aud=*"
       assert scope =~ "transition:generic"
+    end
+
+    # The PDS's agent permission set may not list startAgent, and a set
+    # granted unexpanded says nothing of it: at_mcp asks for it by name and
+    # counts it held only by name, so start_agent never fails at minting.
+    test "start_agent is held only by name, never through the permission set",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      on_exit(fn -> File.write!(ctx.fixture, Jason.encode!(%{})) end)
+
+      # The set alone, startAgent withheld: not taken as held, so a fresh
+      # sign-in asks again, and without it nothing is sent.
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{unexpanded_sets: true, withhold_methods: ["startAgent"]})
+      )
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_granted}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [
+                 "did:plc:newagentxxxxxxxxxxxxxxxx",
+                 nil
+               ])
+
+      refute_received {:agent_route, :start, _}
+
+      # Granted by name beside the set, as at_mcp asks: the next start signs
+      # in again for it, and goes ahead.
+      File.write!(ctx.fixture, Jason.encode!(%{unexpanded_sets: true}))
+
+      assert {:ok, %{state: "active"}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [
+                 "did:plc:newagentxxxxxxxxxxxxxxxx",
+                 nil
+               ])
+
+      assert_received {:agent_route, :start, _}
     end
 
     test "creates an agent with the configured public rotation key and the new key's proof, and holds no private rotation key",
@@ -8183,10 +8239,11 @@ defmodule AtMcp.SpacesSessionTest do
       on_exit(fn ->
         Application.delete_env(:at_mcp, :spaces_session_test_standing_stops)
         Application.delete_env(:at_mcp, :spaces_session_test_start_refusal)
+        Application.delete_env(:at_mcp, :spaces_session_test_start_answers)
       end)
 
       assert {:ok,
-              %{state: "active", still_stopped_by: [], keys_restored: 1, keys_retired: false} =
+              %{state: "active", still_stopped_by: [], keys_restored: 1, retire_requested: false} =
                 started} =
                AtMcp.Effects.spaces(ctx.effects, :start_agent, [
                  "did:plc:newagentxxxxxxxxxxxxxxxx",
@@ -8200,7 +8257,7 @@ defmodule AtMcp.SpacesSessionTest do
       refute Map.has_key?(body, "restoreKey")
 
       assert AtMcp.Reading.written("start_agent", Jason.decode!(Jason.encode!(started))) =~
-               "its own login key works again"
+               "Its own login key works again"
 
       # Another principal's stop still stands: lifted here, still stopped,
       # nothing restored, and who holds it said.
@@ -8224,19 +8281,46 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :start, _}
 
-      # restore_key false: sent as false, and the keys are retired for good.
+      # restore_key false: sent as false, and retired as the PDS says.
       Application.delete_env(:at_mcp, :spaces_session_test_standing_stops)
 
-      assert {:ok, %{state: "active", keys_restored: 0, keys_retired: true} = retired} =
-               AtMcp.Effects.spaces(ctx.effects, :start_agent, [
-                 "did:plc:newagentxxxxxxxxxxxxxxxx",
-                 false
-               ])
+      start = fn restore ->
+        {:ok, r} =
+          AtMcp.Effects.spaces(ctx.effects, :start_agent, [
+            "did:plc:newagentxxxxxxxxxxxxxxxx",
+            restore
+          ])
+
+        {r, AtMcp.Reading.written("start_agent", Jason.decode!(Jason.encode!(r)))}
+      end
+
+      {retired, said} = start.(false)
+
+      assert %{state: "active", keys_restored: 0, keys_retired: 1, retire_requested: true} =
+               retired
 
       assert_received {:agent_route, :start, %{"restoreKey" => false}}
+      assert said =~ "The PDS retired 1 suspended login key"
 
-      assert AtMcp.Reading.written("start_agent", Jason.decode!(Jason.encode!(retired))) =~
-               "retired"
+      # A PDS that takes {did} only restores the keys whatever was asked:
+      # said as that, never as retired, since that is the leaked-key case.
+      Application.put_env(:at_mcp, :spaces_session_test_start_answers, :ignores_restore_key)
+      {ignored, said} = start.(false)
+      assert %{keys_restored: 1, keys_retired: nil, retire_requested: true} = ignored
+      assert said =~ "restore_key was false, but the PDS restored 1 login key anyway"
+      refute said =~ "The PDS retired"
+
+      # An answer that counts nothing: unknown, never a none and never done.
+      Application.put_env(:at_mcp, :spaces_session_test_start_answers, :no_counts)
+      {unsaid, said} = start.(false)
+      assert %{keys_restored: nil, keys_retired: nil} = unsaid
+      assert said =~ "doesn't say it retired"
+      {unsaid, said} = start.(nil)
+      assert %{state: "active", keys_restored: nil} = unsaid
+      assert said =~ "the PDS's answer doesn't count the keys restored"
+      Application.delete_env(:at_mcp, :spaces_session_test_start_answers)
+
+      for _ <- 1..3, do: assert_received({:agent_route, :start, _})
 
       # This account itself: refused before anything is sent.
       assert {:error, %AtMcp.Effects.Failure{kind: :refused}} =

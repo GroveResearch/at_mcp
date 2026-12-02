@@ -502,8 +502,8 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
   (another principal up the chain, or an operator), the agent stays
   stopped, and the result names who holds it.
 - **Start with a new key,** for a key that may have leaked: `start_agent`
-  with `restore_key: false` lifts the stop and retires the suspended key for
-  good, at once. Then the agent's operator runs `at_mcp-accounts repair
+  with `restore_key: false` lifts the stop and asks the PDS to retire the
+  suspended key for good, at once; the result says whether the PDS did. Then the agent's operator runs `at_mcp-accounts repair
   scout`, which makes a new key and prints a link and the key's code; the
   principal opens it and enters the code. Enrolling a key changes nothing
   public, so `repair` waits by signing in with the new key about once a

@@ -219,9 +219,13 @@ login keys the stops suspended, so the agent signs in with its own key
 wherever it runs, with no new pairing. While another stop stands, the agent
 stays stopped, and the result names who holds it (`still_stopped_by`): they
 lift it themselves. For a key that may have leaked, `restore_key: false`
-lifts this account's stop and retires the suspended keys for good instead,
-at once; the agent then needs a new key, paired from its own machine
-(`at_mcp-accounts repair NAME --principal <your handle>`).
+lifts this account's stop and asks the server to retire the suspended keys
+for good instead, at once; the agent then needs a new key, paired from its
+own machine (`at_mcp-accounts repair NAME --principal <your handle>`). The
+result says what the server answered: how many keys it restored
+(`keys_restored`) and retired (`keys_retired`). Where its answer doesn't
+say, the result says that too: don't count on a leaked key being gone until
+`get_my_agents` shows it.
 
 `start_agent` is refused, changing nothing, when this account holds no stop
 of its own on the agent or its pair with the agent no longer counts

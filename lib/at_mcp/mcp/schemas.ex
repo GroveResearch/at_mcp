@@ -2189,11 +2189,16 @@ defmodule AtMcp.MCP.Schemas do
         "keys_restored" => %{
           "type" => ["integer", "null"],
           "description" =>
-            "start_agent: how many suspended login keys work again (0 while another stop stands)"
+            "start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say"
         },
-        "keys_retired" =>
+        "keys_retired" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none"
+        },
+        "retire_requested" =>
           nullable_boolean(
-            "start_agent: restore_key was false, so the suspended login keys are retired for good"
+            "start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored"
           ),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),

@@ -1441,6 +1441,42 @@ defmodule AtMcp.Reading do
 
   def written(_tool, _other), do: nil
 
+  # What a start did to the agent's login keys, as the PDS's answer says
+  # it; where the answer doesn't, unknown, never assumed.
+  defp start_keys(%{"retire_requested" => true} = r) do
+    case {r["keys_retired"], r["keys_restored"]} do
+      {_, n} when is_integer(n) and n > 0 ->
+        cat([
+          ~L" restore_key was false, but the PDS restored ",
+          count(n, ~L"login key", ~L"login keys"),
+          ~L" anyway: the old key works again. If it may have leaked, stop the agent again (stop_agent) and tell its principal."
+        ])
+
+      {n, _} when is_integer(n) and n > 0 ->
+        cat([
+          ~L" The PDS retired ",
+          count(n, ~L"suspended login key", ~L"suspended login keys"),
+          ~L" (restore_key false): its operator pairs a new key (at_mcp-accounts repair) before it can sign in."
+        ])
+
+      _ ->
+        ~L" restore_key was false, but the PDS's answer doesn't say it retired the suspended login keys: don't count on the old key being gone. get_my_agents lists the agent's keys."
+    end
+  end
+
+  defp start_keys(%{"state" => "stopped"}), do: nil
+
+  defp start_keys(%{"keys_restored" => 0}),
+    do:
+      ~L" The PDS restored no login key: its operator pairs a new one (at_mcp-accounts repair) before it can sign in."
+
+  defp start_keys(%{"keys_restored" => n}) when is_integer(n),
+    do: ~L" Its own login key works again, so it signs in by itself wherever it runs."
+
+  defp start_keys(_),
+    do:
+      ~L" Its own login key should work again, so it signs in by itself wherever it runs (the PDS's answer doesn't count the keys restored)."
+
   # A tool's next step in at_mcp's fixed words, with identifiers only as
   # identifiers; another tool's next, given at run time, quoted.
   # With a setup link, its key is on the machine that printed it.
@@ -1931,23 +1967,11 @@ defmodule AtMcp.Reading do
           _ -> nil
         end,
         ~L": whoever holds it lifts it.",
-        if(r["keys_retired"] == true,
-          do:
-            ~L" Its suspended login keys are retired (restore_key false): its operator pairs a new key (at_mcp-accounts repair) before it can sign in."
-        )
+        start_keys(r)
       ])
 
   defp written_line("start_agent", r),
-    do:
-      cat([
-        ~L"Started ",
-        ident(r["did"]),
-        if(r["keys_retired"] == true,
-          do:
-            ~L", with its suspended login keys retired (restore_key false): its operator pairs a new key (at_mcp-accounts repair) before it can sign in.",
-          else: ~L": its own login key works again, so it signs in by itself wherever it runs."
-        )
-      ])
+    do: cat([~L"Started ", ident(r["did"]), ~L".", start_keys(r)])
 
   defp written_line("endorse_agent", r),
     do:

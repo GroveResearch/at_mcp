@@ -25,9 +25,11 @@ const inboxMembers = new Set()
 let currentScope = 'atproto transition:generic'
 
 // As the PDS grants it: the agent routes' permission set expanded into one
-// rpc permission naming every method.
-const agentMethods = ['createAgent', 'listAgents', 'revokeSessions', 'startAgent']
-const expandSets = (scope) =>
+// rpc permission naming every method it lists, which may not include
+// startAgent (at_mcp asks for that by name). A test may have the set left
+// unexpanded (unexpanded_sets), as a PDS may grant it.
+const agentMethods = ['createAgent', 'listAgents', 'revokeSessions']
+const expandSets = (scope) => fixture().unexpanded_sets ? scope :
   scope.replace(/include:town\.delve\.authManageAgents\?aud=(\S+)/g, (_, aud) =>
     `rpc?${agentMethods.map((m) => `lxm=town.delve.agent.${m}`).join('&')}&aud=${aud}`)
 // A session from before at_mcp asked for these methods by name, where a

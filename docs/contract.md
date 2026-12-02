@@ -32,13 +32,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -124,13 +125,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -352,13 +354,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -487,13 +490,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -741,13 +745,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -2686,13 +2691,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -2877,13 +2883,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -3200,13 +3207,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
@@ -3232,13 +3240,14 @@ Structured content:
 - `endorsement` (object)
 - `enrolled` (boolean)
 - `handle` (string)
-- `keys_restored` (integer): start_agent: how many suspended login keys work again (0 while another stop stands)
-- `keys_retired` (boolean): start_agent: restore_key was false, so the suspended login keys are retired for good
+- `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own

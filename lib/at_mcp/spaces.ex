@@ -84,6 +84,12 @@ defmodule AtMcp.Spaces do
   # principal's.
   @agent_methods ~w(createAgent revokeSessions startAgent listAgents)
 
+  # Agent routes asked for by name whatever `AT_MCP_AGENT_SCOPE` says, and
+  # never taken as held through the permission set: the PDS's set may not
+  # list `startAgent`, and service auth for a route is minted only for a
+  # session that holds it.
+  @named_agent_methods ~w(startAgent)
+
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
   than the account needs:
@@ -131,9 +137,17 @@ defmodule AtMcp.Spaces do
             # consent screen names in words ("Create and manage agents you
             # answer for"); the routes by name where the PDS can't resolve
             # the set yet (AT_MCP_AGENT_SCOPE=rpc).
+            # startAgent by name in both, since the set may not carry it.
+            named = for m <- @named_agent_methods, do: "rpc:#{agent}.#{m}?aud=#{aud}"
+
             if agent_scope() == :include,
-              do: ["include:#{agent_set(agent)}?aud=#{aud}"],
-              else: for(m <- @agent_methods, do: "rpc:#{agent}.#{m}?aud=#{aud}")
+              do: ["include:#{agent_set(agent)}?aud=#{aud}" | named],
+              else:
+                for(
+                  m <- @agent_methods -- @named_agent_methods,
+                  do: "rpc:#{agent}.#{m}?aud=#{aud}"
+                ) ++
+                  named
           else
             _ -> []
           end
@@ -7487,8 +7501,11 @@ defmodule AtMcp.Spaces do
   the agent signs in with its own key wherever it runs, with no re-pairing.
   Another principal's stop, or an operator's, stands until it is lifted:
   the result names who holds them, and nothing is restored yet.
-  `restore_key` false retires those keys for good instead, at once, for a
-  key that may have leaked: the agent then needs a new key.
+  `restore_key` false asks the PDS to retire those keys for good instead,
+  at once, for a key that may have leaked: the agent then needs a new key.
+  The result gives what the PDS's answer says (`keys_restored`,
+  `keys_retired`), nil where it says nothing, so a request the PDS didn't
+  honour is never reported as done.
   """
   def start_agent(session, agent, restore_key \\ nil) do
     with {:ok, names} <- names(),
@@ -7497,10 +7514,15 @@ defmodule AtMcp.Spaces do
          body = put_present(%{"did" => agent}, "restoreKey", restore_key),
          {:ok, answer} <- started(agent_call(session, names, "startAgent", body), agent) do
       stopped = answer["stopped"] == true
-      restored = if is_integer(answer["keysRestored"]), do: answer["keysRestored"], else: 0
+      # As the PDS says it, or nil when its answer doesn't: unknown, never 0.
+      restored = if is_integer(answer["keysRestored"]), do: answer["keysRestored"]
+      retired = keys_retired(answer["keysRetired"])
 
-      # An agent running here held its key's refusal: its key works again.
-      if restored > 0, do: AtMcp.Effects.key_enrolled(agent)
+      # An agent running here held its key's refusal: drop the hold when its
+      # key may work again, so its next call tries it at once. A key still
+      # refused is held again by that one sign-in.
+      if (restored || 0) > 0 or (is_nil(restored) and not stopped and restore_key != false),
+        do: AtMcp.Effects.key_enrolled(agent)
 
       {:ok,
        %{
@@ -7508,10 +7530,19 @@ defmodule AtMcp.Spaces do
          state: if(stopped, do: "stopped", else: "active"),
          still_stopped_by: List.wrap(answer["standingStops"]),
          keys_restored: restored,
-         keys_retired: restore_key == false
+         # What this call asked, and what the PDS says it did: a PDS that
+         # doesn't take restoreKey restores the keys, and says so only in
+         # keysRestored.
+         retire_requested: restore_key == false,
+         keys_retired: retired
        }}
     end
   end
+
+  # How many suspended keys the PDS says it retired, or nil when its answer
+  # doesn't say.
+  defp keys_retired(n) when is_integer(n) and n >= 0, do: n
+  defp keys_retired(_), do: nil
 
   # startAgent's refusals, each with what would change it.
   defp started({:ok, _} = ok, _agent), do: ok
@@ -7780,13 +7811,14 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # A session holds an agent route by name, or through the permission set
-  # that covers them all, as the PDS may grant it unexpanded.
+  # A session holds an agent route by name, or through the permission set,
+  # as the PDS may grant it unexpanded; a route at_mcp asks for by name
+  # (`@named_agent_methods`) only by name.
   defp holds_method?(%{scope: scope}, method) when is_binary(scope) do
     rpc_methods(scope) |> Enum.member?(method) or
       case String.split(method, ".") |> Enum.split(-1) do
         {ns, [m]} ->
-          m in @agent_methods and
+          m in (@agent_methods -- @named_agent_methods) and
             String.contains?(scope, "include:#{agent_set(Enum.join(ns, "."))}")
 
         _ ->

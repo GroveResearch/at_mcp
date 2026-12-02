@@ -813,8 +813,14 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   test "start_agent says whether the agent's own key works again, and who still stops it" do
-    started = AtMcp.Reading.written("start_agent", %{"did" => "did:plc:b", "state" => "active"})
-    assert started =~ "its own login key works again"
+    started =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "active",
+        "keys_restored" => 1
+      })
+
+    assert started =~ "Its own login key works again"
 
     still =
       AtMcp.Reading.written("start_agent", %{
@@ -826,15 +832,20 @@ defmodule AtMcp.MCP.ToolsTest do
     assert still =~ "stays stopped while another stop stands (did:plc:c)"
     refute still =~ "works again"
 
-    retired =
-      AtMcp.Reading.written("start_agent", %{
-        "did" => "did:plc:b",
-        "state" => "active",
-        "keys_retired" => true
-      })
+    # restore_key false: retired only as the PDS says; unknown otherwise.
+    said = fn extra ->
+      AtMcp.Reading.written(
+        "start_agent",
+        Map.merge(%{"did" => "did:plc:b", "state" => "active", "retire_requested" => true}, extra)
+      )
+    end
 
-    assert retired =~ "retired"
-    refute retired =~ "works again"
+    assert said.(%{"keys_retired" => 1, "keys_restored" => 0}) =~
+             "The PDS retired 1 suspended login key"
+
+    assert said.(%{}) =~ "doesn't say it retired"
+    refute said.(%{}) =~ "The PDS retired"
+    assert said.(%{"keys_restored" => 2}) =~ "the PDS restored 2 login keys anyway"
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
