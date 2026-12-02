@@ -477,6 +477,42 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The account's stored app password removed, once its login key signs it
+  # in now: from then on it signs in with the key alone, its public calls
+  # through the key's OAuth session as its Spaces calls already are. Without
+  # a key that signs in, removing the password would leave nothing to sign
+  # in with, so nothing is changed.
+  defp dispatch(["forget-password", id], opts, dependencies) do
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         key_file when is_binary(key_file) <- current["key_file"] || {:error, :no_key_to_keep},
+         :ok <- key_file_present(key_file),
+         {:ok, _verified} <- key_login(current["did"], key_file, dependencies) do
+      if Map.has_key?(current, "password") do
+        with {:ok, saved} <-
+               AccountConfig.update(path(opts), id, Map.delete(current, "password")) do
+          {:ok,
+           %{
+             account: public(saved),
+             file: path(opts),
+             password_forgotten: true,
+             message:
+               "The stored app password is removed; the account signs in with its login key alone. Revoke the app password at its host too, if nothing else uses it.",
+             next: reload_message()
+           }}
+        end
+      else
+        {:ok,
+         %{
+           account: public(current),
+           file: path(opts),
+           password_forgotten: false,
+           message: "No app password was stored for this account. Nothing was changed."
+         }}
+      end
+    end
+  end
+
   defp dispatch(["update", id], opts, dependencies) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find(accounts, id),
@@ -1861,6 +1897,8 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
+      forget-password NAME   (removes the stored app password, once the account's
+                              login key signs it in)
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
       setup NAME | --name NAME --principal HANDLE [--handle HANDLE] [--service URL]
                  [--wait-minutes N] [--wake CMD]
@@ -2073,6 +2111,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:invalid_rotation_key),
     do:
       "Give the public rotation key as a did:key (did:key:z...). Only the public half: its private half stays offline."
+
+  defp message(:no_key_to_keep),
+    do:
+      "This account has no login key here, so without its app password it couldn't sign in. Give it one first (at_mcp-accounts key NAME --key-file ABSOLUTE_PATH). Nothing was changed."
 
   defp message(:key_file_missing),
     do:

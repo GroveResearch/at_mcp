@@ -420,6 +420,73 @@ defmodule AtMcp.AccountSetupTest do
       assert {:ok, []} = AtMcp.AccountConfig.load(path)
     end
 
+    # The stored password goes only once the key signs the account in now:
+    # never leaving an account with nothing to sign in with.
+    test "forget-password removes the stored app password only once the account's key signs it in",
+         %{path: path, key: key} do
+      {:ok, _} =
+        AtMcp.AccountSetup.execute(
+          ["--file", path, "add", "alice", "--handle", "alice.test"],
+          password: fn -> "private-password" end,
+          login: fn handle, _, _ -> {:ok, %{did: "did:plc:alice", handle: handle}} end
+        )
+
+      # No key yet: refused, nothing changed.
+      assert {:error, :no_key_to_keep} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "alice"],
+                 key_login: fn _, _ -> flunk("no key to try") end
+               )
+
+      assert AtMcp.AccountSetup.said(:no_key_to_keep) =~ "at_mcp-accounts key NAME"
+
+      {:ok, _} =
+        AtMcp.AccountSetup.execute(["--file", path, "key", "alice", "--key-file", key],
+          key_login: key_login("did:plc:alice")
+        )
+
+      # A key the PDS refuses now, or that signs in as another account:
+      # refused, the password kept.
+      refused = fn _, _ ->
+        {:error, AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused")}
+      end
+
+      assert {:error, :key_refused} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "alice"],
+                 key_login: refused
+               )
+
+      assert {:error, :account_identity_changed} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "alice"],
+                 key_login: key_login("did:plc:someone-else")
+               )
+
+      {:ok, [kept]} = AtMcp.AccountConfig.load(path)
+      assert kept["password"] == "private-password"
+
+      # A key that signs in: the password goes, the key stays.
+      assert {:ok, %{password_forgotten: true, next: next} = done} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "alice"],
+                 key_login: key_login("did:plc:alice")
+               )
+
+      assert_received {:key_login, "did:plc:alice", ^key}
+      assert next =~ "reload"
+      refute Jason.encode!(done) =~ "private-password"
+      {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+      refute Map.has_key?(saved, "password")
+      assert saved["key_file"] == key
+      assert :ok = AtMcp.AccountConfig.validate(saved)
+
+      # Again: nothing stored, nothing changed.
+      assert {:ok, %{password_forgotten: false}} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "alice"],
+                 key_login: key_login("did:plc:alice")
+               )
+
+      assert {:error, :not_found} =
+               AtMcp.AccountSetup.execute(["--file", path, "forget-password", "nobody"])
+    end
+
     test "key gives an account with an app password a login key beside it", %{
       path: path,
       key: key
