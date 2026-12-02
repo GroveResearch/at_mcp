@@ -7655,6 +7655,145 @@ defmodule AtMcp.SpacesSessionTest do
                        }}
     end
 
+    # An agent should know which members are bots before it answers them:
+    # each member's own bot self-label, from the AppView's profile, else
+    # from the member's profile record at its PDS; unknown when neither can
+    # be read, never no. Join requests carry it too.
+    test "get_group_members and get_join_requests say who labels itself a bot, and unknown as that",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      labelled = "did:plc:labelledxxxxxxxxxxxxxxxx"
+      plain = "did:plc:plainxxxxxxxxxxxxxxxxxxx"
+      recorded = "did:plc:recordedxxxxxxxxxxxxxxxx"
+      unreadable = "did:plc:unreadablexxxxxxxxxxxxxx"
+      by_labeler = "did:plc:bylabelerxxxxxxxxxxxxxxx"
+
+      # The AppView has profiles of three: one self-labelled bot, one not,
+      # and one a labeler (not the account) calls a bot, which isn't its own.
+      Application.put_env(:at_mcp, :spaces_session_test_profiles, [
+        %{did: labelled, handle: "labelled.test", labels: [%{src: labelled, val: "bot"}]},
+        %{did: plain, handle: "plain.test", displayName: "Plain", labels: []},
+        %{
+          did: by_labeler,
+          handle: "bylabeler.test",
+          labels: [%{src: "did:plc:labeler", val: "bot"}]
+        }
+      ])
+
+      Application.put_env(:at_mcp, :spaces_session_test_members, [
+        {labelled, ["member"]},
+        {plain, ["admin"]},
+        {recorded, ["member"]},
+        {unreadable, ["member"]},
+        {by_labeler, ["member"]}
+      ])
+
+      # The other two only at their PDS: one's profile record carries the
+      # label; the other's PDS fails.
+      previous = Req.default_options()
+      Application.put_env(:at_mcp, :plc_url, "http://plc.members.test")
+
+      on_exit(fn ->
+        Req.default_options(previous)
+        Application.delete_env(:at_mcp, :plc_url)
+        Application.delete_env(:at_mcp, :spaces_session_test_profiles)
+        Application.delete_env(:at_mcp, :spaces_session_test_members)
+      end)
+
+      Req.default_options(
+        Keyword.put(previous, :adapter, fn req ->
+          case req.url.host do
+            "plc.members.test" ->
+              did = String.trim_leading(req.url.path, "/")
+
+              {req,
+               Req.Response.new(
+                 status: 200,
+                 body: %{
+                   "id" => did,
+                   "service" => [
+                     %{
+                       "id" => "#atproto_pds",
+                       "type" => "AtprotoPersonalDataServer",
+                       "serviceEndpoint" => "http://pds.members.test"
+                     }
+                   ]
+                 }
+               )}
+
+            "pds.members.test" ->
+              repo = URI.decode_query(req.url.query || "")["repo"]
+
+              if repo == recorded,
+                do:
+                  {req,
+                   Req.Response.new(
+                     status: 200,
+                     body: %{
+                       "value" => %{
+                         "$type" => "app.bsky.actor.profile",
+                         "labels" => %{
+                           "$type" => "com.atproto.label.defs#selfLabels",
+                           "values" => [%{"val" => "bot"}]
+                         }
+                       }
+                     }
+                   )},
+                else:
+                  {req,
+                   Req.Response.new(
+                     status: 503,
+                     body: %{"error" => "Unavailable", "message" => "down"}
+                   )}
+
+            _ ->
+              Req.Finch.run(req)
+          end
+        end)
+      )
+
+      assert {:ok, %{count: 5, members: members}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_group_members, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+               ])
+
+      bot = Map.new(members, &{&1.did, &1.bot})
+
+      assert bot == %{
+               labelled => true,
+               plain => false,
+               recorded => true,
+               unreadable => nil,
+               by_labeler => false
+             }
+
+      plain_member = Enum.find(members, &(&1.did == plain))
+      assert %{handle: "plain.test", display_name: "Plain", roles: ["admin"]} = plain_member
+
+      text =
+        AtMcp.Reading.group_members(
+          Jason.decode!(
+            Jason.encode!(%{group: "did:plc:groupxxxxxxxxxxxxxxxxxxx", members: members})
+          )
+        )
+
+      assert text =~
+               "5 members of did:plc:groupxxxxxxxxxxxxxxxxxxx, 2 bots by their own label; for 1 member whether they're a bot couldn't be read."
+
+      assert text =~ "@labelled.test #{labelled} (bot)"
+      assert text =~ "#{unreadable} (bot: unknown)"
+      refute text =~ "@plain.test #{plain} (bot"
+
+      # The asker of a join request carries the same mark.
+      assert {:ok,
+              %{requests: [%{"member" => "did:plc:friendxxxxxxxxxxxxxxxxxx", "bot" => false} | _]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_join_requests, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+               ])
+    end
+
     test "approves for the group the app asked for, by handle, or the only one offered", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :preview_group_app, ["urn:req", nil])

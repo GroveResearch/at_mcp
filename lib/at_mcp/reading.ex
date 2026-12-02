@@ -1195,7 +1195,8 @@ defmodule AtMcp.Reading do
                         do: shown(actor["displayName"])
                       ),
                       if(is_binary(actor["handle"]), do: cat([~L"@", ident(actor["handle"])])),
-                      ident(q["member"])
+                      ident(q["member"]),
+                      bot_mark(q["bot"])
                     ],
                     :space
                   ),
@@ -1233,6 +1234,63 @@ defmodule AtMcp.Reading do
   end
 
   def join_requests(_other), do: nil
+
+  # An account's own bot label, as a mark after its name: unknown said as
+  # that, never as no.
+  defp bot_mark(true), do: ~L"(bot)"
+  defp bot_mark(nil), do: ~L"(bot: unknown)"
+  defp bot_mark(_), do: nil
+
+  @doc "A group's members, each with their roles, and which are bots."
+  def group_members(%{"members" => members} = r) when is_list(members) do
+    bots = Enum.count(members, &(&1["bot"] == true))
+    unknown = Enum.count(members, &is_nil(&1["bot"]))
+
+    header =
+      cat([
+        count(length(members), ~L"member", ~L"members"),
+        ~L" of ",
+        ident(r["group"]),
+        if(bots > 0,
+          do: cat([~L", ", count(bots, ~L"bot", ~L"bots"), ~L" by their own label"])
+        ),
+        if(unknown > 0,
+          do:
+            cat([
+              ~L"; for ",
+              count(unknown, ~L"member", ~L"members"),
+              ~L" whether they're a bot couldn't be read"
+            ])
+        ),
+        ~L"."
+      ])
+
+    lines =
+      for m <- members do
+        cat([
+          ~L"- ",
+          join(
+            [
+              if(is_binary(m["display_name"]) and m["display_name"] != "",
+                do: shown(m["display_name"])
+              ),
+              if(is_binary(m["handle"]), do: cat([~L"@", ident(m["handle"])])),
+              ident(m["did"]),
+              bot_mark(m["bot"])
+            ],
+            :space
+          ),
+          case List.wrap(m["roles"]) do
+            [] -> nil
+            roles -> cat([~L" · ", join(Enum.map(roles, &ident/1), :comma)])
+          end
+        ])
+      end
+
+    to_text(join([header | lines], :line))
+  end
+
+  def group_members(_other), do: nil
 
   defp appview_did, do: AtMcp.Network.appview_service() |> String.split("#") |> hd()
 

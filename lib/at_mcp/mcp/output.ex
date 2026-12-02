@@ -76,7 +76,7 @@ defmodule AtMcp.MCP.Output do
   # helper: groups, notes, invites, and the first view of the account.
   @spaces_tools AtMcp.MCP.ToolSet.notes() ++
                   ~w(get_account_context create_group join_group leave_group invite_to_group
-                     get_join_requests approve_join_request deny_join_request
+                     get_join_requests get_group_members approve_join_request deny_join_request
                      remove_group_member confirm_group_membership preview_group_app
                      approve_group_app add_group_admin report_in_group
                      get_my_group_moderation appeal_group_moderation)

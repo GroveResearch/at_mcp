@@ -4000,7 +4000,10 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  @doc "The requests to join `group` waiting for an admin."
+  @doc """
+  The requests to join `group` waiting for an admin, each with whether the
+  asker labels itself a bot (`bot`, `bot_labels/2`).
+  """
   def get_join_requests(session, group) do
     with {:ok, group} <- group_arg(session, group),
          {:ok, body} <- group_host_get(session, "org.atgrp.listJoinRequests", %{"group" => group}) do
@@ -4009,20 +4012,18 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Who asks, by handle and display name: the group host may send the
-  # member's DID alone, so a request without a handle takes the asker's
-  # public profile (one read for them all).
+  # Who asks, by handle and display name, and whether they're a bot: the
+  # group host sends neither labels nor, always, a handle, so every asker's
+  # public profile is read (one batch for them all); a request without a
+  # handle takes it from there.
   defp named(session, requests) do
-    missing =
-      for %{"member" => did} = q <- requests,
-          is_binary(did),
-          not (is_map(q["actor"]) and is_binary(q["actor"]["handle"])),
-          uniq: true,
-          do: did
-
-    profiles = author_profiles(session, missing)
+    dids = for %{"member" => did} <- requests, did?(did), uniq: true, do: did
+    profiles = author_profiles(session, dids)
+    bots = bot_labels(dids, profiles)
 
     Enum.map(requests, fn q ->
+      q = Map.put(q, "bot", bots[q["member"]])
+
       case profiles[q["member"]] do
         %{} = p ->
           actor = if is_map(q["actor"]), do: q["actor"], else: %{}
@@ -4034,6 +4035,165 @@ defmodule AtMcp.Spaces do
       end
     end)
   end
+
+  @doc """
+  The members of `group`, as its host lists them (`listMembers`, every page,
+  at most @member_pages pages of 100), each with its roles, its handle and display name
+  from its public profile, and whether it labels itself a bot (`bot`,
+  `bot_labels/2`): an agent should know which members are bots before it
+  answers them. Only a member of the group can list them.
+  """
+  def get_group_members(session, group) do
+    with {:ok, group} <- group_arg(session, group),
+         {:ok, rows} <- group_members(session, group, nil, [], MapSet.new(), 0) do
+      dids = rows |> Enum.map(& &1.did) |> Enum.uniq()
+      profiles = author_profiles(session, dids)
+      bots = bot_labels(dids, profiles)
+
+      members =
+        for m <- rows do
+          p = profiles[m.did] || %{}
+
+          %{
+            did: m.did,
+            handle: m.handle || p["handle"],
+            display_name: if(p["displayName"] not in [nil, ""], do: p["displayName"]),
+            roles: m.roles,
+            bot: bots[m.did]
+          }
+        end
+
+      {:ok, %{group: group, count: length(members), members: members}}
+    end
+  end
+
+  # Every page of the host's member list, with the cursor guards
+  # member_admins/8 keeps: a cursor that repeats, or one that isn't one,
+  # stops the read rather than listing a part as the whole.
+  @member_pages 20
+
+  defp group_members(_session, group, _cursor, _acc, _seen, @member_pages),
+    do: {:error, members_unread(group, "more members than at_mcp reads")}
+
+  defp group_members(session, group, cursor, acc, seen, page) do
+    params = %{"group" => group, "limit" => 100}
+    params = if cursor, do: Map.put(params, "cursor", cursor), else: params
+
+    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
+      {:ok, %{"members" => found} = body} when is_list(found) ->
+        acc =
+          acc ++
+            for m <- found,
+                did = get_in(m, ["actor", "did"]),
+                did?(did),
+                do: %{
+                  did: did,
+                  handle: get_in(m, ["actor", "handle"]),
+                  roles:
+                    for(
+                      r <- List.wrap(m["roles"]),
+                      is_map(r),
+                      is_binary(r["role"]),
+                      do: r["role"]
+                    )
+                }
+
+        case Map.get(body, "cursor") do
+          nil ->
+            {:ok, acc}
+
+          next when is_binary(next) and next != "" ->
+            if MapSet.member?(seen, next),
+              do: {:error, members_unread(group, "a page cursor that repeats")},
+              else: group_members(session, group, next, acc, MapSet.put(seen, next), page + 1)
+
+          _ ->
+            {:error, members_unread(group, "a page cursor that isn't one")}
+        end
+
+      {:ok, _} ->
+        {:error, members_unread(group, "a member list it couldn't read")}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp members_unread(group, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :members_unread,
+        message:
+          "The group host's member list for #{group} couldn't be read whole (#{why}); nothing is listed rather than a part."
+      )
+
+  @doc """
+  Whether each account labels itself a bot, by DID: true or false from its
+  public profile (`profiles`, as the AppView gives them: a `bot` label whose
+  `src` is the account itself, not negated), or, for an account the AppView
+  had no profile of, from its own profile record at its PDS
+  (`app.bsky.actor.profile/self`, its `labels.values`); nil when neither
+  could be read, which is unknown, never no.
+  """
+  def bot_labels(dids, profiles) do
+    {seen, unseen} = Enum.split_with(dids, &is_map(profiles[&1]))
+
+    from_appview = Map.new(seen, fn did -> {did, self_labelled_bot?(did, profiles[did])} end)
+
+    from_record =
+      unseen
+      |> Task.async_stream(fn did -> {did, bot_from_record(did)} end,
+        max_concurrency: 8,
+        timeout: 15_000,
+        on_timeout: :kill_task
+      )
+      |> Enum.zip(unseen)
+      |> Map.new(fn
+        {{:ok, {did, bot}}, _} -> {did, bot}
+        {_, did} -> {did, nil}
+      end)
+
+    Map.merge(from_appview, from_record)
+  end
+
+  defp self_labelled_bot?(did, profile) do
+    Enum.any?(List.wrap(profile["labels"]), fn l ->
+      is_map(l) and l["val"] == "bot" and l["src"] == did and l["neg"] != true
+    end)
+  end
+
+  # The account's own profile record, at the PDS its DID document names: a
+  # record that isn't there is no label (false); anything unreadable, nil.
+  defp bot_from_record(did) do
+    with {:ok, doc} <- AtMcp.Actors.did_document(did),
+         pds when is_binary(pds) <- pds_service(doc) do
+      case http(
+             :get,
+             String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.repo.getRecord",
+             nil,
+             %{"repo" => did, "collection" => "app.bsky.actor.profile", "rkey" => "self"}
+           ) do
+        {:ok, %{"value" => %{} = value}} ->
+          values = get_in(value, ["labels", "values"])
+          is_list(values) and Enum.any?(values, &(is_map(&1) and &1["val"] == "bot"))
+
+        {:error, %Failure{detail: "RecordNotFound"}} ->
+          false
+
+        _ ->
+          nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp pds_service(doc),
+    do:
+      Enum.find_value(doc["service"] || [], fn s ->
+        if is_binary(s["id"]) and String.ends_with?(s["id"], "#atproto_pds"),
+          do: s["serviceEndpoint"]
+      end)
 
   @doc "Admits `member`, who asked to join `group`, as a member."
   def approve_join_request(session, group, member) do

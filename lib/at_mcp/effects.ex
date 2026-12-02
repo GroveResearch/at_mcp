@@ -1207,6 +1207,7 @@ defmodule AtMcp.Effects do
     :preview_app_sign_in,
     :registration,
     :get_join_requests,
+    :get_group_members,
     :ensure_confirmed,
     :group_spaces,
     :recheck_appview,
