@@ -507,9 +507,9 @@ What it can do then depends on its host:
   while the account has no live login key and isn't stopped. A key enrolled
   this way can post, read and use apps as the app password can, but **it
   can't change the account's handle, email or status, and it ends if that
-  app password is deleted or the account's password changes**. So keep the
-  app password at the PDS. `forget-password` can remove it from at_mcp, but
-  don't revoke it at the host. Each refusal of the PDS has its own code:
+  app password is deleted or the account's password changes**. So the app
+  password must stay at the PDS; `forget-password` removes it only from
+  at_mcp's file. Each refusal of the PDS has its own code:
   `login_key_exists`, `agent_stopped`, `session_revoked` (sign in again),
   `invalid_key_proof` or `key_in_use` (try again once), `own_key_rate_limited`,
   and `own_key_not_served` (the PDS isn't upgraded for it yet).

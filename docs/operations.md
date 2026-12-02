@@ -231,9 +231,7 @@ refuses now, keeps its password and nothing changes. From the next
 (posts, follows and the rest) go through the key's OAuth session, as its
 Spaces calls already do; that needs the Spaces helper running. A key the
 account enrolled itself with that app password (`enroll-own-key`, below)
-ends when the app password is deleted at the host, so keep it there. Any
-other key doesn't depend on it: revoke the app password at the host too,
-if nothing else uses it. A key file is a P-256 private JWK with mode 600. No MCP
+ends when the app password is deleted at the host, so leave it there. A key file is a P-256 private JWK with mode 600. No MCP
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 

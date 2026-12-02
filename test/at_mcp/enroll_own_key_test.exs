@@ -164,8 +164,8 @@ defmodule AtMcp.EnrollOwnKeyTest do
     assert text =~ "can't change the account's handle, email or status"
     assert text =~ "stops working if the app password it was enrolled with is deleted"
     assert text =~ "at_mcp-accounts forget-password NAME"
-    assert text =~ "keep that app password at the PDS"
-    refute text =~ "revoke it at the PDS"
+    assert text =~ "that app password must stay at the PDS"
+    refute text =~ ~r/revoke/i
   end
 
   test "each of the PDS's refusals is said with its code, and no key is kept", ctx do
@@ -178,6 +178,7 @@ defmodule AtMcp.EnrollOwnKeyTest do
       {400, "InvalidKeyProof", nil, "invalid_key_proof", "didn't accept the new key's proof"},
       {400, "KeyInUse", nil, "key_in_use", "enrolled on another account"},
       {429, "RateLimitExceeded", nil, "own_key_rate_limited", "limiting key enrollments"},
+      {501, "MethodNotImplemented", nil, "own_key_not_served", "hasn't been upgraded"},
       # A PDS without #438: an app password's self call fails its auth check,
       # and a full session's on an account with a principal is NotPrincipal.
       {400, "InvalidToken", "Bad token scope", "own_key_not_served", "hasn't been upgraded"},
@@ -214,6 +215,44 @@ defmodule AtMcp.EnrollOwnKeyTest do
       assert {:error, %Failure{detail: detail}} = enroll(ctx)
       refute detail in [:own_key_not_served, :session_revoked], name
     end
+  end
+
+  test "a key whose enrollment outcome isn't known is kept, and the next try is refused until it's checked",
+       ctx do
+    for status <- [500, 502] do
+      answer(status, %{"error" => "InternalServerError", "message" => "upstream failed"})
+      next = Spaces.key_path(@me) <> ".next"
+
+      assert {:error, %Failure{kind: :indeterminate, message: message}} = enroll(ctx)
+      assert File.exists?(next)
+      assert message =~ "at_mcp-accounts key NAME --key-file #{next}"
+      assert [_] = sent()
+
+      # The next try sends nothing while that key is unchecked.
+      assert {:error, %Failure{detail: :key_kept_here, message: again}} = enroll(ctx)
+      assert again =~ "Nothing was sent"
+      assert again =~ next
+      assert [] = sent()
+
+      File.rm!(next)
+    end
+  end
+
+  test "a helper answer that isn't a key and its proof sends nothing and keeps nothing", ctx do
+    broken = fn
+      "key.generate", %{keyFile: file} ->
+        File.write!(file, "{}")
+        {:ok, %{"didKey" => "did:key:zDnaeScoutKey"}}
+
+      "key.prove", _ ->
+        {:ok, %{"unexpected" => 1}}
+    end
+
+    assert {:error, %Failure{kind: :indeterminate}} =
+             Spaces.enroll_own_key(ctx.session, helper: broken, accounts_file: ctx.accounts)
+
+    refute File.exists?(Spaces.key_path(@me) <> ".next")
+    assert [] = sent()
   end
 
   test "refused before anything is sent: another network, another kind of session, a key kept here",
@@ -272,7 +311,7 @@ defmodule AtMcp.EnrollOwnKeyTest do
       assert result.signs_in_with_key
       assert result.message =~ "can't change the account's handle, email or status"
       assert result.next =~ "forget-password scout"
-      assert result.next =~ "keep it at the PDS"
+      assert result.next =~ "it must stay at the PDS"
 
       {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
       assert saved["key_file"] == key_file
@@ -285,6 +324,48 @@ defmodule AtMcp.EnrollOwnKeyTest do
                )
 
       assert AtMcp.AccountSetup.said(:has_login_key) =~ "only a first key"
+    end
+
+    test "refuses a sign-in that turns out to be another account, and says when the key didn't sign in",
+         ctx do
+      answer(200, %{
+        "did" => @me,
+        "loginKey" => "did:key:zDnaeScoutKey",
+        "enrolledAt" => "2026-12-02T17:30:00.000Z"
+      })
+
+      other = %{ctx.session | did: "did:plc:someoneelsexxxxxxxxxxxx"}
+
+      deps = [
+        node_check: fn -> :ok end,
+        login: fn _, _, _ -> {:ok, other} end,
+        pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end}
+      ]
+
+      assert {:error, :account_identity_changed} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", ctx.accounts, "enroll-own-key", "scout"],
+                 deps
+               )
+
+      assert [] = sent()
+
+      deps =
+        deps
+        |> Keyword.put(:login, fn _, _, _ -> {:ok, ctx.session} end)
+        |> Keyword.put(:key_login, fn _, _ ->
+          {:error, AtMcp.Effects.Failure.new(:auth_refused, detail: "key_refused")}
+        end)
+
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", ctx.accounts, "enroll-own-key", "scout"],
+                 deps
+               )
+
+      refute result.signs_in_with_key
+      assert result.key_saved
+      assert result.message =~ "didn't sign in yet here"
     end
   end
 end

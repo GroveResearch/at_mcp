@@ -503,15 +503,24 @@ defmodule AtMcp.AccountSetup do
            end) do
       signs_in? = match?({:ok, _}, key_login(current["did"], enrolled.key_file, dependencies))
 
+      saved? = is_list(enrolled.saved_as) and id in enrolled.saved_as
+
       {:ok,
        %{
-         account: public(Map.put(current, "key_file", enrolled.key_file)),
+         account:
+           public(if(saved?, do: Map.put(current, "key_file", enrolled.key_file), else: current)),
          key_file: enrolled.key_file,
+         key_saved: saved?,
          fingerprint: enrolled.fingerprint,
          enrolled_at: enrolled.enrolled_at,
          signs_in_with_key: signs_in?,
          message:
            "Enrolled the account's own login key; it is kept at key_file. It can post, read and use apps as the app password can; it can't change the account's handle, email or status, and it stops working if the app password it was enrolled with is deleted at the PDS, or the account's password changes." <>
+             if(saved?,
+               do: "",
+               else:
+                 " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+             ) <>
              if(signs_in?,
                do: "",
                else:
@@ -519,7 +528,7 @@ defmodule AtMcp.AccountSetup do
              ),
          next:
            reload_message() <>
-             " Then, if you like, remove the stored app password from this installation with forget-password #{id}; keep it at the PDS, since the key ends with it."
+             " Then, if you like, remove the stored app password from this installation with forget-password #{id}; it must stay at the PDS, since the key ends with it."
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -548,7 +557,7 @@ defmodule AtMcp.AccountSetup do
              file: path(opts),
              password_forgotten: true,
              message:
-               "The stored app password is removed; the account signs in with its login key alone. If the key was enrolled with that app password (enroll-own-key), keep the app password at its host: the key ends with it. Otherwise revoke it there, if nothing else uses it.",
+               "The stored app password is removed; the account signs in with its login key alone. A key the account enrolled itself (enroll-own-key) ends when that app password is deleted at its host, so leave it there.",
              next: reload_message()
            }}
         end

@@ -8701,17 +8701,20 @@ defmodule AtMcp.Spaces do
     did = Session.did(session)
 
     with {:ok, names} <- own_key_network(),
-         :ok <- password_session(session),
          :ok <- no_key_kept(did),
+         :ok <- password_session(session),
          {:ok, pds_did} <- pds_did(session) do
       final = key_path(did)
+      # One path per account, never removed here before a try: a key left
+      # by a try whose outcome wasn't known refuses the next one
+      # (`no_key_kept/1`), as does a try running at the same time.
       next = final <> ".next"
-      File.rm(next)
       method = names.agent <> ".enrollKey"
 
       result =
-        with {:ok, login} <- helper.("key.generate", %{keyFile: next}),
-             {:ok, %{"proof" => proof}} <-
+        with {:ok, %{"didKey" => "did:key:" <> _ = did_key}} <-
+               helper.("key.generate", %{keyFile: next}),
+             {:ok, %{"proof" => proof}} when is_binary(proof) <-
                helper.("key.prove", %{
                  keyFile: next,
                  iss: did,
@@ -8721,44 +8724,90 @@ defmodule AtMcp.Spaces do
                }) do
           case AtMcp.ATProto.agent_route(session, method, %{
                  "did" => did,
-                 "loginKey" => login["didKey"],
+                 "loginKey" => did_key,
                  "loginKeyProof" => proof
                }) do
             {:ok, answer} ->
-              File.rename!(next, final)
-
-              # The accounts that sign in as it from now on: those saved
-              # here without a key are pointed at it. A failure to save is
-              # said, not undone: the key is enrolled and kept at its path.
-              saved =
-                case AtMcp.AccountConfig.set_key_file(
-                       Keyword.get(opts, :accounts_file, AtMcp.AccountConfig.path()),
-                       did,
-                       final
-                     ) do
-                  {:ok, ids} -> ids
-                  {:error, _} -> nil
-                end
-
-              {:ok,
-               %{
-                 did: did,
-                 login_key: login["didKey"],
-                 fingerprint: AtMcp.Pairing.fingerprint(login["didKey"]),
-                 enrolled_at: field(answer, "enrolledAt", :enrolled_at),
-                 key_file: final,
-                 saved_as: saved
-               }}
+              # Enrolled: the key is kept whatever happens next.
+              with {:error, _} = error <- placed(next, final, did, did_key, answer, opts),
+                   do: {:kept, error}
 
             {:error, reason} ->
               failure = to_failure(reason)
-              {:error, own_key_refusal(failure) || failure}
+              {:sent, {:error, own_key_refusal(failure) || failure}}
           end
+        else
+          {:error, _} = error ->
+            error
+
+          _other ->
+            {:error,
+             Failure.new(:indeterminate,
+               message: "The Spaces helper's answer wasn't a key and its proof; nothing was sent."
+             )}
         end
 
-      # Nothing kept unless the PDS took it.
-      with {:error, _} <- result, do: File.rm(next)
-      result
+      case result do
+        {:ok, _} ->
+          result
+
+        {:kept, error} ->
+          error
+
+        # Sent, and its outcome isn't known: the PDS may have taken the key,
+        # so it stays where the next try and the operator find it.
+        {:sent, {:error, %Failure{kind: :indeterminate} = f}} ->
+          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(next)}}
+
+        # Refused, or never sent: nothing was enrolled, so nothing is kept.
+        {:sent, error} ->
+          File.rm(next)
+          error
+
+        error ->
+          File.rm(next)
+          error
+      end
+    end
+  end
+
+  defp unknown_key(next),
+    do:
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{next} saves it only if it signs the account in; if it doesn't, they delete it and enroll_own_key again."
+
+  # The key into its place, never over another, then the accounts that sign
+  # in as it from now on (those saved here without a key). A failure to save
+  # is said, not undone: the key is enrolled and kept at its path.
+  defp placed(next, final, did, did_key, answer, opts) do
+    if File.exists?(final) do
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :key_kept_here,
+         message:
+           "The PDS enrolled the new key, but another key appeared at #{final} meanwhile, so the new one is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{next}."
+       )}
+    else
+      File.rename!(next, final)
+
+      saved =
+        case AtMcp.AccountConfig.set_key_file(
+               Keyword.get(opts, :accounts_file, AtMcp.AccountConfig.path()),
+               did,
+               final
+             ) do
+          {:ok, ids} -> ids
+          {:error, _} -> nil
+        end
+
+      {:ok,
+       %{
+         did: did,
+         login_key: did_key,
+         fingerprint: AtMcp.Pairing.fingerprint(did_key),
+         enrolled_at: field(answer, "enrolledAt", :enrolled_at),
+         key_file: final,
+         saved_as: saved
+       }}
     end
   end
 
@@ -8788,18 +8837,31 @@ defmodule AtMcp.Spaces do
            "Nothing was sent: the PDS takes an account's own first login key only from its password session (an app password), and this account is signed in another way here. Its operator adds its app password (at_mcp-accounts add NAME --password-stdin) and runs at_mcp-accounts enroll-own-key NAME."
        )}
 
+  # A key for the account already here: enrolled (the accounts file names
+  # it, or it's at its default path), or left by a try whose outcome wasn't
+  # known (`.next`). Either way nothing is sent: a second first key can't be.
   defp no_key_kept(did) do
     path = key_path(did)
 
-    if File.exists?(path),
-      do:
+    cond do
+      match?({:ok, _}, AtMcp.AccountConfig.with_key(did)) or File.exists?(path) ->
         {:error,
          Failure.new(:refused,
            detail: :key_kept_here,
            message:
-             "Nothing was sent: this installation already keeps a login key for this account (#{path}). If it is enrolled, its operator points the account at it: at_mcp-accounts key NAME --key-file #{path}. If it isn't (a pairing that never finished), they move it aside and try again."
-         )},
-      else: :ok
+             "Nothing was sent: this account already has a login key on this installation, and enroll_own_key gives only a first one. If it isn't saved for the account yet, its operator runs at_mcp-accounts key NAME --key-file #{path}."
+         )}
+
+      File.exists?(path <> ".next") ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_kept_here,
+           message: "Nothing was sent. " <> unknown_key(path <> ".next")
+         )}
+
+      true ->
+        :ok
+    end
   end
 
   # The PDS's refusals of a self enrollKey, by name, each with what would
@@ -8835,7 +8897,7 @@ defmodule AtMcp.Spaces do
 
   defp own_key_error(name, _message), do: name
 
-  defp own_key_said(name, _) when name in ["KeyPresent", "LoginKeyExists"],
+  defp own_key_said("KeyPresent", _),
     do:
       {:login_key_exists,
        "this account already has a live login key, and only a first key can be enrolled this way, from an app password. If this installation doesn't have that key, its operator tells the town's operators."}
@@ -8853,23 +8915,18 @@ defmodule AtMcp.Spaces do
   defp own_key_said("InvalidKeyProof", _),
     do:
       {:invalid_key_proof,
-       "the PDS didn't accept the new key's proof (it is good for 5 minutes, once). Trying again makes a new key and proof; if it fails again, check this machine's clock."}
+       "the PDS didn't accept the new key's proof. Trying again makes a new key and proof; if it fails again, check this machine's clock."}
 
   defp own_key_said("KeyInUse", _),
     do:
       {:key_in_use,
        "the PDS says this new key is enrolled on another account. Trying again makes another key."}
 
-  defp own_key_said("AppPasswordTooNew", _),
-    do:
-      {:app_password_too_new,
-       "the PDS takes a first login key only from an app password older than it requires, so that a password that leaked minutes ago can't take the account. Try again once the app password is old enough."}
-
   defp own_key_said(_name, 429),
     do: {:own_key_rate_limited, "the PDS is limiting key enrollments now. Try again later."}
 
   defp own_key_said(name, status)
-       when name in ["NotUpgraded", "MethodNotImplemented"] or status in [404, 501],
+       when name in ["NotUpgraded", "MethodNotImplemented"] or status == 501,
        do:
          {:own_key_not_served,
           "this account's PDS doesn't let an account enroll its own login key from an app password yet (it hasn't been upgraded for it). Try again once it has been."}

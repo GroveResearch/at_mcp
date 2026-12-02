@@ -4513,7 +4513,7 @@ defmodule AtMcp.MCP.Server do
   tool "enroll_own_key",
        write_description(
          :enroll_own_key,
-         "Give this account its own first login key, from its app-password sign-in: the key is made and kept on this installation, and from then on the account signs in with it (groups, notes, the invite inbox). It can't change the handle, email or account status, and ends with that app password. Only while the account has no live key and isn't stopped. Only on delve.town."
+         "Give this account its own first login key, from its app-password sign-in: the key is made and kept on this installation, and from then on the account signs in with it (groups, notes, the invite inbox). It can't change the handle, email or account status, and ends when that app password is deleted or the password changes. Only while the account has no live key and isn't stopped. Only on delve.town."
        ) do
     annotations(
       write_annotations(:enroll_own_key, %{

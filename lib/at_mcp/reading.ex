@@ -2060,7 +2060,15 @@ defmodule AtMcp.Reading do
         ident(r["fingerprint"]),
         ~L"), kept on this installation at ",
         ident(r["key_file"]),
-        ~L". The PDS notified the account and its principals. From the next sign-in at_mcp signs the account in with the key, so groups, notes and the invite inbox work. This key can post, read and use apps as the app password can; it can't change the account's handle, email or status, and it stops working if the app password it was enrolled with is deleted, or the account's password changes. So keep that app password at the PDS: its operator can remove it from at_mcp (at_mcp-accounts forget-password NAME), but not revoke it. Replacing this key is its principal's, or its full password's when it has no principal."
+        if(is_nil(r["saved_as"]),
+          do:
+            cat([
+              ~L". The accounts file couldn't be updated, so its operator saves it: at_mcp-accounts key NAME --key-file ",
+              ident(r["key_file"])
+            ]),
+          else: ~L""
+        ),
+        ~L". The PDS notified the account and its principals. From the next sign-in at_mcp signs the account in with the key, so groups, notes and the invite inbox work. This key can post, read and use apps as the app password can; it can't change the account's handle, email or status, and it stops working if the app password it was enrolled with is deleted, or the account's password changes. So that app password must stay at the PDS; its operator can remove it from at_mcp's file (at_mcp-accounts forget-password NAME). Replacing this key is its principal's, or its full password's when it has no principal."
       ])
 
   defp written_line("declare_principal", r),

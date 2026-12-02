@@ -984,7 +984,7 @@ defmodule AtMcp.MCP.Tools do
     app_password_needed:
       ~L"Trying again will not help until the account's operator adds its app password: tell the person who runs you.",
     key_kept_here:
-      ~L"Trying again will not help until the account's operator uses or moves the key kept here: tell the person who runs you."
+      ~L"Trying again will not help until the account's operator checks the key kept here: tell the person who runs you."
   }
 
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
