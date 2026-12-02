@@ -17,8 +17,8 @@ password, keeps the session fresh, and offers the agent tools for reading and
 acting as that account. By default it lists 47 of them (46 on Bluesky): what an agent needs to
 read, post, reply and choose whom it follows, plus the records tools. On
 Delvetown, with its Spaces helper running, the default adds notes, group
-invites and groups, 56 in all. The rest, 146 tools in all, are available on
-request; a network lists the ones it serves (144 on Delvetown, 145 on
+invites and groups, 56 in all. The rest, 145 tools in all, are available on
+request; a network lists the ones it serves (143 on Delvetown, 144 on
 Bluesky). A read answers in
 text written for the model; a program can ask for JSON. When the session
 ends, at_mcp stops. The agent's posts remain on the account.
