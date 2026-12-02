@@ -153,9 +153,17 @@ const methods = {
   // As the PDS answers: records with their key and CID, and no URI. A space
   // that isn't the account's is refused for a missing scope.
   // A listing of this account's spaces, filtered by type: none.
-  'space.list': () => ({ spaces: [] }),
+  // A listing of this account's spaces, filtered by type: the fixture's
+  // spaces_list (the groups' members spaces it wrote in), else none.
+  'space.list': (p) => ({
+    spaces: (fixture().spaces_list ?? []).filter((s) => !p.type || s.split('/')[2] === p.type).map((s) => ({ space: s })),
+  }),
   'space.records.list': (p) => {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
+    // Another account's records a test lists there (a group's space index),
+    // by space and collection.
+    const listed = (fixture().lists ?? {})[`${space} ${p.collection}`]
+    if (listed) return { records: listed }
     // Another authority's state space a test describes: this account's own
     // records there, from its own repository, which stay readable after the
     // space is gone, as the Spaces proposal has it.
@@ -273,6 +281,10 @@ const methods = {
     const more = (f.more ?? []).includes(p.space)
     const given = (f.all ?? {})[p.space]
     if (given) return { records: given, more }
+    // This account's own inbox: not there until it is made.
+    if (p.space === `at:space/${did}/org.atgrp.inbox/self` && !spaces.has(p.space) && !(f.existing ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+    }
     // A group's members space, which every member reads: empty unless given.
     if (p.space.endsWith('/org.atgrp.members/self')) return { records: [], more }
     if (!p.space.startsWith(`at:space/${did}/`)) {

@@ -1113,6 +1113,20 @@ defmodule AtMcp.Reading do
               )
             ]),
             fence(invite["message"]),
+            if(invite["request"] == true,
+              do:
+                cat([
+                  ~L"A request: from a group host this account isn't a member on",
+                  if(is_binary(invite["host"]),
+                    do: cat([~L" (", literal(invite["host"]), ~L")"]),
+                    else: ~L""
+                  ),
+                  ~L". Check who the group is before accepting it."
+                ])
+            ),
+            if(is_binary(invite["expires_at"]),
+              do: cat([~L"Expires ", time(invite["expires_at"]), ~L"."])
+            ),
             if(is_binary(group["did"]),
               do: cat([~L"Join with accept_group_invite (group: ", ident(group["did"]), ~L")."])
             )

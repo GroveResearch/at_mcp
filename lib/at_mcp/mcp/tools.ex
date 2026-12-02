@@ -1974,6 +1974,16 @@ defmodule AtMcp.MCP.Tools do
     {code, composed_words(f), advice}
   end
 
+  # A group on another host than this installation's own: what at_mcp does
+  # only on its own host (managing a group, acting as it) is done at the
+  # group's host, which the words name.
+  defp group_host_refusal(%{detail: :foreign_group_host} = f),
+    do:
+      {"group_on_another_host", composed_words(f),
+       stop(
+         ~L"Trying again will be refused the same way: manage this group at its own host. Joining, reading, posting, leaving, reporting and appealing work on any host."
+       )}
+
   defp group_host_refusal(%{detail: :request_expired} = f),
     do:
       {"request_expired", composed_words(f),
@@ -2087,6 +2097,7 @@ defmodule AtMcp.MCP.Tools do
 
   defp group_host_said(%{detail: {:founding, _}}), do: ~L""
   defp group_host_said(%{detail: :request_expired}), do: ~L""
+  defp group_host_said(%{detail: :foreign_group_host}), do: ~L""
   defp group_host_said(%{detail: :no_invite_inbox}), do: ~L""
   defp group_host_said(%{detail: :request_not_offered}), do: ~L""
   defp group_host_said(%{detail: :no_such_host}), do: ~L""
@@ -2760,6 +2771,9 @@ defmodule AtMcp.MCP.Tools do
           for(
             %{did: did} = i <- invites,
             is_binary(did),
+            # An invite from a host this account isn't a member on is a
+            # request: listed, never offered as the next thing to do.
+            i[:request] != true,
             do: %{tool: "accept_group_invite", arguments: %{group: did}, about: i[:handle] || did}
           )
     )

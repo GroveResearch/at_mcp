@@ -15,6 +15,7 @@ import { asGroup } from './group.ts'
 import { readOnlySpaces } from './scopes.ts'
 import { verifiedRecord } from './records.ts'
 import { logged } from './requestlog.ts'
+import { guardedFetch } from './guard.ts'
 
 export const PROTOCOL = 1
 export const HELPER_VERSION = '0.1.0'
@@ -53,7 +54,13 @@ export class Helper {
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
       }
-      const sent = this.baseFetch(req, init?.redirect ? { redirect: init.redirect } : undefined)
+      // The redirect mode, and the dispatcher a guarded fetch connects
+      // through (guard.ts), go on with the request.
+      const pass: Record<string, unknown> = {}
+      if (init?.redirect) pass.redirect = init.redirect
+      const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
+      if (dispatcher) pass.dispatcher = dispatcher
+      const sent = this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined)
       return config.requestLog ? logged(config.requestLog, req, sent) : sent
     }
     this.fetch = fetch
@@ -74,7 +81,9 @@ export class Helper {
     this.spaces = new Spaces(
       {
         stateDir: config.stateDir,
-        fetch,
+        // Spaces reach the hosts DID documents name (a group's host above
+        // all), so every request is guarded (guard.ts).
+        fetch: guardedFetch(fetch, { allowPrivate: !!config.allowHttp }),
         plcDirectoryUrl: config.plcDirectoryUrl,
         inboxReaders: config.inboxReaders ?? [],
       },

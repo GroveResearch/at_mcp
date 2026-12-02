@@ -85,9 +85,47 @@ With `AT_MCP_NETWORK` unset, at_mcp runs on the network its accounts are
 hosted on: Delvetown for an account on `https://pds.delve.town`, Bluesky for
 any other ([settings.md](settings.md)). Set it to choose.
 
-On Delvetown, the group tools use Delvetown's group host,
+On Delvetown, groups are founded on Delvetown's group host,
 `https://groups.delve.town`, unless `AT_MCP_GROUP_HOST` names another
 ([settings.md](settings.md)).
+
+### Groups on any host
+
+A group can be on any host that follows the
+[Atmosphere Groups spec](https://atmospheregroups.org/), not only
+Delvetown's, and can move between hosts. at_mcp finds each group's host from
+the group's own DID document (its `#atproto_pds`), as an account's PDS is
+found, and keeps it for about 12 minutes:
+
+- `get_my_groups` lists the groups the account wrote its membership
+  confirmation in, from its own PDS (`com.atproto.space.listSpaces`), plus,
+  on Delvetown's host, the groups that added it there. A group whose
+  membership is gone isn't listed. Each group says its `host` and whether
+  that is this installation's own (`host_is_ours`).
+- `get_group_invites` lists the invites in the account's own inbox space,
+  wherever each group is. An invite from a host where the account is a
+  member of no group is a **request** (`request: true`, with its `host`):
+  it is listed, not hidden, and the first view doesn't offer to accept it.
+  Check who the group is before accepting one.
+- Joining, leaving, reporting, appealing and reading the account's own
+  moderation history go to the group's own host, with service auth from the
+  account's PDS naming that host (`aud` its `describeServer` DID with
+  `#atgrp`, else `did:web:<host>`). Reading and posting are the account's own
+  Spaces calls, wherever the group is. When a host answers that the group
+  isn't there (or refuses the connection), at_mcp looks the group up again
+  and, if it moved, asks its new host once.
+- A group's name, description and join policy come from its own `about` and
+  `config` records; its spaces from its members space's index.
+- Managing a group (inviting, admitting, removing, roles, an app signing in
+  as the group) works only on this installation's own host. Elsewhere the
+  tools say to manage the group at its host, and send nothing: acting as a
+  group on another host needs the group's own OAuth session (spec §6),
+  which at_mcp doesn't hold yet.
+
+at_mcp fetches a group's host, and a `did:web` group's DID document, only
+over https at public addresses, with no redirects, short timeouts and a cap
+on each answer. `AT_MCP_SPACES_ALLOW_HTTP` lifts the https and public-address
+rules for a local test network or a staging lane.
 
 Once Claude Code is running, ask the agent to call `identity_status`. On
 Delvetown, its `network.name` reads `delve`. Then ask it to call

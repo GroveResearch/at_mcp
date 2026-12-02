@@ -1,0 +1,71 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { guardedFetch } from '../src/guard.ts'
+
+// A local server: an answer, a redirect, and an answer larger than the cap.
+async function server() {
+  const s = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1:1/elsewhere' })
+      return res.end()
+    }
+    if (req.url === '/big') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end('"' + 'x'.repeat(4096) + '"')
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"ok":true}')
+  })
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r))
+  const port = (s.address() as { port: number }).port
+  return { url: `http://127.0.0.1:${port}`, close: () => { s.closeAllConnections(); s.close() } }
+}
+
+test('a host a DID document names is refused over http, and at a private address', async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch)
+    await assert.rejects(fetch(`${srv.url}/xrpc/x`))
+    // https to a loopback address: the address is refused before any connection.
+    await assert.rejects(fetch('https://127.0.0.1/xrpc/x'))
+    await assert.rejects(fetch('https://10.0.0.1/xrpc/x'))
+    await assert.rejects(fetch('https://[::1]/xrpc/x'))
+    await assert.rejects(fetch('https://localhost/xrpc/x'))
+  } finally {
+    srv.close()
+  }
+})
+
+test('on a test network or lane, http and private addresses answer; a redirect is never followed, and a big answer is cut off', async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch, { allowPrivate: true, maxAnswer: 1024 })
+    const ok = await fetch(`${srv.url}/ok`)
+    assert.deepEqual(await ok.json(), { ok: true })
+    const redirected = await fetch(`${srv.url}/redirect`)
+    assert.equal(redirected.status, 302)
+    await assert.rejects(async () => (await fetch(`${srv.url}/big`)).text())
+  } finally {
+    srv.close()
+  }
+})
+
+test("the helper's own fetch keeps the guard's dispatcher, so the check holds at connect time", async () => {
+  // As main.ts builds it: a fetch that sets the user agent, then the guard.
+  let passed: unknown
+  const base = (async (_req: Request, init?: RequestInit & { dispatcher?: unknown }) => {
+    passed = init?.dispatcher
+    return new Response('{}', { status: 200 })
+  }) as unknown as typeof globalThis.fetch
+  const ua: typeof globalThis.fetch = (input, init) => {
+    const req = new Request(input as RequestInfo, init)
+    const pass: Record<string, unknown> = {}
+    if (init?.redirect) pass.redirect = init.redirect
+    const d = (init as { dispatcher?: unknown } | undefined)?.dispatcher
+    if (d) pass.dispatcher = d
+    return base(req, pass as RequestInit)
+  }
+  await guardedFetch(ua)('https://groups.atgrp.test-host.net/xrpc/x')
+  assert.ok(passed, 'the dispatcher reached the underlying fetch')
+})

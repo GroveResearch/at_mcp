@@ -50,8 +50,11 @@ defmodule AtMcp.RequestLog do
       ms: ms,
       method: request.method,
       scheme: request.scheme,
-      host: request.host,
-      port: request.port,
+      # A request pinned to an address it checked (`AtMcp.Spaces.Guard`)
+      # names its origin in its Host header: that is logged, not the
+      # address.
+      host: named_host(request),
+      port: if(named_host(request) == request.host, do: request.port),
       path: request.path,
       result: result
     })
@@ -60,6 +63,18 @@ defmodule AtMcp.RequestLog do
   end
 
   def handle(_event, _measurements, _metadata, _file), do: :ok
+
+  defp named_host(%{headers: headers, host: host}) when is_list(headers) do
+    Enum.find_value(headers, host, fn
+      {name, value} when is_binary(name) and is_binary(value) ->
+        if String.downcase(name) == "host", do: value
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp named_host(%{host: host}), do: host
 
   @doc false
   # The line for one request: only the fields above.

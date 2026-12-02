@@ -183,6 +183,8 @@ defmodule AtMcp.Application do
         AtMcp.Spaces.Hearing,
         # What each account's own host showed of Spaces (marks, not a hint).
         AtMcp.Spaces.Host,
+        # Each group's host, from its DID document, cached by the group's DID.
+        AtMcp.Spaces.GroupHosts,
         # Why each account last failed to start, for reload and account_unavailable.
         AtMcp.Accounts.Unavailable,
         # Shared Jetstream inbound ears — N identities track DIDs onto this one WS.
