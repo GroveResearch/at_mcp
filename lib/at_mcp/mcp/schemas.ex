@@ -2215,6 +2215,10 @@ defmodule AtMcp.MCP.Schemas do
         "elsewhere" => nullable_string("What other services hold, which no PDS ends"),
         "last_admin" => last_admin_schema(),
         "next" => nullable_string("How to run the new agent"),
+        "note_for_agent" =>
+          nullable_string(
+            "create_agent: what to tell the new agent: its principal keeps a backup key over its identity while they're its principal, and how it gets its own key"
+          ),
         "agent_space" => %{"type" => ["string", "object", "null"]},
         "password" => nullable_string()
       })

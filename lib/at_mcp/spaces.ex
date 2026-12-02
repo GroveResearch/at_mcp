@@ -6238,6 +6238,14 @@ defmodule AtMcp.Spaces do
   @doc "What create_agent with a setup link says comes next (`next`)."
   def create_agent_link_next, do: @link_next
 
+  # What a new agent is told once it is made (create_agent) or set up where
+  # it runs (setup): while its principal is its principal, they keep the
+  # backup key (createAgent's recoveryKey); at_mcp keeps no password.
+  @backup_key_note "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."
+
+  @doc "The line a new agent is told about what its principal holds (`note_for_agent`)."
+  def backup_key_note, do: @backup_key_note
+
   @doc """
   Creates an agent account with one of this account's invites: a new login
   key for it (kept in the installation's key folder, under the agent's DID,
@@ -6290,7 +6298,8 @@ defmodule AtMcp.Spaces do
          # at_mcp's, once it runs the agent there with Spaces on.
          automation_label:
            "not set here: the agent's own at_mcp sets it on the machine that ran setup, where its key is, once it runs the agent there with Spaces on. The web may not show it right away; if it still doesn't after a while, that machine's log says why (it logs a line starting \"the Automation label\").",
-         next: @link_next
+         next: @link_next,
+         note_for_agent: @backup_key_note
        }}
     end
   end
@@ -6337,9 +6346,7 @@ defmodule AtMcp.Spaces do
         {:ok, %{"did" => did} = created} ->
           File.rename!(pending, key_path(did))
 
-          # The agent's password, given once, isn't kept: when this
-          # principal must sign in as the agent, it gets a fresh one
-          # (`signed_in_as_agent/2`).
+          # The agent's password, given once, isn't kept here.
           endorsement = endorse_created(session, did, created)
 
           state = make_agent_space(session, did)
@@ -6372,7 +6379,8 @@ defmodule AtMcp.Spaces do
              # The service's words, apart from at_mcp's.
              automation_label_error: automation_error,
              next:
-               "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+               "It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it.",
+             note_for_agent: @backup_key_note
            }}
 
         error ->

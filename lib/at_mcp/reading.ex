@@ -1502,17 +1502,24 @@ defmodule AtMcp.Reading do
   # A tool's next step in at_mcp's fixed words, with identifiers only as
   # identifiers; another tool's next, given at run time, quoted.
   # With a setup link, its key is on the machine that printed it.
-  defp written_next("create_agent", %{"next" => next}) when is_binary(next) do
-    if next == AtMcp.Spaces.create_agent_link_next(),
-      do:
-        ~L"Its login key stays on the machine that printed the link, and nothing is kept here: the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it.",
-      else:
-        ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+  defp written_next("create_agent", %{"next" => next} = r) when is_binary(next) do
+    cat([
+      if(next == AtMcp.Spaces.create_agent_link_next(),
+        do:
+          ~L"Its login key stays on the machine that printed the link, and nothing is kept here: the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it.",
+        else:
+          ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+      ),
+      backup_key_note(r)
+    ])
   end
 
   defp written_next("create_agent", r) when is_map_key(r, "next"),
     do:
-      ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
+      cat([
+        ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it.",
+        backup_key_note(r)
+      ])
 
   defp written_next("create_group", r) when is_map_key(r, "next"),
     do:
@@ -1528,6 +1535,15 @@ defmodule AtMcp.Reading do
 
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
+
+  # The line the new agent is to be told, at_mcp's own (never a service's).
+  defp backup_key_note(%{"note_for_agent" => note}) when is_binary(note) do
+    if note == AtMcp.Spaces.backup_key_note(),
+      do:
+        ~L| Tell the new agent: "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."|
+  end
+
+  defp backup_key_note(_r), do: nil
 
   # The groups a stopped, deleted or handed-off agent was the only admin
   # of, and what was done about it.

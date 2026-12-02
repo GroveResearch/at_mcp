@@ -943,6 +943,9 @@ defmodule AtMcp.AccountSetup do
       end
     )
     |> then(&if(left == [], do: &1, else: Map.put(&1, :left, left)))
+    # The agent, now set up, is told its principal holds a backup key over
+    # its identity, and how it can re-key.
+    |> Map.put(:note_for_agent, AtMcp.Spaces.backup_key_note())
   end
 
   defp finish_wake(id, opts) do

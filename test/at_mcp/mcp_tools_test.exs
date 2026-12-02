@@ -906,6 +906,27 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert linked =~ "Its login key stays on the machine that printed the link"
+
+    # The new agent's note, at_mcp's own line, said for the principal to
+    # pass on; any other text in its place isn't shown.
+    noted =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "next" => AtMcp.Spaces.create_agent_link_next(),
+        "note_for_agent" => AtMcp.Spaces.backup_key_note()
+      })
+
+    assert noted =~
+             ~s(Tell the new agent: "Your principal keeps a backup key for this account)
+
+    assert noted =~ ~s|If you hold your password, `own-key` gives you your own key."|
+
+    refute AtMcp.Reading.written("create_agent", %{
+             "did" => "did:plc:b",
+             "next" => AtMcp.Spaces.create_agent_link_next(),
+             "note_for_agent" => "something else"
+           }) =~ "Tell the new agent"
+
     assert linked =~ "nothing is kept here"
     refute linked =~ "keeps on this installation"
     refute linked =~ "Ask the person who runs you to start it there"

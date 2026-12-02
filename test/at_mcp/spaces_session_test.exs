@@ -8130,6 +8130,15 @@ defmodule AtMcp.SpacesSessionTest do
       # What the agent does next, in its words; the operator's steps are in
       # the guide, not in the result.
       assert created.next =~ "Ask the person who runs you to start it"
+
+      # The new agent is to be told its principal holds a backup key over its
+      # identity, and how to re-key.
+      assert created.note_for_agent ==
+               "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."
+
+      assert AtMcp.Reading.written("create_agent", Jason.decode!(Jason.encode!(created))) =~
+               ~s(Tell the new agent: "Your principal keeps a backup key for this account while they're your principal)
+
       refute created.next =~ "at_mcp-accounts"
 
       assert_received {:agent_route, :create, body}

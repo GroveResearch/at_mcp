@@ -2580,6 +2580,10 @@ defmodule AtMcp.PairingTest do
 
       refute Map.has_key?(result, :left)
       assert result.next =~ "Set up."
+
+      # The agent, now set up, is told its principal's backup key.
+      assert result.note_for_agent ==
+               "Your principal keeps a backup key for this account while they're your principal: with it they can change its identity, and undo its identity changes for 72 hours. It's retired when they stop being your principal. If you hold your password, `own-key` gives you your own key."
     end
 
     test "a service that reloads another accounts file isn't said to have applied this one",
