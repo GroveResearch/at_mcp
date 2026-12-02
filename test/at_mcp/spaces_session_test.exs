@@ -6501,6 +6501,33 @@ defmodule AtMcp.SpacesSessionTest do
       refute text =~ "Founded the group"
     end
 
+    # The founder's town_notifications false holds even when the founding
+    # didn't finish: a later sync never approves the AppView's grant there.
+    test "create_group records a declined town AppView even when the founder's confirmation is refused",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{refuse_confirmation: true}))
+      group = "did:plc:newgroupxxxxxxxxxxxxxxxx"
+      dir = Path.join(System.tmp_dir!(), "town-choice-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      Application.put_env(:at_mcp, :town_choice_path, Path.join(dir, "town-declined.json"))
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :town_choice_path)
+        File.rm_rf!(dir)
+      end)
+
+      refute AtMcp.Spaces.TownChoice.declined?(group)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: {:founder_unconfirmed, ^group}}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_group, [
+                 %{name: "garden-club", display_name: "Garden Club", town_notifications: false}
+               ])
+
+      assert AtMcp.Spaces.TownChoice.declined?(group)
+    end
+
     test "create_group admits the AppView as a bot member only with the member path on", ctx do
       delve(ctx)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)

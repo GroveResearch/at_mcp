@@ -3565,6 +3565,12 @@ defmodule AtMcp.Spaces do
            }}
         ])
 
+      # The founder's choice not to let the town AppView in holds as soon as
+      # the group exists, whatever follows: a sync later never approves a
+      # grant the founder declined, even when the founding didn't finish.
+      town? = args[:town_notifications] != false
+      if not town?, do: :ok = AtMcp.Spaces.TownChoice.decline(group)
+
       # Founded, but with its founder unconfirmed: never said as a founding.
       with {:ok, _} = confirmed <-
              founder_confirmed(confirm_membership(session, group), group, handle) do
@@ -3575,12 +3581,9 @@ defmodule AtMcp.Spaces do
         # the members space isn't registered with it. Only an AppView without
         # grants (the fallback) is admitted as a bot member, and only when
         # asked for.
-        town? = args[:town_notifications] != false
-
         grant =
           cond do
             not town? ->
-              :ok = AtMcp.Spaces.TownChoice.decline(group)
               :off
 
             true ->
@@ -9013,7 +9016,7 @@ defmodule AtMcp.Spaces do
   defp key_instead do
     case AtMcp.Network.spaces() do
       %{} ->
-        " Or have its principal enroll a login key for it (adopt_agent, then enroll_agent_key; docs/delvetown.md, \"Adopting an agent that already names you\"), which signs it in with no browser and no password."
+        " Or have its principal enroll a login key for it (enroll_agent_key, after adopt_agent if its principal doesn't manage it yet; docs/delvetown.md, \"Adopting an agent that already names you\"), which signs it in with no browser and no password."
 
       nil ->
         ""
