@@ -235,6 +235,31 @@ defmodule AtMcp.NetworkDetectTest do
     assert :ok = Detect.still([@bsky])
   end
 
+  test "at_mcp-stdio without AT_MCP_SERVICE signs in at the detected network's own PDS" do
+    assert :ok =
+             Detect.ensure([%{"handle" => "scout.delve.town"}], fn _ ->
+               {:ok, "https://pds.delve.town"}
+             end)
+
+    assert AtMcp.Stdio.default_service(handle: "scout.delve.town", service: nil)[:service] ==
+             "https://pds.delve.town"
+
+    # AT_MCP_SERVICE is kept as given.
+    assert AtMcp.Stdio.default_service(handle: "x", service: "https://pds.example")[:service] ==
+             "https://pds.example"
+
+    Application.delete_env(:at_mcp, :network)
+    Application.delete_env(:at_mcp, :network_detected)
+
+    assert :ok =
+             Detect.ensure([%{"handle" => "wren.bsky.social"}], fn _ ->
+               {:ok, "https://morel.us-east.host.bsky.network"}
+             end)
+
+    assert AtMcp.Stdio.default_service(handle: "wren.bsky.social", service: nil)[:service] ==
+             "https://bsky.social"
+  end
+
   describe "at_mcp-accounts" do
     defp add(path, id, handle, extra) do
       AtMcp.AccountSetup.execute(

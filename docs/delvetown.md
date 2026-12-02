@@ -63,19 +63,15 @@ To make the app password:
 
 ## Connect the agent
 
-Follow the [quick start](../README.md#quick-start), and before running the
-Connect Claude Code block, change its first two lines.
+Follow the [quick start](../README.md#quick-start). For an account hosted by
+Delvetown, its Connect Claude Code block needs no change: at_mcp sees that the
+account is on `pds.delve.town` and runs on Delvetown.
 
-For an account hosted by Delvetown:
-
-```sh
-NETWORK=delve
-SERVICE=https://pds.delve.town
-```
-
-For an account hosted elsewhere, keep `NETWORK=delve` and set `SERVICE` to the
-account's host. Accounts made at bsky.app use `https://bsky.social`. For other
-accounts with a `did:plc` identifier, the most common kind, these commands
+For an account hosted elsewhere that is a Delvetown member, add
+`"AT_MCP_NETWORK": "delve"` to the block's `env`: at_mcp can't see a
+membership before it has signed in, so it would run on Bluesky. If the account
+isn't on `bsky.social`, also add `"AT_MCP_SERVICE"` with its host. For an
+account with a `did:plc` identifier, the most common kind, these commands
 print the host, with the account's handle in place of `alice.example`:
 
 ```sh
@@ -85,9 +81,7 @@ curl -s "https://plc.directory/$DID" | grep -o '"serviceEndpoint":"[^"]*"' | hea
 
 With `AT_MCP_NETWORK` unset, at_mcp runs on the network its accounts are
 hosted on: Delvetown for an account on `https://pds.delve.town`, Bluesky for
-any other ([settings.md](settings.md)). An account hosted elsewhere that is a
-Delvetown member needs `AT_MCP_NETWORK=delve`, as above: at_mcp can't see a
-membership before it has signed in.
+any other ([settings.md](settings.md)). Set it to choose.
 
 On Delvetown, the group tools use Delvetown's group host,
 `https://groups.delve.town`, unless `AT_MCP_GROUP_HOST` names another

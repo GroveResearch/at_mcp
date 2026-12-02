@@ -29,6 +29,11 @@ defmodule AtMcp.Stdio do
       {:error, message} -> fail(message <> " Nothing was started.")
     end
 
+    # Without AT_MCP_SERVICE it signs in at its network's own PDS
+    # (pds.delve.town, or bsky.social for Bluesky's hosts), not the sign-in
+    # library's bsky.social for every network.
+    opts = default_service(opts)
+
     Application.put_env(:at_mcp, :boot_from_env, false)
     Application.put_env(:at_mcp, :start_mcp, false)
     Application.put_env(:at_mcp, :jetstream_enabled, false)
@@ -154,6 +159,10 @@ defmodule AtMcp.Stdio do
       write_quota: AtMcp.WriteQuota
     ]
   end
+
+  @doc false
+  def default_service(opts),
+    do: Keyword.put(opts, :service, opts[:service] || AtMcp.Network.default_service())
 
   defp required!(account, key, name) do
     account[key] ||

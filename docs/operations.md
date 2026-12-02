@@ -926,9 +926,11 @@ a grant, and a `runtime` object:
 
 ## Run a second installation
 
-A service handles a single network. To serve Bluesky and Delvetown from the
-same machine, run a second installation with its own folder, environment file,
-state folder and service file. Give it its own values for
+A service handles a single network, and one whose accounts are hosted on both
+refuses to start. To serve Bluesky and Delvetown from the same machine, run a
+second installation with its own folder, accounts file, environment file,
+state folder and service file. Each detects its network from its own accounts,
+or names it with `AT_MCP_NETWORK`. Give it its own values for
 `AT_MCP_DIST_PORT`, `AT_MCP_PORT` and `RELEASE_NODE`, the service's internal
 node name. For example, on a Mac:
 
