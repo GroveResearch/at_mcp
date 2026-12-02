@@ -4019,7 +4019,7 @@ defmodule AtMcp.Spaces do
   defp named(session, requests) do
     dids = for %{"member" => did} <- requests, did?(did), uniq: true, do: did
     profiles = author_profiles(session, dids)
-    bots = bot_labels(dids, profiles)
+    bots = bot_labels(session, dids, profiles)
 
     Enum.map(requests, fn q ->
       q = Map.put(q, "bot", bots[q["member"]])
@@ -4038,7 +4038,7 @@ defmodule AtMcp.Spaces do
 
   @doc """
   The members of `group`, as its host lists them (`listMembers`, every page,
-  at most @member_pages pages of 100), each with its roles, its handle and display name
+  at most 20 pages of 100), each with its roles, its handle and display name
   from its public profile, and whether it labels itself a bot (`bot`,
   `bot_labels/2`): an agent should know which members are bots before it
   answers them. Only a member of the group can list them.
@@ -4048,7 +4048,7 @@ defmodule AtMcp.Spaces do
          {:ok, rows} <- group_members(session, group, nil, [], MapSet.new(), 0) do
       dids = rows |> Enum.map(& &1.did) |> Enum.uniq()
       profiles = author_profiles(session, dids)
-      bots = bot_labels(dids, profiles)
+      bots = bot_labels(session, dids, profiles)
 
       members =
         for m <- rows do
@@ -4131,18 +4131,24 @@ defmodule AtMcp.Spaces do
   Whether each account labels itself a bot, by DID: true or false from its
   public profile (`profiles`, as the AppView gives them: a `bot` label whose
   `src` is the account itself, not negated), or, for an account the AppView
-  had no profile of, from its own profile record at its PDS
+  had no profile of, from its own profile record
   (`app.bsky.actor.profile/self`, its `labels.values`); nil when neither
   could be read, which is unknown, never no.
+
+  The record is read only for a did:plc whose directory document names the
+  town's PDS, and only from that PDS: a host an account chooses (a did:web's
+  site, or a PDS elsewhere) is never sent a request, which would tell it
+  where at_mcp runs, or point at_mcp at an address of its choosing. Such an
+  account without an AppView profile is nil.
   """
-  def bot_labels(dids, profiles) do
+  def bot_labels(session, dids, profiles) do
     {seen, unseen} = Enum.split_with(dids, &is_map(profiles[&1]))
 
     from_appview = Map.new(seen, fn did -> {did, self_labelled_bot?(did, profiles[did])} end)
 
     from_record =
       unseen
-      |> Task.async_stream(fn did -> {did, bot_from_record(did)} end,
+      |> Task.async_stream(fn did -> {did, bot_from_record(did, town_pds(session))} end,
         max_concurrency: 8,
         timeout: 15_000,
         on_timeout: :kill_task
@@ -4162,14 +4168,17 @@ defmodule AtMcp.Spaces do
     end)
   end
 
-  # The account's own profile record, at the PDS its DID document names: a
-  # record that isn't there is no label (false); anything unreadable, nil.
-  defp bot_from_record(did) do
+  # The account's own profile record, read from the town's PDS when its
+  # did:plc document names it there: a record that isn't there is no label
+  # (false); anything else, nil, with no request to any other host.
+  defp bot_from_record("did:plc:" <> _ = did, [_ | _] = town) do
     with {:ok, doc} <- AtMcp.Actors.did_document(did),
-         pds when is_binary(pds) <- pds_service(doc) do
+         pds when is_binary(pds) <- pds_service(doc),
+         origin when is_binary(origin) <- origin(pds),
+         true <- origin in town do
       case http(
              :get,
-             String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.repo.getRecord",
+             origin <> "/xrpc/com.atproto.repo.getRecord",
              nil,
              %{"repo" => did, "collection" => "app.bsky.actor.profile", "rkey" => "self"}
            ) do
@@ -4187,6 +4196,36 @@ defmodule AtMcp.Spaces do
       _ -> nil
     end
   end
+
+  defp bot_from_record(_did, _town), do: nil
+
+  # The town's PDS, as origins: the network's own, and the one this account
+  # is on (the same on delve.town; a test network's own otherwise).
+  defp town_pds(session) do
+    if AtMcp.Network.spaces() do
+      [AtMcp.Network.default_service(), AtMcp.ATProto.base_url(session)]
+      |> Enum.map(&origin/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+    else
+      []
+    end
+  end
+
+  # scheme://host[:port] of a URL, or nil for one that isn't an http(s) URL.
+  defp origin(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host, port: port}
+      when scheme in ["https", "http"] and is_binary(host) and host != "" ->
+        default = if scheme == "https", do: 443, else: 80
+        "#{scheme}://#{String.downcase(host)}" <> if(port == default, do: "", else: ":#{port}")
+
+      _ ->
+        nil
+    end
+  end
+
+  defp origin(_url), do: nil
 
   defp pds_service(doc),
     do:

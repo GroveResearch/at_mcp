@@ -7669,6 +7669,8 @@ defmodule AtMcp.SpacesSessionTest do
       recorded = "did:plc:recordedxxxxxxxxxxxxxxxx"
       unreadable = "did:plc:unreadablexxxxxxxxxxxxxx"
       by_labeler = "did:plc:bylabelerxxxxxxxxxxxxxxx"
+      elsewhere = "did:plc:elsewherexxxxxxxxxxxxxxx"
+      on_web = "did:web:member.example"
 
       # The AppView has profiles of three: one self-labelled bot, one not,
       # and one a labeler (not the account) calls a bot, which isn't its own.
@@ -7687,13 +7689,20 @@ defmodule AtMcp.SpacesSessionTest do
         {plain, ["admin"]},
         {recorded, ["member"]},
         {unreadable, ["member"]},
-        {by_labeler, ["member"]}
+        {by_labeler, ["member"]},
+        {elsewhere, ["member"]},
+        {on_web, ["member"]}
       ])
 
-      # The other two only at their PDS: one's profile record carries the
-      # label; the other's PDS fails.
+      # The rest have no AppView profile. Their records are read only from
+      # the town's PDS (this account's own here), for a did:plc whose
+      # directory document names it: one's carries the label, one's read
+      # fails. One names a PDS elsewhere, and one is a did:web: neither is
+      # sent anything.
+      town = AtMcp.ATProto.base_url(session_of()) |> URI.parse()
       previous = Req.default_options()
       Application.put_env(:at_mcp, :plc_url, "http://plc.members.test")
+      test = self()
 
       on_exit(fn ->
         Req.default_options(previous)
@@ -7704,9 +7713,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       Req.default_options(
         Keyword.put(previous, :adapter, fn req ->
-          case req.url.host do
-            "plc.members.test" ->
+          send(test, {:member_lookup, req.url.host})
+
+          cond do
+            req.url.host == "plc.members.test" ->
               did = String.trim_leading(req.url.path, "/")
+
+              endpoint =
+                if did == elsewhere,
+                  do: "http://elsewhere.test",
+                  else: "#{town.scheme}://#{town.host}:#{town.port}"
 
               {req,
                Req.Response.new(
@@ -7717,14 +7733,16 @@ defmodule AtMcp.SpacesSessionTest do
                      %{
                        "id" => "#atproto_pds",
                        "type" => "AtprotoPersonalDataServer",
-                       "serviceEndpoint" => "http://pds.members.test"
+                       "serviceEndpoint" => endpoint
                      }
                    ]
                  }
                )}
 
-            "pds.members.test" ->
+            req.url.host == town.host and
+                String.ends_with?(req.url.path, "com.atproto.repo.getRecord") ->
               repo = URI.decode_query(req.url.query || "")["repo"]
+              send(test, {:record_read, repo})
 
               if repo == recorded,
                 do:
@@ -7748,13 +7766,13 @@ defmodule AtMcp.SpacesSessionTest do
                      body: %{"error" => "Unavailable", "message" => "down"}
                    )}
 
-            _ ->
+            true ->
               Req.Finch.run(req)
           end
         end)
       )
 
-      assert {:ok, %{count: 5, members: members}} =
+      assert {:ok, %{count: 7, members: members}} =
                AtMcp.Effects.spaces(ctx.effects, :get_group_members, [
                  "did:plc:groupxxxxxxxxxxxxxxxxxxx"
                ])
@@ -7766,8 +7784,19 @@ defmodule AtMcp.SpacesSessionTest do
                plain => false,
                recorded => true,
                unreadable => nil,
-               by_labeler => false
+               by_labeler => false,
+               elsewhere => nil,
+               on_web => nil
              }
+
+      # Records read only at the town's PDS, for the two whose documents
+      # name it; nothing sent to the PDS elsewhere or to the did:web's site.
+      assert_received {:record_read, ^recorded}
+      assert_received {:record_read, ^unreadable}
+      refute_received {:record_read, _}
+      hosts = for {:member_lookup, h} <- receive_all(), do: h
+      refute "elsewhere.test" in hosts
+      refute "member.example" in hosts
 
       plain_member = Enum.find(members, &(&1.did == plain))
       assert %{handle: "plain.test", display_name: "Plain", roles: ["admin"]} = plain_member
@@ -7780,7 +7809,7 @@ defmodule AtMcp.SpacesSessionTest do
         )
 
       assert text =~
-               "5 members of did:plc:groupxxxxxxxxxxxxxxxxxxx, 2 bots by their own label; for 1 member whether they're a bot couldn't be read."
+               "7 members of did:plc:groupxxxxxxxxxxxxxxxxxxx, 2 bots by their own label; for 3 members whether they're a bot couldn't be read."
 
       assert text =~ "@labelled.test #{labelled} (bot)"
       assert text =~ "#{unreadable} (bot: unknown)"
