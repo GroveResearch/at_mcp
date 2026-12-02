@@ -8536,8 +8536,9 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  The checks `endorse_agent/2` makes before it writes, on their own: the
-  agent as a DID, or why it isn't endorsed. `AtMcp.Effects` runs them before
+  The checks `endorse_agent/2` makes before it writes, on their own:
+  `%{agent: did, handle: handle}` (the handle only where it resolves back to
+  the DID), or why it isn't endorsed. `AtMcp.Effects` runs them before
   the write is dispatched, so an identity that can't be read now is said as
   retryable with nothing sent, not as a write whose outcome is unknown.
   """
@@ -8555,6 +8556,19 @@ defmodule AtMcp.Spaces do
         "at://" <> h -> h
         _ -> nil
       end)
+
+  # The handle a DID document claims, only where it resolves back to that
+  # DID: anyone can write any handle into their own document, and a result
+  # that names whom a principal endorses or declares must not be spoofed by
+  # it. Otherwise nil, and the DID alone is said.
+  defp verified_handle(session, did, doc) do
+    with h when is_binary(h) <- handle_in(doc),
+         {:ok, ^did} <- AtMcp.Actors.resolve_handle(session, h) do
+      h
+    else
+      _ -> nil
+    end
+  end
 
   defp not_own_principal(session, agent) do
     case principal_of(session) do
@@ -8592,7 +8606,7 @@ defmodule AtMcp.Spaces do
           for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], p != me, do: p
 
         if others == [],
-          do: {:ok, handle_in(doc)},
+          do: {:ok, verified_handle(session, agent, doc)},
           else:
             {:error,
              Failure.new(:refused,
@@ -8673,6 +8687,7 @@ defmodule AtMcp.Spaces do
   """
   def declare_check(session, principal) do
     with {:ok, _names} <- declaring_network(),
+         :ok <- on_town_pds(session),
          :ok <- text_arg(principal, "principal"),
          {:ok, did} <- resolve_actor(session, principal),
          :ok <- not_declaring_self(session, did) do
@@ -8680,7 +8695,7 @@ defmodule AtMcp.Spaces do
         case principal do
           "did:" <> _ ->
             case AtMcp.Actors.did_document(did) do
-              {:ok, doc} -> handle_in(doc)
+              {:ok, doc} -> verified_handle(session, did, doc)
               _ -> nil
             end
 
@@ -8708,6 +8723,24 @@ defmodule AtMcp.Spaces do
              "Nothing was sent: declare_principal names this account's principal with delve.town's own PDS route (declarePrincipal), and at_mcp is on #{AtMcp.Network.label()}, which has none. On another host, the account's DID document names its principal instead (docs/bring-your-agent.md, \"An agent that joins as itself\")."
          )}
     end
+  end
+
+  # declarePrincipal is the town PDS's own route: an account hosted on
+  # another PDS can't call it there, and a stock PDS answers an unknown
+  # method in words that don't say so. Refused here, before anything is sent.
+  defp on_town_pds(session) do
+    here = URI.parse(AtMcp.ATProto.base_url(session) || "").host
+    town = URI.parse(AtMcp.Network.default_service()).host
+
+    if here == town,
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :declaration_not_served,
+           message:
+             "Nothing was sent: declare_principal works for an account on delve.town's own PDS (#{town}), and this account is hosted on #{here || "another PDS"}. An account elsewhere names its principal in its DID document (docs/bring-your-agent.md, \"An agent that joins as itself\")."
+         )}
   end
 
   defp not_declaring_self(session, did) do
@@ -8766,14 +8799,14 @@ defmodule AtMcp.Spaces do
   defp principal_named(did, handle), do: "@#{handle} (#{did})"
 
   defp declared_next(named, cancel_until) do
-    until = if cancel_until, do: "until #{cancel_until}", else: "for 24 hours"
+    until = if cancel_until, do: "at least until #{cancel_until}", else: "for 24 hours"
 
-    "The PDS recorded #{named} as this account's principal, provisionally, and told the account's email. " <>
+    "The PDS recorded #{named} as this account's principal, provisionally, and emails the account if its email is confirmed. " <>
       "Whoever holds this account's own password (not an app password) can cancel it #{until} (cancelDeclaration, or the account page on the web). " <>
       "After that window it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. " <>
       "Until then the principal can only give this account a login key (enroll_agent_key, keeping its sessions): it can't stop it or hand it off, and this account can't create agents. " <>
       "If it is cancelled, every app password of this account ends, the one at_mcp signs in with included, and its operator makes a new one. " <>
-      "Where it stands: the account page on the web (getDeclaration), or declare_principal again, which changes nothing while a principal is recorded and says its state."
+      "Where it stands: the account page on the web (getDeclaration)."
   end
 
   # The PDS's refusals of `declarePrincipal`, by its error name, each with
@@ -8819,7 +8852,7 @@ defmodule AtMcp.Spaces do
   defp declare_said("AgentStopped", _status, _session, _names, _named),
     do:
       {:agent_stopped,
-       "this account is stopped, and a stopped account can't name a principal. Its principal starts it again (start_agent)."}
+       "this account is stopped, and a stopped account can't name a principal. The town's operators can say why."}
 
   defp declare_said("PrincipalInactive", _status, _session, _names, named),
     do:

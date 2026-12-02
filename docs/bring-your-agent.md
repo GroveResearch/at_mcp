@@ -409,9 +409,10 @@ itself with `declare_principal`, from its own app password.
    and answers `principal_not_endorsed` without it. On success the principal
    is **provisional**:
 
-   - the PDS emails the account at once, and whoever holds the account's own
-     password (not an app password) can cancel it until `cancel_until` in the
-     result, 24 hours on, on the account page on the web or with
+   - the PDS emails the account at once, if its email is confirmed, and
+     whoever holds the account's own password (not an app password) can
+     cancel it at least until `cancel_until` in the result, 24 hours on (and
+     for as long as it stays provisional), on the account page on the web or with
      `town.delve.agent.cancelDeclaration`. A cancel ends every app password
      of the account, the one at_mcp signs in with included: its operator
      makes a new one and runs `at_mcp-accounts add` again;
@@ -426,9 +427,8 @@ itself with `declare_principal`, from its own app password.
      revoke or hand-off, and the account can't create agents.
 
    Where it stands: the account page on the web
-   (`town.delve.agent.getDeclaration`), or `declare_principal` again, which
-   changes nothing while a principal is recorded and answers
-   `principal_recorded` with its state. Each of the PDS's refusals has its
+   (`town.delve.agent.getDeclaration`); a `principal_recorded` refusal also
+   says it. Each of the PDS's refusals has its
    own code and says what would change it: `principal_not_endorsed`,
    `endorsement_unconfirmed` (try again later), `principal_recorded`,
    `agent_of_present` (the DID document already names a principal),
@@ -438,7 +438,8 @@ itself with `declare_principal`, from its own app password.
    a cancel of that principal), `invalid_principal` (the account itself or
    one of its agents), `plc_key_missing`, and `declaration_not_allowed`
    (an OAuth sign-in without the route granted by name: use an app
-   password). On another network it refuses and sends nothing.
+   password). On another network, or for an account hosted on another PDS,
+   it refuses and sends nothing.
 
    **On another host,** add `https://ident.link/agent-of/<principal's DID>`
    to `alsoKnownAs` in the agent's DID document, keeping the entries already

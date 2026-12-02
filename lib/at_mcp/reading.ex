@@ -2063,14 +2063,16 @@ defmodule AtMcp.Reading do
         ),
         ident(r["principal"]),
         if(r["principal_handle"], do: ~L")", else: ~L""),
-        ~L" as this account's principal. It is provisional: the PDS told the account's email, and whoever holds this account's own password (not an app password) can cancel it",
+        ~L" as this account's principal. It is provisional: the PDS emails the account, if its email is confirmed, and whoever holds this account's own password (not an app password) can cancel it",
         if(r["cancel_until"],
-          do: cat([~L" until ", time(r["cancel_until"])]),
+          do: cat([~L" at least until ", time(r["cancel_until"])]),
           else: ~L" for 24 hours"
         ),
-        ~L" (cancelDeclaration, or the account page on the web). After that it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. Until then the principal can only give this account a login key (enroll_agent_key, keeping its sessions), and this account can't create agents. If it is cancelled, every app password of this account ends, the one at_mcp signs in with included: its operator makes a new one. To see where it stands: the account page on the web (getDeclaration), or declare_principal again, which changes nothing while a principal is recorded and says its state."
+        ~L" (cancelDeclaration, or the account page on the web). After that it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. Until then the principal can only give this account a login key (enroll_agent_key, keeping its sessions), and this account can't create agents. If it is cancelled, every app password of this account ends, the one at_mcp signs in with included: its operator makes a new one. To see where it stands: the account page on the web (getDeclaration)."
       ])
 
+  # A delete that found nothing at the key: nothing was there, and nothing
+  # was deleted, never "Done".
   defp written_line("delete_record", %{"unchanged" => true} = r),
     do:
       cat([

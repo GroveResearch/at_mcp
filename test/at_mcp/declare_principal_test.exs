@@ -45,7 +45,12 @@ defmodule AtMcp.DeclarePrincipalTest do
       {status, body} =
         cond do
           url =~ "com.atproto.identity.resolveHandle" ->
-            {200, %{"did" => "did:plc:bossxxxxxxxxxxxxxxxxxxxx"}}
+            handle = URI.decode_query(URI.parse(url).query || "")["handle"]
+
+            case Application.get_env(:at_mcp, :declare_test_handles, %{})[handle] do
+              nil -> {400, %{"error" => "HandleNotFound"}}
+              did -> {200, %{"did" => did}}
+            end
 
           url =~ "town.delve.agent.declarePrincipal" ->
             Application.get_env(:at_mcp, :declare_test_answer)
@@ -97,6 +102,11 @@ defmodule AtMcp.DeclarePrincipalTest do
       @boss => ["at://boss.test"]
     })
 
+    Application.put_env(:at_mcp, :declare_test_handles, %{
+      "agent.test" => @me,
+      "boss.test" => @boss
+    })
+
     on_exit(fn ->
       for {app, key, value} <- saved do
         case value do
@@ -105,7 +115,12 @@ defmodule AtMcp.DeclarePrincipalTest do
         end
       end
 
-      for k <- [:declare_test_owner, :declare_test_docs, :declare_test_answer],
+      for k <- [
+            :declare_test_owner,
+            :declare_test_docs,
+            :declare_test_handles,
+            :declare_test_answer
+          ],
           do: Application.delete_env(:at_mcp, k)
     end)
 
@@ -115,7 +130,7 @@ defmodule AtMcp.DeclarePrincipalTest do
         handle: "agent.test",
         access_jwt: "app-password-jwt",
         refresh_jwt: "unused",
-        service_url: "https://pds.invalid/xrpc"
+        service_url: "https://pds.delve.town/xrpc"
       }
     }
   end
@@ -163,27 +178,31 @@ defmodule AtMcp.DeclarePrincipalTest do
     # One POST to the account's own PDS with the principal's DID, its own
     # bearer token, and no atproto-proxy: the PDS serves the route itself.
     assert [{:post, url, headers, body}] = sent("declarePrincipal")
-    assert url == "https://pds.invalid/xrpc/town.delve.agent.declarePrincipal"
+    assert url == "https://pds.delve.town/xrpc/town.delve.agent.declarePrincipal"
     assert Jason.decode!(Jason.encode!(body)) == %{"principal" => @boss}
     assert headers["authorization"] == "Bearer app-password-jwt"
     refute Map.has_key?(headers, "atproto-proxy")
 
     text = AtMcp.Reading.written("declare_principal", Jason.decode!(Jason.encode!(result)))
     assert text =~ "Declared @boss.test (#{@boss}) as this account's principal. It is provisional"
-    assert text =~ "can cancel it until #{@cancel_until}"
+    assert text =~ "can cancel it at least until #{@cancel_until}"
     assert text =~ "once the account's email is confirmed"
     assert text =~ "confirmDeclaration"
     assert text =~ "every app password of this account ends"
     assert text =~ "getDeclaration"
+    refute text =~ "declare_principal again"
   end
 
-  test "a principal named by DID is sent as given, with the handle its DID document names", ctx do
+  test "a principal named by DID is sent as given, with the handle its DID document names, checked",
+       ctx do
     answer(200, %{"did" => @me, "principal" => @boss, "cancelUntil" => @cancel_until})
 
     assert {:ok, %{principal: @boss, principal_handle: "boss.test"}} =
              declare(ctx.session, @boss)
 
-    assert [] = sent("resolveHandle")
+    # The handle is looked up only to check it names the DID; the DID is sent.
+    assert [{:post, _, _, body}] = sent("declarePrincipal")
+    assert Jason.decode!(Jason.encode!(body)) == %{"principal" => @boss}
   end
 
   test "each of the PDS's refusals is said with its code and what would change it", ctx do
@@ -197,11 +216,14 @@ defmodule AtMcp.DeclarePrincipalTest do
       {"PrincipalTooNew", "principal_too_new", "less than 7 days old"},
       {"DeclarationLimit", "declaration_limit", "at most once a day"},
       {"InvalidPrincipal", "invalid_principal", "one of its own agents"},
-      {"PlcKeyMissing", "plc_key_missing", "can't sign a PLC update"}
+      {"PlcKeyMissing", "plc_key_missing", "can't sign a PLC update"},
+      {{501, "MethodNotImplemented"}, "declaration_not_served", "doesn't offer declarePrincipal"},
+      {{429, "RateLimitExceeded"}, "declaration_limit", "limiting declarations"}
     ]
 
     for {name, code, said} <- cases do
-      answer(400, %{"error" => name, "message" => "the PDS's own words"})
+      {status, name} = if is_tuple(name), do: name, else: {400, name}
+      answer(status, %{"error" => name, "message" => "the PDS's own words"})
 
       assert {:error, %Failure{kind: :refused, message: message} = failure} =
                declare(ctx.session, @boss),
@@ -257,6 +279,24 @@ defmodule AtMcp.DeclarePrincipalTest do
     assert [] = sent("declarePrincipal")
   end
 
+  test "refused for an account hosted on another PDS, with nothing sent", ctx do
+    elsewhere = %{ctx.session | service_url: "https://pds.example.com/xrpc"}
+
+    assert {:error, %Failure{detail: :declaration_not_served, message: message}} =
+             declare(elsewhere, @boss)
+
+    assert message =~ "Nothing was sent"
+    assert message =~ "pds.delve.town"
+    assert [] = sent("declarePrincipal")
+  end
+
+  test "a principal's handle is said only where it resolves back to its DID", ctx do
+    answer(200, %{"did" => @me, "principal" => @boss, "cancelUntil" => @cancel_until})
+    Application.put_env(:at_mcp, :declare_test_handles, %{"boss.test" => @other})
+
+    assert {:ok, %{principal: @boss, principal_handle: nil}} = declare(ctx.session, @boss)
+  end
+
   describe "endorse_agent, ahead of a declaration" do
     setup ctx do
       %ProtoRune.Atproto.Session{} = session = ctx.session
@@ -273,6 +313,13 @@ defmodule AtMcp.DeclarePrincipalTest do
 
     test "passes an agent whose identity names no principal yet, with its handle", ctx do
       assert {:ok, %{agent: @me, handle: "agent.test"}} = Spaces.endorse_check(ctx.principal, @me)
+    end
+
+    test "names the agent by a handle it claims only where that handle resolves to it", ctx do
+      Application.put_env(:at_mcp, :declare_test_docs, %{@me => ["at://trusted.test"]})
+      Application.put_env(:at_mcp, :declare_test_handles, %{"trusted.test" => @other})
+
+      assert {:ok, %{agent: @me, handle: nil}} = Spaces.endorse_check(ctx.principal, @me)
     end
 
     test "passes an agent whose identity names this account", ctx do

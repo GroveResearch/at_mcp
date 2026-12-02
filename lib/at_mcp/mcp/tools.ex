@@ -958,7 +958,7 @@ defmodule AtMcp.MCP.Tools do
       ~L"Don't declare again: a principal already recorded or provisional is never replaced.",
     agent_of_present:
       ~L"Trying again will not help: this account's identity already names its principal.",
-    agent_stopped: ~L"Trying again will not help until this account is started again.",
+    agent_stopped: ~L"Trying again will not help while this account is stopped.",
     principal_not_active: ~L"Trying again will not help until the principal's account is active.",
     principal_too_new:
       ~L"Trying again will not help until the principal's account is 7 days old.",

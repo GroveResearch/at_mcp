@@ -554,8 +554,11 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
 
-  defp spaces_summary(:endorse_check, [agent]), do: agent
-  defp spaces_summary(:write_endorsement, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
+  defp spaces_summary(:endorse_check, [agent]), do: %{agent: agent, handle: nil}
+
+  defp spaces_summary(:write_endorsement, [%{agent: agent}]),
+    do: %{agent: agent, handle: nil, uri: "at://x", cid: "c"}
+
   defp spaces_summary(:declare_check, [principal]), do: %{principal: principal, handle: nil}
 
   defp spaces_summary(:write_declaration, [%{principal: principal}]),
