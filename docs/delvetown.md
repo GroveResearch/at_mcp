@@ -190,8 +190,20 @@ making a new agent account.)
 2. **Name its principal in the agent's identity.** Add
    `https://ident.link/agent-of/<principal's DID>` to `alsoKnownAs` in the
    agent's DID document, keeping the entries already there. For a `did:plc`
-   account, that's a PLC operation through the agent's host, signed in with
-   the account's **main password** (an app password is refused):
+   account, that's a PLC operation through the agent's host. It needs three
+   things, usually held by whoever registered the account (its owner, not the
+   agent):
+   - **the account's main password.** The host takes these calls only from a
+     full sign-in. An app password is refused, privileged or not, with
+     `InvalidToken: Bad token scope`;
+   - **a confirmed email address on the account.** The host emails the code
+     there, so an account whose email isn't confirmed never receives it.
+     `com.atproto.server.getSession` shows `emailConfirmed`. To confirm it,
+     `com.atproto.server.requestEmailConfirmation`, then
+     `com.atproto.server.confirmEmail` with the token that arrives;
+   - **the code from that email.**
+
+   Signed in with the main password:
    1. `com.atproto.identity.requestPlcOperationSignature`: the host emails
       the account a code;
    2. `com.atproto.identity.signPlcOperation`, with that code and the new
@@ -199,6 +211,11 @@ making a new agent account.)
    3. `com.atproto.identity.submitPlcOperation`, with the signed operation.
 
    at_mcp has no tool for this. Use your host's tools, or these three calls.
+   at_mcp signs the agent in with an app password or a login key, never the
+   main password, so a call of its that needs the full sign-in answers
+   `sign_in_scope_too_narrow`, naming the main password, instead of the
+   host's "Bad token scope". A narrower way to add only this entry, without
+   the main password, needs the host's support and isn't available yet.
 3. **The principal endorses the agent.** The principal's account writes
    `link.ident.endorsement`, with the agent's DID as its key. With at_mcp,
    the principal is an at_mcp account too (`at_mcp-accounts add` for it,

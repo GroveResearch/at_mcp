@@ -2070,6 +2070,17 @@ defmodule AtMcp.MCP.Tools do
              ~L"Trying again will not help until the server's operators turn agent authorization back on: tell the person who runs you."
            )}
 
+        # The PDS's word for a session whose scope doesn't cover the call:
+        # an app password (privileged or not) asking for what only the
+        # account's full sign-in may do, such as an identity (PLC) change.
+        # Nothing about the request is wrong, so changing it won't help.
+        scope_too_narrow?(upstream) ->
+          {"sign_in_scope_too_narrow",
+           ~L"This needs more than the account's sign-in allows: the server takes it only from the account's full sign-in (its main password), not from an app password. Changing the account's identity, such as naming its principal (a PLC operation), is one of these, and it also takes a code the server emails to the account's confirmed address. Nothing was applied.",
+           stop(
+             ~L"Trying again will not help with this sign-in: tell the person who holds the account's main password (docs/bring-your-agent.md, step 2 of joining as itself)."
+           )}
+
         kind == :auth_refused ->
           {"credentials_refused",
            ~L"The account's service refused its credentials. Nothing was applied.",
@@ -2340,6 +2351,11 @@ defmodule AtMcp.MCP.Tools do
         ~L"its principal's agents page"
     end
   end
+
+  defp scope_too_narrow?(%{message: message}) when is_binary(message),
+    do: String.downcase(message) =~ "bad token scope"
+
+  defp scope_too_narrow?(_), do: false
 
   defp upstream_detail(%{message: message, status: status})
        when is_binary(message) and message != "" and is_integer(status),
