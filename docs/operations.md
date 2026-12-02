@@ -388,6 +388,18 @@ at_mcp-accounts grants
 at_mcp-accounts revoke GRANT_ID
 ```
 
+`connection` (and `setup`, as it ends) says the id of the grant it issued,
+as `grant.id`, so a script that connects for one run revokes exactly that
+grant when it is done:
+
+```sh
+id=$(at_mcp-accounts connection alice --scope manage --tools full | jq -r .grant.id)
+# ... the run ...
+at_mcp-accounts revoke "$id"
+```
+
+The id is no secret; the grant itself is in the file `mcp_file` names.
+
 The client loses access on its next request. at_mcp keeps grants in
 `accounts.grants.json`, next to the accounts file. To revoke every grant at
 once, delete that file. The accounts stay configured. Removing an account
