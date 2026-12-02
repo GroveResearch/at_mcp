@@ -3,7 +3,9 @@ defmodule AtMcp.ReleaseNotices do
   @runtime_apps ~w(asn1 compiler crypto inets kernel public_key sasl ssl stdlib)
   @elixir_apps ~w(eex elixir iex logger)
 
-  def install(release) do
+  # `node:` is the Node.js version the release bundles (`AtMcp.ReleaseNode`),
+  # or nil when it bundles none.
+  def install(release, opts \\ []) do
     otp = :erlang.system_info(:otp_release) |> to_string()
 
     otp_version =
@@ -17,6 +19,7 @@ defmodule AtMcp.ReleaseNotices do
       otp: otp_version,
       elixir: System.version(),
       openssl: openssl_version,
+      node: Keyword.get(opts, :node),
       strict: strict?()
     )
 
@@ -104,6 +107,12 @@ defmodule AtMcp.ReleaseNotices do
 
     runtime_tree!(notices, "otp-#{versions[:otp]}", Path.join(target, "erts"), strict)
     runtime_tree!(notices, "openssl-#{versions[:openssl]}", Path.join(target, "openssl"), strict)
+
+    # A bundled Node.js always carries its notices: it is bundled only from a
+    # pinned archive whose LICENSE matched them.
+    if node = versions[:node],
+      do: copy_tree!(notices, "node-#{node}", Path.join(target, "node"))
+
     File.write!(Path.join(target, "APPLICATIONS"), Enum.join(apps, "\n") <> "\n")
     files = Path.wildcard(Path.join(target, "**/*")) |> Enum.filter(&File.regular?/1)
 

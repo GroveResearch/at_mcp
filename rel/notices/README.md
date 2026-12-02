@@ -15,6 +15,11 @@ upstream set can include terms for optional components that are not enabled.
 OpenSSL's separate notice covers the crypto provider, statically bundled by
 CI's runtime builds and dynamically linked by some local installations.
 
+`node-VERSION` holds the unmodified `LICENSE` of the Node.js release the
+release bundles for its Spaces helper (`rel/node.exs`): Node.js's own terms and
+those of what its binary includes. The build refuses an archive whose
+`LICENSE` differs from it.
+
 A runtime update needs the corresponding upstream notice set here. The build
 fails when that set or a dependency's notice is absent. It needs no network to
 collect notices. `licenses/bundled/APPLICATIONS` records the assembled apps;

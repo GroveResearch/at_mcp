@@ -19,6 +19,11 @@ def check(release: Path) -> None:
     for app in apps:
         if not app.startswith("at_mcp-"):
             assert (notices / app).is_dir(), f"Missing notice directory: {app}"
+    # A release that bundles Node.js for the Spaces helper (rel/node.exs)
+    # carries its notices, listed in the manifest like the rest.
+    if list((release / "lib").glob("at_mcp-*/priv/node/bin/node")):
+        assert (notices / "node" / "LICENSE").is_file(), "Bundled Node.js without its notices"
+        assert any(line.endswith("  node/LICENSE") for line in manifest), "Node.js notices not in the manifest"
     print(f"Bundled notices verified for {len(apps)} release applications")
 
 

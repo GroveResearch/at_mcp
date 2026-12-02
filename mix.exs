@@ -110,7 +110,9 @@ defmodule AtMcp.MixProject do
     File.cp_r!("licenses", Path.join(release.path, "licenses"))
     File.cp!("LICENSE", Path.join(release.path, "LICENSE"))
     Code.require_file("rel/notices.exs")
-    AtMcp.ReleaseNotices.install(release)
+    Code.require_file("rel/node.exs")
+    node = AtMcp.ReleaseNode.install(release)
+    AtMcp.ReleaseNotices.install(release, node: node)
   end
 
   # Mix recompiles on file changes, not on RELEASE_VERSION, so a build left
