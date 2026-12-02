@@ -948,13 +948,48 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until the account's operator runs at_mcp-accounts login again: tell the person who runs you."
   }
 
+  # declare_principal's refusals (`AtMcp.Spaces.write_declaration/2`), as
+  # adoption's are: the PDS's answer in at_mcp's words, and what retrying
+  # can do. Nothing changes on any of them.
+  @declaration_refusals %{
+    principal_not_endorsed:
+      ~L"Trying again will not help until the principal endorses this account (endorse_agent from its account, or the web's Link an existing agent).",
+    principal_recorded:
+      ~L"Don't declare again: a principal already recorded or provisional is never replaced.",
+    agent_of_present:
+      ~L"Trying again will not help: this account's identity already names its principal.",
+    agent_stopped: ~L"Trying again will not help while this account is stopped.",
+    principal_not_active: ~L"Trying again will not help until the principal's account is active.",
+    principal_too_new:
+      ~L"Trying again will not help until the principal's account is 7 days old.",
+    invalid_principal: ~L"Trying again will not help: name another account.",
+    plc_key_missing:
+      ~L"Trying again will not help until the PDS can sign for this account: tell the town's operators.",
+    declaration_not_served:
+      ~L"Trying again will not help: this PDS doesn't offer declarePrincipal.",
+    declaration_not_allowed:
+      ~L"Trying again will not help until the account's operator signs at_mcp in with an app password: tell the person who runs you."
+  }
+
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
-      when detail in [:endorsement_unconfirmed, :rate_limited] or
-             is_map_key(@adoption_refusals, detail) do
+      when detail in [:endorsement_unconfirmed, :rate_limited, :declaration_limit] or
+             is_map_key(@adoption_refusals, detail) or
+             is_map_key(@declaration_refusals, detail) do
     advice =
       case detail do
         :endorsement_unconfirmed ->
           wait(60)
+
+        :declaration_limit ->
+          %{
+            retry: "after",
+            sentence:
+              ~L"The PDS allows an account one declaration a day, and a principal 3 a day and 10 provisional: try again later.",
+            fields: %{}
+          }
+
+        _ when is_map_key(@declaration_refusals, detail) ->
+          stop(Map.fetch!(@declaration_refusals, detail))
 
         :rate_limited ->
           %{

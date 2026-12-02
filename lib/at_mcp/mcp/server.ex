@@ -4488,7 +4488,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as principal (declare_principal). Refused for an agent whose identity names someone else. Deleting the record withdraws it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{
@@ -4505,6 +4505,31 @@ defmodule AtMcp.MCP.Server do
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :endorse_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "declare_principal",
+       write_description(
+         :declare_principal,
+         "Name this account's principal, who must have endorsed it first (endorse_agent). Works from an app password. The principal is provisional: the account's password holder can cancel it until cancel_until. Only for an account on delve.town's PDS with no principal yet."
+       ) do
+    annotations(
+      write_annotations(:declare_principal, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:declaration))
+    param(:principal, :string, required: true, description: "The principal: its handle or DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :declare_principal, [Map.fetch!(a, :principal)]),
         state
       )
     end)

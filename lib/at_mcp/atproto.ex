@@ -1012,6 +1012,39 @@ defmodule AtMcp.ATProto do
   end
 
   @doc """
+  A call to one of the town PDS's own agent routes
+  (`AtMcp.Network.spaces/0`'s `agent`, `town.delve.agent.*`) that an account
+  makes with its own session, as the session's credential allows (an app
+  password's bearer token, or an OAuth session's DPoP): a GET with `params`
+  when `body` is nil, otherwise a POST with `body` as JSON. These routes are
+  served by the PDS itself, so the call carries no `atproto-proxy`:
+  `execute/4` would forward anything under the application namespace to the
+  AppView. Answers the decoded body.
+  """
+  def agent_route(session, method, body, params \\ %{}) when is_binary(method) do
+    with %{agent: agent} <- Network.spaces(),
+         true <- String.starts_with?(method, agent <> ".") do
+      url = Path.join(base_url(session), method)
+      http_method = if is_nil(body), do: "GET", else: "POST"
+
+      request =
+        if is_nil(body),
+          do:
+            Query.new(method, base_url: base_url(session))
+            |> Map.put(:params, flatten_query(params)),
+          else: Procedure.new(method, base_url: base_url(session)) |> Map.put(:body, body)
+
+      with {:ok, headers, session} <- Session.authorization_headers(session, http_method, url) do
+        Client.execute(%{request | headers: Map.merge(request.headers, headers)},
+          session: session
+        )
+      end
+    else
+      _ -> raise ArgumentError, "#{method} isn't one of this network's agent routes"
+    end
+  end
+
+  @doc """
   One record exactly as its repository holds it: `%{"uri", "cid", "value"}`,
   every key as the service sent it. `get_record/2` reads through proto_rune's
   XRPC client, which renames every key to snake_case; a record of another
