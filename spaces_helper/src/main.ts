@@ -26,8 +26,9 @@ type Init = {
   handleResolver?: string
   allowHttp?: boolean
   inboxReaders?: string[]
-  tosHash?: string
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
+  /** Where accepted terms are recorded; default: in stateDir */
+  termsFile?: string
   /** A file each request is logged to, one JSON line each (requestlog.ts). */
   requestLog?: string
 }
@@ -65,7 +66,7 @@ export class Helper {
       plcDirectoryUrl: config.plcDirectoryUrl,
       handleResolver: config.handleResolver,
       allowHttp: config.allowHttp,
-      tosHash: config.tosHash,
+      termsFile: config.termsFile,
       signInBudget: config.signInBudget,
     })
     // A sign-in begun for another process and never finished goes once its
@@ -116,6 +117,8 @@ export class Helper {
     'oauth.begin': async (p) =>
       this.#o.begin({ account: String(p.account), did: String(p.did), scope: String(p.scope), persist: p.persist === true }),
     'oauth.finish': async (p) => this.#o.finish({ url: String(p.url) }),
+    'terms.get': async (p) => this.#o.terms(String(p.service)),
+    'terms.accept': async (p) => this.#o.acceptTerms(String(p.service), String(p.hash)),
     // Another app's grant (the town AppView's read on the inbox), approved
     // with the account's key.
     'oauth.approveFor': async (p) => this.#o.approveFor(p as never),

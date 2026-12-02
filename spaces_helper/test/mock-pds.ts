@@ -5,7 +5,9 @@
 // signed consent), token and refresh. It checks what the real path will
 // check: the wm+jwt's signature and `cnf.jkt`, the proof's `htu`, `ath` and
 // nonce, single use of the proof's `jti` and of the `request_uri`, and that
-// `login_hint` names the account whose key signed.
+// `login_hint` names the account whose key signed. With `terms` set it serves
+// them at /tos and, with `enforceTerms`, refuses a wm+jwt whose `tos_hash`
+// is not theirs with 401 tos_changed, as the town PDS does (#442).
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, jwtVerify, type JWK } from 'jose'
@@ -39,6 +41,27 @@ export type MockPds = {
   signedLimitHeaders?: Record<string, string>
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
   accessTokenTtl: number
+  /** The terms served at /tos (bytes as given); unset: 404 */
+  terms?: string | Buffer
+  /** Answer /tos with this status instead */
+  termsStatus?: number
+  /** Refuse a signed authorize whose tos_hash is not that of `terms` */
+  enforceTerms?: boolean
+  /** Refuse every signed authorize with tos_changed, whatever it carries */
+  alwaysTosChanged?: boolean
+  /** The content type /tos answers with (default text/plain; charset=utf-8) */
+  termsType?: string
+  /** Called after each /tos answer (to change the terms in between) */
+  onTermsRead?: () => void
+  /** The authorization server the resource metadata names (default: itself) */
+  authServer?: string
+  /** Serve no resource metadata (404) */
+  noProtectedResource?: boolean
+  /** Answer this many signed authorizes use_dpop_nonce, whatever their nonce */
+  nonceRefusals?: number
+  termsReads: number
+  /** The tos_hash of the last signed authorize (null: none) */
+  lastTosHash?: string | null
   /** Answer a revoke 503, as a server that is down does. */
   refuseRevoke?: boolean
   /** Answer a refresh 503, as a token endpoint that is down does. */
@@ -97,9 +120,21 @@ export async function startMockPds(): Promise<MockPds> {
         return url.searchParams.get('handle') === handle ? send(200, { did }) : send(400, { error: 'InvalidRequest' })
       }
       if (url.pathname === '/.well-known/oauth-protected-resource') {
-        return send(200, { resource: origin, authorization_servers: [origin], scopes_supported: [], bearer_methods_supported: ['header'] })
+        if (state.noProtectedResource) return send(404, { error: 'NotFound' })
+        return send(200, { resource: origin, authorization_servers: [state.authServer ?? origin], scopes_supported: [], bearer_methods_supported: ['header'] })
       }
       if (url.pathname === '/.well-known/oauth-authorization-server') return send(200, asMetadata())
+      if (url.pathname === '/tos' && req.method === 'GET') {
+        state.termsReads++
+        const status = state.termsStatus ?? (state.terms === undefined ? 404 : 200)
+        if (status !== 200) send(status, { error: 'NotFound' })
+        else {
+          res.writeHead(200, { 'content-type': state.termsType ?? 'text/plain; charset=utf-8', 'cache-control': 'no-cache' })
+          res.end(state.terms)
+        }
+        state.onTermsRead?.()
+        return
+      }
       if (url.pathname === '/oauth/par' && req.method === 'POST') {
         state.pars++
         if (state.limitPar) {
@@ -221,6 +256,11 @@ export async function startMockPds(): Promise<MockPds> {
     const key = await importJWK(jwk, 'ES256')
     const { payload: pp } = await jwtVerify(proof, key, { typ: 'dpop+jwt' })
     if (pp.htu !== `${origin}/oauth/authorize` || pp.htm !== 'GET') return send(401, { error: 'invalid_dpop_proof' })
+    if (state.nonceRefusals) {
+      state.nonceRefusals--
+      nonce = randomBytes(8).toString('hex')
+      return send(401, { error: 'use_dpop_nonce' })
+    }
     if (pp.nonce !== nonce) return send(401, { error: 'use_dpop_nonce' })
     if (usedJti.has(String(pp.jti))) return send(401, { error: 'invalid_dpop_proof', error_description: 'replayed' })
     usedJti.add(String(pp.jti))
@@ -228,6 +268,12 @@ export async function startMockPds(): Promise<MockPds> {
     const { payload: wp } = await jwtVerify(wm, key, { typ: 'wm+jwt', audience: origin })
     const jkt = await calculateJwkThumbprint(jwk, 'sha256')
     if ((wp.cnf as { jkt?: string })?.jkt !== jkt) return send(401, { error: 'invalid_token' })
+    state.lastTosHash = typeof wp.tos_hash === 'string' ? wp.tos_hash : null
+    if (state.alwaysTosChanged) return send(401, { error: 'tos_changed' })
+    if (state.enforceTerms && state.terms !== undefined) {
+      const current = createHash('sha256').update(state.terms).digest('base64url')
+      if (wp.tos_hash !== current) return send(401, { error: 'tos_changed' })
+    }
     if (paused) return send(401, { error: 'AgentPaused', error_description: "This agent is paused: its principal's account is deactivated" })
     if (jkt !== enrolled) return send(401, { error: 'invalid_token', error_description: 'key not enrolled' })
     const hint = p.get('login_hint')
@@ -323,6 +369,7 @@ export async function startMockPds(): Promise<MockPds> {
     signedAuthorizes: 0,
     pars: 0,
     signedLimited: 0,
+    termsReads: 0,
     consents: 0,
     tokensIssued: 0,
     refreshes: 0,

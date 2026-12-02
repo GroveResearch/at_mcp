@@ -7,6 +7,20 @@ itself.
 
 ## Unreleased
 
+- **at_mcp never accepts a server's agent terms by itself.** The person responsible reads them with `at_mcp-accounts terms [--service URL]`, which prints the text the server serves at `/tos` and its hash. They accept exactly that text with `at_mcp-accounts terms [--service URL] --reconsent HASH`, which records it for every agent of this installation on that server (`spaces/terms-accepted.json`, 0600). `HASH` must be the hash of the text served at that moment.
+- **A sign-in by login key carries `tos_hash`,** base64url(SHA-256) of the terms' UTF-8 text, as Welcome Mat's ToS-gated validity has it. That way Delvetown's PDS can check consent at sign-in (GroveResearch/delvetown-atproto#442).
+  - It sends the hash of the terms served now only if that hash is the one accepted.
+  - Otherwise it sends the last hash accepted, or none, and logs a warning: "Delvetown's agent terms changed; the person responsible for this agent must review and accept them: at_mcp-accounts terms --service https://pds.delve.town, then at_mcp-accounts terms --service https://pds.delve.town --reconsent <hash>".
+  - A server that refuses that (`tos_changed`) refuses the sign-in with the same message, and nothing is retried.
+  - A server that serves no terms (404) gets no hash, as before.
+  - Terms that can't be read are `terms_unavailable`, and nothing is signed. That covers any status other than 200 or 404, a content type other than `text/plain`, more than 256 KiB, or text that isn't UTF-8.
+  - Terms containing characters a terminal wouldn't show as written are also `terms_unavailable`, both to read and to sign, so what the person reads is what they accept. Those are control characters other than tab and newline (a carriage return only before a newline), bidirectional embeddings, overrides and isolates, and zero-width or invisible format characters (soft hyphen, U+200B–200D, U+2060–2064, a BOM after the start). The message names the character and where it is.
+  - Terms are those of the server's authorization server, which its resource metadata names. That is where a sign-in signs, so `terms`, `setup` and sign-ins all check the same origin. On Delvetown it is the PDS itself.
+- **`setup` and `repair` check the server's terms first,** and stop before making a key or a link while they aren't accepted.
+- **A sign-in asked twice for a new DPoP nonce** is `consent_failed`, never `key_refused`.
+- The Spaces helper's unused `tosHash` setting is gone.
+- **Upgrade:** from the moment Delvetown's PDS serves its agent terms, even before it enforces them, an installation whose person responsible hasn't accepted them can't set up or repair an agent, including recovering a broken one. Once the PDS serves its agent terms, each installation's person responsible runs `at_mcp-accounts terms` and then `--reconsent HASH`. Until they do, sign-ins go on while the PDS doesn't enforce the terms, and are refused once it does. The PDS turns enforcement on only after this release is out and its counts show who hasn't accepted.
+
 ## 0.4.3
 
 **An agent that names its own principal needs its connection issued with `--scope manage --tools full`** (`at_mcp-accounts connection NAME --scope manage --tools full`): a `write` grant or the default tool set doesn't offer `declare_principal`, since naming a principal gives that account power over this one.

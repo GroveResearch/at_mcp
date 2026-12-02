@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, stat, writeFile, chmod, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { Helper } from '../src/main.ts'
 import { SignInBudget } from '../src/signin_budget.ts'
 import { retryAfterSeconds, rateLimitResetSeconds } from '../src/oauth.ts'
@@ -88,6 +89,243 @@ test('credentials asked with refresh get a new token; the old one is not answere
   const fresh = await call('oauth.credentials', { did: pds.did, refresh: true })
   assert.notEqual(fresh.result.accessToken, before)
   assert.equal(fresh.result.accessToken, pds.lastAccessToken)
+})
+
+const sha256 = (b: string | Buffer) => createHash('sha256').update(b).digest('base64url')
+
+async function withTerms(setup: Partial<MockPds>, run: () => Promise<void>) {
+  Object.assign(pds, setup)
+  try {
+    await run()
+  } finally {
+    for (const k of ['terms', 'termsStatus', 'termsType', 'enforceTerms', 'alwaysTosChanged', 'onTermsRead', 'nonceRefusals', 'authServer', 'noProtectedResource'] as const)
+      delete pds[k]
+  }
+}
+
+const accept = (hash: string) => call('terms.accept', { service: pds.url, hash })
+
+test('a server that serves no terms (404 at /tos) gets a wm+jwt without tos_hash, as before', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const reads = pds.termsReads
+  const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+  assert.ifError(out.error)
+  assert.equal(pds.termsReads, reads + 1)
+  assert.equal(pds.lastTosHash, null)
+  const terms = await call('terms.get', { service: pds.url })
+  assert.deepEqual(terms.result, { origin: pds.url, terms: null, accepted: null })
+  const none = await accept(sha256('anything'))
+  assert.equal(none.error.data.code, 'no_terms')
+})
+
+test('terms nobody accepted here are never signed: no tos_hash, and a warning saying what to run', async () => {
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ terms: 'Terms v1\n' }, async () => {
+    const before = logs.length
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.ifError(out.error)
+    assert.equal(pds.lastTosHash, null)
+    const warned = logs.slice(before).find((l) => l.startsWith('warning '))
+    assert.ok(warned)
+    assert.match(warned!, /agent terms have not been accepted on this installation; the person responsible for this agent must review and accept them: at_mcp-accounts terms --service http:\/\/127\.0\.0\.1:\d+, then at_mcp-accounts terms --service http:\/\/127\.0\.0\.1:\d+ --reconsent <hash>/)
+
+    // An enforcing server refuses that, and the sign-in says what to run.
+    pds.enforceTerms = true
+    const signed = pds.signedAuthorizes
+    const refused = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(refused.error.data.class, 'refused')
+    assert.equal(refused.error.data.code, 'tos_changed')
+    assert.match(refused.error.message, /have not been accepted on this installation; the person responsible for this agent must review and accept them: at_mcp-accounts terms/)
+    // Refused once, never retried
+    assert.equal(pds.signedAuthorizes, signed + 1)
+  })
+})
+
+test('the person responsible reads the terms and accepts exactly that text; then sign-ins send its hash', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const terms = 'Agent terms, version 1.\nAgents act for their principal. Café.\n'
+  await withTerms({ terms, enforceTerms: true }, async () => {
+    const read = (await call('terms.get', { service: pds.url })).result
+    assert.equal(read.terms, terms)
+    // base64url(SHA-256(UTF-8 bytes)), computed here apart from the helper
+    assert.equal(read.hash, sha256(Buffer.from(terms, 'utf8')))
+    assert.equal(read.current, false)
+
+    const wrong = await accept(sha256('other text'))
+    assert.equal(wrong.error.data.code, 'terms_mismatch')
+    assert.equal((await call('terms.get', { service: pds.url })).result.accepted, null)
+
+    const ok = await accept(read.hash)
+    assert.ifError(ok.error)
+    assert.equal(ok.result.accepted, read.hash)
+    assert.equal((await stat(join(dir, 'terms-accepted.json'))).mode & 0o777, 0o600)
+    assert.equal((await call('terms.get', { service: pds.url })).result.current, true)
+
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.ifError(out.error)
+    assert.equal(pds.lastTosHash, read.hash)
+  })
+})
+
+test("the PDS's hash vector: terms 'abc' are ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0", async () => {
+  await withTerms({ terms: 'abc' }, async () => {
+    const read = (await call('terms.get', { service: pds.url })).result
+    assert.equal(read.hash, 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0')
+  })
+})
+
+test('a byte-order mark before the terms is not part of the text hashed', async () => {
+  await withTerms({ terms: Buffer.from('\uFEFFTerms v1\n', 'utf8') }, async () => {
+    const read = (await call('terms.get', { service: pds.url })).result
+    assert.equal(read.terms, 'Terms v1\n')
+    assert.equal(read.hash, sha256('Terms v1\n'))
+  })
+})
+
+test('changed terms are not signed: the last accepted hash is sent, and refused once the server enforces', async () => {
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ terms: 'Terms v1\n' }, async () => {
+    assert.ifError((await accept(sha256('Terms v1\n'))).error)
+    pds.terms = 'Terms v2\n'
+    const before = logs.length
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+    // The consent that was given (to v1), never one to v2
+    assert.equal(pds.lastTosHash, sha256('Terms v1\n'))
+    assert.ok(logs.slice(before).some((l) => /^warning (127\.0\.0\.1)'s agent terms changed; the person responsible/.test(l)))
+
+    pds.enforceTerms = true
+    const refused = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(refused.error.data.code, 'tos_changed')
+    assert.match(refused.error.message, /agent terms changed; the person responsible for this agent must review and accept them/)
+
+    assert.ifError((await accept(sha256('Terms v2\n'))).error)
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+    assert.equal(pds.lastTosHash, sha256('Terms v2\n'))
+  })
+})
+
+test('terms changed between the read and the signed fetch are refused, not read again and signed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ terms: 'Terms v1\n', enforceTerms: true }, async () => {
+    assert.ifError((await accept(sha256('Terms v1\n'))).error)
+    pds.onTermsRead = () => {
+      pds.terms = 'Terms v2\n'
+      pds.onTermsRead = undefined
+    }
+    const reads = pds.termsReads
+    const signed = pds.signedAuthorizes
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(out.error.data.code, 'tos_changed')
+    assert.equal(pds.termsReads, reads + 1)
+    assert.equal(pds.signedAuthorizes, signed + 1)
+  })
+})
+
+test('a nonce asked for twice is consent_failed, and a tos_changed after a nonce retry is tos_changed: never key_refused', async () => {
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ nonceRefusals: 2 }, async () => {
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(out.error.data.class, 'indeterminate')
+    assert.equal(out.error.data.code, 'consent_failed')
+  })
+  await withTerms({ nonceRefusals: 1, terms: 'Terms v1\n', alwaysTosChanged: true }, async () => {
+    const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+    assert.equal(out.error.data.class, 'refused')
+    assert.equal(out.error.data.code, 'tos_changed')
+  })
+})
+
+test('terms with characters a terminal would not show as written are refused, to read and to sign', async () => {
+  const keyFile = join(dir, 'agent.json')
+  for (const [terms, said] of [
+    ['Terms\nPay \u001b[8mhidden\u001b[0m.\n', /U\+001B at character 10 \(line 2\)/],
+    ['Terms v1\rTerms v2\n', /U\+000D at character 8 \(line 1\)/],
+    ['Fee: \u202E01$\n', /U\+202E at character 5/],
+    ['a\n\u2067x\u2069\n', /U\+2067 at character 2 \(line 2\)/],
+    ['c1\u009b31m\n', /U\+009B/],
+    ['pay\u200Bnow\n', /U\+200B at character 3 \(line 1\)/],
+    ['a\u200Cb\n', /U\+200C/],
+    ['a\u200Db\n', /U\+200D/],
+    ['a\u2060b\n', /U\+2060/],
+    ['a\u2064b\n', /U\+2064/],
+    ['soft\u00ADhyphen\n', /U\+00AD/],
+    ['\uFEFFstart\nmid\uFEFFdle\n', /U\+FEFF at character 9 \(line 2\)/],
+  ] as const) {
+    await withTerms({ terms }, async () => {
+      const read = await call('terms.get', { service: pds.url })
+      assert.equal(read.error.data.code, 'terms_unavailable')
+      assert.match(read.error.message, said)
+      assert.match(read.error.message, /which a terminal would not show as written/)
+      const signed = pds.signedAuthorizes
+      const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+      assert.equal(out.error.data.code, 'terms_unavailable')
+      assert.equal(pds.signedAuthorizes, signed)
+    })
+  }
+  // Tabs, CRLF and ordinary non-ASCII text read as written.
+  // LRM and RLM can't reorder text; a leading BOM is dropped.
+  await withTerms({ terms: '\uFEFFTerms\r\n\tCafé — “quoted” 日本語\u200E\u200F\r\n' }, async () => {
+    const read = await call('terms.get', { service: pds.url })
+    assert.ifError(read.error)
+    assert.equal(read.result.terms, 'Terms\r\n\tCafé — “quoted” 日本語\u200E\u200F\r\n')
+  })
+})
+
+test("terms are the authorization server's, as sign-ins are: read and accepted where the resource metadata points", async () => {
+  const other = await startMockPds()
+  try {
+    other.terms = 'Authorization server terms\n'
+    await withTerms({ terms: 'Resource server terms\n', authServer: other.url }, async () => {
+      const read = (await call('terms.get', { service: pds.url })).result
+      assert.equal(read.origin, other.url)
+      assert.equal(read.terms, 'Authorization server terms\n')
+      const ok = await accept(read.hash)
+      assert.equal(ok.result.origin, other.url)
+    })
+    // No resource metadata: the server is its own authorization server.
+    await withTerms({ terms: 'Terms v1\n', noProtectedResource: true }, async () => {
+      assert.equal((await call('terms.get', { service: pds.url })).result.origin, pds.url)
+    })
+  } finally {
+    await other.close()
+  }
+})
+
+test("Delvetown's Terms of Service: read as served, accepted, and its tos_hash signed", async () => {
+  // test/fixtures/delvetown-tos.txt: deploy/public/tos.txt in
+  // GroveResearch/delvetown-web at 63417190a (delvetown-web#586).
+  const bytes = await readFile(new URL('./fixtures/delvetown-tos.txt', import.meta.url))
+  assert.equal(bytes.byteLength, 14_695)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e9dc42b95338d3786ff2f79d32d629478929e589865422edf061bc37348736a8')
+  const TOS_HASH = '6dxCuVM403hv8vedMtYpR4kp5YmGVCLt8GG8NzSHNqg'
+  const keyFile = join(dir, 'agent.json')
+  await withTerms({ terms: bytes, enforceTerms: true }, async () => {
+    const read = (await call('terms.get', { service: pds.url })).result
+    assert.ok(Buffer.from(read.terms, 'utf8').equals(bytes))
+    assert.equal(read.hash, TOS_HASH)
+    assert.ifError((await accept(TOS_HASH)).error)
+    assert.ifError((await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })).error)
+    assert.equal(pds.lastTosHash, TOS_HASH)
+  })
+})
+
+test('terms that cannot be read are indeterminate, and nothing is signed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  for (const setup of [
+    { termsStatus: 503 },
+    { terms: 'Terms\n', termsType: 'text/html; charset=utf-8' },
+    { terms: 'Terms\n', termsType: 'application/json' },
+    { terms: Buffer.alloc(256 * 1024 + 1, 0x61) },
+    { terms: Buffer.from([0x54, 0xff, 0xfe, 0x0a]) },
+  ]) {
+    await withTerms(setup, async () => {
+      const signed = pds.signedAuthorizes
+      const out = await call('oauth.login', { account: pds.handle, keyFile, scope: SCOPE })
+      assert.equal(out.error.data.class, 'indeterminate')
+      assert.equal(out.error.data.code, 'terms_unavailable')
+      assert.equal(pds.signedAuthorizes, signed)
+    })
+  }
 })
 
 test('a preview that is not the request this helper made is never signed', async () => {

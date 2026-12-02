@@ -40,8 +40,13 @@ defmodule AtMcp.PairingTest do
     endorsed = Keyword.get(opts, :endorsed, true)
     login_error = Keyword.get(opts, :login_error, "key_refused")
     limited = Keyword.get(opts, :limited, 0)
+    terms = Keyword.get(opts, :terms, %{"terms" => nil, "accepted" => nil})
 
     helper = fn
+      "terms.get", params ->
+        send(test, {:terms_get, params})
+        {:ok, terms}
+
       "key.generate", %{keyFile: file} ->
         File.mkdir_p!(Path.dirname(file))
         File.write!(file, ~s({"kty":"EC"}))
@@ -448,6 +453,56 @@ defmodule AtMcp.PairingTest do
     # Within the PDS's limit of 30 signed authorizes per 5 minutes per address.
     logins = for {:login, _} <- msgs, do: 1
     assert length(logins) == 26
+  end
+
+  test "setup and repair stop before making a key or a link while the server's terms aren't accepted here",
+       %{path: path} do
+    notice =
+      "Delvetown's agent terms have not been accepted on this installation; the person responsible for this agent must review and accept them: at_mcp-accounts terms --service #{@service}, then at_mcp-accounts terms --service #{@service} --reconsent <hash>."
+
+    unaccepted = %{
+      "terms" => "Terms v1\n",
+      "hash" => "h1",
+      "accepted" => nil,
+      "current" => false,
+      "notice" => notice
+    }
+
+    args = ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service]
+
+    assert {:error, {:terms_not_accepted, ^notice}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(terms: unaccepted))
+
+    assert_received {:terms_get, %{service: @service}}
+    refute_received {:proved, _}
+    refute_received {:login, _}
+    refute_received {:said, "Open this link" <> _}
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*")) == []
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+    # The message says what to run, and that nothing was made.
+    assert {:error, reason} = AtMcp.AccountSetup.execute(args, pairing: fakes(terms: unaccepted))
+    said = AtMcp.AccountSetup.message_for(reason)
+    assert said =~ "the person responsible for this agent must review and accept them"
+    assert said =~ "Nothing was made"
+
+    # Accepted (or no terms served): setup goes on as before.
+    accepted = %{unaccepted | "accepted" => "h1", "current" => true} |> Map.delete("notice")
+
+    assert {:ok, %{account: %{"did" => @agent}}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(terms: accepted, known_after: 0))
+
+    # Repair checks too, before its key.
+    drain()
+
+    assert {:error, {:terms_not_accepted, ^notice}} =
+             AtMcp.AccountSetup.execute(
+               ["--file", path, "repair", "scout", "--wait-minutes", "1"],
+               pairing: fakes(terms: unaccepted)
+             )
+
+    refute_received {:proved, _}
+    refute_received {:login, _}
   end
 
   test "a setup that runs out of time keeps its key; the same command resumes with it and first looks for the account",

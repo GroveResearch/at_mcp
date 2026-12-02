@@ -34,7 +34,8 @@ defmodule AtMcp.AccountSetup do
     show_secret: :boolean,
     begin: :boolean,
     finish: :boolean,
-    address_stdin: :boolean
+    address_stdin: :boolean,
+    reconsent: :string
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -276,6 +277,23 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # A server's agent terms, for the person responsible for this
+  # installation's agents to read, and accept: at_mcp never accepts terms by
+  # itself (the helper's terms.ts). `--reconsent HASH` records the terms
+  # only if HASH is that of the text served now: exactly what was read.
+  defp dispatch(["terms"], opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always) do
+      service = opts[:service] || AtMcp.Network.default_service()
+
+      with_helper(dependencies, fn call ->
+        case opts[:reconsent] do
+          nil -> read_terms(call, service, dependencies)
+          hash -> accept_terms(call, service, hash)
+        end
+      end)
+    end
+  end
+
   # An agent paired with its principal on the web: a new login key here, a
   # link for the principal to create the account with, and the account saved
   # once the key signs in to it (`AtMcp.Pairing`). The handle is NAME under
@@ -308,6 +326,9 @@ defmodule AtMcp.AccountSetup do
          false <- Enum.any?(accounts, &(&1["id"] == id)),
          :ok <- name_valid(id, opts[:handle]),
          service = opts[:service] || AtMcp.Network.default_service(),
+         # Before a key or a link is made: a first sign-in never accepts
+         # terms by itself, so unaccepted terms would stop it at the end.
+         :ok <- terms_accepted(service, dependencies),
          wanted = %{
            "kind" => "setup",
            "principal" => principal,
@@ -405,6 +426,7 @@ defmodule AtMcp.AccountSetup do
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
          service = current["service"],
+         :ok <- terms_accepted(service, dependencies),
          wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
          {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
          {:ok, paired} <-
@@ -1123,6 +1145,11 @@ defmodule AtMcp.AccountSetup do
       {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} ->
         {:error, :spaces_unavailable}
 
+      # Terms the person responsible hasn't accepted: said with what to run.
+      {:error, %AtMcp.Effects.Failure{detail: detail} = failure}
+      when detail in ["tos_changed", "terms_unavailable"] ->
+        {:error, failure}
+
       _ ->
         {:error, :key_login_failed}
     end
@@ -1136,7 +1163,13 @@ defmodule AtMcp.AccountSetup do
         "at_mcp-key-check-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
       )
 
-    {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil, state_dir: dir)
+    {:ok, helper} =
+      AtMcp.Spaces.Helper.start_link(
+        name: nil,
+        state_dir: dir,
+        terms_file: AtMcp.Spaces.Helper.terms_file()
+      )
+
     call = &AtMcp.Spaces.Helper.call(&1, &2, server: helper)
 
     try do
@@ -1173,7 +1206,12 @@ defmodule AtMcp.AccountSetup do
             "at_mcp-pairing-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
           )
 
-        {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil, state_dir: dir)
+        {:ok, helper} =
+          AtMcp.Spaces.Helper.start_link(
+            name: nil,
+            state_dir: dir,
+            terms_file: AtMcp.Spaces.Helper.terms_file()
+          )
 
         try do
           fun.(%{
@@ -1988,6 +2026,75 @@ defmodule AtMcp.AccountSetup do
 
   # The helper on this installation's state folder (a test's own helper
   # options aside).
+  defp read_terms(call, service, dependencies) do
+    case call.("terms.get", %{service: service}) do
+      {:ok, %{"terms" => nil} = got} ->
+        {:ok,
+         %{
+           service: got["origin"],
+           terms: nil,
+           accepted: got["accepted"],
+           next:
+             "This server serves no agent terms (/tos answers 404): there is nothing to accept."
+         }}
+
+      {:ok, got} ->
+        # The text itself, as it reads, apart from the JSON.
+        say(dependencies, "The agent terms at #{got["url"]}:\n\n#{got["terms"]}")
+
+        {:ok,
+         %{
+           service: got["origin"],
+           url: got["url"],
+           hash: got["hash"],
+           accepted: got["accepted"],
+           current: got["current"],
+           next:
+             if(got["current"],
+               do: "These terms are the ones accepted here. Nothing to do.",
+               else:
+                 "Read the terms above. To accept exactly this text for every agent of this installation on this server: at_mcp-accounts terms --service #{got["origin"]} --reconsent #{got["hash"]}"
+             )
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp accept_terms(call, service, hash) do
+    case call.("terms.accept", %{service: service, hash: hash}) do
+      {:ok, got} ->
+        {:ok,
+         %{
+           service: got["origin"],
+           accepted: got["accepted"],
+           previous: got["previous"],
+           next:
+             "Accepted. Sign-ins to this server now send these terms' hash; a running service reads it at its next sign-in."
+         }}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Setup and repair: the server's terms, if it serves any, accepted here.
+  # Asked of the pairing's own helper, which is told the installation's
+  # accepted terms (`AtMcp.Spaces.Helper.terms_file/0`). The helper resolves
+  # the service to its authorization server, whose terms a sign-in consents
+  # to, so this checks the same origin the sign-in will.
+  defp terms_accepted(service, dependencies) do
+    pairing(dependencies, fn deps ->
+      case deps.helper.("terms.get", %{service: service}) do
+        {:ok, %{"terms" => nil}} -> :ok
+        {:ok, %{"current" => true}} -> :ok
+        {:ok, %{"notice" => notice}} -> {:error, {:terms_not_accepted, notice}}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
   defp with_helper(dependencies, fun) do
     opts = [name: nil] ++ Keyword.get(dependencies, :helper_opts, [])
     {:ok, helper} = AtMcp.Spaces.Helper.start_link(opts)
@@ -2100,6 +2207,10 @@ defmodule AtMcp.AccountSetup do
                  service, and writes its connection, as connection does)
       repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
                   [--cancel [--force]]
+      terms [--service URL]  (prints the server's agent terms and their hash)
+      terms [--service URL] --reconsent HASH
+                  (the person responsible accepts exactly that text, for
+                  every agent here on that server; at_mcp never does)
       rotation-key NAME --did-key did:key:...
       remove NAME
       delivery NAME --url URL --token-file ABSOLUTE_PATH
@@ -2283,6 +2394,9 @@ defmodule AtMcp.AccountSetup do
   defp message(:invalid_wait), do: "--wait-minutes is a whole number from 1 to 1440."
 
   defp message(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
+
+  defp message({:terms_not_accepted, notice}),
+    do: "#{notice} Nothing was made: run setup or repair again once they are accepted."
 
   defp message(:authentication_failed),
     do: "Login failed. Check the handle, app password and PDS URL. No account was saved."
