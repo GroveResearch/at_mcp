@@ -4488,7 +4488,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and it lets that agent name this account as its principal (declare_principal). For an agent whose identity names this account or no principal yet; refused for one that names someone else. Deleting the endorsement record (com.atproto.repo.deleteRecord, from any atproto client) withdraws it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{
@@ -4505,6 +4505,31 @@ defmodule AtMcp.MCP.Server do
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :endorse_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
+  tool "declare_principal",
+       write_description(
+         :declare_principal,
+         "Name this account's own principal: the person or agent who answers for it. The principal must have endorsed this account first (endorse_agent from its account, or the web's \"Link an existing agent\"). Works from this account's own sign-in, an app password included. The principal is provisional at first: whoever holds this account's own password can cancel it until the result's cancel_until, and it becomes full after that once the account's email is confirmed, or sooner if confirmed. Only for an account on delve.town's own PDS with no principal yet."
+       ) do
+    annotations(
+      write_annotations(:declare_principal, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:declaration))
+    param(:principal, :string, required: true, description: "The principal: its handle or DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :declare_principal, [Map.fetch!(a, :principal)]),
         state
       )
     end)

@@ -506,6 +506,23 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `declare_principal`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `principal` (string): The principal: its handle or DID
+
+Structured content:
+
+- `cancel_until` (string): Until when the account's password holder can cancel; it stays provisional at least until then
+- `did` (string): This account's DID
+- `next` (string)
+- `principal` (string): The principal's DID
+- `principal_handle` (string)
+- `status` (string): provisional: the account's password holder can still cancel it; full once agent-of is written
+
 ## `delete_agent`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -772,6 +789,7 @@ Structured content:
 
 - `agent` (string)
 - `cid` (string)
+- `handle` (string): The agent's handle, as its DID document names it
 - `uri` (string)
 
 ## `enroll_agent_key`

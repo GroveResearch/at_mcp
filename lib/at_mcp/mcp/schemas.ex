@@ -2331,8 +2331,26 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "agent" => nullable_string(),
+        "handle" => nullable_string("The agent's handle, as its DID document names it"),
         "uri" => nullable_string(),
         "cid" => nullable_string()
+      })
+
+  defp spaces_schema(:declaration),
+    do:
+      object(%{
+        "did" => nullable_string("This account's DID"),
+        "principal" => nullable_string("The principal's DID"),
+        "principal_handle" => nullable_string(),
+        "status" =>
+          nullable_string(
+            "provisional: the account's password holder can still cancel it; full once agent-of is written"
+          ),
+        "cancel_until" =>
+          nullable_string(
+            "Until when the account's password holder can cancel; it stays provisional at least until then"
+          ),
+        "next" => nullable_string()
       })
 
   defp spaces_schema(:principals),
