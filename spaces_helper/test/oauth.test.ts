@@ -243,6 +243,13 @@ test('terms with characters a terminal would not show as written are refused, to
     ['Fee: \u202E01$\n', /U\+202E at character 5/],
     ['a\n\u2067x\u2069\n', /U\+2067 at character 2 \(line 2\)/],
     ['c1\u009b31m\n', /U\+009B/],
+    ['pay\u200Bnow\n', /U\+200B at character 3 \(line 1\)/],
+    ['a\u200Cb\n', /U\+200C/],
+    ['a\u200Db\n', /U\+200D/],
+    ['a\u2060b\n', /U\+2060/],
+    ['a\u2064b\n', /U\+2064/],
+    ['soft\u00ADhyphen\n', /U\+00AD/],
+    ['\uFEFFstart\nmid\uFEFFdle\n', /U\+FEFF at character 9 \(line 2\)/],
   ] as const) {
     await withTerms({ terms }, async () => {
       const read = await call('terms.get', { service: pds.url })
@@ -256,10 +263,11 @@ test('terms with characters a terminal would not show as written are refused, to
     })
   }
   // Tabs, CRLF and ordinary non-ASCII text read as written.
-  await withTerms({ terms: 'Terms\r\n\tCafé — “quoted” 日本語\r\n' }, async () => {
+  // LRM and RLM can't reorder text; a leading BOM is dropped.
+  await withTerms({ terms: '\uFEFFTerms\r\n\tCafé — “quoted” 日本語\u200E\u200F\r\n' }, async () => {
     const read = await call('terms.get', { service: pds.url })
     assert.ifError(read.error)
-    assert.equal(read.result.terms, 'Terms\r\n\tCafé — “quoted” 日本語\r\n')
+    assert.equal(read.result.terms, 'Terms\r\n\tCafé — “quoted” 日本語\u200E\u200F\r\n')
   })
 })
 

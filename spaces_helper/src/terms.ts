@@ -78,8 +78,9 @@ export async function fetchTerms(
 /**
  * The first character that would make the terms read differently from what
  * is hashed: a control character other than tab and newline (a carriage
- * return only before a newline), or a bidirectional embedding, override or
- * isolate. The PDS refuses the same set at start-up (`hiddenCharacter` in
+ * return only before a newline), a bidirectional embedding, override or
+ * isolate, or a zero-width or invisible format character. The PDS refuses
+ * the same set at start-up (`hiddenCharacter` in
  * packages/pds/src/agent-terms.ts): keep them equal.
  */
 export function hiddenCharacter(text: string): { name: string; offset: number; line: number } | undefined {
@@ -95,7 +96,16 @@ export function hiddenCharacter(text: string): { name: string; offset: number; l
     if (c === 0x0d && chars[i + 1] === '\n') continue
     const control = c < 0x20 || (c >= 0x7f && c <= 0x9f)
     const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
-    if (control || bidi) return { name: `U+${c.toString(16).toUpperCase().padStart(4, '0')}`, offset: i, line }
+    // Zero-width and invisible format characters: a soft hyphen, zero-width
+    // space, non-joiner and joiner, word joiner and invisible operators, and
+    // a byte-order mark anywhere but the start (dropped there). LRM and RLM
+    // (U+200E, U+200F) stay allowed: they can't reorder text.
+    const invisible =
+      c === 0x00ad ||
+      (c >= 0x200b && c <= 0x200d) ||
+      (c >= 0x2060 && c <= 0x2064) ||
+      c === 0xfeff
+    if (control || bidi || invisible) return { name: `U+${c.toString(16).toUpperCase().padStart(4, '0')}`, offset: i, line }
   }
   return undefined
 }
