@@ -667,9 +667,9 @@ defmodule AtMcp.AccountSetup do
     with :ok <- node_ready(dependencies, :always),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find(accounts, id),
+         :ok <- if(is_binary(current["key_file"]), do: {:error, :already_keyed}, else: :ok),
          :ok <- if(File.exists?(pending), do: :ok, else: {:error, :no_key_request}),
-         {:ok, %{"didKey" => did_key}} <-
-           pairing(dependencies, & &1.helper.("key.public", %{keyFile: pending})),
+         {:ok, did_key} <- pending_did_key(pending, dependencies),
          status = Keyword.get(dependencies, :key_request_status, &AtMcp.KeyRequest.status/4),
          {:ok, state} <-
            pairing(dependencies, &status.(current["service"], current["did"], did_key, &1)) do
@@ -706,6 +706,22 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  defp pending_did_key(pending, dependencies) do
+    case pairing(dependencies, & &1.helper.("key.public", %{keyFile: pending})) do
+      {:ok, %{"didKey" => "did:key:" <> _ = did_key}} ->
+        {:ok, did_key}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         AtMcp.Effects.Failure.new(:indeterminate,
+           message: "The Spaces helper's answer about the pending key wasn't a key."
+         )}
+    end
+  end
+
   # A request that ended without approval: its key goes, so the next
   # --request makes a new one.
   defp request_over(pending, reason) do
@@ -720,18 +736,29 @@ defmodule AtMcp.AccountSetup do
     did = current["did"]
     final = AtMcp.Spaces.key_path(did)
 
+    # Placed as every pairing's key is (`install_key/6`): under the DID's
+    # lock, never over another key, and taken back if the save fails. Only
+    # the key is added to the entry, as it is when it's saved.
     with {:ok, _verified} <- key_login(did, pending, dependencies),
-         :ok <-
-           if(File.exists?(final), do: {:error, {:key_target_exists, final, pending}}, else: :ok),
-         :ok <- File.rename(pending, final),
          {:ok, saved} <-
-           (case AccountConfig.change(path(opts), id, fn
-                   %{"key_file" => k} when is_binary(k) -> {:error, :key_added_meanwhile}
-                   row -> {:ok, Map.put(row, "key_file", final)}
-                 end) do
-              {:ok, _} = ok -> ok
-              {:error, reason} -> {:error, {:first_key_not_saved, reason, final}}
-            end) do
+           install_key(
+             pending,
+             final,
+             did,
+             false,
+             fn ->
+               case AccountConfig.change(path(opts), id, fn
+                      %{"key_file" => k} when is_binary(k) -> {:error, :key_added_meanwhile}
+                      row -> {:ok, Map.put(row, "key_file", final)}
+                    end) do
+                 {:ok, _} = ok -> ok
+                 {:error, reason} -> {:error, {:first_key_not_saved, reason, pending}}
+               end
+             end,
+             fn -> saved_with(path(opts), did, final) end
+           ) do
+      File.rm(pending)
+
       {:ok,
        %{
          account: public(saved),
@@ -2581,9 +2608,13 @@ defmodule AtMcp.AccountSetup do
     do:
       "The PDS has no request for this key (it was never filed, or was filed elsewhere). File it: repair NAME --request."
 
+  defp message(:already_keyed),
+    do:
+      "This account already has its login key saved here: there is nothing to resume. Nothing was changed."
+
   defp message({:first_key_not_saved, reason, key_file}),
     do:
-      "The key was approved and signs in, and is kept at #{key_file}, but the account wasn't saved (#{message(reason)}). Save it with key NAME --key-file #{key_file}."
+      "The key was approved and signs in, but the account wasn't saved (#{message(reason)}); the key is kept at #{key_file}. Once that's fixed, run the same repair --resume again."
 
   defp message(:key_added_meanwhile),
     do:

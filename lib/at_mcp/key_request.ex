@@ -68,7 +68,7 @@ defmodule AtMcp.KeyRequest do
            }}
 
         {:error, reason} ->
-          {:error, refusal(reason)}
+          {:error, refusal(reason, key_file)}
       end
     else
       {:ok, _} ->
@@ -142,15 +142,31 @@ defmodule AtMcp.KeyRequest do
       {:ok, %{"did" => "did:" <> _ = did}} ->
         {:ok, did}
 
+      # An answer without a DID, or the PDS saying no: no such handle.
+      result when elem(result, 0) == :ok ->
+        no_handle(handle)
+
+      {:error, {:http, status}} when status in 400..499 ->
+        no_handle(handle)
+
       _ ->
         {:error,
-         Failure.new(:refused,
-           detail: :invalid_argument,
+         Failure.new(:indeterminate,
+           detail: :unreachable,
            message:
-             "Nothing was sent: #{handle} didn't resolve to an account; give the principal's DID."
+             "Nothing was sent: #{handle} couldn't be looked up now; try again, or give the principal's DID."
          )}
     end
   end
+
+  defp no_handle(handle),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :invalid_argument,
+         message:
+           "Nothing was sent: #{handle} didn't resolve to an account; give the principal's DID."
+       )}
 
   # The key the request is for: kept from an earlier filing (the PDS answers
   # the same request for it), or made now.
@@ -224,7 +240,7 @@ defmodule AtMcp.KeyRequest do
 
   # The PDS's refusals of requestFirstKey, each with what would change it.
   # Nothing is filed on any of them.
-  defp refusal(reason) do
+  defp refusal(reason, key_file) do
     f =
       case reason do
         %Failure{} = f ->
@@ -247,7 +263,14 @@ defmodule AtMcp.KeyRequest do
 
     name = if f.detail, do: f.detail |> to_string() |> Macro.camelize()
 
-    case said(name, f.status) do
+    case said(name, f.status, key_file) do
+      nil when f.kind == :indeterminate ->
+        %{
+          f
+          | message:
+              "It isn't known whether the request was filed: run at_mcp-accounts repair NAME --resume to see; filing again reuses the same key."
+        }
+
       nil ->
         f
 
@@ -259,49 +282,48 @@ defmodule AtMcp.KeyRequest do
     end
   end
 
-  defp said("KeyPresent", _),
+  defp said("KeyPresent", _, _),
     do:
       {:key_present,
        "this account has had a login key, and a first-key request is only for an account that never had one. Pair a new key with its principal instead (at_mcp-accounts repair NAME)."}
 
-  defp said("RequestPending", _),
+  defp said("RequestPending", _, _),
     do:
       {:request_pending,
        "a request is already waiting for your principal; ask them to approve or decline it (it also lapses after 24 hours), then file again."}
 
-  defp said("NoPrincipal", _),
+  defp said("NoPrincipal", _, _),
     do:
       {:no_principal,
        "this account's identity names no principal with a confirmed pair, so no one can approve it. Its principal endorses it first (endorse_agent, or the web's Link an existing agent)."}
 
-  defp said("PrincipalRequired", _),
+  defp said("PrincipalRequired", _, _),
     do:
       {:principal_required,
        "this account names more than one principal: say which one approves it (--principal HANDLE_OR_DID)."}
 
-  defp said("NotAllowlisted", _),
+  defp said("NotAllowlisted", _, _),
     do:
       {:not_allowlisted,
        "this PDS takes first-key requests only from accounts its operator listed, and this one isn't listed."}
 
-  defp said("InvalidKeyProof", _),
+  defp said("InvalidKeyProof", _, _),
     do:
       {:invalid_key_proof,
        "the PDS didn't accept the key's proof. Try again (a new proof is made); if it fails again, check this machine's clock."}
 
-  defp said(name, _) when name in ["KeyInUse", "UnsupportedKeyType"],
+  defp said(name, _, key_file) when name in ["KeyInUse", "UnsupportedKeyType"],
     do:
       {:key_refused,
-       "the PDS didn't take this key (#{name}). Move the pending key aside and file again: a new one is made."}
+       "the PDS didn't take this key (#{name}). Delete the pending key (#{key_file}) and file again: a new one is made."}
 
-  defp said(_, 429),
+  defp said(_, 429, _),
     do:
-      {:request_rate_limited,
-       "the PDS allows an account a few filings a day (five), and this one has used them. Try again tomorrow."}
+      {:request_rate_limited, "the PDS is limiting this account's filings now. Try again later."}
 
-  defp said(name, status)
+  defp said(name, status, _)
        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],
        do: not_served()
 
-  defp said(_, _), do: nil
+  defp said(_, _, _), do: nil
 end

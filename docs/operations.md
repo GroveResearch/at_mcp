@@ -279,7 +279,10 @@ no sign-in) once. `pending`: it says so, with the fingerprint
 account's key path, saves it as the entry's `key_file`
 (`"status": "approved"`, `key_file`), and says how the account's own root
 can replace it later (`own-key`). Declined or lapsed: the key is discarded
-and it says to file again; refusals go to stderr, as for every command.
+and it says to file again. If the PDS has no request for this key (it was
+never filed, or was filed elsewhere), it says to file it. Once the key is
+saved, `--resume` says there's nothing to resume. Refusals go to stderr, as
+for every command.
 
 An agent paired with its principal on the web (Delvetown) is added with
 `setup`, in one command: it makes the agent's login key, prints the link its

@@ -158,7 +158,7 @@ defmodule AtMcp.KeyRequestTest do
       {403, "NotAllowlisted", :not_allowlisted, "isn't listed"},
       {400, "InvalidKeyProof", :invalid_key_proof, "didn't accept the key's proof"},
       {400, "KeyInUse", :key_refused, "didn't take this key"},
-      {429, :rate_limited, :request_rate_limited, "five"},
+      {429, :rate_limited, :request_rate_limited, "limiting this account's filings"},
       {501, :method_not_implemented, :key_requests_not_served, "doesn't take first-key requests"}
     ]
 
@@ -178,8 +178,11 @@ defmodule AtMcp.KeyRequestTest do
     lost =
       {:error, %ProtoRune.XRPC.Error{http_status: 502, reason: :bad_gateway, message: "upstream"}}
 
-    assert {:error, %Failure{kind: :indeterminate}} =
+    assert {:error, %Failure{kind: :indeterminate, message: unknown}} =
              KeyRequest.file(ctx.session, key_file, nil, deps(lost))
+
+    assert unknown =~
+             "It isn't known whether the request was filed: run at_mcp-accounts repair NAME --resume"
   end
 
   test "reads where a request stands with no session; a PDS without the route is said as that" do
@@ -191,6 +194,12 @@ defmodule AtMcp.KeyRequestTest do
     assert_received {:get, url}
     assert url =~ "https://pds.delve.town/xrpc/town.delve.agent.getKeyRequest?"
     assert url =~ URI.encode_query(did: @me, loginKey: @did_key)
+
+    # The PDS failing to answer isn't a no.
+    down = deps(pending(), %{answer: {:error, {:http, 503}}})
+
+    assert {:error, %Failure{kind: :indeterminate}} =
+             KeyRequest.status("https://pds.delve.town", @me, @did_key, down)
 
     gone = deps(pending(), %{answer: {:error, {:http, 501}}})
 
@@ -296,6 +305,35 @@ defmodule AtMcp.KeyRequestTest do
 
       assert {:error, :key_request_unknown} =
                cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => "none"}}}))
+    end
+
+    test "--resume never places the key over another, and stops if the account got a key meanwhile",
+         ctx do
+      {:ok, _} = cli(ctx, ["--request"], deps(pending()))
+      pending_key = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
+      approved = deps(pending(), %{answer: {:ok, %{"status" => "approved"}}})
+
+      # Another key already at the account's key path: refused and left alone.
+      final = AtMcp.Spaces.key_path(@me)
+      File.write!(final, "another key")
+      assert {:error, {:key_target_exists, _, _}} = cli(ctx, ["--resume"], approved)
+      assert File.read!(final) == "another key"
+      assert File.exists?(pending_key)
+      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
+      refute Map.has_key?(entry, "key_file")
+      File.rm!(final)
+
+      # A key saved for the account meanwhile: nothing to resume.
+      {:ok, _} =
+        AtMcp.AccountConfig.update(
+          ctx.accounts,
+          "luna",
+          Map.put(entry, "key_file", "/k/other.json")
+        )
+
+      assert {:error, :already_keyed} = cli(ctx, ["--resume"], approved)
+      refute File.exists?(final)
+      assert File.exists?(pending_key)
     end
 
     test "--request refuses an account with a key, or another account's sign-in", ctx do
