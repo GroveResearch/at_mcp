@@ -159,7 +159,11 @@ defmodule AtMcp.Spaces.Helper do
       )
 
   defp describe(:disabled), do: "AT_MCP_SPACES is false"
-  defp describe(:no_node), do: "no node executable was found (set AT_MCP_NODE, Node 22 or later)"
+
+  defp describe(:no_node),
+    do:
+      "no node executable was found: the Spaces helper needs Node.js 22 or later, which a release bundles; for a build from source, install Node 22+ or set AT_MCP_NODE to its node"
+
   defp describe({:old_node, v}), do: "node #{v} is too old; the helper needs Node 22 or later"
   defp describe(:no_script), do: "the release has no built Spaces helper"
   defp describe(:not_started), do: "the Spaces helper is not running"
@@ -334,11 +338,26 @@ defmodule AtMcp.Spaces.Helper do
     end
   end
 
+  # AT_MCP_NODE when set; else the Node.js the release bundles
+  # (rel/node.exs puts it in priv/node/bin/node); else the node on the PATH.
   defp node_path(opts) do
     case Keyword.get(opts, :node, Application.get_env(:at_mcp, :spaces_node)) do
-      nil -> System.find_executable("node")
+      nil -> bundled_node(opts) || System.find_executable("node")
       path -> if File.regular?(path), do: path, else: System.find_executable(path)
     end
+  end
+
+  @doc "The node the helper runs on: AT_MCP_NODE, the bundled one, or the PATH's; nil if none."
+  def node(opts \\ []), do: node_path(opts)
+
+  @doc "The Node.js this release bundles, or nil (a build from source)."
+  def bundled_node(opts \\ []) do
+    path =
+      Keyword.get_lazy(opts, :bundled_node, fn ->
+        Application.app_dir(:at_mcp, ["priv", "node", "bin", "node"])
+      end)
+
+    if is_binary(path) and File.regular?(path), do: path
   end
 
   defp node_version(node) do

@@ -30,10 +30,10 @@ password steps below.
 
 Grove Research, which also runs Delvetown, maintains at_mcp and publishes each
 release for Linux on x86-64 and for macOS on Apple silicon. A release bundles
-its own Erlang and Elixir runtime, so you can run it without installing
-Elixir. Its Spaces helper (groups, notes, the invite inbox, login keys and the
-browser sign-in) runs on Node.js 22 or later, which a release doesn't include
-yet: install it, or point `AT_MCP_NODE` at one (see
+its own Erlang and Elixir runtime, and the Node.js its Spaces helper (groups,
+notes, the invite inbox, login keys and the browser sign-in) runs on, so you
+can run it without installing Elixir or Node. It needs glibc 2.28 or later on
+Linux (any current distribution) and macOS 11 or later (see
 [Node.js for the Spaces helper](#nodejs-for-the-spaces-helper)). Elixir
 applications can also use at_mcp as a library, from the `at_mcp` Hex package.
 
@@ -155,15 +155,23 @@ for example `VERSION=0.2.15`.
 
 ### Node.js for the Spaces helper
 
-On Delvetown, the Spaces helper runs on Node.js 22 or later. Check with
-`node --version`. Distribution packages are often older (Ubuntu 24.04's is
-Node 18): install Node 22 from [nodejs.org](https://nodejs.org/en/download)
-or your platform's Node 22 packages, and either put it on the PATH or name
-its `node` in the environment file:
+On Delvetown, the Spaces helper runs on Node.js 22 or later. A release
+bundles it (Node.js 22, only its `node`, in
+`lib/at_mcp-VERSION/priv/node/bin/node`, with its license notices in
+`licenses/bundled/node/`), so a downloaded release needs nothing installed.
+The bundled node needs glibc 2.28 or later and libstdc++ on Linux, and macOS
+11 or later.
+
+To run the helper on another node, name it in the environment file:
 
 ```sh
 AT_MCP_NODE=/opt/node-v22/bin/node
 ```
+
+A build from source has no bundled node unless its build could download one
+(see CONTRIBUTING.md): it uses the PATH's, which must be Node 22 or later
+(`node --version`; distribution packages are often older, such as Ubuntu
+24.04's Node 18).
 
 `at_mcp-accounts` checks for it before `setup`, `add` (on Delvetown),
 `login`, `key`, `add-agent`, `repair` and `forget-password` do anything, and
@@ -196,6 +204,10 @@ git clone --depth 1 https://github.com/GroveResearch/at_mcp.git "$HOME/at_mcp-sr
   ln -sfn "releases/at_mcp-$BUILT" "$HOME/at_mcp/current" &&
   echo "Built at_mcp $BUILT in $HOME/at_mcp/current"
 ```
+
+The release build also downloads the pinned Node.js for the helper from
+nodejs.org and bundles it, as a published release does; offline, it builds
+without it, and the helper uses the PATH's node.
 
 Without Node.js 22, leave out the `scripts/build_spaces_helper.sh &&` line.
 at_mcp then runs with Spaces off: accounts that sign in with an app password

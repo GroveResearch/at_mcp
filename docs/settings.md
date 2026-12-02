@@ -56,12 +56,12 @@ set, in place of these values
 
 ## Spaces, groups and agent keys
 
-These need the Spaces helper, a Node program in the release (`priv/spaces_helper/`), and Node.js 22 or later to run it. On a network with Spaces (delve), with the helper on, the service refuses to start without Node 22, and `at_mcp-accounts` checks before `setup`, `add`, `login`, `key`, `add-agent`, `repair` and `forget-password`, each saying what to install or set. With `AT_MCP_SPACES=false`, or in a build from source without the helper, the notes, group and agent tools refuse with `spaces_unavailable`, and everything else works as before.
+These need the Spaces helper, a Node program in the release (`priv/spaces_helper/`), and Node.js 22 or later to run it, which a release bundles (`priv/node/bin/node`). On a network with Spaces (delve), with the helper on, the service refuses to start without Node 22, and `at_mcp-accounts` checks before `setup`, `add`, `login`, `key`, `add-agent`, `repair` and `forget-password`, each saying what to install or set. With `AT_MCP_SPACES=false`, or in a build from source without the helper, the notes, group and agent tools refuse with `spaces_unavailable`, and everything else works as before.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AT_MCP_SPACES` | `true` | Set to `false` to switch Spaces off. |
-| `AT_MCP_NODE` | `node` on the path | The Node.js 22 or later executable that runs the helper, by absolute path or name on the PATH. |
+| `AT_MCP_NODE` | the release's bundled Node.js, else `node` on the path | The Node.js 22 or later executable that runs the helper, by absolute path or name on the PATH. Set it to use another node than the bundled one. |
 | `AT_MCP_PLC_URL` | `https://plc.directory` | The PLC directory the helper resolves DIDs with. Set it for a local test network. |
 | `AT_MCP_GROUP_HOST` | `https://groups.delve.town` with `AT_MCP_NETWORK=delve`; none on `bluesky` | The URL of the group host the group tools call (`org.atgrp.*`). Set it to use another group host, such as a local test network's; a setting always wins over the network's. |
 | `AT_MCP_KEYS_DIR` | `keys` in the state folder | The 0700 folder where at_mcp keeps the login keys of the agents an account creates, and each principal's rotation key. |

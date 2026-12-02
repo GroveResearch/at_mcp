@@ -57,6 +57,15 @@ On Linux, use `AT_MCP=/opt/at_mcp` and run the last three commands with
 `sudo`. Pick a version number not already installed, so the copy leaves a
 running release alone.
 
+A release bundles Node.js for the Spaces helper: `rel/node.exs` downloads the
+pinned archive for the build's platform from nodejs.org (linux-x64 or
+darwin-arm64), checks it against the SHA-256 pinned there, and puts only
+`bin/node` into the at_mcp application's `priv/node/bin/`. The archive is kept
+in `_build/node/`. A build for distribution (CI, or `RELEASE_VERSION` set)
+fails without it; a local build without network goes on without it, and the
+helper then uses `AT_MCP_NODE` or the PATH's node. The archive's `LICENSE`
+must match `rel/notices/node-VERSION/`, which the release carries.
+
 A release includes the Erlang runtime from the build machine. Homebrew's
 Erlang links Homebrew's OpenSSL, so a release built with it runs only on Macs
 with that OpenSSL. CI checks that published macOS releases link nothing outside macOS.
@@ -215,6 +224,14 @@ publishes and the Hex step fails, rerun the failed job with
 `gh run rerun RUN --failed`. Never reuse a published version number, because
 servers may have fetched it and Hex keeps it. Fix the problem on `main` and
 tag the next patch.
+
+**Node.js security releases.** The bundled Node.js is pinned like the Erlang
+runtime, in `rel/node.exs` only. A Node.js security release for its line
+(see https://nodejs.org/en/blog/vulnerability) means a pin bump and a patch
+release: set the new version and each platform's SHA-256 from that version's
+`SHASUMS256.txt`, add `rel/notices/node-VERSION/` (its `LICENSE` unmodified,
+`SOURCE`, and `SHA256SUMS` of both), run `MIX_ENV=prod mix release` to check
+the archive and notices match, and tag the next patch once `main` is green.
 
 Give a change worth telling users about a "Changelog" section in its pull
 request's description, with the entry as it should read. Leave CHANGELOG.md

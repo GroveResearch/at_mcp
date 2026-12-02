@@ -1,0 +1,9 @@
+Unmodified LICENSE from the Node.js v22.23.5 release archives:
+https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz
+  SHA256: c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
+https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz
+  SHA256: e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d
+(as https://nodejs.org/dist/v22.23.5/SHASUMS256.txt gives them). Both archives
+carry this same LICENSE: Node.js's own terms and those of the components its
+binary statically includes (V8, OpenSSL, ICU, libuv, zlib, and the rest).
+The release ships bin/node only; npm and corepack are left out.

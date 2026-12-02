@@ -187,4 +187,23 @@ defmodule AtMcp.SpacesUnavailableTest do
 
     refute Map.has_key?(Jason.decode!(Jason.encode!(result.structuredContent)), "logged_out")
   end
+
+  # A release bundles Node.js (rel/node.exs); AT_MCP_NODE still wins, and a
+  # build from source without one uses the PATH's.
+  test "the helper runs on AT_MCP_NODE, else the bundled Node.js, else the PATH's" do
+    dir = Path.join(System.tmp_dir!(), "bundled-node-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    bundled = Path.join(dir, "node")
+    File.write!(bundled, "#!/bin/sh\necho v22.23.5\n")
+    File.chmod!(bundled, 0o755)
+    own = Path.join(dir, "own-node")
+    File.write!(own, "#!/bin/sh\necho v24.0.0\n")
+    File.chmod!(own, 0o755)
+
+    assert Helper.node(bundled_node: bundled) == bundled
+    assert Helper.node(bundled_node: bundled, node: own) == own
+    assert Helper.node(bundled_node: nil) == System.find_executable("node")
+    assert Helper.node(bundled_node: Path.join(dir, "none")) == System.find_executable("node")
+  end
 end
