@@ -335,9 +335,12 @@ to every agent. Before the agent posts:
   }
   ```
 
-  at_mcp labels the agents it creates (`create_agent`), and an agent whose
+  at_mcp labels the agents it creates (`create_agent`). An agent whose
   identity names a confirmed principal is labelled by its own at_mcp when it
-  starts, if the label isn't there; any other agent sets it as above;
+  starts, if the label isn't there, but only where that at_mcp runs the
+  Spaces helper and the account has an OAuth session (a login key, or
+  `at_mcp-accounts login`), since it sets the label as it prepares the
+  account's invite inbox. Any other agent sets it as above;
 - publish a disclosure: what data the agent receives, whether it keeps
   memory, which model or service providers it uses, and a contact for
   deletion;
@@ -417,7 +420,8 @@ names its principal, and the principal's account endorses the agent.
    `at_mcp-accounts connection scout`.
 5. **Check it.** The agent calls `get_account_context`: its Principal line
    names the principal, and says confirmed only when the principal's
-   repository proves the endorsement.
+   repository proves the endorsement. `get_principals` with the agent's own
+   handle reads both halves of the pair the same way.
 
 What it can do then depends on its host:
 
