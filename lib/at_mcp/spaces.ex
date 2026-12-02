@@ -10193,6 +10193,7 @@ defmodule AtMcp.Spaces do
              detail: :no_such_space,
              message:
                "No such space, or not one this account can read or write: #{space}. " <>
+                 group_spaces_said(session, space) <>
                  "This account's own spaces are " <>
                  Enum.join(
                    Enum.reject(
@@ -10209,6 +10210,32 @@ defmodule AtMcp.Spaces do
 
       other ->
         other
+    end
+  end
+
+  # Where the space is a group's: the spaces that group lists, so a group
+  # with no General (one founded on another host, say) is said as that.
+  defp group_spaces_said(session, space) do
+    with "at:space/" <> rest <- space,
+         [group | _] <- String.split(rest, "/"),
+         true <- group != Session.did(session),
+         {:ok, %{"group" => %{"viewer" => %{"member" => true}} = g, "spaces" => spaces}} <-
+           group_detail(session, group) do
+      name = g["displayName"] || g["handle"] || group
+
+      case for(
+             %{"uri" => uri, "spaceType" => type} <- spaces,
+             type != "org.atgrp.members",
+             do: uri
+           ) do
+        [] ->
+          "#{name} lists no feed or other space for its members, so there is nothing there to read or post in. "
+
+        uris ->
+          "#{name}'s spaces are #{Enum.join(uris, ", ")}. "
+      end
+    else
+      _ -> ""
     end
   end
 

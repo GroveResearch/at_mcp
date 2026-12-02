@@ -10891,6 +10891,27 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(spec_calls(), &(elem(&1, 0) == :c))
     end
 
+    test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",
+         ctx do
+      member_of_b(ctx)
+      write_fixture(ctx, %{lists: %{"#{@foreign_members} org.atgrp.space" => []}})
+
+      assert {:ok, %{groups: groups} = page} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert %{feeds: []} = Enum.find(groups, &(&1.did == @foreign))
+
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond({:ok, page}, %{}, :groups)
+
+      assert text =~ "No feed: this group, on another host"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_such_space, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :space_feed, [@foreign_feed, nil])
+
+      assert message =~ "Group B lists no feed or other space for its members"
+    end
+
     test "without the lane's override, a group whose host is http or private is never fetched",
          ctx do
       Application.put_env(:at_mcp, :spaces_allow_http, false)

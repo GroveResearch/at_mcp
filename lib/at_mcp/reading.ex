@@ -1048,7 +1048,15 @@ defmodule AtMcp.Reading do
             cat([
               ~L"Feeds (post there with post's space; read with get_space_feed): ",
               join(Enum.map(feeds, &ident/1), :comma)
-            ])
+            ]),
+          else:
+            if(g["host_is_ours"] == false,
+              do:
+                ~L"No feed: this group, on another host, lists no Delvetown feed among its spaces, so there is nothing here to read or post in."
+            )
+        ),
+        if(g["host_is_ours"] == false and is_binary(g["host"]),
+          do: cat([~L"On another group host: ", literal(g["host"]), ~L"; it is managed there."])
         )
       ],
       :line

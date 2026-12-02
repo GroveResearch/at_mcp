@@ -15,7 +15,7 @@ defmodule AtMcp.Spaces.GroupHosts do
   - **The host's service DID** (`service_did/1`): its `describeServer`'s
     `did`, or `did:web:<its hostname>` where that fails. A member's service
     auth names it as `aud`, with `#atgrp` (`aud/1`). The spec doesn't say
-    which DID a host answers to: a gap raised with its working group.
+    which DID a host answers to: a gap noted on delvetown-web#596.
   - **Ours or not** (`ours?/1`): a group whose host is the one this
     installation founds groups on (`AT_MCP_GROUP_HOST`, else the network's
     own, `AtMcp.Network.default_group_host/1`). Only there does at_mcp use

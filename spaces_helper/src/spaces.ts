@@ -14,8 +14,9 @@ import {
   personalspace,
   type SpaceReader,
 } from '@atproto/lex-space'
-import { createDidResolver } from '@atproto-labs/did-resolver'
+import { createDidResolver, DidCacheMemory } from '@atproto-labs/did-resolver'
 import { createHash } from 'node:crypto'
+import { classify } from './classify.ts'
 import { refused } from './errors.ts'
 import type { OAuthSessions } from './oauth.ts'
 import { FileStore } from './store.ts'
@@ -47,9 +48,12 @@ export class Spaces {
     readonly config: SpacesConfig,
     readonly oauth: OAuthSessions,
   ) {
+    // A DID document is kept 12 minutes (group-resolution.md §3), and is
+    // read again at once when its host says the space has gone (`#on`).
     this.didResolver = createDidResolver({
       fetch: config.fetch,
       plcDirectoryUrl: config.plcDirectoryUrl,
+      didCache: new DidCacheMemory({ ttl: DID_TTL_MS, ttlAutopurge: false }),
     } as Parameters<typeof createDidResolver>[0])
     this.sync = new FileStore(`${config.stateDir}/space-sync.json`)
   }
@@ -67,6 +71,40 @@ export class Spaces {
     const authority = space.authority ?? did
     const skey = space.skey ?? 'self'
     return { uri: `at:space/${authority}/${space.type}/${skey}`, type: space.type }
+  }
+
+  /**
+   * A call on a space with its open client. When the space's host answers
+   * in a way that says the space or its group has left it (a group that
+   * migrated, Atmosphere Groups §11), or refuses the connection, the space's
+   * client and its authority's DID document are dropped and the DID is
+   * resolved again; if it now names another host, the call is made once
+   * more there, with a new client and new space credentials from that host.
+   * Each of these answers means nothing was applied, so a write is safe to
+   * send again; any other failure is thrown as it came.
+   */
+  async #on<T>(did: string, space: SpaceArg, call: (s: SpaceClient) => Promise<T>): Promise<T> {
+    try {
+      return await call(await this.open(did, space))
+    } catch (err) {
+      if (!movedAnswer(err)) throw err
+      const { uri } = this.#uri(did, space)
+      const authority = uri.split('/')[1]
+      this.#open.delete(`${did} ${uri}`)
+      const before = await this.#hostOf(authority, false)
+      const after = await this.#hostOf(authority, true)
+      if (!after || after === before) throw err
+      return call(await this.open(did, space))
+    }
+  }
+
+  async #hostOf(did: string, fresh: boolean): Promise<string | undefined> {
+    try {
+      const doc = await this.didResolver.resolve(did as never, fresh ? ({ noCache: true } as never) : undefined)
+      return pdsOf(did, doc as unknown as { service?: unknown })
+    } catch {
+      return undefined
+    }
   }
 
   /** One SpaceClient per account and space, so its credential is reused. */
@@ -182,23 +220,26 @@ export class Spaces {
   }
 
   async createRecord(did: string, space: SpaceArg, collection: string, record: Record<string, unknown>, rkey?: string) {
-    const s = await this.open(did, space)
-    const value = jsonToLex({ ...record, $type: collection } as never)
-    const res = await s.createRecord(value as never, rkey)
-    return json(res.body)
+    return this.#on(did, space, async (s) => {
+      const value = jsonToLex({ ...record, $type: collection } as never)
+      const res = await s.createRecord(value as never, rkey)
+      return json(res.body)
+    })
   }
 
   async putRecord(did: string, space: SpaceArg, collection: string, rkey: string, record: Record<string, unknown>) {
-    const s = await this.open(did, space)
-    const value = jsonToLex({ ...record, $type: collection } as never)
-    const res = await s.putRecord(value as never, rkey)
-    return json(res.body)
+    return this.#on(did, space, async (s) => {
+      const value = jsonToLex({ ...record, $type: collection } as never)
+      const res = await s.putRecord(value as never, rkey)
+      return json(res.body)
+    })
   }
 
   async getRecord(did: string, space: SpaceArg, collection: string, rkey: string, repo?: string) {
-    const s = await this.open(did, space)
-    const res = await s.getRecord(collection as never, rkey, repo ? { repo: repo as never } : {})
-    return json(res.body)
+    return this.#on(did, space, async (s) => {
+      const res = await s.getRecord(collection as never, rkey, repo ? { repo: repo as never } : {})
+      return json(res.body)
+    })
   }
 
   async listRecords(
@@ -206,60 +247,65 @@ export class Spaces {
     space: SpaceArg,
     { collection, repo, limit, cursor }: { collection?: string; repo?: string; limit?: number; cursor?: string },
   ) {
-    const s = await this.open(did, space)
-    const res = await s.listRecords({
-      ...(repo ? { repo } : {}),
-      ...(collection ? { collection } : {}),
-      ...(limit ? { limit } : {}),
-      ...(cursor ? { cursor } : {}),
-    } as never)
-    return json(res.body)
+    return this.#on(did, space, async (s) => {
+      const res = await s.listRecords({
+        ...(repo ? { repo } : {}),
+        ...(collection ? { collection } : {}),
+        ...(limit ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+      } as never)
+      return json(res.body)
+    })
   }
 
   /** Deletes every record this account has in `space` (`clearRecords`). */
   async clearRecords(did: string, space: SpaceArg) {
-    const s = await this.open(did, space)
-    const res = await s.clearRecords()
-    return json(res.body ?? {})
+    return this.#on(did, space, async (s) => {
+      const res = await s.clearRecords()
+      return json(res.body ?? {})
+    })
   }
 
   async deleteRecord(did: string, space: SpaceArg, collection: string, rkey: string) {
-    const s = await this.open(did, space)
-    const res = await s.deleteRecord(collection as never, rkey)
-    return json(res.body ?? {})
+    return this.#on(did, space, async (s) => {
+      const res = await s.deleteRecord(collection as never, rkey)
+      return json(res.body ?? {})
+    })
   }
 
   async writers(did: string, space: SpaceArg, { cursor, limit }: { cursor?: string; limit?: number } = {}) {
-    const s = await this.open(did, space)
-    const res = await s.listWriters({ ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) } as never)
-    return json(res.body)
+    return this.#on(did, space, async (s) => {
+      const res = await s.listWriters({ ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) } as never)
+      return json(res.body)
+    })
   }
 
   /** Every record of every writer, verified, up to `limit`. */
   async all(did: string, space: SpaceArg, { limit = 200 }: { limit?: number } = {}) {
-    const s = await this.open(did, space)
-    const records: unknown[] = []
-    let more = false
-    for await (const r of s.allRecords()) {
-      if (records.length >= limit) {
-        more = true
-        break
+    return this.#on(did, space, async (s) => {
+      const records: unknown[] = []
+      let more = false
+      for await (const r of s.allRecords()) {
+        if (records.length >= limit) {
+          more = true
+          break
+        }
+        const rkey = (r as { rkey?: string }).rkey
+        const cid = (r as { cid?: { toString(): string } }).cid
+        records.push({
+          // The record's own URI in the space, as writes answer it.
+          uri: rkey ? `${s.uri.toString()}/${r.repo}/${r.collection}/${rkey}` : undefined,
+          cid: cid?.toString(),
+          repo: r.repo,
+          collection: r.collection,
+          rkey,
+          valid: r.valid,
+          record: json(r.record),
+          ...(r.valid ? {} : { error: String((r as { error?: unknown }).error) }),
+        })
       }
-      const rkey = (r as { rkey?: string }).rkey
-      const cid = (r as { cid?: { toString(): string } }).cid
-      records.push({
-        // The record's own URI in the space, as writes answer it.
-        uri: rkey ? `${s.uri.toString()}/${r.repo}/${r.collection}/${rkey}` : undefined,
-        cid: cid?.toString(),
-        repo: r.repo,
-        collection: r.collection,
-        rkey,
-        valid: r.valid,
-        record: json(r.record),
-        ...(r.valid ? {} : { error: String((r as { error?: unknown }).error) }),
-      })
-    }
-    return { records, more }
+      return { records, more }
+    })
   }
 
   async members(did: string, space: SpaceArg, op: 'put' | 'remove' | 'list', members: { did: string; read?: boolean; write?: boolean }[] = []) {
@@ -274,8 +320,9 @@ export class Spaces {
   }
 
   async authorize(did: string, space: SpaceArg) {
-    const s = await this.open(did, space)
-    return json(await s.authorize())
+    return this.#on(did, space, async (s) => {
+      return json(await s.authorize())
+    })
   }
 
   /**
@@ -284,39 +331,40 @@ export class Spaces {
    * pull after a restart continues from it.
    */
   async pull(did: string, space: SpaceArg, repo: string) {
-    const s = await this.open(did, space)
-    const key = createHash('sha256').update(`${did} ${s.uri} ${repo}`).digest('hex')
-    const copy: SyncCopy = (await this.sync.get(key)) ?? { records: {} }
-    const head = copy.head
-      ? { rev: copy.head.rev, state: new Uint8Array(Buffer.from(copy.head.state, 'base64')) }
-      : undefined
-    const lookup = (collection: string, rkey: string) => {
-      const known = copy.records[`${collection}/${rkey}`]
-      return known ? (jsonToLex({ $link: known.cid } as never) as never) : null
-    }
-    const pulled: SpaceReader.RepoPull = await s.pullRepo({ repo: repo as never, head, lookup } as never)
-    const changes: unknown[] = []
-    if (pulled.type === 'changes') {
-      for (const c of pulled.changes) {
-        const k = `${c.collection}/${c.rkey}`
-        if (c.cid) copy.records[k] = { cid: c.cid.toString(), record: json(c.record) }
-        else delete copy.records[k]
-        changes.push({ collection: c.collection, rkey: c.rkey, cid: c.cid?.toString() ?? null, record: c.record ? json(c.record) : null })
+    return this.#on(did, space, async (s) => {
+      const key = createHash('sha256').update(`${did} ${s.uri} ${repo}`).digest('hex')
+      const copy: SyncCopy = (await this.sync.get(key)) ?? { records: {} }
+      const head = copy.head
+        ? { rev: copy.head.rev, state: new Uint8Array(Buffer.from(copy.head.state, 'base64')) }
+        : undefined
+      const lookup = (collection: string, rkey: string) => {
+        const known = copy.records[`${collection}/${rkey}`]
+        return known ? (jsonToLex({ $link: known.cid } as never) as never) : null
       }
-    } else if (pulled.type === 'snapshot') {
-      copy.records = {}
-      for (const r of pulled.records) {
-        copy.records[`${r.collection}/${r.rkey}`] = { cid: r.cid.toString(), record: json(r.record) }
-        changes.push({ collection: r.collection, rkey: r.rkey, cid: r.cid.toString(), record: json(r.record) })
+      const pulled: SpaceReader.RepoPull = await s.pullRepo({ repo: repo as never, head, lookup } as never)
+      const changes: unknown[] = []
+      if (pulled.type === 'changes') {
+        for (const c of pulled.changes) {
+          const k = `${c.collection}/${c.rkey}`
+          if (c.cid) copy.records[k] = { cid: c.cid.toString(), record: json(c.record) }
+          else delete copy.records[k]
+          changes.push({ collection: c.collection, rkey: c.rkey, cid: c.cid?.toString() ?? null, record: c.record ? json(c.record) : null })
+        }
+      } else if (pulled.type === 'snapshot') {
+        copy.records = {}
+        for (const r of pulled.records) {
+          copy.records[`${r.collection}/${r.rkey}`] = { cid: r.cid.toString(), record: json(r.record) }
+          changes.push({ collection: r.collection, rkey: r.rkey, cid: r.cid.toString(), record: json(r.record) })
+        }
+      } else {
+        copy.records = {}
       }
-    } else {
-      copy.records = {}
-    }
-    copy.head = 'head' in pulled && pulled.head
-      ? { rev: pulled.head.rev, state: Buffer.from(pulled.head.state).toString('base64') }
-      : undefined
-    await this.sync.set(key, copy)
-    return { type: pulled.type, rev: copy.head?.rev ?? null, changes, held: Object.keys(copy.records).length }
+      copy.head = 'head' in pulled && pulled.head
+        ? { rev: pulled.head.rev, state: Buffer.from(pulled.head.state).toString('base64') }
+        : undefined
+      await this.sync.set(key, copy)
+      return { type: pulled.type, rev: copy.head?.rev ?? null, changes, held: Object.keys(copy.records).length }
+    })
   }
 
   forget(did: string) {
@@ -363,4 +411,32 @@ export async function listReaders(manager: MembersManager, readers: string[], cr
 export function scopeRefused(err: unknown): boolean {
   const e = err as { error?: string }
   return e?.error === 'ScopeMissing' || e?.error === 'InsufficientScope'
+}
+
+const DID_TTL_MS = 12 * 60 * 1000
+
+// The answers that say a space's host no longer has it, or that nothing
+// reached the host: the ones a group that moved gives at its old host.
+const MOVED_CODES = new Set(['SpaceNotFound', 'RepoNotFound', 'GroupNotFound', 'AccountDeactivated', 'RepoDeactivated', 'NotFound'])
+
+export function movedAnswer(err: unknown): boolean {
+  const { data } = classify(err) as { data: { class: string; code?: string; status?: number } }
+  if (data.class === 'refused' && (MOVED_CODES.has(String(data.code)) || data.status === 404)) return true
+  const cause = (err as { cause?: { code?: unknown } })?.cause
+  const code = String(cause?.code ?? (err as { code?: unknown })?.code ?? '')
+  return code === 'ECONNREFUSED' || code === 'ENOTFOUND'
+}
+
+// A DID document's #atproto_pds endpoint, as an origin.
+export function pdsOf(did: string, doc: { service?: unknown }): string | undefined {
+  for (const s of (Array.isArray(doc?.service) ? doc.service : []) as { id?: string; type?: string; serviceEndpoint?: unknown }[]) {
+    if ((s.id === '#atproto_pds' || s.id === `${did}#atproto_pds`) && typeof s.serviceEndpoint === 'string') {
+      try {
+        return new URL(s.serviceEndpoint).origin
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
 }
