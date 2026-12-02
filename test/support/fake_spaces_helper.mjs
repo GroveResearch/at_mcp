@@ -30,6 +30,10 @@ const agentMethods = ['acceptTransfer', 'createAgent', 'deleteAgent', 'enrollKey
 const expandSets = (scope) =>
   scope.replace(/include:town\.delve\.authManageAgents\?aud=(\S+)/g, (_, aud) =>
     `rpc?${agentMethods.map((m) => `lxm=town.delve.agent.${m}`).join('&')}&aud=${aud}`)
+// A session from before at_mcp asked for these methods by name, where a
+// test says so (withhold_methods).
+const withholdMethods = (scope) =>
+  (fixture().withhold_methods ?? []).reduce((s, m) => s.split(' ').filter((t) => !t.includes(`.${m}?`)).join(' '), scope)
 const written = []
 const keyed = new Map()
 // How many times each fixture record has been read, for one that changes.
@@ -53,7 +57,7 @@ const methods = {
     if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
     // An agent whose key the PDS refuses (stopped), where a test says so.
     if ((fixture().refused_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', message: "the PDS refused this account's login key (invalid_token)" }
-    if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = p.relogin.scope
+    if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = withholdMethods(p.relogin.scope)
     if (p.refresh) {
       n++
       issuedTtl = 3600
@@ -68,6 +72,7 @@ const methods = {
     currentScope = expandSets(p.scope ?? currentScope)
     // A PDS that withholds the agent routes asked for, where a test says so.
     if (fixture().withhold_agent_routes) currentScope = currentScope.split(' ').filter((t) => !t.includes('town.delve.agent')).join(' ')
+    currentScope = withholdMethods(currentScope)
     return { did, scope: currentScope, expiresAt: null }
   },
   // This account's own session, and those of the DIDs a test says this

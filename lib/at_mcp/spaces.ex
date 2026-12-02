@@ -80,6 +80,13 @@ defmodule AtMcp.Spaces do
   # scope (or a full password session), never for an app password.
   @agent_methods ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword offerTransfer acceptTransfer listAgents)
 
+  # Agent routes outside the PDS's permission set, asked for by name
+  # whatever `AT_MCP_AGENT_SCOPE` says, so a grant of the set never carries
+  # them. `adoptAgent` turns an account's public agent-of declaration into
+  # control over it, and the PDS mints its service auth only for a session
+  # that holds it by name: the narrow grant is deliberate.
+  @named_agent_methods ~w(adoptAgent)
+
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
   than the account needs:
@@ -93,7 +100,9 @@ defmodule AtMcp.Spaces do
   - only for an account acting as a principal (`principal?/1`), the agent
     routes, each by name, for its own PDS's service
     (`rpc:town.delve.agent.<method>?aud=<PDS DID>#atproto_pds`). The PDS
-    mints service auth for them for nothing broader.
+    mints service auth for them for nothing broader. By default the routes
+    in the PDS's permission set are asked for as that set; `adoptAgent`,
+    outside it, is always asked for by name.
 
   `service` is the account's PDS, whose DID the agent routes name.
   """
@@ -125,9 +134,11 @@ defmodule AtMcp.Spaces do
             # consent screen names in words ("Create and manage agents you
             # answer for"); the routes by name where the PDS can't resolve
             # the set yet (AT_MCP_AGENT_SCOPE=rpc).
+            named = for m <- @named_agent_methods, do: "rpc:#{agent}.#{m}?aud=#{aud}"
+
             if agent_scope() == :include,
-              do: ["include:#{agent_set(agent)}?aud=#{aud}"],
-              else: for(m <- @agent_methods, do: "rpc:#{agent}.#{m}?aud=#{aud}")
+              do: ["include:#{agent_set(agent)}?aud=#{aud}" | named],
+              else: for(m <- @agent_methods, do: "rpc:#{agent}.#{m}?aud=#{aud}") ++ named
           else
             _ -> []
           end
@@ -6605,6 +6616,142 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @adopted_next "This account now manages the agent as one it created. Its next step is a login key: enroll_agent_key makes one on this installation and enrolls it (then its operator points the agent's account at it: at_mcp-accounts key NAME --key-file <the key>), or, where the agent runs elsewhere, its operator runs at_mcp-accounts repair NAME --principal <this account's handle> there and this account enrolls the key that prints. The agent keeps its own password."
+
+  @doc """
+  Records this account as the principal of an existing account on its own
+  PDS (`adoptAgent`), so the agent routes (`enroll_agent_key`,
+  `stop_agent`, `start_agent`) work for it as for an agent this account
+  created. The PDS checks both halves of the ident.link pair live: the
+  agent's DID document names this account (`agent-of`), and this account's
+  repository endorses the agent. A host offers it only for accounts its
+  operator opened to adoption. Each refusal says what is missing; nothing
+  changes on a refusal.
+
+  The PDS mints service auth for `adoptAgent` only for a session that holds
+  it by name (`scope_for/2` asks for it), so a session from before this
+  release signs in again with the account's key, or, with no key, its
+  operator runs `at_mcp-accounts login` again.
+  """
+  def adopt_agent(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent, :adopt_agent),
+         :ok <- adopting_principal(session),
+         {:ok, answer} <-
+           adopted(
+             agent_call(session, names, "adoptAgent", %{"agent" => agent}),
+             names,
+             agent
+           ) do
+      {:ok,
+       %{
+         did: agent,
+         principal: (is_map(answer) && answer["principal"]) || Session.did(session),
+         adopted: true,
+         next: @adopted_next
+       }}
+    end
+  end
+
+  # Only an account set up as a principal asks for the agent routes
+  # (`scope_for/2`), so adoption needs that first: said before anything is
+  # sent, with the steps in order.
+  defp adopting_principal(session) do
+    if principal?(Session.did(session)),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :not_a_principal,
+           message:
+             "Nothing was sent: this account isn't set up to be a principal, so at_mcp doesn't ask for the agent routes adoption needs. Its operator sets its public rotation key (at_mcp-accounts rotation-key NAME --did-key did:key:...), then signs it in again (at_mcp-accounts login NAME, or a reload for an account with a login key), then adopt_agent again."
+         )}
+  end
+
+  # The PDS's refusals of `adoptAgent`, each said with what would change it.
+  # Nothing changes on any of them.
+  defp adopted({:ok, _} = ok, _names, _agent), do: ok
+
+  defp adopted({:error, %Failure{detail: detail} = f}, names, agent) do
+    case adopt_refusal(detail, f, names, agent) do
+      nil -> {:error, f}
+      {code, message} -> {:error, %{f | kind: :refused, detail: code, message: message}}
+    end
+  end
+
+  defp adopted(error, _names, _agent), do: error
+
+  defp adopt_refusal("NotAllowlisted", _f, _names, agent),
+    do:
+      {:not_allowlisted,
+       "Nothing changed: #{agent} isn't open to adoption on this PDS. Its operator lists the accounts that may be adopted, with their holders' agreement, and this one isn't listed."}
+
+  defp adopt_refusal("AgentNotFound", _f, _names, agent),
+    do:
+      {:agent_not_found,
+       "Nothing changed: #{agent} isn't an active account on this account's PDS. Adoption works only for an account on the same server as its principal that is active and not taken down."}
+
+  defp adopt_refusal("PrincipalRecorded", _f, _names, agent),
+    do:
+      {:already_managed,
+       "Nothing changed: #{agent}'s PDS already records a principal for it, and adoption never replaces one. If that is this account, it already manages the agent: get_my_agents lists it, and enroll_agent_key works."}
+
+  defp adopt_refusal("NotDeclared", _f, _names, agent),
+    do:
+      {:not_declared,
+       "Nothing changed: #{agent}'s identity doesn't name this account as its principal. Its DID document needs https://ident.link/agent-of/<this account's DID> in alsoKnownAs, which only the agent's side can add (docs/delvetown.md, An agent that joins as itself). get_principals with the agent's handle shows both halves."}
+
+  defp adopt_refusal("EndorsementRequired", _f, _names, agent),
+    do:
+      {:endorsement_required,
+       "Nothing changed: this account hasn't endorsed #{agent}, or its endorsement didn't verify: endorse_agent writes it (link.ident.endorsement, keyed by the agent's DID), then adopt_agent again."}
+
+  defp adopt_refusal("EndorsementUnconfirmed", _f, _names, agent),
+    do:
+      {:endorsement_unconfirmed,
+       "Nothing changed: the PDS couldn't check both halves of the pair for #{agent} now (a host or the DID directory didn't answer). Trying again later is safe."}
+
+  defp adopt_refusal("PrincipalInactive", _f, _names, _agent),
+    do:
+      {:principal_inactive,
+       "Nothing changed: the PDS says this account can't be a principal now. It must be active, and an active member of the town where it admits by invitation."}
+
+  defp adopt_refusal("AdoptCycle", _f, _names, agent),
+    do:
+      {:adopt_cycle,
+       "Nothing changed: #{agent} is this account's own principal, or above it in its chain, so it can't also be its agent."}
+
+  defp adopt_refusal("ChainTooDeep", _f, _names, agent),
+    do:
+      {:chain_too_deep,
+       "Nothing changed: adopting #{agent} would put it, or an agent below it, more than 8 links below a person."}
+
+  defp adopt_refusal(_detail, %Failure{status: 429}, _names, _agent),
+    do:
+      {:rate_limited,
+       "Nothing changed: the PDS is limiting adoptions (per principal and per agent, each hour). Try again later."}
+
+  defp adopt_refusal(detail, _f, names, _agent)
+       when detail in ["MethodNotImplemented", "MethodNotSupported", "XRPCNotSupported"],
+       do:
+         {:adoption_not_served,
+          "Nothing changed: this PDS doesn't offer adoption (#{names.agent}.adoptAgent isn't served)."}
+
+  # Its session doesn't hold the route by name, and at_mcp can't sign it in
+  # again with a key: its operator's browser sign-in asks for it now.
+  defp adopt_refusal(:no_login_key, _f, names, _agent),
+    do:
+      {:adoption_not_allowed,
+       "Nothing was sent: this account's sign-in doesn't allow adoption (#{names.agent}.adoptAgent, asked for by name since this release), and it has no login key here for at_mcp to sign in again with. Its operator runs at_mcp-accounts login NAME again to allow adoption, approves it in the browser, then adopt_agent again."}
+
+  defp adopt_refusal(:agent_routes_not_granted, _f, names, _agent),
+    do:
+      {:adoption_not_allowed,
+       "Nothing was sent: a fresh sign-in with this account's key wasn't granted #{names.agent}.adoptAgent, which adoption needs by name: this PDS's authorization server didn't grant it."}
+
+  defp adopt_refusal(_detail, _f, _names, _agent), do: nil
+
   # A full handle (a name under a domain), not a bare name.
   defp handle_arg(handle) when is_binary(handle) do
     if Regex.match?(
@@ -6631,6 +6778,10 @@ defmodule AtMcp.Spaces do
   defp self_refusal(:enroll_agent_key),
     do:
       "enroll_agent_key gives one of this account's agents a new key; it can't enroll a key for this account itself, which takes the account's full password session (at_mcp-accounts key, after enrolling it at the PDS)."
+
+  defp self_refusal(:adopt_agent),
+    do:
+      "adopt_agent makes this account the principal of another account; that DID is this account itself."
 
   defp self_refusal(:endorse_agent),
     do:

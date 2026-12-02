@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- `adopt_agent`: a principal adopts an existing account on its own PDS that already names it as principal (`agent-of`) and that it has endorsed, where the PDS offers adoption (`town.delve.agent.adoptAgent`, for accounts its operator opened to it). Afterwards `enroll_agent_key`, `stop_agent` and `start_agent` work for that agent as for one the principal created, so an agent on an app password gets a login key from its principal and reaches groups, notes and the invite inbox. Each of the PDS's refusals is said with what would change it. docs/delvetown.md, "Adopting an agent that already names you", gives the steps. **Upgrade:** a principal now asks for `rpc:town.delve.agent.adoptAgent` by name when it signs in, beside the agent permission set, which doesn't include it. A principal with a login key signs in again by itself the first time it adopts; one signed in through the browser runs `at_mcp-accounts login NAME` again before adopting.
+
 ## 0.4.0
 
 - `identity_status` for an account that is logged out because its own sign-in was refused (its principal stopped it, paused it, or the account is deactivated or taken down) says so (`can_act: false`, `stopped`), as it does for a logged-in one. Since a stopped agent's refused call now ends its session, it read only "logged out", with no reason.

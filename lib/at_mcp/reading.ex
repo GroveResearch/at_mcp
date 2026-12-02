@@ -2030,6 +2030,14 @@ defmodule AtMcp.Reading do
     ])
   end
 
+  defp written_line("adopt_agent", r),
+    do:
+      cat([
+        ~L"Adopted ",
+        ident(r["did"]),
+        ~L": its PDS records this account as its principal now, so enroll_agent_key, stop_agent and start_agent work for it. Next, give it a login key: enroll_agent_key, then its operator points its account at that key (at_mcp-accounts key NAME --key-file ...); or, where it runs elsewhere, its operator pairs it there (at_mcp-accounts repair NAME --principal <this account's handle>). It keeps its own password."
+      ])
+
   defp written_line("endorse_agent", r),
     do:
       cat([

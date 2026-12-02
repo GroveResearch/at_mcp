@@ -2178,6 +2178,8 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
+        "adopted" =>
+          nullable_boolean("adopt_agent: the PDS records this account as the agent's principal"),
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
