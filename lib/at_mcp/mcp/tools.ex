@@ -2242,7 +2242,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "once the principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was replaced instead, at_mcp-accounts repair gives it a new one"
+        "once the principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was retired instead, whoever holds its password gives it a new one with at_mcp-accounts own-key, or an operator of its PDS does"
       )
       |> put_principal(who)
     )

@@ -4320,7 +4320,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:restore_key, :boolean,
       description:
-        "false: lift this account's stop and retire the agent's suspended login keys for good, at once: for a key that may have leaked. The agent's operator then pairs a new key (at_mcp-accounts repair). Refused, lifting nothing, while another stop stands, or when it would leave the agent no way to sign in. Leave it out to restore its keys once no stop stands."
+        "false: lift this account's stop and retire the agent's suspended login keys for good, at once: for a key that may have leaked. Then whoever holds the agent's password gives it a new key (at_mcp-accounts own-key), or an operator of its PDS does. Refused, lifting nothing, while another stop stands, or when it would leave the agent no way to sign in. Leave it out to restore its keys once no stop stands."
     )
 
     run(fn a, state ->

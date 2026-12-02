@@ -1469,7 +1469,7 @@ defmodule AtMcp.Reading do
         cat([
           ~L" The PDS retired ",
           count(n, ~L"suspended login key", ~L"suspended login keys"),
-          ~L" (restore_key false): its operator pairs a new key (at_mcp-accounts repair) before it can sign in."
+          ~L" (restore_key false). Before it can sign in, whoever holds its password gives it a new key (at_mcp-accounts own-key), or an operator of its PDS does."
         ])
 
       _ ->
@@ -1490,7 +1490,7 @@ defmodule AtMcp.Reading do
 
   defp start_keys(%{"keys_restored" => 0}),
     do:
-      ~L" The PDS restored no login key: its operator pairs a new one (at_mcp-accounts repair) before it can sign in."
+      ~L" The PDS restored no login key. Before it can sign in, whoever holds its password gives it a new one (at_mcp-accounts own-key), or an operator of its PDS does."
 
   defp start_keys(%{"keys_restored" => n}) when is_integer(n),
     do: ~L" Its own login key works again, so it signs in by itself wherever it runs."
