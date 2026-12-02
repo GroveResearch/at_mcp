@@ -2457,10 +2457,16 @@ defmodule AtMcp.Reading do
           s["stopper"] != "held:noPrincipal"
       end)
 
+    held? = Enum.any?(stops, &(&1["stopper"] == "held:noPrincipal"))
+
     parts =
       [
         if(mine?, do: ~L"start_agent lifts yours"),
-        if(others?, do: ~L"each other principal lifts their own"),
+        if(others?,
+          do:
+            ~L"each other principal lifts their own, or an operator if they're no longer its principal"
+        ),
+        if(held?, do: ~L"a principal paired with it live lifts the hold (start_agent)"),
         if(operator?, do: ~L"an operator lifts the rest")
       ]
       |> Enum.reject(&is_nil/1)

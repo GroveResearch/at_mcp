@@ -776,6 +776,27 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{"member" => "did:plc:friend"} = Jason.decode!(hd(json.content).text)
   end
 
+  test "get_my_agents says who lifts the hold when it stands beside another stop" do
+    text =
+      AtMcp.Reading.my_agents(%{
+        "agents" => [
+          %{
+            "did" => "did:plc:b",
+            "handle" => "b.test",
+            "state" => "stopped",
+            "standing_stops" => [
+              %{"stopper" => "operator:ops", "via" => "operator", "by_you" => false},
+              %{"stopper" => "held:noPrincipal", "via" => "lastPrincipalGone", "by_you" => false}
+            ]
+          }
+        ]
+      })
+
+    assert text =~ "held, as no principal answers for it"
+    assert text =~ "a principal paired with it live lifts the hold (start_agent)"
+    assert text =~ "an operator lifts the rest"
+  end
+
   test "a retired tool refuses every call, sends nothing, and says what replaced it" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)

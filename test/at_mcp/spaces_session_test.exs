@@ -8443,13 +8443,13 @@ defmodule AtMcp.SpacesSessionTest do
       text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed)))
 
       assert text =~
-               "@many.test did:plc:manyxxxxxxxxxxxxxxxxxxxxx · stopped by you since 2026-11-29T09:00:00.000Z, by did:plc:otherxxxxxxxxxxxxxxxxxxx since 2026-11-29T10:00:00.000Z, by an operator (operator:ops) since 2026-11-29T11:00:00.000Z, by did:plc:gonexxxxxxxxxxxxxxxxxxxx (their account is gone) since 2026-11-29T12:00:00.000Z (start_agent lifts yours; each other principal lifts their own; an operator lifts the rest)"
+               "@many.test did:plc:manyxxxxxxxxxxxxxxxxxxxxx · stopped by you since 2026-11-29T09:00:00.000Z, by did:plc:otherxxxxxxxxxxxxxxxxxxx since 2026-11-29T10:00:00.000Z, by an operator (operator:ops) since 2026-11-29T11:00:00.000Z, by did:plc:gonexxxxxxxxxxxxxxxxxxxx (their account is gone) since 2026-11-29T12:00:00.000Z (start_agent lifts yours; each other principal lifts their own, or an operator if they're no longer its principal; an operator lifts the rest)"
 
       assert text =~
                "@held.test did:plc:heldxxxxxxxxxxxxxxxxxxxxx · @held.test is waiting for you to start it: no principal answers for it now (start_agent starts it)"
 
       assert text =~
-               "@sub.test did:plc:subxxxxxxxxxxxxxxxxxxxxx · stopped by did:plc:newagentxxxxxxxxxxxxxxxx since 2026-11-28T12:00:00.000Z (each other principal lifts their own)"
+               "@sub.test did:plc:subxxxxxxxxxxxxxxxxxxxxx · stopped by did:plc:newagentxxxxxxxxxxxxxxxx since 2026-11-28T12:00:00.000Z (each other principal lifts their own, or an operator if they're no longer its principal)"
     end
 
     test "revoking an agent's sessions says what the PDS says may outlive it, and what other services hold",
