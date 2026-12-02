@@ -217,7 +217,20 @@ at_mcp-accounts key alice --key-file /abs/path/alice-key.json   # beside alice's
 this installation created with `create_agent`, its key is already in the key
 folder (`AT_MCP_KEYS_DIR`) under its DID, so `--key-file` can be left out.
 `key` gives an existing account a key beside its app password, for Spaces
-and the agent tools. A key file is a P-256 private JWK with mode 600. No MCP
+and the agent tools. Once the key works, the stored app password can go:
+
+```sh
+at_mcp-accounts forget-password alice
+at_mcp-accounts reload
+```
+
+`forget-password` signs the account in with its key first, and removes the
+password only if that works: an account with no key, or a key its PDS
+refuses now, keeps its password and nothing changes. From the next
+`reload`, the account signs in with its key alone, and its public calls
+(posts, follows and the rest) go through the key's OAuth session, as its
+Spaces calls already do; that needs the Spaces helper running. Revoke the
+app password at the account's host too, if nothing else uses it. A key file is a P-256 private JWK with mode 600. No MCP
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
