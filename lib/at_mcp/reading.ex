@@ -1468,9 +1468,6 @@ defmodule AtMcp.Reading do
         )
       ])
 
-  # Its sentence says what's next in fixed words; `next` repeats it for json.
-  defp written_next("declare_principal", _r), do: nil
-
   # Its steps say what's next, each with who acts.
   defp written_next("accept_agent_handoff", %{"next_steps" => [_ | _]}), do: nil
 
@@ -2045,30 +2042,10 @@ defmodule AtMcp.Reading do
     do:
       cat([
         ~L"Endorsed ",
-        if(r["handle"], do: cat([~L"@", ident(r["handle"]), ~L" ("]), else: ~L""),
         ident(r["agent"]),
-        if(r["handle"], do: ~L")", else: ~L""),
         ~L" as this account's agent (",
         ident(r["uri"]),
-        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal (declare_principal). Deleting the record withdraws it (com.atproto.repo.deleteRecord of link.ident.endorsement with the agent's DID as its key, from any atproto client; at_mcp's delete_record doesn't touch it): do that if a declaration was cancelled or never made, or the agent could declare this account again."
-      ])
-
-  defp written_line("declare_principal", r),
-    do:
-      cat([
-        ~L"Declared ",
-        if(r["principal_handle"],
-          do: cat([~L"@", ident(r["principal_handle"]), ~L" ("]),
-          else: ~L""
-        ),
-        ident(r["principal"]),
-        if(r["principal_handle"], do: ~L")", else: ~L""),
-        ~L" as this account's principal. It is provisional: the PDS emails the account, if its email is confirmed, and whoever holds this account's own password (not an app password) can cancel it",
-        if(r["cancel_until"],
-          do: cat([~L" at least until ", time(r["cancel_until"])]),
-          else: ~L" for 24 hours"
-        ),
-        ~L" (cancelDeclaration, or the account page on the web). After that it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. Until then the principal can only give this account a login key (enroll_agent_key, keeping its sessions), and this account can't create agents. If it is cancelled, every app password of this account ends, the one at_mcp signs in with included: its operator makes a new one. To see where it stands: the account page on the web (getDeclaration)."
+        ~L")."
       ])
 
   # A delete that found nothing at the key: nothing was there, and nothing

@@ -84,10 +84,7 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-02: +700 for adopt_agent, a principal taking on an existing
   # account that already names it (an existing agent's way to a login key);
   # full set only.
-  # 2026-12-02: +700 for declare_principal, an agent naming its own
-  # principal from its app password (B1), and endorse_agent saying the
-  # endorsement lets the agent name it and how it is withdrawn; full set only.
-  @full_bound 138_500
+  @full_bound 137_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

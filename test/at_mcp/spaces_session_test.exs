@@ -8839,7 +8839,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error, %AtMcp.Effects.Failure{detail: :not_agent_of, message: other}} =
                endorse.("did:plc:wrenxxxxxxxxxxxxxxxxxxxx")
 
-      assert other =~ "names did:plc:someoneelsexxxxxxxxxxxxx as its principal"
+      assert other =~ "doesn't name this account"
 
       # The directory says there is no such identity: a refusal, nothing sent.
       assert {:error, %AtMcp.Effects.Failure{detail: :no_such_did, message: none}} =
