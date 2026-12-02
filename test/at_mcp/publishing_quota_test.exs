@@ -89,6 +89,7 @@ defmodule AtMcp.PublishingQuotaTest do
       "deny" => false
     },
     "create_agent" => %{"handle" => "helper.test", "invite_code" => "town-abc"},
+    "adopt_agent" => %{"agent" => "did:plc:agent"},
     "enroll_agent_key" => %{"agent" => "did:plc:agent"},
     "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
     "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},

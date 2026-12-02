@@ -7971,6 +7971,28 @@ defmodule AtMcp.SpacesSessionTest do
       })
     end
 
+    # adoptAgent records the caller, or refuses as a test says
+    # (:spaces_session_test_adopt_refusal, {status, error}).
+    post "/xrpc/town.delve.agent.adoptAgent" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:agent_route, :adopt, conn.body_params}
+      )
+
+      case Application.get_env(:at_mcp, :spaces_session_test_adopt_refusal) do
+        {status, error} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        nil ->
+          json(conn, %{
+            agent: conn.body_params["agent"],
+            principal: "did:plc:oauthagentxxxxxxxxxxxxxx"
+          })
+      end
+    end
+
     post "/xrpc/town.delve.agent.enrollKey" do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
@@ -8038,16 +8060,20 @@ defmodule AtMcp.SpacesSessionTest do
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
       aud = URI.encode_www_form("did:web:pds.test#atproto_pds")
 
-      # The PDS's permission set, which its consent screen says in words.
+      # The PDS's permission set, which its consent screen says in words,
+      # and adoptAgent, outside it, by name: the set never carries it.
       assert scope =~ "include:town.delve.authManageAgents?aud=#{aud}"
-      refute scope =~ "rpc:town.delve.agent."
+      assert scope =~ "rpc:town.delve.agent.adoptAgent?aud=#{aud}"
+
+      assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
+               ["rpc:town.delve.agent.adoptAgent?aud=#{aud}"]
 
       # Each route by name, for a PDS that can't resolve the set yet.
       Application.put_env(:at_mcp, :agent_scope, :rpc)
       on_exit(fn -> Application.delete_env(:at_mcp, :agent_scope) end)
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
 
-      for m <- ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword),
+      for m <- ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword adoptAgent),
           do: assert(scope =~ "rpc:town.delve.agent.#{m}?aud=#{aud}")
 
       refute scope =~ "include:"
@@ -9716,6 +9742,121 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert %{"sub" => "did:plc:someagentxxxxxxxxxxxxxxx", "lxm" => "town.delve.agent.enrollKey"} =
                Jason.decode!(bound)
+    end
+
+    # A principal adopts an existing account that already names it: its
+    # key logs it in again for adoptAgent, asked for by name, since a
+    # session from before held only the permission set, which never
+    # carries it.
+    test "adopt_agent signs in again with the key for adoptAgent by name, then records the principal",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, "{}")
+      agent = "did:plc:someagentxxxxxxxxxxxxxxx"
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
+
+      assert {:ok, %{adopted: true, did: ^agent, principal: "did:plc:oauthagentxxxxxxxxxxxxxx"}} =
+               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [agent])
+
+      assert_received {:agent_route, :adopt, %{"agent" => ^agent}}
+
+      logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
+      assert length(logins) == before + 1
+      assert List.last(logins)["params"]["scope"] =~ "rpc:town.delve.agent.adoptAgent?aud="
+
+      # Its own DID: refused before anything is sent.
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent}} =
+               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
+                 "did:plc:oauthagentxxxxxxxxxxxxxx"
+               ])
+
+      refute_received {:agent_route, :adopt, _}
+    end
+
+    # A principal signed in through the browser (at_mcp-accounts login, no
+    # login key) whose session doesn't hold adoptAgent: at_mcp can't sign
+    # it in again itself, so it says the sign-in to run again.
+    test "adopt_agent from a browser sign-in without adoptAgent says to run login again", ctx do
+      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # The same account, as a browser sign-in left it: an app password, no key.
+      {:ok, _} =
+        AtMcp.AccountConfig.update(
+          AtMcp.AccountConfig.path(),
+          "principal",
+          %{
+            "id" => "principal",
+            "handle" => "agent.test",
+            "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
+            "service" => ctx.fake_service,
+            "password" => "app-pass-word",
+            "rotation_key" => @rotation
+          }
+        )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :adoption_not_allowed,
+                message: message
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
+                 "did:plc:someagentxxxxxxxxxxxxxxx"
+               ])
+
+      assert message =~ "at_mcp-accounts login NAME again to allow adoption"
+      assert message =~ "Nothing was sent"
+      refute_received {:agent_route, :adopt, _}
+    end
+
+    test "adopt_agent for an account that isn't a principal names the steps, and sends nothing",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_principal, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
+                 "did:plc:someagentxxxxxxxxxxxxxxx"
+               ])
+
+      assert message =~ "at_mcp-accounts rotation-key NAME"
+      assert message =~ "at_mcp-accounts login NAME"
+      refute_received {:agent_route, :adopt, _}
+    end
+
+    test "each of the PDS's refusals of adoptAgent is said with what would change it", ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal) end)
+
+      for {status, error, detail, words} <- [
+            {400, "NotAllowlisted", :not_allowlisted, "isn't open to adoption"},
+            {400, "AgentNotFound", :agent_not_found, "isn't an active account"},
+            {400, "PrincipalRecorded", :already_managed, "never replaces one"},
+            {400, "NotDeclared", :not_declared, "ident.link/agent-of/"},
+            {400, "EndorsementRequired", :endorsement_required, "endorse_agent"},
+            {400, "EndorsementUnconfirmed", :endorsement_unconfirmed, "Trying again later"},
+            {400, "PrincipalInactive", :principal_inactive, "active member"},
+            {400, "AdoptCycle", :adopt_cycle, "its chain"},
+            {400, "ChainTooDeep", :chain_too_deep, "8 links"},
+            {429, "RateLimitExceeded", :rate_limited, "limiting adoptions"},
+            {501, "MethodNotImplemented", :adoption_not_served, "doesn't offer adoption"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^detail, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
+                   "did:plc:someagentxxxxxxxxxxxxxxx"
+                 ]),
+               error
+
+        assert message =~ "Nothing changed", error
+        assert message =~ words, error
+      end
     end
 
     # Story 9's path: a principal starts its agent again on this

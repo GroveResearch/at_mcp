@@ -4199,6 +4199,31 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "adopt_agent",
+       write_description(
+         :adopt_agent,
+         "Become the principal of an existing account on this account's PDS that already names it (agent-of in its identity) and that it has endorsed (endorse_agent); then enroll_agent_key, stop_agent and start_agent work for it. Only for an account the PDS opened to adoption, with no principal yet. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:adopt_agent, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :adopt_agent, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
   tool "enroll_agent_key",
        write_description(
          :enroll_agent_key,

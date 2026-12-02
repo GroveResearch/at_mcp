@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 144 tools, 60 for reading and 84 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 145 tools, 60 for reading and 85 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 142 on Delvetown and 143 on Bluesky.
+The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 143 on Delvetown and 144 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -98,6 +98,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `accept_group_invite` | default with Spaces |  | write | Accept a group's invite and join it. |
 | `add_group_admin` | full |  | manage | Make a member of a group you run an admin too, so it isn't left without one. |
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
+| `adopt_agent` | full |  | manage | Become the principal of an existing account on this account's PDS that already names it (agent-of in its identity) and that it has endorsed (endorse_agent); then enroll_agent_key, stop_agent and start_agent work for it. |
 | `appeal_group_moderation` | full |  | write | Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. |
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |

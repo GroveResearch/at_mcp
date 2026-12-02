@@ -81,7 +81,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-01: +100 for the at_mcp/ownNotes annotation on update_note and
   # delete_note, which puts them within a write grant (a model without them
   # published a private note with put_record).
-  @full_bound 137_100
+  # 2026-12-02: +700 for adopt_agent, a principal taking on an existing
+  # account that already names it (an existing agent's way to a login key);
+  # full set only.
+  @full_bound 137_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

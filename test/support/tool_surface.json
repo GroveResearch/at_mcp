@@ -38,6 +38,14 @@
         "list"
       ]
     },
+    "adopt_agent": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "appeal_group_moderation": {
       "arguments": {
         "group": "string",
