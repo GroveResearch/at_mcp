@@ -30,7 +30,7 @@ defmodule AtMcp.Application do
       # No agent's password is kept any more: an earlier file of them goes.
       :ok = AtMcp.Spaces.AgentRevocations.migrate()
 
-      case start_runtime() do
+      case with(:ok <- spaces_node(), do: start_runtime()) do
         {:ok, pid} ->
           {:ok, pid, dirs}
 
@@ -38,6 +38,30 @@ defmodule AtMcp.Application do
           Enum.each(dirs, &AtMcp.StateLock.release/1)
           error
       end
+    end
+  end
+
+  @doc false
+  # On a network with Spaces, with the helper on and built, a node to run it
+  # on is checked before anything starts: without it, groups, notes, the
+  # inbox and every account with a login key would fail one by one later
+  # (#429). A build without the helper, or AT_MCP_SPACES=false, runs with
+  # Spaces off, as before.
+  def spaces_node(
+        check \\ &AtMcp.Spaces.Helper.node_check/0,
+        built? \\ &AtMcp.Spaces.Helper.script?/0
+      ) do
+    with true <- Application.get_env(:at_mcp, :node_preflight, true),
+         true <- AtMcp.Network.spaces() != nil,
+         true <- Application.get_env(:at_mcp, :spaces_enabled, true),
+         true <- built?.(),
+         {:error, reason} <- check.() do
+      said = AtMcp.Spaces.Helper.needs_node(reason, true, "Nothing was started.")
+      Logger.error(said)
+      IO.puts(:stderr, said)
+      {:error, {:spaces_needs_node, said}}
+    else
+      _ -> :ok
     end
   end
 

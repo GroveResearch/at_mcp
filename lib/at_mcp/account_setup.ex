@@ -186,7 +186,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(["add", id], opts, dependencies) do
-    with handle when is_binary(handle) and handle != "" <- opts[:handle],
+    with :ok <- node_ready(dependencies, :spaces),
+         handle when is_binary(handle) and handle != "" <- opts[:handle],
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          false <- Enum.any?(accounts, &(&1["id"] == id)),
          {:ok, password} <- password(opts, dependencies) do
@@ -217,7 +218,8 @@ defmodule AtMcp.AccountSetup do
   # installation created (`create_agent` keeps its key in the key folder,
   # under its DID), or one whose key file the operator gives.
   defp dispatch(["add-agent", id], opts, dependencies) do
-    with "did:" <> _ = did <- opts[:did] || :usage,
+    with :ok <- node_ready(dependencies, :always),
+         "did:" <> _ = did <- opts[:did] || :usage,
          key_file = Path.expand(opts[:key_file] || AtMcp.Spaces.key_path(did)),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          false <- Enum.any?(accounts, &(&1["id"] == id)),
@@ -257,7 +259,8 @@ defmodule AtMcp.AccountSetup do
   # --address-stdin reads the address the browser ended on from standard
   # input, a secret it never prints or keeps, and finishes it.
   defp dispatch(["login", who], opts, dependencies) do
-    with :ok <- login_mode(opts),
+    with :ok <- node_ready(dependencies, :always),
+         :ok <- login_mode(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find_account(accounts, who),
          :ok <-
@@ -286,7 +289,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(["setup", id], opts, dependencies) do
-    with :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
+    with :ok <- node_ready(dependencies, :always),
+         :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
          :ok <- if(opts[:cancel], do: :cancel, else: :ok),
          principal when is_binary(principal) <- opts[:principal] || :usage,
          :ok <- wait_valid(opts),
@@ -394,7 +398,8 @@ defmodule AtMcp.AccountSetup do
   # the agent: its PDS and handle come from its DID document, and the
   # account is saved once the new key signs in.
   defp dispatch(["repair", id], opts, dependencies) do
-    with :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
+    with :ok <- node_ready(dependencies, :always),
+         :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
          :ok <- if(opts[:cancel], do: :cancel, else: :ok),
          :ok <- wait_valid(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
@@ -458,7 +463,8 @@ defmodule AtMcp.AccountSetup do
 
   # Gives an existing account a login key, beside its app password.
   defp dispatch(["key", id], opts, dependencies) do
-    with key when is_binary(key) <- opts[:key_file] || :usage,
+    with :ok <- node_ready(dependencies, :always),
+         key when is_binary(key) <- opts[:key_file] || :usage,
          key_file = Path.expand(key),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find(accounts, id),
@@ -480,7 +486,8 @@ defmodule AtMcp.AccountSetup do
   # a key that signs in, removing the password would leave nothing to sign
   # in with, so nothing is changed.
   defp dispatch(["forget-password", id], opts, dependencies) do
-    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find(accounts, id),
          key_file when is_binary(key_file) <- current["key_file"] || {:error, :no_key_to_keep},
          :ok <- key_file_present(key_file),
@@ -1857,6 +1864,36 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The Spaces helper's node, asked before anything else (#429): the
+  # commands that run the helper (sign-ins, keys, pairing) always, and add
+  # where the network has Spaces and the helper is on and built, since the
+  # account it saves will need it. AT_MCP_SPACES=false turns the second off.
+  defp node_ready(dependencies, applies) do
+    check = Keyword.get(dependencies, :node_check, &AtMcp.Spaces.Helper.node_check/0)
+    built? = Keyword.get(dependencies, :helper_built?, &AtMcp.Spaces.Helper.script?/0)
+
+    asked =
+      Keyword.has_key?(dependencies, :node_check) or
+        Application.get_env(:at_mcp, :node_preflight, true)
+
+    needed =
+      case applies do
+        :always ->
+          true
+
+        :spaces ->
+          AtMcp.Network.spaces() != nil and Application.get_env(:at_mcp, :spaces_enabled, true) and
+            built?.()
+      end
+
+    with true <- asked and needed,
+         {:error, reason} <- check.() do
+      {:error, {:needs_node, reason, applies == :spaces}}
+    else
+      _ -> :ok
+    end
+  end
+
   # --begin and --finish are two halves of one sign-in: not both, and
   # --address-stdin only with --finish.
   defp login_mode(opts) do
@@ -2089,6 +2126,9 @@ defmodule AtMcp.AccountSetup do
   defp message(:address_stdin_required),
     do:
       "--finish reads the address the browser ended on from standard input: add --address-stdin. Nothing was saved."
+
+  defp message({:needs_node, reason, off}),
+    do: AtMcp.Spaces.Helper.needs_node(reason, off)
 
   defp message(:no_address),
     do: "No address was pasted. Nothing was saved; run the command again to sign in."
