@@ -911,7 +911,7 @@ defmodule AtMcp.MCP.Tools do
   # code and at_mcp's words; nothing about the request changes them.
   @start_refusals %{
     start_not_stopper:
-      ~L"Trying again will not help until this account holds a stop of its own and its ident.link pair with the agent is verified.",
+      ~L"Trying again will not help until this account holds a stop of its own, or the agent is held, and its ident.link pair with the agent is verified live.",
     start_not_principal: ~L"Trying again will not help: an agent can't start itself.",
     start_caller_stopped:
       ~L"Trying again will not help until this account's own principal starts it.",

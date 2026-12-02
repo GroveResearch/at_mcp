@@ -1464,6 +1464,15 @@ defmodule AtMcp.Reading do
     end
   end
 
+  defp start_keys(%{"keys_retired" => n} = r) when is_integer(n) and n > 0,
+    do:
+      cat([
+        start_keys(Map.delete(r, "keys_retired")),
+        ~L" The PDS also retired ",
+        count(n, ~L"suspended login key", ~L"suspended login keys"),
+        ~L" for good, whose principal no longer answers for the agent."
+      ])
+
   defp start_keys(%{"state" => "stopped"}), do: nil
 
   defp start_keys(%{"keys_restored" => 0}),
@@ -1956,19 +1965,51 @@ defmodule AtMcp.Reading do
         last_admin(r)
       ])
 
-  defp written_line("start_agent", %{"state" => "stopped"} = r),
-    do:
-      cat([
-        ~L"Lifted this account's stop of ",
-        ident(r["did"]),
-        ~L", but it stays stopped while another stop stands",
-        case r["still_stopped_by"] do
-          [_ | _] = who -> cat([~L" (", join(Enum.map(who, &ident/1), :comma), ~L")"])
-          _ -> nil
-        end,
-        ~L": whoever holds it lifts it.",
-        start_keys(r)
-      ])
+  defp written_line("start_agent", %{"state" => "stopped"} = r) do
+    # A principal's stop is named by its DID; one no principal made, by a
+    # label (held:noPrincipal for an agent no principal answers for).
+    {dids, labels} =
+      r["still_stopped_by"]
+      |> List.wrap()
+      |> Enum.filter(&is_binary/1)
+      |> Enum.split_with(&String.starts_with?(&1, "did:"))
+
+    cat([
+      ~L"Lifted this account's stop of ",
+      ident(r["did"]),
+      ~L", but it stays stopped.",
+      cond do
+        dids != [] ->
+          cat([
+            ~L" Another principal's stop still stands (",
+            join(Enum.map(dids, &ident/1), :comma),
+            ~L"): whoever holds it lifts it."
+          ])
+
+        labels == [] ->
+          ~L" Another stop still stands: whoever holds it lifts it."
+
+        true ->
+          nil
+      end,
+      if("held:noPrincipal" in labels,
+        do:
+          ~L" It is held: no principal answers for it now, so it stays stopped until a principal paired with it live starts it."
+      ),
+      case labels -- ["held:noPrincipal"] do
+        [] ->
+          nil
+
+        other ->
+          cat([
+            ~L" The PDS also names a stop no principal made: ",
+            join(Enum.map(other, &literal/1), :comma),
+            ~L"."
+          ])
+      end,
+      start_keys(r)
+    ])
+  end
 
   defp written_line("start_agent", r),
     do: cat([~L"Started ", ident(r["did"]), ~L".", start_keys(r)])

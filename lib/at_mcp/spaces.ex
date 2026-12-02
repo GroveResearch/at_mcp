@@ -7559,7 +7559,7 @@ defmodule AtMcp.Spaces do
   defp start_refusal("NotStopper", agent),
     do:
       {:start_not_stopper,
-       "Nothing changed: this account holds no stop of its own on #{agent}, or its ident.link pair with the agent no longer counts (broken, or not verified now). Lifting a stop needs this account's own stop and a live pair; a stop another principal or an operator made is theirs to lift."}
+       "Nothing changed: this account holds no stop of its own on #{agent}, or its ident.link pair with the agent no longer counts (broken, or not verified now); for an agent held because no principal answers for it, this account's pair with it doesn't check out live now. Lifting a stop needs this account's own stop and a live pair; a stop another principal or an operator made is theirs to lift."}
 
   defp start_refusal("NotPrincipal", agent),
     do:

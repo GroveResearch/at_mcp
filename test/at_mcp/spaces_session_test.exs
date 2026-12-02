@@ -8277,7 +8277,7 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert AtMcp.Reading.written("start_agent", Jason.decode!(Jason.encode!(still))) =~
-               "stays stopped while another stop stands"
+               "Another principal's stop still stands (did:plc:otherxxxxxxxxxxxxxxxxxxx)"
 
       assert_received {:agent_route, :start, _}
 

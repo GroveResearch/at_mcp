@@ -2183,8 +2183,8 @@ defmodule AtMcp.MCP.Schemas do
         "still_stopped_by" => %{
           "type" => ["array", "null"],
           "description" =>
-            "start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does",
-          "items" => %{}
+            "start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does",
+          "items" => %{"type" => "string"}
         },
         "keys_restored" => %{
           "type" => ["integer", "null"],
@@ -2194,11 +2194,11 @@ defmodule AtMcp.MCP.Schemas do
         "keys_retired" => %{
           "type" => ["integer", "null"],
           "description" =>
-            "start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none"
+            "start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none"
         },
         "retire_requested" =>
           nullable_boolean(
-            "start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored"
+            "start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did"
           ),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),

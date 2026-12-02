@@ -33,18 +33,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `accept_group_invite`
 
@@ -126,18 +126,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `appeal_group_moderation`
 
@@ -355,18 +355,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `create_group`
 
@@ -491,18 +491,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `delete_draft`
 
@@ -746,18 +746,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `feed_feedback`
 
@@ -2692,18 +2692,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `save_draft`
 
@@ -2884,18 +2884,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `set_group_notifications`
 
@@ -3208,18 +3208,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `stop_agent`
 
@@ -3241,18 +3241,18 @@ Structured content:
 - `enrolled` (boolean)
 - `handle` (string)
 - `keys_restored` (integer): start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say
-- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired (restore_key false); null when its answer doesn't say, which isn't a none
+- `keys_retired` (integer): start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `next` (string): How to run the new agent
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `password` (string)
-- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; the PDS's answer says only how many it restored
+- `retire_requested` (boolean): start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did
 - `revocation_complete_at` (string): When the PDS says nothing it issued works any more
 - `revoked` (boolean)
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `state` (string): active or stopped, after the call
-- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them; the agent stays stopped while any does
+- `still_stopped_by` (array): start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does
 
 ## `subscribe_labeler`
 

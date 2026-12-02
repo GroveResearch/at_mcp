@@ -829,7 +829,31 @@ defmodule AtMcp.MCP.ToolsTest do
         "still_stopped_by" => ["did:plc:c"]
       })
 
-    assert still =~ "stays stopped while another stop stands (did:plc:c)"
+    assert still =~ "it stays stopped. Another principal's stop still stands (did:plc:c)"
+
+    # A stop no principal made is named by a label: the hold, said in words.
+    held =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "stopped",
+        "still_stopped_by" => ["held:noPrincipal"]
+      })
+
+    assert held =~ "It is held: no principal answers for it now"
+    refute held =~ "Another principal"
+
+    # Keys retired on the last lift, a slot whose principal is gone: said
+    # beside the restore.
+    lifted =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "active",
+        "keys_restored" => 1,
+        "keys_retired" => 1
+      })
+
+    assert lifted =~ "Its own login key works again"
+    assert lifted =~ "The PDS also retired 1 suspended login key for good"
     refute still =~ "works again"
 
     # restore_key false: retired only as the PDS says; unknown otherwise.
