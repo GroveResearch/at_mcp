@@ -922,6 +922,61 @@ defmodule AtMcp.MCP.Tools do
           %{http_status: 400}
         )
 
+  # adopt_agent's refusals (`AtMcp.Spaces.adopt_agent/2`), each with the
+  # code docs/delvetown.md gives it, at_mcp's own words, and what retrying
+  # can do. The PDS's answers keep their HTTP status (400 or 403), so they
+  # are matched here, before the service's generic answer; nothing about the
+  # request changes any of them.
+  @adoption_refusals %{
+    not_allowlisted:
+      ~L"Trying again will not help until the PDS's operator opens this account to adoption.",
+    agent_not_found:
+      ~L"Trying again will not help: adoption works only for an active account on this account's own PDS.",
+    already_managed:
+      ~L"Don't adopt it again: a recorded principal is never replaced. If it is this account, use the agent tools now.",
+    not_declared:
+      ~L"Trying again will not help until the agent's identity names this account (its agent-of entry).",
+    endorsement_required: ~L"Endorse the agent first (endorse_agent), then adopt_agent again.",
+    principal_inactive:
+      ~L"Trying again will not help until this account is active (and an active member of the town).",
+    adopt_cycle: ~L"Trying again will not help: an account above this one can't be its agent.",
+    chain_too_deep: ~L"Trying again will not help: the chain below a person is at most 8 links.",
+    adoption_not_served: ~L"Trying again will not help: this PDS doesn't offer adoption.",
+    not_a_principal:
+      ~L"Trying again will not help until the account's operator sets its rotation key and signs it in again: tell the person who runs you.",
+    adoption_not_allowed:
+      ~L"Trying again will not help until the account's operator runs at_mcp-accounts login again: tell the person who runs you."
+  }
+
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
+      when detail in [:endorsement_unconfirmed, :rate_limited] or
+             is_map_key(@adoption_refusals, detail) do
+    advice =
+      case detail do
+        :endorsement_unconfirmed ->
+          wait(60)
+
+        :rate_limited ->
+          %{
+            retry: "after",
+            sentence:
+              ~L"The PDS allows a limited number of adoptions each hour, per principal and per agent: try again later.",
+            fields: %{}
+          }
+
+        _ ->
+          stop(Map.fetch!(@adoption_refusals, detail))
+      end
+
+    error(
+      state,
+      Atom.to_string(detail),
+      cat([~L"error: ", own_words(refusal)]),
+      advice,
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
   # at_mcp's own refusal, made before it sent what was asked: an argument it
   # checks itself, an account not set up for the call, a check that didn't
   # pass, a host that doesn't exist. It names no status, and its detail is
