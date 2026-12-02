@@ -441,8 +441,8 @@ itself with `declare_principal`, from its own app password.
    a cancel of that principal), `invalid_principal` (the account itself or
    one of its agents), `plc_key_missing`, and `declaration_not_allowed`
    (an OAuth sign-in without the route granted by name: use an app
-   password). On another network, or for an account hosted on another PDS,
-   it refuses and sends nothing.
+   password). On another network it refuses and sends nothing; an account
+   whose PDS doesn't serve the route gets `declaration_not_served`.
 
    **On another host,** add `https://ident.link/agent-of/<principal's DID>`
    to `alsoKnownAs` in the agent's DID document, keeping the entries already

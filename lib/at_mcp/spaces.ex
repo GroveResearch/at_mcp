@@ -8687,7 +8687,6 @@ defmodule AtMcp.Spaces do
   """
   def declare_check(session, principal) do
     with {:ok, _names} <- declaring_network(),
-         :ok <- on_town_pds(session),
          :ok <- text_arg(principal, "principal"),
          {:ok, did} <- resolve_actor(session, principal),
          :ok <- not_declaring_self(session, did) do
@@ -8723,24 +8722,6 @@ defmodule AtMcp.Spaces do
              "Nothing was sent: declare_principal names this account's principal with delve.town's own PDS route (declarePrincipal), and at_mcp is on #{AtMcp.Network.label()}, which has none. On another host, the account's DID document names its principal instead (docs/bring-your-agent.md, \"An agent that joins as itself\")."
          )}
     end
-  end
-
-  # declarePrincipal is the town PDS's own route: an account hosted on
-  # another PDS can't call it there, and a stock PDS answers an unknown
-  # method in words that don't say so. Refused here, before anything is sent.
-  defp on_town_pds(session) do
-    here = URI.parse(AtMcp.ATProto.base_url(session) || "").host
-    town = URI.parse(AtMcp.Network.default_service()).host
-
-    if here == town,
-      do: :ok,
-      else:
-        {:error,
-         Failure.new(:refused,
-           detail: :declaration_not_served,
-           message:
-             "Nothing was sent: declare_principal works for an account on delve.town's own PDS (#{town}), and this account is hosted on #{here || "another PDS"}. An account elsewhere names its principal in its DID document (docs/bring-your-agent.md, \"An agent that joins as itself\")."
-         )}
   end
 
   defp not_declaring_self(session, did) do
@@ -8812,12 +8793,33 @@ defmodule AtMcp.Spaces do
   # The PDS's refusals of `declarePrincipal`, by its error name, each with
   # what would change it. Nothing changes on any of them.
   defp declare_refusal(%Failure{detail: detail, status: status} = f, session, names, named) do
-    case declare_said(error_name(detail), status, session, names, named) do
+    case declare_said(declare_error(detail, status, f.message), status, session, names, named) do
       nil ->
         nil
 
       {code, message} ->
         %{f | kind: :refused, detail: code, message: "Nothing changed: " <> message}
+    end
+  end
+
+  # A PDS that doesn't serve the route: one that isn't the town's (a stock
+  # PDS answers an unknown method it can't forward as InvalidRequest, "No
+  # service configured for ..."), or one that says so by name or status.
+  # Which PDS is the town's isn't decided here from its address, so a
+  # staging or self-hosted copy of it works.
+  defp declare_error(detail, status, message) do
+    name = error_name(detail)
+
+    cond do
+      name == "InvalidRequest" and is_binary(message) and
+          message =~ ~r/no service configured/i ->
+        "MethodNotImplemented"
+
+      status in [404, 501] and name not in ["PrincipalInactive", "EndorsementRequired"] ->
+        "MethodNotImplemented"
+
+      true ->
+        name
     end
   end
 
@@ -8884,7 +8886,7 @@ defmodule AtMcp.Spaces do
        when name in ["MethodNotImplemented", "MethodNotSupported", "XrpcNotSupported"],
        do:
          {:declaration_not_served,
-          "this account's PDS doesn't offer declarePrincipal (#{names.agent}.declarePrincipal isn't served). It works for an account on delve.town's own PDS; an account elsewhere names its principal in its DID document (docs/bring-your-agent.md, \"An agent that joins as itself\")."}
+          "this account's PDS doesn't offer declarePrincipal (#{names.agent}.declarePrincipal isn't served). It works for an account on the town's own PDS; an account elsewhere names its principal in its DID document (docs/bring-your-agent.md, \"An agent that joins as itself\")."}
 
   defp declare_said(_name, 429, _session, _names, _named),
     do: {:declaration_limit, "the PDS is limiting declarations now. Try again later."}

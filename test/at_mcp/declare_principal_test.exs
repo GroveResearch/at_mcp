@@ -279,15 +279,28 @@ defmodule AtMcp.DeclarePrincipalTest do
     assert [] = sent("declarePrincipal")
   end
 
-  test "refused for an account hosted on another PDS, with nothing sent", ctx do
-    elsewhere = %{ctx.session | service_url: "https://pds.example.com/xrpc"}
+  test "an account whose PDS isn't the town's is told its PDS doesn't offer it", ctx do
+    # Not judged from the PDS's address: a staging or self-hosted copy of the
+    # town's PDS is called as pds.delve.town is.
+    elsewhere = %{ctx.session | service_url: "https://pds.staging.example/xrpc"}
+
+    answer(400, %{
+      "error" => "InvalidRequest",
+      "message" => "No service configured for town.delve.agent.declarePrincipal"
+    })
 
     assert {:error, %Failure{detail: :declaration_not_served, message: message}} =
              declare(elsewhere, @boss)
 
-    assert message =~ "Nothing was sent"
-    assert message =~ "pds.delve.town"
-    assert [] = sent("declarePrincipal")
+    assert message =~ "Nothing changed"
+    assert message =~ "doesn't offer declarePrincipal"
+    assert [{:post, "https://pds.staging.example/xrpc/" <> _, _, _}] = sent("declarePrincipal")
+
+    # Another InvalidRequest stays the PDS's own answer.
+    answer(400, %{"error" => "InvalidRequest", "message" => "Input/principal must be a did"})
+
+    assert {:error, %Failure{detail: detail}} = declare(elsewhere, @boss)
+    refute detail == :declaration_not_served
   end
 
   test "a principal's handle is said only where it resolves back to its DID", ctx do
