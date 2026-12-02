@@ -4488,7 +4488,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and it lets that agent name this account as its principal (declare_principal). For an agent whose identity names this account or no principal yet; refused for one that names someone else. Deleting the endorsement record (com.atproto.repo.deleteRecord, from any atproto client) withdraws it. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as principal (declare_principal). Refused for an agent whose identity names someone else. Deleting the record withdraws it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{
@@ -4513,7 +4513,7 @@ defmodule AtMcp.MCP.Server do
   tool "declare_principal",
        write_description(
          :declare_principal,
-         "Name this account's own principal: the person or agent who answers for it. The principal must have endorsed this account first (endorse_agent from its account, or the web's \"Link an existing agent\"). Works from this account's own sign-in, an app password included. The principal is provisional at first: whoever holds this account's own password can cancel it until the result's cancel_until, and it becomes full after that once the account's email is confirmed, or sooner if confirmed. Only for an account on delve.town's own PDS with no principal yet."
+         "Name this account's principal, who must have endorsed it first (endorse_agent). Works from an app password. The principal is provisional: the account's password holder can cancel it until cancel_until. Only for an account on delve.town's PDS with no principal yet."
        ) do
     annotations(
       write_annotations(:declare_principal, %{
