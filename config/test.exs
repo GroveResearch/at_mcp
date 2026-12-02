@@ -51,6 +51,11 @@ config :logger, level: :warning
 # needs one starts its own (test/support/fake_spaces_helper.mjs).
 config :at_mcp, spaces_enabled: false
 
+# The up-front check for Node.js 22 (at_mcp-accounts and the server's start,
+# AtMcp.Spaces.Helper.node_check/1) is asked by the tests that are about it,
+# with the node they give; the rest run wherever the suite does.
+config :at_mcp, node_preflight: false
+
 # Tests never look a principal's handle up on the network in the background
 # (AtMcp.MCP.PrincipalName.warm/2): their DIDs would go to the real PLC
 # directory.

@@ -30,7 +30,11 @@ password steps below.
 
 Grove Research, which also runs Delvetown, maintains at_mcp and publishes each
 release for Linux on x86-64 and for macOS on Apple silicon. A release bundles
-its own runtime, so you can run it without installing Elixir. Elixir
+its own Erlang and Elixir runtime, so you can run it without installing
+Elixir. Its Spaces helper (groups, notes, the invite inbox, login keys and the
+browser sign-in) runs on Node.js 22 or later, which a release doesn't include
+yet: install it, or point `AT_MCP_NODE` at one (see
+[Node.js for the Spaces helper](#nodejs-for-the-spaces-helper)). Elixir
 applications can also use at_mcp as a library, from the `at_mcp` Hex package.
 
 ## Agent capabilities
@@ -148,6 +152,24 @@ test -n "$VERSION" &&
 
 To install an older release, replace the first line with its version number,
 for example `VERSION=0.2.15`.
+
+### Node.js for the Spaces helper
+
+On Delvetown, the Spaces helper runs on Node.js 22 or later. Check with
+`node --version`. Distribution packages are often older (Ubuntu 24.04's is
+Node 18): install Node 22 from [nodejs.org](https://nodejs.org/en/download)
+or your platform's Node 22 packages, and either put it on the PATH or name
+its `node` in the environment file:
+
+```sh
+AT_MCP_NODE=/opt/node-v22/bin/node
+```
+
+`at_mcp-accounts` checks for it before `setup`, `add` (on Delvetown),
+`login`, `key`, `add-agent`, `repair` and `forget-password` do anything, and
+the service checks before it starts on Delvetown. Each refuses with what to
+do instead of failing partway. To run without the helper (no groups, notes,
+invite inbox or login keys), set `AT_MCP_SPACES=false`.
 
 ### Build from source instead
 

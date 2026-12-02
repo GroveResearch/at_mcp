@@ -116,6 +116,40 @@ defmodule AtMcp.Spaces.Helper do
   @doc "Where the helper script is in this release."
   def script, do: Application.app_dir(:at_mcp, ["priv", "spaces_helper", "at_mcp-spaces.mjs"])
 
+  @doc """
+  Whether the node the helper would run on is there and new enough, asked
+  up front by what can't work without it (`at_mcp-accounts` setup, add,
+  login, and the server's start on a network with Spaces): `:ok`, or
+  `{:error, :no_node | {:old_node, version}}`.
+  """
+  def node_check(opts \\ []) do
+    case node_path(opts) do
+      nil -> {:error, :no_node}
+      node -> node_version(node)
+    end
+  end
+
+  @doc "Whether this build has the Spaces helper (a release always has)."
+  def script?(opts \\ []), do: File.regular?(Keyword.get(opts, :script, script()))
+
+  @doc """
+  What to tell an operator whose node `node_check/1` refused, before
+  anything else is done; `off` adds the way to run without the helper.
+  """
+  def needs_node(reason, off \\ false, nothing \\ "Nothing was changed.") do
+    what =
+      case reason do
+        {:old_node, v} -> "the node found is #{v}, too old"
+        _ -> "no node executable was found"
+      end
+
+    "at_mcp's Spaces helper (groups, notes, the invite inbox, login keys and the browser sign-in) needs Node.js 22 or later, and #{what}. Install Node.js 22 or later and put it on the PATH, or set AT_MCP_NODE to its node executable (docs/settings.md)" <>
+      if(off,
+        do: "; or set AT_MCP_SPACES=false to run without the helper. #{nothing}",
+        else: ". #{nothing}"
+      )
+  end
+
   @doc false
   def unavailable(reason),
     do:
