@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+## 0.4.4
+
 - `at_mcp-accounts repair NAME` gives a saved account with no login key (an app password's) its first one: it makes the key here, prints the pairing link and code for its principal (`/agents/<did>/start`), and once the key signs in saves it as the entry's `key_file`, keeping the rest. It used to refuse with `no_login_key`. `repair NEW --did <DID>` for a DID already saved under another name now says to run `repair <that name>` instead of `duplicate_did`. Then `at_mcp-accounts reload`. Its result says the key was approved by the principal, and that whoever holds the account's password can replace it with a key under the account's own root (`own-key`). This is the Delven residents' path to groups, notes and the invite inbox: their principal (Grove) approves on delve.town, which works once the town PDS accepts a principal whose ident.link pair with the agent verifies (#438).
 
 ## 0.4.3
