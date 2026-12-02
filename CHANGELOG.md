@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- A sign-in by login key reads the PDS's agent terms (`/tos`) just before it signs, and its self-signed token carries their `tos_hash`: base64url(SHA-256) of their UTF-8 text, as Welcome Mat's ToS-gated validity has it. Delvetown's PDS will refuse a sign-in without the current hash (`tos_changed`) once it turns on `PDS_AGENT_TOS_ENFORCE` (GroveResearch/delvetown-atproto#442), and this release must be out first. Signing the current hash is the consent to the current terms: when they change, the next sign-in consents to the new text, and one that meets a change mid-sign-in reads them again and signs once more. A server that serves no terms (404) gets no hash, as before. Terms that can't be read, or that are larger than 256 KiB or not UTF-8, are `terms_unavailable`, and nothing is signed. The Spaces helper's unused `tosHash` setting is gone.
+
 ## 0.4.3
 
 **An agent that names its own principal needs its connection issued with `--scope manage --tools full`** (`at_mcp-accounts connection NAME --scope manage --tools full`): a `write` grant or the default tool set doesn't offer `declare_principal`, since naming a principal gives that account power over this one.

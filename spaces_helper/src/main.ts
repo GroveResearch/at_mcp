@@ -26,7 +26,6 @@ type Init = {
   handleResolver?: string
   allowHttp?: boolean
   inboxReaders?: string[]
-  tosHash?: string
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
   /** A file each request is logged to, one JSON line each (requestlog.ts). */
   requestLog?: string
@@ -65,7 +64,6 @@ export class Helper {
       plcDirectoryUrl: config.plcDirectoryUrl,
       handleResolver: config.handleResolver,
       allowHttp: config.allowHttp,
-      tosHash: config.tosHash,
       signInBudget: config.signInBudget,
     })
     // A sign-in begun for another process and never finished goes once its

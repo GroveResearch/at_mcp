@@ -59,10 +59,17 @@ from the agent's side, with at_mcp as a loopback public client:
 3. The preview checked against the request: `client_id`, `redirect_uri`,
    `scope` and `login_hint`. Anything else is `preview_mismatch`, and nothing
    is signed.
-4. The same URL fetched with `Authorization: DPoP <wm+jwt>` (self-signed,
-   `aud` the server's origin, `cnf.jkt` the key's thumbprint) and a DPoP
-   proof from the login key. The answer is the redirect with the code.
-5. The code redeemed by the client as usual. The session's own DPoP key is a
+4. The server's terms read from `/tos` on its origin, just before signing
+   (Welcome Mat's ToS-gated validity). A 404 means it has none; any other
+   failure is `terms_unavailable`, and nothing is signed.
+5. The same URL fetched with `Authorization: DPoP <wm+jwt>` (self-signed,
+   `aud` the server's origin, `cnf.jkt` the key's thumbprint, and `tos_hash`,
+   base64url(SHA-256) of the terms' UTF-8 text, when it has terms) and a DPoP
+   proof from the login key. The answer is the redirect with the code. Signing
+   the current hash is the consent to the current terms, so a change of terms
+   is consented to by the next sign-in. If they changed between the read and
+   the signed fetch (`tos_changed`), they are read again and signed once more.
+6. The code redeemed by the client as usual. The session's own DPoP key is a
    new P-256 key, not the login key.
 
 A refused key is `auth_refused` with code `key_refused`: a principal may have

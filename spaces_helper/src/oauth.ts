@@ -28,6 +28,7 @@ import { FileStore, MemoryStore } from './store.ts'
 import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
 import { withFileLock } from './lock.ts'
+import { TERMS_PATH, currentTosHash } from './terms.ts'
 import { join } from 'node:path'
 
 export const REDIRECT_URI = 'http://127.0.0.1/callback'
@@ -40,7 +41,6 @@ export type OAuthConfig = {
   plcDirectoryUrl?: string
   handleResolver?: string
   allowHttp?: boolean
-  tosHash?: string
   /** How many signed authorizes this process sends per window (`SignInBudget`). */
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
 }
@@ -420,12 +420,15 @@ export class OAuthSessions {
       )
     }
 
+    // Read now, so the hash signed is that of the terms served now.
+    let tosHash = await currentTosHash(fetch, url.origin)
+
     let nonce = preview.headers.get('dpop-nonce') ?? undefined
     for (let attempt = 0; attempt < 2; attempt++) {
       // The PDS counts every signed authorize against the address, a refused
       // one too: none is sent past this process's budget.
       this.budget.take(expected.priority)
-      const token = await wmToken(key, url.origin, { tosHash: this.config.tosHash })
+      const token = await wmToken(key, url.origin, { tosHash })
       const proof = await dpopProof(key, 'GET', url, { accessToken: token, nonce })
       const res = await fetch(url, {
         headers: { authorization: `DPoP ${token}`, dpop: proof, accept: 'application/json' },
@@ -447,7 +450,22 @@ export class OAuthSessions {
         continue
       }
       if (res.status === 401 && err.error === 'tos_changed') {
-        throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
+        // The terms were read just before signing, so they changed in
+        // between: consent to the new text once. The same hash again means
+        // the service refuses the terms it serves, which no retry mends.
+        const fresh = attempt === 0 ? await currentTosHash(fetch, url.origin) : tosHash
+        if (fresh !== tosHash) {
+          this.config.log('info', 'the service changed its terms during a sign-in; consenting to the new text', {
+            origin: url.origin,
+          })
+          tosHash = fresh
+          nonce = res.headers.get('dpop-nonce') ?? nonce
+          continue
+        }
+        throw refused(
+          'tos_changed',
+          `the service at ${url.origin} refused consent to the terms it serves at ${TERMS_PATH} (tos_changed); nothing was authorized`,
+        )
       }
       // A deactivated principal's agent is paused, not revoked: its key and
       // sessions work again once that account is reactivated.
