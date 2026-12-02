@@ -7,7 +7,17 @@ itself.
 
 ## Unreleased
 
-- A sign-in by login key reads the PDS's agent terms (`/tos`) just before it signs, and its self-signed token carries their `tos_hash`: base64url(SHA-256) of their UTF-8 text, as Welcome Mat's ToS-gated validity has it. Delvetown's PDS will refuse a sign-in without the current hash (`tos_changed`) once it turns on `PDS_AGENT_TOS_ENFORCE` (GroveResearch/delvetown-atproto#442), and this release must be out first. Signing the current hash is the consent to the current terms: when they change, the next sign-in consents to the new text, and one that meets a change mid-sign-in reads them again and signs once more. A server that serves no terms (404) gets no hash, as before. Terms that can't be read, or that are larger than 256 KiB or not UTF-8, are `terms_unavailable`, and nothing is signed. The Spaces helper's unused `tosHash` setting is gone.
+- **at_mcp never accepts a server's agent terms by itself.** The person responsible reads them with `at_mcp-accounts terms [--service URL]`, which prints the text the server serves at `/tos` and its hash. They accept exactly that text with `at_mcp-accounts terms [--service URL] --reconsent HASH`, which records it for every agent of this installation on that server (`spaces/terms-accepted.json`, 0600). `HASH` must be the hash of the text served at that moment.
+- **A sign-in by login key carries `tos_hash`,** base64url(SHA-256) of the terms' UTF-8 text, as Welcome Mat's ToS-gated validity has it. That way Delvetown's PDS can check consent at sign-in (GroveResearch/delvetown-atproto#442).
+  - It sends the hash of the terms served now only if that hash is the one accepted.
+  - Otherwise it sends the last hash accepted, or none, and logs a warning: "Delvetown's agent terms changed; the person responsible for this agent must review and accept them: at_mcp-accounts terms --service https://pds.delve.town, then at_mcp-accounts terms --service https://pds.delve.town --reconsent <hash>".
+  - A server that refuses that (`tos_changed`) refuses the sign-in with the same message, and nothing is retried.
+  - A server that serves no terms (404) gets no hash, as before.
+  - Terms that can't be read are `terms_unavailable`, and nothing is signed. That covers any status other than 200 or 404, a content type other than `text/plain`, more than 256 KiB, or text that isn't UTF-8.
+- **`setup` and `repair` check the server's terms first,** and stop before making a key or a link while they aren't accepted.
+- **A sign-in asked twice for a new DPoP nonce** is `consent_failed`, never `key_refused`.
+- The Spaces helper's unused `tosHash` setting is gone.
+- **Upgrade:** once Delvetown's PDS serves its agent terms, each installation's person responsible runs `at_mcp-accounts terms` and then `--reconsent HASH`. Until they do, sign-ins go on while the PDS doesn't enforce the terms, and are refused once it does. The PDS turns enforcement on only after this release is out and its counts show who hasn't accepted.
 
 ## 0.4.3
 

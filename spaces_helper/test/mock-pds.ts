@@ -49,8 +49,12 @@ export type MockPds = {
   enforceTerms?: boolean
   /** Refuse every signed authorize with tos_changed, whatever it carries */
   alwaysTosChanged?: boolean
+  /** The content type /tos answers with (default text/plain; charset=utf-8) */
+  termsType?: string
   /** Called after each /tos answer (to change the terms in between) */
   onTermsRead?: () => void
+  /** Answer this many signed authorizes use_dpop_nonce, whatever their nonce */
+  nonceRefusals?: number
   termsReads: number
   /** The tos_hash of the last signed authorize (null: none) */
   lastTosHash?: string | null
@@ -120,7 +124,7 @@ export async function startMockPds(): Promise<MockPds> {
         const status = state.termsStatus ?? (state.terms === undefined ? 404 : 200)
         if (status !== 200) send(status, { error: 'NotFound' })
         else {
-          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' })
+          res.writeHead(200, { 'content-type': state.termsType ?? 'text/plain; charset=utf-8', 'cache-control': 'no-cache' })
           res.end(state.terms)
         }
         state.onTermsRead?.()
@@ -247,6 +251,11 @@ export async function startMockPds(): Promise<MockPds> {
     const key = await importJWK(jwk, 'ES256')
     const { payload: pp } = await jwtVerify(proof, key, { typ: 'dpop+jwt' })
     if (pp.htu !== `${origin}/oauth/authorize` || pp.htm !== 'GET') return send(401, { error: 'invalid_dpop_proof' })
+    if (state.nonceRefusals) {
+      state.nonceRefusals--
+      nonce = randomBytes(8).toString('hex')
+      return send(401, { error: 'use_dpop_nonce' })
+    }
     if (pp.nonce !== nonce) return send(401, { error: 'use_dpop_nonce' })
     if (usedJti.has(String(pp.jti))) return send(401, { error: 'invalid_dpop_proof', error_description: 'replayed' })
     usedJti.add(String(pp.jti))

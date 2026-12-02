@@ -2,28 +2,45 @@
 // agent-authorization extension's "ToS-gated consent"): the self-signed
 // `wm+jwt` carries `tos_hash`, base64url(SHA-256) of the UTF-8 text of the
 // service's current terms, and a service that enforces it refuses any other
-// hash with 401 `tos_changed`. The terms are read again before every signed
-// authorize, so the hash sent is always that of the text the service serves
-// at that moment: a change of terms is consented to by the next sign-in
-// (the self-signed model's re-consent), never refused for a stale copy.
-import { indeterminate } from './errors.ts'
+// hash with 401 `tos_changed`.
+//
+// at_mcp never accepts terms by itself. Accepting a service's terms is for
+// the person responsible for the account (as joining delve.town is, in
+// endpoints.ex): they read the text with `at_mcp-accounts terms` and accept
+// exactly that text with `--reconsent HASH`, which records its hash for the
+// server. A sign-in never claims more consent than was given: it sends the
+// hash of the terms served now only if that is the hash accepted; otherwise
+// the last hash accepted (consent to the earlier terms), or none, with a
+// warning. The server decides whether that is enough: an enforcing one
+// answers tos_changed, and the sign-in is refused with what to run.
+import { basename, dirname } from 'node:path'
+import { refused, indeterminate, HelperError } from './errors.ts'
+import { PrivateFileError, readPrivateJson, writePrivateJson } from './files.ts'
 import { tosHashOf } from './keys.ts'
+import { withFileLock } from './lock.ts'
 
 /** Where Delvetown's PDS serves its agent terms (plain text, no auth). */
 export const TERMS_PATH = '/tos'
-/** Terms are a page of text; anything far larger is not terms. */
+/**
+ * Terms are a page of text; anything far larger is not terms. The PDS
+ * refuses to serve larger (`AGENT_TERMS_MAX_BYTES`): keep the two equal.
+ */
 export const TERMS_MAX_BYTES = 256 * 1024
 
+export type Terms = { origin: string; url: string; text: string; hash: string }
+
 /**
- * The `tos_hash` of the terms `origin` serves now, or undefined when it
- * serves none (404: a server from before terms, which asks for no hash).
- * Any other answer is indeterminate, and nothing is signed.
+ * The terms `origin` serves now, or undefined when it serves none (404: a
+ * server from before terms, which asks for no hash). Any other answer,
+ * including one that isn't `text/plain`, is indeterminate.
  */
-export async function currentTosHash(
+export async function fetchTerms(
   fetch: typeof globalThis.fetch,
   origin: string,
-): Promise<string | undefined> {
+): Promise<Terms | undefined> {
   const url = new URL(TERMS_PATH, origin)
+  const unavailable = (why: string) =>
+    indeterminate('terms_unavailable', `the service's terms at ${url} ${why}; nothing was signed`)
   const res = await fetch(url, { headers: { accept: 'text/plain' }, redirect: 'manual' })
   if (res.status === 404) {
     await res.body?.cancel().catch(() => {})
@@ -31,28 +48,27 @@ export async function currentTosHash(
   }
   if (res.status !== 200) {
     await res.body?.cancel().catch(() => {})
-    throw indeterminate(
-      'terms_unavailable',
-      `the service's terms at ${url} answered HTTP ${res.status}; nothing was signed`,
-    )
+    throw unavailable(`answered HTTP ${res.status}`)
   }
-  const bytes = await readBounded(res, url)
+  // A page in front of the server (a web site's own terms page, a catch-all)
+  // is not the text the server hashes.
+  const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+  if (type !== 'text/plain') {
+    await res.body?.cancel().catch(() => {})
+    throw unavailable(`are ${type || 'of no content type'}, not text/plain`)
+  }
+  const bytes = await readBounded(res, () => unavailable(`are larger than ${TERMS_MAX_BYTES} bytes`))
   let text: string
   try {
     // Drops a leading byte-order mark, as fetch's text() does.
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    throw indeterminate('terms_unavailable', `the service's terms at ${url} are not UTF-8 text; nothing was signed`)
+    throw unavailable('are not UTF-8 text')
   }
-  return tosHashOf(text)
+  return { origin: new URL(origin).origin, url: url.toString(), text, hash: tosHashOf(text) }
 }
 
-async function readBounded(res: Response, url: URL): Promise<Uint8Array> {
-  const tooLarge = () =>
-    indeterminate(
-      'terms_unavailable',
-      `the service's terms at ${url} are larger than ${TERMS_MAX_BYTES} bytes; nothing was signed`,
-    )
+async function readBounded(res: Response, tooLarge: () => HelperError): Promise<Uint8Array> {
   const declared = Number(res.headers.get('content-length'))
   if (declared > TERMS_MAX_BYTES) {
     await res.body?.cancel().catch(() => {})
@@ -79,4 +95,65 @@ async function readBounded(res: Response, url: URL): Promise<Uint8Array> {
     at += c.byteLength
   }
   return out
+}
+
+type Accepted = Record<string, { hash: string; acceptedAt: string }>
+
+/**
+ * The terms the person responsible accepted, per server origin, in one
+ * 0600 file of the installation's state folder: shared by every account on
+ * that server, by the service, and by `at_mcp-accounts` (its pairing and key
+ * checks run helpers of their own, told this file by `termsFile`).
+ */
+export class AcceptedTerms {
+  /** `terms-accepted.json` in at_mcp's state folder, unless told another */
+  constructor(readonly path: string) {}
+
+  async #read(): Promise<Accepted> {
+    try {
+      return await readPrivateJson<Accepted>(this.path)
+    } catch (err) {
+      if (err instanceof PrivateFileError && err.code === 'file_missing') return {}
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
+      throw err
+    }
+  }
+
+  async get(origin: string): Promise<string | undefined> {
+    return (await this.#read())[new URL(origin).origin]?.hash
+  }
+
+  async set(origin: string, hash: string, now = new Date()): Promise<void> {
+    await withFileLock(dirname(this.path), basename(this.path), async () => {
+      const all = await this.#read()
+      all[new URL(origin).origin] = { hash, acceptedAt: now.toISOString() }
+      await writePrivateJson(this.path, all)
+    })
+  }
+}
+
+/** The server, as people know it: Delvetown for delve.town's hosts. */
+export function serverName(origin: string): string {
+  const host = new URL(origin).hostname
+  return host === 'delve.town' || host.endsWith('.delve.town') ? 'Delvetown' : host
+}
+
+/** The commands the person responsible runs to read and accept the terms. */
+export function reconsentCommands(origin: string, hash?: string): string {
+  const service = new URL(origin).origin
+  return `at_mcp-accounts terms --service ${service}, then at_mcp-accounts terms --service ${service} --reconsent ${hash ?? '<hash>'}`
+}
+
+/** A sign-in refused because the terms served aren't the ones accepted. */
+export function notAccepted(terms: { origin: string; hash?: string }, accepted: string | undefined) {
+  const name = serverName(terms.origin)
+  const what =
+    accepted === undefined
+      ? `${name}'s agent terms have not been accepted on this installation`
+      : `${name}'s agent terms changed`
+  return refused(
+    'terms_not_accepted',
+    `${what}; the person responsible for this agent must review and accept them: ${reconsentCommands(terms.origin)}.`,
+    { origin: new URL(terms.origin).origin, served: terms.hash ?? null, accepted: accepted ?? null },
+  )
 }

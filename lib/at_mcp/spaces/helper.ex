@@ -62,15 +62,24 @@ defmodule AtMcp.Spaces.Helper do
     end
   end
 
+  @doc """
+  Where the installation records the agent terms its person responsible
+  accepted, per server (`at_mcp-accounts terms`): the default helper's state
+  folder. A helper started with a state folder of its own is passed it as
+  `:terms_file`.
+  """
+  def terms_file,
+    do: Path.join([AtMcp.Inbound.Store.default_dir(), "spaces", "terms-accepted.json"])
+
   @doc "Why the helper can't run, in words."
   def why(reason), do: describe(reason)
 
   # Sign-in, which isn't a Spaces feature: served with Spaces switched off.
   @sign_in ~w(oauth.login oauth.credentials oauth.status oauth.logout oauth.begin oauth.finish
-              key.generate key.public key.prove)
+              key.generate key.public key.prove terms.get terms.accept)
 
   # The helper's methods that change nothing at any server.
-  @reads ~w(key.public oauth.status space.get space.list space.authorize space.records.get
+  @reads ~w(key.public oauth.status terms.get space.get space.list space.authorize space.records.get
             space.records.list space.writers space.all space.members.list)
 
   @doc """
@@ -438,6 +447,10 @@ defmodule AtMcp.Spaces.Helper do
     |> put_present(:plcDirectoryUrl, plc)
     |> put_present(:handleResolver, handle_resolver)
     |> put_present(:signInBudget, Application.get_env(:at_mcp, :spaces_sign_in_budget))
+    # The terms the person responsible accepted (`at_mcp-accounts terms`):
+    # one file for the installation, which helpers with a state folder of
+    # their own (pairing, key checks) are told.
+    |> put_present(:termsFile, Keyword.get(opts, :terms_file))
     # The helper logs its own requests to the same file (AtMcp.RequestLog).
     |> put_present(:requestLog, AtMcp.RequestLog.path())
   end
