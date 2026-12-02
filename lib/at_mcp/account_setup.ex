@@ -1590,8 +1590,14 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Only the key is added, to the entry as it is now: anything changed while
+  # the pairing waited (its password, say) stays. An entry that gained a key
+  # meanwhile keeps it, and this one isn't saved.
   defp save_repaired(file, account, :keyless) do
-    case AccountConfig.update(file, account["id"], account) do
+    case AccountConfig.change(file, account["id"], fn
+           %{"key_file" => k} when is_binary(k) -> {:error, :key_added_meanwhile}
+           row -> {:ok, Map.put(row, "key_file", account["key_file"])}
+         end) do
       {:ok, _} = saved -> saved
       {:error, reason} -> {:error, {:not_saved_repair, reason}}
     end
@@ -2247,6 +2253,14 @@ defmodule AtMcp.AccountSetup do
     do:
       "#{message(reason)} Its key is in two places: #{pending_key}, which the pending pairing keeps, and a copy at #{target}, which couldn't be taken back. Run the same command again once that is fixed; it uses the same key."
 
+  defp message({:not_saved_repair, :not_found}),
+    do:
+      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept: run repair NAME --did <its DID> to save it under a name again; it signs in with the same key."
+
+  defp message({:not_saved_repair, :key_added_meanwhile}),
+    do:
+      "The account gained another login key while the pairing waited (key NAME --key-file, say), so this one wasn't saved over it. The pending pairing and its key are kept; nothing was changed."
+
   defp message({:not_saved_repair, reason}),
     do:
       "#{message(reason)} The agent's new key signs in, but the account wasn't saved to the accounts file. The pending pairing and its key are kept: once that is fixed, run the same repair command again; it signs in with the same key and saves the account."
@@ -2369,10 +2383,6 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:no_confirmed_principal),
     do: "ident.link confirms no principal for this agent. Give the principal with --principal."
-
-  defp message(:no_login_key),
-    do:
-      "This account has no login key, so it has nothing to repair. Use key NAME --key-file to give it one."
 
   defp message(:invalid_agent_name),
     do:

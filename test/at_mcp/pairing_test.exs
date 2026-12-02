@@ -2264,6 +2264,73 @@ defmodule AtMcp.PairingTest do
     assert saved["id"] == "scout"
   end
 
+  # A keyless entry's first key is placed as a new file, never over another
+  # key already at its path; and only the key is added to the entry as it is
+  # when the pairing ends, so a change made while it waited stays.
+  test "a keyless repair never places its key over another, and keeps what changed while it waited",
+       %{path: path} do
+    base = fakes()
+
+    plc_doc = %{
+      "alsoKnownAs" => ["at://scout.example", "https://ident.link/agent-of/" <> @principal],
+      "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => @service}]
+    }
+
+    entry = %{
+      "id" => "scout",
+      "did" => @agent,
+      "handle" => "scout.example",
+      "password" => "old-password",
+      "service" => @service
+    }
+
+    {:ok, _} = AtMcp.AccountConfig.add(path, entry)
+
+    # Another key at the agent's key path: refused, left alone, nothing saved.
+    target = AtMcp.Spaces.key_path(@agent)
+    File.write!(target, "another key")
+
+    get_json = fn
+      @plc <> "/" <> @agent -> {:ok, plc_doc}
+      url -> base.get_json.(url)
+    end
+
+    assert {:error, {:key_target_exists, _, _}} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"],
+               pairing: %{base | get_json: get_json}
+             )
+
+    assert File.read!(target) == "another key"
+    {:ok, [unchanged]} = AtMcp.AccountConfig.load(path)
+    refute Map.has_key?(unchanged, "key_file")
+
+    # The pending pairing is resumed below; the stray key moves aside.
+    File.rm!(target)
+
+    # The password changes while the pairing waits: the new one stays.
+    get_json = fn
+      @plc <> "/" <> @agent ->
+        {:ok, [current]} = AtMcp.AccountConfig.load(path)
+
+        {:ok, _} =
+          AtMcp.AccountConfig.update(path, "scout", Map.put(current, "password", "new-password"))
+
+        {:ok, plc_doc}
+
+      url ->
+        base.get_json.(url)
+    end
+
+    assert {:ok, %{key_file: ^target}} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"],
+               pairing: %{base | get_json: get_json}
+             )
+
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == target
+    assert saved["password"] == "new-password"
+  end
+
   # The DID's directory unreachable is said as that, not as a document
   # naming no PDS, and doesn't send the operator to --service.
   test "repair --did with the directory unreachable says so", %{path: path} do

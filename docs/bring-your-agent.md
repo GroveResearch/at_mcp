@@ -513,6 +513,9 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
   with `at_mcp-accounts reload`, and connect your host again with
   `at_mcp-accounts connection scout`, as in
   [4. Connect your host](#4-connect-your-host).
+  Giving a running agent a new key doesn't stop it, for now: the old key
+  is refused, but a session it already has keeps going. Stop it first. (A
+  change is coming that ends its sessions when it's re-keyed.)
 - **A first key for an agent saved with an app password only:**
   `at_mcp-accounts repair scout` works for it too. It makes the agent's key
   here, prints the link and code for its principal, and once the principal
@@ -520,11 +523,7 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
   `key_file`, keeping the rest. The agent then reaches groups, notes and its
   invite inbox through the key's OAuth session; an app password never does.
   Its DID under a new name (`repair other --did <its DID>`) points at the
-  saved name instead.
-
-  Giving a running agent a new key doesn't stop it, for now: the old key
-  is refused, but a session it already has keeps going. Stop it first. (A
-  change is coming that ends its sessions when it's re-keyed.)
+  saved name instead. Then run `at_mcp-accounts reload`, as for setup.
 - **Delete:** deletes the agent's account and repository (`delete_agent`).
   Its DID isn't deleted: the principal's recovery key still controls it.
 
