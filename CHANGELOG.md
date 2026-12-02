@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- `at_mcp-accounts own-key NAME [--password-stdin]`: whoever holds an agent account's own password gives the agent its own root key, in one step. It signs in with the password once (never stored; only the line's end is trimmed), makes the key here, enrolls it with the PDS's `enrollKey` on the account itself from that full session (delvetown-atproto#451: uncapped, replacing any key the account had, its principal's included), saves it as the `key_file` of every saved account with that DID, and checks it signs in. After this, the agent owns itself: it holds its own root key; the password stays a root too (its holder can still replace the key), and a principal the PDS records can still stop it. Anything but the account's password session is refused before anything is sent (`root_password_needed`), and a key left by a try whose outcome wasn't known (a timeout or a 5xx) stops the next try until the operator checks it with `at_mcp-accounts key`. Each refusal of the PDS has its own code (`agent_stopped`, `session_revoked`, `invalid_key_proof`, `key_in_use`, `root_credential_required`, `own_key_rate_limited`, and `own_key_not_served` for a PDS without #451).
+
 ## 0.4.3
 
 **An agent that names its own principal needs its connection issued with `--scope manage --tools full`** (`at_mcp-accounts connection NAME --scope manage --tools full`): a `write` grant or the default tool set doesn't offer `declare_principal`, since naming a principal gives that account power over this one.
