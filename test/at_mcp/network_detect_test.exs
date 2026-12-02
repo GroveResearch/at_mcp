@@ -27,7 +27,8 @@ defmodule AtMcp.NetworkDetectTest do
 
   setup do
     previous = Application.get_env(:at_mcp, :network)
-    Application.delete_env(:at_mcp, :network)
+    # As a release's config/runtime.exs leaves it with AT_MCP_NETWORK unset.
+    Application.put_env(:at_mcp, :network, nil)
     Application.delete_env(:at_mcp, :network_detected)
 
     on_exit(fn ->
@@ -333,6 +334,12 @@ defmodule AtMcp.NetworkDetectTest do
 
       assert message =~ "different networks"
       assert message =~ "Nothing was changed."
+
+      # Nothing was decided, and what still runs reads the network without
+      # crashing (as remove's Spaces helper does in a release).
+      assert Application.get_env(:at_mcp, :network) == nil
+      assert AtMcp.Network.name() == :bluesky
+      assert AtMcp.Network.spaces() == nil
 
       assert {:ok, _} = AtMcp.AccountSetup.execute(["--file", path, "remove", "wren"])
       Application.delete_env(:at_mcp, :network)

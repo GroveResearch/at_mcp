@@ -336,7 +336,14 @@ defmodule AtMcp.Network do
   """
   @spec name() :: atom()
   def name do
-    case Application.get_env(:at_mcp, :network, :bluesky) do
+    # Unset reads as nil too: config/runtime.exs sets `network: nil` when
+    # AT_MCP_NETWORK is unset, and a process that decides nothing (a
+    # command on accounts on several networks, which may only list or
+    # remove them; `bin/at_mcp eval`) reads it.
+    case Application.get_env(:at_mcp, :network) do
+      nil ->
+        :bluesky
+
       name when name in @names ->
         name
 
