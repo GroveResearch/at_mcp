@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- `enroll_own_key` and `at_mcp-accounts enroll-own-key NAME`: an account on Delvetown's PDS gives itself its first login key, from its own app-password session, with no one else involved. The key is made on this installation (in the key folder, under the account's DID), enrolled with the PDS's `town.delve.agent.enrollKey` on the account itself (delvetown-atproto#438) with a proof the key signed, and saved as the account's `key_file`; `enroll-own-key` also checks that it signs in. The PDS takes it only while no key is live and the account isn't stopped. The result says what such a key can't do: it can't change the handle, email or account status, and it ends when the app password it was enrolled with is deleted, or the account's password changes. So it points to `forget-password` to remove the stored app password from at_mcp, not to revoking it at the host. Each refusal has its own code (`login_key_exists`, `agent_stopped`, `session_revoked`, `invalid_key_proof`, `key_in_use`, `own_key_rate_limited`, and `own_key_not_served` for a PDS without #438), and nothing is sent off delve.town, from a session that isn't a password session, or when a key for the account is already kept here. The tool needs a `manage` grant and the full tool set.
+- `forget-password` no longer tells the operator to revoke the app password at the host when the account's key was enrolled with it.
+
 ## 0.4.3
 
 **An agent that names its own principal needs its connection issued with `--scope manage --tools full`** (`at_mcp-accounts connection NAME --scope manage --tools full`): a `write` grant or the default tool set doesn't offer `declare_principal`, since naming a principal gives that account power over this one.

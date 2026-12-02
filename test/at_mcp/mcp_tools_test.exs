@@ -467,6 +467,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"enroll_own_key", %{}},
     {"declare_principal", %{"principal" => "did:plc:boss"}},
     {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
     {"get_my_agents", %{}},

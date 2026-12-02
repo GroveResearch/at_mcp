@@ -8675,6 +8675,207 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # --- an account's own first login key ---
+
+  @doc """
+  Gives this account its own first login key, from its own app-password
+  session: the key is made on this installation, at `key_path/1`, and
+  enrolled with the town PDS's `enrollKey` on the account itself (#438),
+  with a proof the key signed (`iss` and `sub` the account's DID). The PDS
+  allows it only while no key is live in any of the account's slots and the
+  account isn't stopped; it notifies the account and its full principals.
+  From then on the Spaces helper signs the account in with the key
+  (`AtMcp.Spaces.Login`), and its operator can drop the app password
+  (`at_mcp-accounts forget-password`).
+
+  Refused before anything is sent: off the town's network, a session that
+  isn't the account's password session (the PDS takes only that for this),
+  or a key this installation already keeps for the account. Each refusal
+  of the PDS is said with what would change it.
+
+  `opts[:helper]` is the Spaces helper's call (`AtMcp.Spaces.Helper.call/2`
+  by default; `at_mcp-accounts enroll-own-key` passes its own).
+  """
+  def enroll_own_key(session, opts \\ []) do
+    helper = Keyword.get(opts, :helper, &Helper.call/2)
+    did = Session.did(session)
+
+    with {:ok, names} <- own_key_network(),
+         :ok <- password_session(session),
+         :ok <- no_key_kept(did),
+         {:ok, pds_did} <- pds_did(session) do
+      final = key_path(did)
+      next = final <> ".next"
+      File.rm(next)
+      method = names.agent <> ".enrollKey"
+
+      result =
+        with {:ok, login} <- helper.("key.generate", %{keyFile: next}),
+             {:ok, %{"proof" => proof}} <-
+               helper.("key.prove", %{
+                 keyFile: next,
+                 iss: did,
+                 sub: did,
+                 aud: pds_did,
+                 lxm: method
+               }) do
+          case AtMcp.ATProto.agent_route(session, method, %{
+                 "did" => did,
+                 "loginKey" => login["didKey"],
+                 "loginKeyProof" => proof
+               }) do
+            {:ok, answer} ->
+              File.rename!(next, final)
+
+              # The accounts that sign in as it from now on: those saved
+              # here without a key are pointed at it. A failure to save is
+              # said, not undone: the key is enrolled and kept at its path.
+              saved =
+                case AtMcp.AccountConfig.set_key_file(
+                       Keyword.get(opts, :accounts_file, AtMcp.AccountConfig.path()),
+                       did,
+                       final
+                     ) do
+                  {:ok, ids} -> ids
+                  {:error, _} -> nil
+                end
+
+              {:ok,
+               %{
+                 did: did,
+                 login_key: login["didKey"],
+                 fingerprint: AtMcp.Pairing.fingerprint(login["didKey"]),
+                 enrolled_at: field(answer, "enrolledAt", :enrolled_at),
+                 key_file: final,
+                 saved_as: saved
+               }}
+
+            {:error, reason} ->
+              failure = to_failure(reason)
+              {:error, own_key_refusal(failure) || failure}
+          end
+        end
+
+      # Nothing kept unless the PDS took it.
+      with {:error, _} <- result, do: File.rm(next)
+      result
+    end
+  end
+
+  defp own_key_network do
+    case AtMcp.Network.spaces() do
+      %{agent: _} = names ->
+        {:ok, names}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :spaces_not_served,
+           message:
+             "Nothing was sent: an account enrolls its own login key with delve.town's own PDS route (enrollKey), and at_mcp is on #{AtMcp.Network.label()}, which has none."
+         )}
+    end
+  end
+
+  defp password_session(%ProtoRune.Atproto.Session{}), do: :ok
+
+  defp password_session(_session),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :app_password_needed,
+         message:
+           "Nothing was sent: the PDS takes an account's own first login key only from its password session (an app password), and this account is signed in another way here. Its operator adds its app password (at_mcp-accounts add NAME --password-stdin) and runs at_mcp-accounts enroll-own-key NAME."
+       )}
+
+  defp no_key_kept(did) do
+    path = key_path(did)
+
+    if File.exists?(path),
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :key_kept_here,
+           message:
+             "Nothing was sent: this installation already keeps a login key for this account (#{path}). If it is enrolled, its operator points the account at it: at_mcp-accounts key NAME --key-file #{path}. If it isn't (a pairing that never finished), they move it aside and try again."
+         )},
+      else: :ok
+  end
+
+  # The PDS's refusals of a self enrollKey, by name, each with what would
+  # change it. Nothing changes on any of them. A PDS without #438 refuses an
+  # app-password session's call on itself as it always has: that is said as
+  # the PDS not offering it yet.
+  defp own_key_refusal(%Failure{detail: detail, status: status, message: message} = f) do
+    case own_key_said(own_key_error(error_name(detail), message), status) do
+      nil ->
+        nil
+
+      {code, message} ->
+        %{f | kind: :refused, detail: code, message: "Nothing changed: " <> message}
+    end
+  end
+
+  # A PDS without #438 fails an app password's self call in its auth check:
+  # 400 InvalidToken "Bad token scope" (an upgraded PDS never sends that pair
+  # on this route, only InvalidToken for a malformed token); a full session
+  # on an account with a principal gets NotPrincipal, which the self path of
+  # an upgraded PDS never sends. The access verifier's 401 ExpiredToken "This
+  # session was revoked" is a revocation, not a stale token: its refresh
+  # token is gone too.
+  defp own_key_error("InvalidToken", message) when is_binary(message) do
+    if message =~ ~r/bad token scope/i, do: "NotUpgraded", else: "InvalidToken"
+  end
+
+  defp own_key_error("NotPrincipal", _message), do: "NotUpgraded"
+
+  defp own_key_error("ExpiredToken", message) when is_binary(message) do
+    if message =~ ~r/session was revoked/i, do: "SessionRevoked", else: "ExpiredToken"
+  end
+
+  defp own_key_error(name, _message), do: name
+
+  defp own_key_said(name, _) when name in ["KeyPresent", "LoginKeyExists"],
+    do:
+      {:login_key_exists,
+       "this account already has a live login key, and only a first key can be enrolled this way, from an app password. If this installation doesn't have that key, its operator tells the town's operators."}
+
+  defp own_key_said("AgentStopped", _),
+    do:
+      {:agent_stopped,
+       "this account is stopped, and a stopped account can't give itself a key. Only its principal (or the town's operators) can start it again."}
+
+  defp own_key_said("SessionRevoked", _),
+    do:
+      {:session_revoked,
+       "this sign-in was made before the account's sessions were revoked (by its principal, or a cancelled declaration), so the PDS won't take it. Its operator signs it in again with a new app password, then enroll_own_key again."}
+
+  defp own_key_said("InvalidKeyProof", _),
+    do:
+      {:invalid_key_proof,
+       "the PDS didn't accept the new key's proof (it is good for 5 minutes, once). Trying again makes a new key and proof; if it fails again, check this machine's clock."}
+
+  defp own_key_said("KeyInUse", _),
+    do:
+      {:key_in_use,
+       "the PDS says this new key is enrolled on another account. Trying again makes another key."}
+
+  defp own_key_said("AppPasswordTooNew", _),
+    do:
+      {:app_password_too_new,
+       "the PDS takes a first login key only from an app password older than it requires, so that a password that leaked minutes ago can't take the account. Try again once the app password is old enough."}
+
+  defp own_key_said(_name, 429),
+    do: {:own_key_rate_limited, "the PDS is limiting key enrollments now. Try again later."}
+
+  defp own_key_said(name, status)
+       when name in ["NotUpgraded", "MethodNotImplemented"] or status in [404, 501],
+       do:
+         {:own_key_not_served,
+          "this account's PDS doesn't let an account enroll its own login key from an app password yet (it hasn't been upgraded for it). Try again once it has been."}
+
+  defp own_key_said(_name, _status), do: nil
+
   # --- an account naming its own principal ---
 
   @doc """

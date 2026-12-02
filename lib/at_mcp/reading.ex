@@ -2053,6 +2053,16 @@ defmodule AtMcp.Reading do
         ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal (declare_principal). Deleting the record withdraws it (com.atproto.repo.deleteRecord of link.ident.endorsement with the agent's DID as its key, from any atproto client; at_mcp's delete_record doesn't touch it): do that if a declaration was cancelled or never made, or the agent could declare this account again."
       ])
 
+  defp written_line("enroll_own_key", r),
+    do:
+      cat([
+        ~L"Enrolled this account's own login key (fingerprint ",
+        ident(r["fingerprint"]),
+        ~L"), kept on this installation at ",
+        ident(r["key_file"]),
+        ~L". The PDS notified the account and its principals. From the next sign-in at_mcp signs the account in with the key, so groups, notes and the invite inbox work. This key can post, read and use apps as the app password can; it can't change the account's handle, email or status, and it stops working if the app password it was enrolled with is deleted, or the account's password changes. So keep that app password at the PDS: its operator can remove it from at_mcp (at_mcp-accounts forget-password NAME), but not revoke it. Replacing this key is its principal's, or its full password's when it has no principal."
+      ])
+
   defp written_line("declare_principal", r),
     do:
       cat([

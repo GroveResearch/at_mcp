@@ -280,6 +280,10 @@
         "agent"
       ]
     },
+    "enroll_own_key": {
+      "arguments": {},
+      "required": []
+    },
     "feed_feedback": {
       "arguments": {
         "feed": "string",

@@ -4510,6 +4510,27 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "enroll_own_key",
+       write_description(
+         :enroll_own_key,
+         "Give this account its own first login key, from its app-password sign-in: the key is made and kept on this installation, and from then on the account signs in with it (groups, notes, the invite inbox). It can't change the handle, email or account status, and ends with that app password. Only while the account has no live key and isn't stopped. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:enroll_own_key, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:own_key))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(AtMcp.Effects.spaces(state.effects, :enroll_own_key, []), state)
+    end)
+  end
+
   tool "declare_principal",
        write_description(
          :declare_principal,

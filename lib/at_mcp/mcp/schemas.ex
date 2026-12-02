@@ -2336,6 +2336,23 @@ defmodule AtMcp.MCP.Schemas do
         "cid" => nullable_string()
       })
 
+  defp spaces_schema(:own_key),
+    do:
+      object(%{
+        "did" => nullable_string("This account's DID"),
+        "login_key" => nullable_string("The new login key's public half, as a did:key"),
+        "fingerprint" => nullable_string("The key's short fingerprint, XXXX-XXXX"),
+        "enrolled_at" => nullable_string(),
+        "key_file" =>
+          nullable_string("Where this installation keeps the key (readable by its user only)"),
+        "saved_as" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "The saved accounts now pointed at the key; null when the accounts file couldn't be written",
+          "items" => %{"type" => "string"}
+        }
+      })
+
   defp spaces_schema(:declaration),
     do:
       object(%{

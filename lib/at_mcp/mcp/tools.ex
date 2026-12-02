@@ -971,14 +971,46 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until the account's operator signs at_mcp in with an app password: tell the person who runs you."
   }
 
+  # enroll_own_key's refusals (`AtMcp.Spaces.enroll_own_key/2`), as
+  # declare_principal's are.
+  @own_key_refusals %{
+    login_key_exists: ~L"Don't enroll again: only a first key can be enrolled this way.",
+    session_revoked:
+      ~L"Trying again will not help until the account's operator signs it in again: tell the person who runs you.",
+    invalid_key_proof: ~L"Trying again once is safe: it makes a new key and proof.",
+    key_in_use: ~L"Trying again once is safe: it makes a new key.",
+    app_password_too_new: ~L"Trying again will not help until the app password is old enough.",
+    own_key_not_served: ~L"Trying again will not help until this PDS is upgraded.",
+    app_password_needed:
+      ~L"Trying again will not help until the account's operator adds its app password: tell the person who runs you.",
+    key_kept_here:
+      ~L"Trying again will not help until the account's operator uses or moves the key kept here: tell the person who runs you."
+  }
+
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
-      when detail in [:endorsement_unconfirmed, :rate_limited, :declaration_limit] or
+      when detail in [
+             :endorsement_unconfirmed,
+             :rate_limited,
+             :declaration_limit,
+             :own_key_rate_limited
+           ] or
+             is_map_key(@own_key_refusals, detail) or
              is_map_key(@adoption_refusals, detail) or
              is_map_key(@declaration_refusals, detail) do
     advice =
       case detail do
         :endorsement_unconfirmed ->
           wait(60)
+
+        :own_key_rate_limited ->
+          %{
+            retry: "after",
+            sentence: ~L"The PDS allows a limited number of key enrollments: try again later.",
+            fields: %{}
+          }
+
+        _ when is_map_key(@own_key_refusals, detail) ->
+          stop(Map.fetch!(@own_key_refusals, detail))
 
         :declaration_limit ->
           %{

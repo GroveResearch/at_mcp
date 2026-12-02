@@ -338,6 +338,29 @@ defmodule AtMcp.AccountConfig do
     end
   end
 
+  @doc """
+  Point every saved account with `did` and no login key at `key_file`, the
+  key the account just enrolled for itself (`AtMcp.Spaces.enroll_own_key/2`).
+  Answers the names it updated: none for an account not in the file (a
+  stdio account from the environment), which finds the key at its default
+  path anyway (`AtMcp.Spaces.key_path/1`). An account that names another
+  key keeps it.
+  """
+  def set_key_file(path, did, key_file) when is_binary(did) and is_binary(key_file) do
+    if File.exists?(path) do
+      mutate(path, fn accounts ->
+        ids = for a <- accounts, a["did"] == did, not is_binary(a["key_file"]), do: a["id"]
+
+        {:ok,
+         Enum.map(accounts, fn a ->
+           if a["id"] in ids, do: Map.put(a, "key_file", key_file), else: a
+         end), ids}
+      end)
+    else
+      {:ok, []}
+    end
+  end
+
   @doc "Save a notification destination without changing the account credentials."
   def set_delivery(path, id, delivery) do
     if valid_delivery?(delivery) do

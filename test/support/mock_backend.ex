@@ -554,6 +554,16 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
 
+  defp spaces_summary(:enroll_own_key, []),
+    do: %{
+      did: "did:plc:mock",
+      login_key: "did:key:zDnaeMock",
+      fingerprint: "AAAA-BBBB",
+      enrolled_at: "2026-12-02T17:30:00.000Z",
+      key_file: "/tmp/login-did_plc_mock.json",
+      saved_as: ["mock"]
+    }
+
   defp spaces_summary(:endorse_check, [agent]), do: %{agent: agent, handle: nil}
 
   defp spaces_summary(:write_endorsement, [%{agent: agent}]),

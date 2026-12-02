@@ -836,6 +836,23 @@ Structured content:
 - `state_space_ready` (boolean): accept_agent_handoff: the agent's state space under this account exists
 - `status` (string)
 
+## `enroll_own_key`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+(no fields)
+
+Structured content:
+
+- `did` (string): This account's DID
+- `enrolled_at` (string)
+- `fingerprint` (string): The key's short fingerprint, XXXX-XXXX
+- `key_file` (string): Where this installation keeps the key (readable by its user only)
+- `login_key` (string): The new login key's public half, as a did:key
+- `saved_as` (array): The saved accounts now pointed at the key; null when the accounts file couldn't be written
+
 ## `feed_feedback`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.

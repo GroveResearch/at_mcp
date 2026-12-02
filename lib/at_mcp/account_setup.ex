@@ -480,6 +480,53 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The account's own first login key, made here and enrolled with its own
+  # app-password session (`AtMcp.Spaces.enroll_own_key/2`): the key is saved
+  # as its key_file, and is checked to sign it in. Only for an account with
+  # a stored app password and no key here yet.
+  defp dispatch(["enroll-own-key", id], opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         :ok <- if(is_binary(current["key_file"]), do: {:error, :has_login_key}, else: :ok),
+         password when is_binary(password) <- current["password"] || {:error, :no_app_password},
+         {:ok, session} <- login(current["handle"], password, current["service"], dependencies),
+         :ok <-
+           if(ProtoRune.Session.did(session) == current["did"],
+             do: :ok,
+             else: {:error, :account_identity_changed}
+           ),
+         {:ok, enrolled} <-
+           pairing(dependencies, fn deps ->
+             enroll = Keyword.get(dependencies, :enroll_own_key, &AtMcp.Spaces.enroll_own_key/2)
+             enroll.(session, helper: deps.helper, accounts_file: path(opts))
+           end) do
+      signs_in? = match?({:ok, _}, key_login(current["did"], enrolled.key_file, dependencies))
+
+      {:ok,
+       %{
+         account: public(Map.put(current, "key_file", enrolled.key_file)),
+         key_file: enrolled.key_file,
+         fingerprint: enrolled.fingerprint,
+         enrolled_at: enrolled.enrolled_at,
+         signs_in_with_key: signs_in?,
+         message:
+           "Enrolled the account's own login key; it is kept at key_file. It can post, read and use apps as the app password can; it can't change the account's handle, email or status, and it stops working if the app password it was enrolled with is deleted at the PDS, or the account's password changes." <>
+             if(signs_in?,
+               do: "",
+               else:
+                 " It didn't sign in yet here; the running service tries it at its next sign-in."
+             ),
+         next:
+           reload_message() <>
+             " Then, if you like, remove the stored app password from this installation with forget-password #{id}; keep it at the PDS, since the key ends with it."
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
   # The account's stored app password removed, once its login key signs it
   # in now: from then on it signs in with the key alone, its public calls
   # through the key's OAuth session as its Spaces calls already are. Without
@@ -501,7 +548,7 @@ defmodule AtMcp.AccountSetup do
              file: path(opts),
              password_forgotten: true,
              message:
-               "The stored app password is removed; the account signs in with its login key alone. Revoke the app password at its host too, if nothing else uses it.",
+               "The stored app password is removed; the account signs in with its login key alone. If the key was enrolled with that app password (enroll-own-key), keep the app password at its host: the key ends with it. Otherwise revoke it there, if nothing else uses it.",
              next: reload_message()
            }}
         end
@@ -2085,6 +2132,8 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
+      enroll-own-key NAME    (makes the account's first login key here and enrolls
+                              it with its own app password, on delve.town)
       forget-password NAME   (removes the stored app password, once the account's
                               login key signs it in)
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
@@ -2295,6 +2344,14 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
+
+  defp message(:has_login_key),
+    do:
+      "This account already has a login key here, and enroll-own-key gives only a first key. Nothing was changed."
+
+  defp message(:no_app_password),
+    do:
+      "enroll-own-key signs in with the account's stored app password, and this account has none. Add it first: update NAME --password-stdin."
 
   defp message(:duplicate_did),
     do:
