@@ -381,7 +381,15 @@ defmodule AtMcp.MCP.ToolsTest do
          message: "Agent authorization is off on this server: agent sessions are suspended"
        ), "agents_suspended", "turn agent authorization back on"},
       {AtMcp.Effects.Failure.new(:auth_refused, status: 401, message: "Bad token"),
-       "credentials_refused", "signs it in again"}
+       "credentials_refused", "signs it in again"},
+      # An app password asking for what only the full sign-in may do, such
+      # as the PLC step that names a principal: the PDS's 400, said as what
+      # it is, never as a request to change (#410).
+      {AtMcp.Effects.Failure.new(:refused,
+         status: 400,
+         detail: "InvalidToken",
+         message: "Bad token scope"
+       ), "sign_in_scope_too_narrow", "main password"}
     ]
 
     for {failure, code, who} <- cases do
