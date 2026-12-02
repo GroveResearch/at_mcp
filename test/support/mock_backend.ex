@@ -556,6 +556,17 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:endorse_check, [agent]), do: agent
   defp spaces_summary(:write_endorsement, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
+  defp spaces_summary(:declare_check, [principal]), do: %{principal: principal, handle: nil}
+
+  defp spaces_summary(:write_declaration, [%{principal: principal}]),
+    do: %{
+      did: "did:plc:mock",
+      principal: principal,
+      principal_handle: nil,
+      status: "provisional",
+      cancel_until: "2026-12-03T16:00:00.000Z",
+      next: "provisional"
+    }
 
   defp spaces_summary(:levels_not_served?, []),
     do: Application.get_env(:at_mcp, :mock_levels_missing, false)
