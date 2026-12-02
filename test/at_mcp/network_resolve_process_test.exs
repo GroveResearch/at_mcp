@@ -34,6 +34,23 @@ defmodule AtMcp.NetworkResolveProcessTest do
     end
   end
 
+  test "detection reads an account that names no DID in a VM where nothing has made :did" do
+    # As at_mcp-stdio's one account: a handle, no DID, no service.
+    script = """
+    account = %{"handle" => "wren.bsky.social", "service" => nil}
+    IO.puts("RESULT " <> inspect(AtMcp.Network.Detect.decide([account], fn _ -> {:ok, "https://bsky.social"} end)))
+    """
+
+    {out, status} =
+      System.cmd("mix", ["run", "--no-start", "--no-compile", "-e", script],
+        env: [{"MIX_ENV", "test"}],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    assert out =~ "RESULT {:ok, :bluesky, {:accounts, 1}}"
+  end
+
   test "a PDS lookup works in a VM where no application has started" do
     {:ok, _} = Plug.Cowboy.http(Directory, [], port: 0, ref: :resolve_process_plc)
     on_exit(fn -> Plug.Cowboy.shutdown(:resolve_process_plc) end)

@@ -177,8 +177,12 @@ defmodule AtMcp.Network.Detect do
     end
   end
 
-  defp field(account, key),
-    do: Map.get(account, key) || Map.get(account, String.to_existing_atom(key))
+  # An account's field under its string key or its atom key, from a fixed
+  # table: never an atom made from a string, which in a fresh VM (stdio
+  # under a release's eval) may not exist yet.
+  @keys %{"id" => :id, "handle" => :handle, "did" => :did, "service" => :service}
+
+  defp field(account, key), do: Map.get(account, key) || Map.get(account, Map.fetch!(@keys, key))
 
   defp label(account) do
     id = field(account, "id")
