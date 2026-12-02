@@ -780,6 +780,25 @@ these commands with its handle filled in.
 3. It answers "Signed in. This sign-in lasts until DATE; run the same
    command again before then."
 
+For a script that can't hold the prompt open, the same sign-in runs in two
+steps, in two processes:
+
+```sh
+at_mcp-accounts login alice --begin
+# a person opens the printed url and approves; then, within 10 minutes:
+printf '%s\n' "$ADDRESS" | at_mcp-accounts login alice --finish --address-stdin
+```
+
+`--begin` prints the link (`url`), when it lapses (`expires_at`) and the
+next step. The sign-in's state, its PKCE verifier and DPoP key, waits in the
+state folder (`spaces/oauth-pending-sign-ins.json`, readable by the service's
+user alone) for at most 10 minutes, and `--finish` takes it out, once.
+`--finish --address-stdin` reads the address the browser ended on from
+standard input. That address carries the authorization code until it is
+used: pass it on standard input, never as an argument, and keep it out of
+logs. at_mcp never prints or keeps it. Both steps take the same account
+`login` does, and refuse one that signs in with a login key.
+
 The account keeps its app password for everything else. The session is kept
 in the state folder (`spaces/oauth-sessions.json`), and when it ends in
 `oauth-sign-ins.json`, both readable by the service's user alone.

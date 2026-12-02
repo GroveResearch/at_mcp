@@ -71,6 +71,9 @@ export class OAuthSessions {
   // permission set spelled out), and as another client the PDS refuses the
   // session's refresh and answers its revoke 200 having revoked nothing.
   readonly asked: FileStore<{ scope: string }>
+  // Browser sign-ins begun to be finished by another process (`begin` with
+  // persist): by state, each with its own PKCE and DPoP state, 0600.
+  readonly persisted: FileStore<{ scope: string; did: string; url: string; at: number; state: NodeSavedState | undefined }>
   /** Called with the account's DID whenever it gets a new session (a login). */
   onNewSession: (did: string) => void = () => {}
   #clients = new Map<string, NodeOAuthClient>()
@@ -89,6 +92,7 @@ export class OAuthSessions {
   constructor(readonly config: OAuthConfig) {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
     this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
+    this.persisted = new FileStore(`${config.stateDir}/oauth-pending-sign-ins.json`)
     this.budget = new SignInBudget(
       config.signInBudget?.max,
       config.signInBudget?.windowMs,
@@ -174,7 +178,8 @@ export class OAuthSessions {
    * browser ends on REDIRECT_URI, which loads nothing on a server; `finish`
    * takes that address.
    */
-  async begin({ account, did, scope }: { account: string; did: string; scope: string }) {
+  async begin({ account, did, scope, persist = false }: { account: string; did: string; scope: string; persist?: boolean }) {
+    if (persist) await this.#dropExpiredPersisted()
     for (const [state, p] of this.#pending) {
       if (Date.now() - p.at > PENDING_MS) {
         this.#pending.delete(state)
@@ -199,8 +204,40 @@ export class OAuthSessions {
       await client.abortRequest(url).catch(() => {})
       throw indeterminate('state_unknown', 'the sign-in could not be started: start it again')
     }
-    this.#pending.set(state, { scope, did, url, at: Date.now(), client, sessions })
+    const at = Date.now()
+    if (persist) {
+      // Finished by another process (`at_mcp-accounts login --finish`): the
+      // sign-in's state, its PKCE verifier and DPoP key included, is kept in
+      // a file only this user reads, for at most PENDING_MS, and taken out
+      // of it, once, by the finish.
+      const saved = await states.get(state)
+      await this.persisted.set(state, { scope, did, url: url.toString(), at, state: saved })
+    } else {
+      this.#pending.set(state, { scope, did, url, at, client, sessions })
+    }
     return { url: url.toString(), expiresInSeconds: PENDING_MS / 1000 }
+  }
+
+  // A persisted sign-in past PENDING_MS is dropped, finished or not.
+  async #dropExpiredPersisted() {
+    for (const state of await this.persisted.keys()) {
+      const p = await this.persisted.get(state)
+      if (!p || Date.now() - p.at > PENDING_MS) await this.persisted.del(state)
+    }
+  }
+
+  // A sign-in another process began and persisted, taken out of the file
+  // (once: a second finish with the same address finds nothing), as the
+  // pending sign-in this process would hold.
+  async #takePersisted(state: string) {
+    const p = await this.persisted.get(state)
+    if (!p) return undefined
+    await this.persisted.del(state)
+    const sessions = new MemoryStore<NodeSavedSession>()
+    const states = new MemoryStore<NodeSavedState>()
+    if (p.state) await states.set(state, p.state)
+    const client = this.#make(p.scope, sessions, states)
+    return { scope: p.scope, did: p.did, url: new URL(p.url), at: p.at, client, sessions }
   }
 
   /**
@@ -221,7 +258,7 @@ export class OAuthSessions {
       throw refused('not_a_redirect', `that is not the address the sign-in ends on (${REDIRECT_URI}?...)`)
     }
     const state = url.searchParams.get('state') ?? ''
-    const pending = this.#pending.get(state)
+    const pending = this.#pending.get(state) ?? (state ? await this.#takePersisted(state) : undefined)
     if (!state || !pending) throw refused('not_pending', 'that address is not from the sign-in started here: start it again')
     this.#pending.delete(state)
     const { client } = pending

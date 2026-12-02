@@ -31,7 +31,10 @@ defmodule AtMcp.AccountSetup do
     default: :boolean,
     remove_reader: :boolean,
     wake: :string,
-    show_secret: :boolean
+    show_secret: :boolean,
+    begin: :boolean,
+    finish: :boolean,
+    address_stdin: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -247,32 +250,26 @@ defmodule AtMcp.AccountSetup do
   # login key here (one on any host): groups, notes and the invite inbox
   # need one. The link is printed; the person approves at their own PDS and
   # pastes back the address the browser ended on.
+  #
+  # Split across two processes, for a script that can't hold a prompt open:
+  # --begin prints the link and keeps the sign-in's state (its PKCE verifier
+  # and DPoP key) 0600 in the state folder for at most 10 minutes; --finish
+  # --address-stdin reads the address the browser ended on from standard
+  # input, a secret it never prints or keeps, and finishes it.
   defp dispatch(["login", who], opts, dependencies) do
-    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+    with :ok <- login_mode(opts),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find_account(accounts, who),
          :ok <-
            if(is_binary(current["key_file"]),
              do: {:error, :signs_in_with_key},
              else: :ok
-           ),
-         sign_in = Keyword.get(dependencies, :browser_sign_in, &browser_sign_in/1),
-         {:ok, %{"did" => did}} <- sign_in.(current),
-         :ok <- same_account(did, current, dependencies) do
-      until = AtMcp.Spaces.SignIns.record(did, current["handle"])
-      date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
-
-      {:ok,
-       %{
-         account: public(current),
-         signed_in: true,
-         until: DateTime.to_iso8601(until),
-         message:
-           "Signed in. This sign-in lasts until #{date}; run the same command again before then.",
-         next: reload_message()
-       }}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :usage}
+           ) do
+      cond do
+        opts[:begin] -> begin_login(current, dependencies)
+        opts[:finish] -> finish_login(current, opts, dependencies)
+        true -> login(current, dependencies)
+      end
     end
   end
 
@@ -1772,9 +1769,133 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  defp login(current, dependencies) do
+    with sign_in = Keyword.get(dependencies, :browser_sign_in, &browser_sign_in/1),
+         {:ok, %{"did" => did}} <- sign_in.(current),
+         :ok <- same_account(did, current, dependencies) do
+      until = AtMcp.Spaces.SignIns.record(did, current["handle"])
+      date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
+
+      {:ok,
+       %{
+         account: public(current),
+         signed_in: true,
+         until: DateTime.to_iso8601(until),
+         message:
+           "Signed in. This sign-in lasts until #{date}; run the same command again before then.",
+         next: reload_message()
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # --begin and --finish are two halves of one sign-in: not both, and
+  # --address-stdin only with --finish.
+  defp login_mode(opts) do
+    cond do
+      opts[:begin] && opts[:finish] -> {:error, :usage}
+      opts[:address_stdin] && !opts[:finish] -> {:error, :usage}
+      opts[:finish] && !opts[:address_stdin] -> {:error, :address_stdin_required}
+      true -> :ok
+    end
+  end
+
+  defp begin_login(current, dependencies) do
+    begin = Keyword.get(dependencies, :begin_sign_in, &begin_sign_in(&1, dependencies))
+
+    with {:ok, %{"url" => url} = begun} <- begin.(current) do
+      minutes = div(begun["expiresInSeconds"] || 600, 60)
+
+      {:ok,
+       %{
+         account: public(current),
+         url: url,
+         expires_at:
+           DateTime.utc_now()
+           |> DateTime.add(minutes * 60, :second)
+           |> DateTime.truncate(:second)
+           |> DateTime.to_iso8601(),
+         next:
+           "Open url in a browser and approve the sign-in as @#{current["handle"]}. The browser then goes to an address starting http://127.0.0.1/callback, which may not load: within #{minutes} minutes, give that whole address to at_mcp-accounts login #{current["id"]} --finish --address-stdin on its standard input. The address is a secret until then: don't log it."
+       }}
+    end
+  end
+
+  defp finish_login(current, opts, dependencies) do
+    finish = Keyword.get(dependencies, :finish_sign_in, &finish_sign_in(&1, dependencies))
+
+    with {:ok, address} <- address(opts, dependencies),
+         {:ok, %{"did" => did}} <- finish.(address),
+         :ok <- same_account(did, current, dependencies) do
+      until = AtMcp.Spaces.SignIns.record(did, current["handle"])
+      date = Calendar.strftime(until, "%Y-%m-%d %H:%M UTC")
+
+      {:ok,
+       %{
+         account: public(current),
+         signed_in: true,
+         until: DateTime.to_iso8601(until),
+         message:
+           "Signed in. This sign-in lasts until #{date}; sign in again before then (login, or login --begin and --finish).",
+         next: reload_message()
+       }}
+    end
+  end
+
+  # The address the browser ended on, one line of standard input. It holds
+  # the authorization code: it is never printed, logged or kept.
+  defp address(_opts, dependencies) do
+    read = Keyword.get(dependencies, :address, fn -> IO.read(:stdio, :line) end)
+
+    case read.() do
+      line when is_binary(line) ->
+        case String.trim(line) do
+          "" -> {:error, :no_address}
+          address -> {:ok, address}
+        end
+
+      _ ->
+        {:error, :no_address}
+    end
+  end
+
   # The sign-in itself, with the helper on this installation's state folder,
   # where the running service's helper finds the session it makes. The
   # pending sign-in lives only in this process.
+  # The first half of a split sign-in: the link, with the sign-in's state
+  # kept by the helper for the second half, in another process.
+  defp begin_sign_in(account, dependencies) do
+    with_helper(dependencies, fn call ->
+      call.("oauth.begin", %{
+        account: account["did"] || account["handle"],
+        did: account["did"],
+        scope: AtMcp.Spaces.scope_for(account["did"], account["service"]),
+        persist: true
+      })
+    end)
+  end
+
+  # The second half: the helper takes the kept state out, once, and saves the
+  # session where the running service's helper finds it.
+  defp finish_sign_in(address, dependencies) do
+    with_helper(dependencies, fn call -> call.("oauth.finish", %{url: address}) end)
+  end
+
+  # The helper on this installation's state folder (a test's own helper
+  # options aside).
+  defp with_helper(dependencies, fun) do
+    opts = [name: nil] ++ Keyword.get(dependencies, :helper_opts, [])
+    {:ok, helper} = AtMcp.Spaces.Helper.start_link(opts)
+
+    try do
+      fun.(&AtMcp.Spaces.Helper.call(&1, &2, server: helper))
+    after
+      GenServer.stop(helper)
+    end
+  end
+
   defp browser_sign_in(account) do
     {:ok, helper} = AtMcp.Spaces.Helper.start_link(name: nil)
     call = &AtMcp.Spaces.Helper.call(&1, &2, server: helper)
@@ -1862,6 +1983,9 @@ defmodule AtMcp.AccountSetup do
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
+      login NAME|HANDLE --begin                  (the same, in two steps: prints
+      login NAME|HANDLE --finish --address-stdin  the link; then reads the address
+                                                 the browser ended on from stdin)
       setup NAME | --name NAME --principal HANDLE [--handle HANDLE] [--service URL]
                  [--wait-minutes N] [--wake CMD]
                  [--transport http|stdio] [--scope read|write|manage]
@@ -1893,6 +2017,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:signs_in_with_key),
     do:
       "This account signs in with its login key, which approves its OAuth sessions itself. Nothing was changed."
+
+  defp message(:address_stdin_required),
+    do:
+      "--finish reads the address the browser ended on from standard input: add --address-stdin. Nothing was saved."
 
   defp message(:no_address),
     do: "No address was pasted. Nothing was saved; run the command again to sign in."

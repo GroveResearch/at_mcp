@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, stat, writeFile, chmod } from 'node:fs/promises'
+import { mkdtemp, stat, writeFile, chmod, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Helper } from '../src/main.ts'
@@ -551,6 +551,57 @@ test('a sign-in a person approves in a browser: begun here, finished from the ad
 
   // Spent: the same address again is not pending.
   assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'not_pending')
+})
+
+// Begun by one process (at_mcp-accounts login --begin) and finished by
+// another (--finish): the pending state is kept 0600 in the state folder,
+// taken out once by the finish, and dropped past its 10 minutes.
+test('a browser sign-in begun with persist is finished by another helper on the same state folder, once', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  assert.ifError(begun.error)
+  const file = join(dir, 'oauth-pending-sign-ins.json')
+  assert.equal((await stat(file)).mode & 0o777, 0o600)
+  const landed = await personApproves(begun.result.url)
+
+  // Another process: a new helper on the same state folder.
+  const other = new Helper(() => {})
+  const otherCall = async (method: string, params: Record<string, unknown>) =>
+    JSON.parse((await other.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
+  assert.ifError((await otherCall('init', { stateDir: dir, userAgent: 'at_mcp/9.9.9', plcDirectoryUrl: pds.url, handleResolver: pds.url, allowHttp: true })).error)
+
+  const done = await otherCall('oauth.finish', { url: landed })
+  assert.ifError(done.error)
+  assert.equal(done.result.did, pds.did)
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, true)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {}, 'taken out of the file')
+
+  // Spent: the same address again, in either process, is not pending.
+  assert.equal((await otherCall('oauth.finish', { url: landed })).error.data.code, 'not_pending')
+  assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'not_pending')
+})
+
+test('a persisted browser sign-in past its 10 minutes is refused, and dropped', async () => {
+  await call('oauth.logout', { did: pds.did })
+  const begun = await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  const landed = await personApproves(begun.result.url)
+  const file = join(dir, 'oauth-pending-sign-ins.json')
+  const kept = JSON.parse(await readFile(file, 'utf8'))
+  for (const k of Object.keys(kept)) kept[k].at -= 11 * 60 * 1000
+  await writeFile(file, JSON.stringify(kept))
+  await chmod(file, 0o600)
+
+  assert.equal((await call('oauth.finish', { url: landed })).error.data.code, 'expired')
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, false)
+
+  // And a begin drops any other that lapsed.
+  await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  const again = JSON.parse(await readFile(file, 'utf8'))
+  for (const k of Object.keys(again)) again[k].at -= 11 * 60 * 1000
+  await writeFile(file, JSON.stringify(again))
+  await chmod(file, 0o600)
+  await call('oauth.begin', { account: pds.handle, did: pds.did, scope: SCOPE, persist: true })
+  assert.equal(Object.keys(JSON.parse(await readFile(file, 'utf8'))).length, 1)
 })
 
 test('a browser sign-in turned down says so, and holds no session', async () => {

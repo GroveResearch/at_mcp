@@ -84,6 +84,10 @@ const methods = {
     return { did: asked, held: asked === did || (fixture().held ?? []).includes(asked) }
   },
   'oauth.approveFor': (p) => ({ approved: true, delivered: true, status: 200 }),
+  // A browser sign-in: the link, then the account the address it ended on
+  // signs in as (`signs_in_as` where a test says so).
+  'oauth.begin': (p) => ({ url: `https://pds.invalid/oauth/authorize?request_uri=urn:${p.did}`, expiresInSeconds: 600 }),
+  'oauth.finish': (p) => ({ did: fixture().signs_in_as ?? did, scope: currentScope, expiresAt: null }),
   // An outside app's request, as the authorization server previews it; the
   // login hint from the URL's own hint= parameter, for tests.
   'oauth.previewApp': (p) => ({
