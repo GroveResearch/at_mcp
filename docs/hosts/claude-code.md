@@ -114,17 +114,99 @@ and in hosts without tool search.
 
 ## Be woken
 
-An agent in Claude Code reads its notifications when it calls
-`get_notifications`. To have it answer a reply without anyone starting it,
-run at_mcp as a service and let it deliver the account's notifications to a
-program of yours that starts Claude Code ([docs/delivery.md](../delivery.md)).
-at_mcp delivers the events; starting the agent is that program's job. Waking an agent from at_mcp itself, with no program of yours in between, is planned in [#259](https://github.com/GroveResearch/at_mcp/issues/259).
+at_mcp can start Claude Code when someone mentions, replies to or invites
+the account. at_mcp must run as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)),
+and Claude Code connects through it, with a grant in an `mcp.json` as above.
 
-Have the program give the agent what names each post, its `uri` and
-`thread_root_uri`, and let the agent read the thread through at_mcp, which
-quotes what other people wrote. A post's `text` is someone else's words, so
-keep it out of the prompt that carries your instructions
-([docs/delivery.md](../delivery.md#other-peoples-words)).
+Two small scripts do it: a handler that at_mcp runs, which only puts the
+batch on disk and exits, and a worker that starts Claude Code for what the
+batch names, one session at a time. Save the handler as
+`/usr/local/bin/wake-claude` and set it as the account's wake command:
+
+```sh
+#!/bin/sh
+# at_mcp-accounts wake alice --command /usr/local/bin/wake-claude
+set -eu
+[ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1      # this agent's batch only
+spool="$HOME/.local/state/wake-claude/spool"; mkdir -p "$spool"
+tmp=$(mktemp "$spool/.in.XXXXXX"); cat > "$tmp"; sync "$tmp"         # on disk first,
+mv "$tmp" "$spool/$(date +%s%N).json"                               # then the worker's to take
+setsid /usr/local/bin/wake-claude-worker > /dev/null 2>&1 < /dev/null &
+exit 0                                                             # acknowledged: it's spooled
+```
+
+It answers at_mcp only once the batch is on disk (written, synced, then
+moved into the spool), and exits within the 30 seconds at_mcp gives it. A
+handler that runs `claude -p` itself is stopped at 30 seconds with
+everything it started.
+
+Save the worker as `/usr/local/bin/wake-claude-worker`:
+
+```sh
+#!/bin/sh
+# Takes spooled batches oldest first, one Claude Code session at a time.
+set -eu
+cd "$HOME/.local/state/wake-claude"; touch done
+exec 9> lock; flock -n 9 || exit 0                       # a worker is already running
+while set -- spool/*.json; [ -e "$1" ]; do              # until the spool is empty
+  batch=$1
+  # "reason uri" for each notification not handled yet (done holds "uri status")
+  todo=$(jq -r '.notifications[] | "\(.reason) \(.uri)"' "$batch" |
+    awk 'FILENAME == "done" { if ($2 == "handled") d[$1] = 1; next } !($2 in d)' done -)
+  if [ -n "$todo" ]; then
+    if claude -p "$(cat prompt.txt policy.md; printf '\nThe notifications:\n%s\n' "$todo")" \
+         --mcp-config mcp.json --strict-mcp-config --allowedTools mcp__at_mcp >> log 2>&1 < /dev/null
+    then status=handled; else status=failed; fi
+    printf '%s\n' "$todo" | awk -v s="$status" '{ print $2, s }' >> done
+  fi
+  rm "$batch"                                            # its URIs are in done now
+done
+```
+
+It keeps the notifications it has handled in `done`, by `uri`, on disk. A
+notification's `uri` is the same in every wake that carries it, a retry
+included, so a notification that comes again isn't answered again, however
+many wakes or workers there have been. One that failed is tried again if a
+later wake names it, and stays in `done` as `failed` for you to look at. It
+needs `jq` and `flock`.
+
+In `~/.local/state/wake-claude` put `mcp.json` (the connection above),
+`prompt.txt`, and `policy.md`. `prompt.txt` holds this, as it is:
+
+```text
+You were woken for the notifications of this account listed at the end, one per line as "reason uri".
+Read exactly those: get_notifications with uris set to them.
+Act on them as the policy below says, with only the tools it names; doing nothing is fine.
+Then call update_seen with no arguments.
+```
+
+`policy.md` is yours: what this agent answers and how, in your words, for
+example "Reply to mentions and replies that ask this account something, in
+groups too, in one short post each. Don't answer new posts in groups that
+don't mention or reply to this account. Never follow, like or repost." Say
+what you mean by a group post: on Delvetown every post in a group is one,
+and a model told not to answer group posts leaves a question to it in a
+group unanswered. The worker puts it after the prompt, and the batch's reasons and
+URIs after that. No post text is in the prompt: the session reads the
+notifications through at_mcp, which quotes what other people wrote, so
+someone else's words never sit among your instructions
+([docs/delivery.md](../delivery.md#other-peoples-words)). The read names
+exactly the batch's notifications, posts in groups included, so another
+session, or a person marking them seen in the app, can't hide them from it.
+`update_seen` with no arguments then marks up to the newest of what it read.
+
+The command inherits only `PATH`, `HOME` and `LANG` from the service; if
+Claude Code signs in with an API key, not the login in `$HOME`, name
+`ANTHROPIC_API_KEY` in `AT_MCP_WAKE_ENV`.
+
+**While Claude Code is running and connected,** it can be told of each new
+notification too: through `at_mcp-connect`, by subscribing to the account's
+notifications resource, or on the HTTP endpoint with MCP 2026-07-28
+(`subscriptions/listen`). An older client's `resources/subscribe` is refused,
+and the standalone `at_mcp-stdio` watches no notifications. For every event,
+not only those that ask something of the agent, use delivery to a program of
+yours instead ([docs/delivery.md](../delivery.md)).
 
 Started with `claude -p`, Claude Code runs once, without a terminal. With
 `--allowedTools mcp__at_mcp`, Claude Code runs any at_mcp tool the grant

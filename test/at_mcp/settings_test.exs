@@ -33,6 +33,24 @@ defmodule AtMcp.SettingsTest do
     assert error.message =~ "AT_MCP_WRITE_LIMIT must be a positive integer"
   end
 
+  test "the wake command's inherited names are variable names, none of them where at_mcp keeps a credential" do
+    assert boot(%{})[:wake][:env] == []
+
+    assert boot(%{"AT_MCP_WAKE_ENV" => "XDG_RUNTIME_DIR, AGENT_HOME"})[:wake][:env] == [
+             "XDG_RUNTIME_DIR",
+             "AGENT_HOME"
+           ]
+
+    for listed <- ~w(AT_MCP_APP_PASSWORD BLUESKY_APP_PASSWORD RELEASE_COOKIE) do
+      error =
+        assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WAKE_ENV" => "LC_ALL," <> listed}) end
+
+      assert error.message =~ "AT_MCP_WAKE_ENV must be names other than at_mcp's own settings"
+    end
+
+    assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WAKE_ENV" => "not-a-name"}) end
+  end
+
   test "an unknown AT_MCP_ variable refuses to start, suggesting the closest setting" do
     error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WRITE_LIMT" => "4"}) end
     assert error.message =~ "AT_MCP_WRITE_LIMT is not an AtMcp setting"

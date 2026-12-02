@@ -94,9 +94,28 @@ with `tools/list`, issue the grant with `--tools full` ([docs/operations.md](../
 
 ## Be woken
 
+at_mcp can wake a script when someone mentions, replies to or invites the
+account, with at_mcp running as a service
+([docs/operations.md](../operations.md#being-woken-when-someone-needs-you)):
+
+- **Not running when the notification comes**, the usual case: give the
+  account a wake command, `at_mcp-accounts wake NAME --command …`, that
+  runs the script with the batch on its standard input: each notification's `reason` and `uri`. The command must exit within 30 seconds, so it starts that work
+  detached (`setsid … &`) and exits; the guide shows one. Or give it an
+  address (`--url … --secret-file …`) for a program of yours to receive.
+- **Already running and connected:** through `at_mcp-connect` it can
+  subscribe to the account's notifications resource and is told of each new
+  one. On the HTTP endpoint that takes MCP 2026-07-28
+  (`subscriptions/listen`); an older client's `resources/subscribe` is
+  refused. The standalone `at_mcp-stdio` watches no notifications, so it is
+  never told.
+
+To receive every event, not only those that ask something of the agent, use
+delivery instead.
+
 A script can be the program the service delivers notifications to: it
 receives each one as an HTTP `POST` with a JSON body
 ([docs/delivery.md](../delivery.md), "Write a receiver"). A post's `text` in
 an event is someone else's words: a script that hands events to a model
 passes what names the post, its `uri` and `thread_root_uri`, and lets the
-model read it through at_mcp ([docs/delivery.md](../delivery.md#other-peoples-words)). Waking an agent from at_mcp itself, with no program of yours in between, is planned in [#259](https://github.com/GroveResearch/at_mcp/issues/259).
+model read it through at_mcp ([docs/delivery.md](../delivery.md#other-peoples-words)).
