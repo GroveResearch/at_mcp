@@ -366,7 +366,8 @@ reading it back.
 ## Networks
 
 The network is a value in `AtMcp.Network`, set by `AT_MCP_NETWORK` or
-`config :at_mcp, network:`. Every method name, record type and post limit
+`config :at_mcp, network:`, or detected before the process starts from the
+PDS its accounts are hosted on, delve with none (`AtMcp.Network.Detect`). Every method name, record type and post limit
 comes from it, and `AtMcp.ATProto` builds every record and request from it.
 `com.atproto.*` and `chat.bsky.*` names stay literal, since both networks
 share them. The table of methods missing on each network, in
@@ -381,8 +382,10 @@ uses Bluesky's records for follows, blocks and self-labels.
 [delvetown.md](delvetown.md#delvetowns-record-types) links to the published
 lexicons.
 
-`AT_MCP_NETWORK` applies to a whole installation. An account's host and an
-installation's network are separate settings. To support another network, a
+The network applies to a whole installation: one process runs one network,
+so accounts hosted on different networks stop detection and need
+`AT_MCP_NETWORK` (or a file each). An account's host decides the network only
+when `AT_MCP_NETWORK` doesn't. To support another network, a
 contributor adds its names and limits to `AtMcp.Network`, along with any
 tools specific to it.
 

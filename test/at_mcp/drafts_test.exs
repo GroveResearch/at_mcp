@@ -65,7 +65,7 @@ defmodule AtMcp.DraftsTest do
   describe "on the wire" do
     setup context do
       Application.put_env(:at_mcp, :network, context[:network] || :bluesky)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       :ok
     end
 

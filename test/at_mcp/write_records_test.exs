@@ -187,7 +187,7 @@ defmodule AtMcp.WriteRecordsTest do
 
   setup context do
     Application.put_env(:at_mcp, :network, context[:network] || :delve)
-    on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
 
     calls = start_supervised!({Agent, fn -> [] end})
     ref = :"write_records_#{System.unique_integer([:positive])}"

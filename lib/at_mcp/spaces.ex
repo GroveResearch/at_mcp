@@ -6041,7 +6041,10 @@ defmodule AtMcp.Spaces do
   @doc false
   # The configured group host's URL and DID (from its describeServer).
   def group_host do
-    case Application.get_env(:at_mcp, :group_host) do
+    # AT_MCP_GROUP_HOST, else the running network's own: a network detected
+    # at start (AtMcp.Network.Detect) gives its group host as one set does.
+    case Application.get_env(:at_mcp, :group_host) ||
+           AtMcp.Network.default_group_host(AtMcp.Network.name()) do
       nil ->
         {:error,
          Failure.new(:refused,

@@ -77,6 +77,10 @@ defmodule AtMcp.CLI do
         :ok ->
           %{ok: true}
 
+        # With at_mcp's own words where it has them (a network mismatch).
+        {:error, {category, detail}} when is_binary(detail) ->
+          %{ok: false, error: to_string(category), message: detail}
+
         {:error, {category, _detail}} ->
           %{ok: false, error: to_string(category)}
 

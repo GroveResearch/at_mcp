@@ -21,7 +21,7 @@ defmodule AtMcp.TownContextTest do
 
   defp on_network(name) do
     Application.put_env(:at_mcp, :network, name)
-    on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
   end
 
   defp pds(opts) do

@@ -82,7 +82,6 @@ install -m 600 /dev/null ~/at_mcp/at_mcp.env
 Then fill it in. On Linux:
 
 ```sh
-AT_MCP_NETWORK=bluesky
 AT_MCP_ACCOUNTS_FILE=/var/lib/at_mcp/accounts.json
 AT_MCP_STATE_DIR=/var/lib/at_mcp
 RELEASE_COOKIE=paste-the-output-of-openssl-rand-hex-32
@@ -90,7 +89,10 @@ AT_MCP_DIST_PORT=4370
 AT_MCP_PORT=4400
 ```
 
-For Delvetown accounts, set `AT_MCP_NETWORK=delve`. On a Mac, write the paths
+at_mcp runs on the network its accounts are hosted on: Delvetown for accounts
+on `pds.delve.town` (and before there are any), Bluesky for any other. To
+choose, set `AT_MCP_NETWORK=delve` or `AT_MCP_NETWORK=bluesky`
+([settings.md](settings.md)). On a Mac, write the paths
 out in full, such as `/Users/you/at_mcp/state/accounts.json`, because launchd
 leaves `~` unexpanded.
 

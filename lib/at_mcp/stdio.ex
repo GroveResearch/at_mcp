@@ -20,6 +20,15 @@ defmodule AtMcp.Stdio do
     Logger.configure(level: :none)
 
     opts = account_options!()
+
+    # Its one account's network, unless AT_MCP_NETWORK sets it, before the
+    # state folder below (named with the network's default PDS) or anything
+    # else reads it (AtMcp.Network.Detect).
+    case AtMcp.Network.Detect.ensure([%{"handle" => opts[:handle], "service" => opts[:service]}]) do
+      :ok -> :ok
+      {:error, message} -> fail(message <> " Nothing was started.")
+    end
+
     Application.put_env(:at_mcp, :boot_from_env, false)
     Application.put_env(:at_mcp, :start_mcp, false)
     Application.put_env(:at_mcp, :jetstream_enabled, false)
