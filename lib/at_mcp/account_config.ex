@@ -30,7 +30,7 @@ defmodule AtMcp.AccountConfig do
   """
 
   @fields ~w(id handle did password service)
-  @optional ~w(delivery write_quota key_file rotation_key wake)
+  @optional ~w(delivery write_quota key_file rotation_key wake tos_hash)
 
   @doc "Configuration path: `:accounts_file` (`AT_MCP_ACCOUNTS_FILE`), or a per-user default."
   def path do
@@ -296,6 +296,7 @@ defmodule AtMcp.AccountConfig do
       Enum.sort(Map.keys(Map.drop(account, @optional))) == Enum.sort(required) and
         valid_key_file?(Map.get(account, "key_file", :none)) and
         valid_rotation_key?(Map.get(account, "rotation_key", :none)) and
+        valid_tos_hash?(Map.get(account, "tos_hash", :none)) and
         Enum.all?(
           required,
           &(is_binary(account[&1]) and String.valid?(account[&1]) and
@@ -319,6 +320,22 @@ defmodule AtMcp.AccountConfig do
     do: String.valid?(path) and Path.type(path) == :absolute
 
   defp valid_key_file?(_), do: false
+
+  # The terms an account consented to at Welcome Mat signup: base64url of a
+  # SHA-256, as its wm+jwt carries it.
+  defp valid_tos_hash?(:none), do: true
+  defp valid_tos_hash?(h) when is_binary(h), do: Regex.match?(~r/\A[A-Za-z0-9_-]{43}\z/, h)
+  defp valid_tos_hash?(_), do: false
+
+  @doc "The terms hash the saved account with `did` consented to at signup, or nil."
+  def tos_hash(did, path \\ path()) do
+    with {:ok, accounts} <- load(path),
+         %{"tos_hash" => h} <- Enum.find(accounts, &(&1["did"] == did)) do
+      h
+    else
+      _ -> nil
+    end
+  end
 
   # Only the public half: a did:key, never a key file.
   defp valid_rotation_key?(:none), do: true

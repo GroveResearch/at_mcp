@@ -55,7 +55,14 @@ export type Credentials = {
   expiresAt: string | null
 }
 
-export type Relogin = { account: string; keyFile: string; scope: string; priority?: boolean }
+export type Relogin = {
+  account: string
+  keyFile: string
+  scope: string
+  priority?: boolean
+  /** The terms the account consented to at Welcome Mat signup, sent in its wm+jwt. */
+  tosHash?: string
+}
 
 const scopeSet = (s: string) => new Set(s.split(/\s+/).filter(Boolean))
 const sameScopes = (a: string, b: string) => {
@@ -297,7 +304,7 @@ export class OAuthSessions {
   }
 
   /** Logs `account` in with the key at `keyFile`, for `scope`. */
-  async login({ account, keyFile, scope, priority = false }: Relogin) {
+  async login({ account, keyFile, scope, priority = false, tosHash }: Relogin) {
     const key = await loadKey(keyFile)
     const client = this.client(scope)
     // Held by the budget: send nothing, not even the unsigned requests
@@ -327,6 +334,7 @@ export class OAuthSessions {
       scope,
       account,
       priority,
+      tosHash,
     })
       .then((location) => location.searchParams)
       .catch(async (err) => {
@@ -365,6 +373,8 @@ export class OAuthSessions {
       redirectOrigin?: string
       /** An operator's sign-in: not held by this process's own budget (`SignInBudget.take`). */
       priority?: boolean
+      /** The account's consented terms hash; the helper's configured one otherwise. */
+      tosHash?: string
     },
   ): Promise<URL> {
     // Held by the budget: send nothing, not even the preview. login()
@@ -425,7 +435,7 @@ export class OAuthSessions {
       // The PDS counts every signed authorize against the address, a refused
       // one too: none is sent past this process's budget.
       this.budget.take(expected.priority)
-      const token = await wmToken(key, url.origin, { tosHash: this.config.tosHash })
+      const token = await wmToken(key, url.origin, { tosHash: expected.tosHash ?? this.config.tosHash })
       const proof = await dpopProof(key, 'GET', url, { accessToken: token, nonce })
       const res = await fetch(url, {
         headers: { authorization: `DPoP ${token}`, dpop: proof, accept: 'application/json' },
@@ -447,7 +457,7 @@ export class OAuthSessions {
         continue
       }
       if (res.status === 401 && err.error === 'tos_changed') {
-        throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
+        throw refused('tos_changed', `the service changed its terms; the account consents to them again with its own key before it can sign in: read ${url.origin}/tos, then at_mcp-accounts signup NAME --reconsent`)
       }
       // A deactivated principal's agent is paused, not revoked: its key and
       // sessions work again once that account is reactivated.

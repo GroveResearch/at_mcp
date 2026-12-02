@@ -42,6 +42,8 @@ defmodule AtMcp.Spaces.Login do
       priority: opts[:priority] == true
     }
 
+    relogin = with_tos_hash(relogin, did)
+
     result =
       if is_binary(did) do
         # `refresh: true`: refreshed first, never a kept session's token as
@@ -85,6 +87,15 @@ defmodule AtMcp.Spaces.Login do
     Helper.call("oauth.credentials", params)
   end
 
+  # An account that signed itself up (Welcome Mat) sends the terms it
+  # consented to in its signed authorize; others send none.
+  defp with_tos_hash(relogin, did) do
+    case is_binary(did) && AtMcp.AccountConfig.tos_hash(did) do
+      h when is_binary(h) -> Map.put(relogin, :tosHash, h)
+      _ -> relogin
+    end
+  end
+
   defp relogin_for(did) do
     case AtMcp.AccountConfig.with_key(did) do
       {:ok, account} ->
@@ -93,6 +104,11 @@ defmodule AtMcp.Spaces.Login do
           keyFile: account["key_file"],
           scope: AtMcp.Spaces.scope_for(did, account["service"])
         }
+        |> then(fn r ->
+          if is_binary(account["tos_hash"]),
+            do: Map.put(r, :tosHash, account["tos_hash"]),
+            else: r
+        end)
 
       _ ->
         path = AtMcp.Spaces.key_path(did)

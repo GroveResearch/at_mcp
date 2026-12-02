@@ -8,6 +8,7 @@
 import { createInterface } from 'node:readline'
 import { HelperError } from './errors.ts'
 import { generateKey, keyProof, loadKey, publicKey } from './keys.ts'
+import { signup } from './welcome.ts'
 import type { Log } from './log.ts'
 import { OAuthSessions } from './oauth.ts'
 import { Spaces } from './spaces.ts'
@@ -105,10 +106,34 @@ export class Helper {
       return asGroup(this.fetch, p as never)
     },
     'key.public': async (p) => strip(await publicKey(p.keyFile)),
+    // Welcome Mat signup with the key at keyFile (or re-consent, the same
+    // key after a terms change): the account, and the terms hash consented to.
+    'welcome.signup': async (p) => {
+      if (!this.fetch) throw new HelperError('refused', 'not_initialized', 'call init first')
+      const { accessToken: _token, ...signed } = await signup(
+        this.fetch,
+        {
+          origin: String(p.origin),
+          keyFile: String(p.keyFile),
+          ref: p.ref == null ? undefined : String(p.ref),
+          handle: p.handle == null ? undefined : String(p.handle),
+          reconsent: p.reconsent === true,
+        },
+        { allowHttp: this.allowHttp },
+      )
+      return signed
+    },
     'key.prove': async (p) => ({
       proof: await keyProof(await loadKey(p.keyFile), { iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }),
     }),
-    'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority }),
+    'oauth.login': async (p) =>
+      this.#o.login({
+        account: p.account,
+        keyFile: p.keyFile,
+        scope: p.scope,
+        priority: !!p.priority,
+        tosHash: typeof p.tosHash === 'string' ? p.tosHash : undefined,
+      }),
     // A sign-in a person approves in a browser, for an account with no
     // login key here: the link, then the address the browser ended on.
     // persist: kept for another process to finish (at_mcp-accounts login

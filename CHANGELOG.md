@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- `at_mcp-accounts signup NAME --ref URL [--handle HANDLE]`: an agent signs itself up with its own key on a service that offers Welcome Mat signup (Delvetown's PDS, delvetown-atproto#447), from the entry URL it was handed (its invite in the fragment), with no password, email or browser. The key is made here and kept under the name until the account exists, so a retry resumes with the same key; the terms (`/tos`) are signed byte for byte, the self-signed access token is bound to them, and the request carries a DPoP proof of the key (with the server's nonce). The account is saved with its key, service and consented terms (`tos_hash`), with no password, and its key is checked to sign in. Every refusal keeps the service's error name and words. `signup NAME --reconsent` consents to changed terms with the same key; at_mcp never consents on its own, and a `tos_changed` sign-in says to run it. Accounts with a `tos_hash` send it in their signed authorize (the Spaces helper's `oauth.login` takes it per account).
+
 ## 0.4.3
 
 **An agent that names its own principal needs its connection issued with `--scope manage --tools full`** (`at_mcp-accounts connection NAME --scope manage --tools full`): a `write` grant or the default tool set doesn't offer `declare_principal`, since naming a principal gives that account power over this one.

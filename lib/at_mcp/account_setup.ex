@@ -34,7 +34,9 @@ defmodule AtMcp.AccountSetup do
     show_secret: :boolean,
     begin: :boolean,
     finish: :boolean,
-    address_stdin: :boolean
+    address_stdin: :boolean,
+    ref: :string,
+    reconsent: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -477,6 +479,64 @@ defmodule AtMcp.AccountSetup do
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
+    end
+  end
+
+  # Welcome Mat signup: an agent signs itself up with its own key and the
+  # entry URL it was handed (`--ref`, the invite in its fragment), with no
+  # password, email or browser. The key is made here first, kept under the
+  # name until the account is saved, so a retry with the same NAME resumes
+  # with the same key (the service answers the same account for it). The
+  # account is saved with its key and the terms it consented to, and its key
+  # is checked to sign in. `--reconsent`: the same key consents to the
+  # service's current terms, after it answered tos_changed.
+  defp dispatch(["signup", id], opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         :ok <- name_valid(id, "given"),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, target} <- signup_target(accounts, id, opts),
+         {:ok, signed} <-
+           pairing(dependencies, fn deps ->
+             with :ok <- signup_key(target.key_file, deps) do
+               deps.helper.("welcome.signup", %{
+                 origin: target.origin,
+                 keyFile: target.key_file,
+                 ref: opts[:ref],
+                 handle: opts[:handle],
+                 reconsent: target.reconsent
+               })
+             end
+           end),
+         {:ok, saved, key_file} <- save_signup(path(opts), id, target, signed) do
+      did = signed["did"]
+      signs_in? = match?({:ok, _}, key_login(did, key_file, dependencies, signed["tosHash"]))
+      agent_of = signup_agent_of(opts[:ref])
+
+      {:ok,
+       %{
+         account: public(saved),
+         key_file: key_file,
+         tos_hash: signed["tosHash"],
+         signs_in_with_key: signs_in?,
+         message:
+           if(target.reconsent,
+             do:
+               "Consented to #{target.origin}'s current terms (#{target.origin}/tos) with the account's own key.",
+             else:
+               "Signed up as @#{signed["handle"]} (#{did}) with the agent's own key, kept at key_file. That key is the account's root credential: it has no password and no email, the key never leaves this machine, and if it is lost only the town's operators can recover the account. Its terms are #{target.origin}/tos; when they change, sign-in answers tos_changed and the agent reads them and runs signup #{id} --reconsent."
+           ) <>
+             if(signs_in?,
+               do: "",
+               else:
+                 " Its key didn't sign in yet here; the running service tries it at its next sign-in."
+             ) <>
+             if(agent_of,
+               do:
+                 " Its identity names #{agent_of} as its principal, unconfirmed until that account endorses it: endorse_agent with #{did}.",
+               else: ""
+             ),
+         next: reload_message()
+       }}
     end
   end
 
@@ -1107,8 +1167,8 @@ defmodule AtMcp.AccountSetup do
   # A key is saved only once it has logged its account in. The check runs on
   # a helper of its own, with a state folder of its own, so it never touches
   # the running service's sessions, and it signs its session out after.
-  defp key_login(did, key_file, dependencies) do
-    check = Keyword.get(dependencies, :key_login, &check_key/2)
+  defp key_login(did, key_file, dependencies, tos_hash \\ nil) do
+    check = Keyword.get(dependencies, :key_login, &check_key(&1, &2, tos_hash))
 
     case check.(did, key_file) do
       {:ok, %{did: ^did} = verified} ->
@@ -1128,7 +1188,7 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  defp check_key(did, key_file) do
+  defp check_key(did, key_file, tos_hash) do
     # Random, not unique_integer/1: two fresh nodes would pick the same one.
     dir =
       Path.join(
@@ -1141,11 +1201,11 @@ defmodule AtMcp.AccountSetup do
 
     try do
       with {:ok, %{"did" => ^did}} <-
-             call.("oauth.login", %{
-               account: did,
-               keyFile: key_file,
-               scope: AtMcp.Spaces.scope_for(did)
-             }),
+             call.(
+               "oauth.login",
+               %{account: did, keyFile: key_file, scope: AtMcp.Spaces.scope_for(did)}
+               |> then(&if(tos_hash, do: Map.put(&1, :tosHash, tos_hash), else: &1))
+             ),
            {:ok, creds} <- call.("oauth.credentials", %{did: did}) do
         _ = call.("oauth.logout", %{did: did})
         {:ok, %{did: did, service: creds["serviceUrl"], handle: handle_of(did)}}
@@ -1489,6 +1549,136 @@ defmodule AtMcp.AccountSetup do
         end
     end
   end
+
+  # Where a signup goes and with which key: a new name gets a key kept under
+  # the name (`signup-<NAME>.json`), made once and reused by a retry; a saved
+  # account re-consents with its own key at its own service.
+  defp signup_target(accounts, id, opts) do
+    case find(accounts, id) do
+      {:ok, current} ->
+        cond do
+          !opts[:reconsent] ->
+            {:error, :duplicate_id}
+
+          not is_binary(current["key_file"]) ->
+            {:error, :no_login_key}
+
+          true ->
+            {:ok,
+             %{
+               origin: origin_of(current["service"]),
+               key_file: current["key_file"],
+               reconsent: true,
+               current: current
+             }}
+        end
+
+      _ ->
+        cond do
+          opts[:reconsent] ->
+            {:error, :not_found}
+
+          not is_binary(opts[:ref]) and not is_binary(opts[:service]) ->
+            {:error, :signup_ref_required}
+
+          true ->
+            origin = origin_of(opts[:service] || opts[:ref])
+
+            if origin,
+              do:
+                {:ok,
+                 %{
+                   origin: origin,
+                   key_file: Path.join(AtMcp.Spaces.keys_dir(), "signup-#{id}.json"),
+                   reconsent: false,
+                   current: nil
+                 }},
+              else: {:error, :invalid_account}
+        end
+    end
+  end
+
+  defp origin_of(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: s, host: h} = u when s in ["https", "http"] and is_binary(h) and h != "" ->
+        port = if u.port in [nil, 80, 443], do: "", else: ":#{u.port}"
+        "#{s}://#{h}#{port}"
+
+      _ ->
+        nil
+    end
+  end
+
+  defp origin_of(_), do: nil
+
+  # The key the signup signs with: kept from an earlier try of the same name,
+  # or made now (0600, never sent).
+  defp signup_key(key_file, deps) do
+    if File.exists?(key_file) do
+      :ok
+    else
+      with {:ok, _} <- deps.helper.("key.generate", %{keyFile: key_file}), do: :ok
+    end
+  end
+
+  # A new account: its key moves to its DID's path (unless one is there), and
+  # the account is saved with no password. A re-consent records the new
+  # terms on the saved account.
+  defp save_signup(file, _id, %{reconsent: true, current: current}, signed) do
+    if signed["did"] == current["did"] do
+      with {:ok, saved} <-
+             AccountConfig.update(
+               file,
+               current["id"],
+               Map.put(current, "tos_hash", signed["tosHash"])
+             ),
+           do: {:ok, saved, current["key_file"]}
+    else
+      {:error, :account_identity_changed}
+    end
+  end
+
+  defp save_signup(file, id, %{key_file: pending, origin: origin}, signed) do
+    did = signed["did"]
+    final = AtMcp.Spaces.key_path(did)
+
+    key_file =
+      if File.exists?(final) do
+        pending
+      else
+        File.rename!(pending, final)
+        final
+      end
+
+    account = %{
+      "id" => id,
+      "did" => did,
+      "handle" => signed["handle"],
+      "service" => origin,
+      "key_file" => key_file,
+      "tos_hash" => signed["tosHash"]
+    }
+
+    case AccountConfig.add(file, account) do
+      {:ok, saved} -> {:ok, saved, key_file}
+      {:error, reason} -> {:error, {:signup_not_saved, reason, key_file, did}}
+    end
+  end
+
+  defp signup_agent_of(ref) when is_binary(ref) do
+    case URI.parse(ref) do
+      %URI{query: q} when is_binary(q) ->
+        case URI.decode_query(q)["agent_of"] do
+          "did:" <> _ = did -> did
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp signup_agent_of(_), do: nil
 
   # The account's OAuth session, revoked with the helper on this
   # installation's state folder, where the running service's helper keeps it.
@@ -2085,6 +2275,10 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
+      signup NAME --ref URL [--handle HANDLE]
+                             (an agent signs itself up with its own key and the
+                              entry URL it was handed, its invite in it)
+      signup NAME --reconsent  (consents to the service's current terms)
       forget-password NAME   (removes the stored app password, once the account's
                               login key signs it in)
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
@@ -2295,6 +2489,14 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
+
+  defp message(:signup_ref_required),
+    do:
+      "signup needs the entry URL the agent was handed, with its invite: --ref URL (for example https://pds.delve.town/welcome#<invite>)."
+
+  defp message({:signup_not_saved, reason, key_file, did}),
+    do:
+      "The account #{did} was made, but it couldn't be saved here (#{message(reason)}). Its key is kept at #{key_file}: save it with add-agent NAME --did #{did} --key-file #{key_file}."
 
   defp message(:duplicate_did),
     do:

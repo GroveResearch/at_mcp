@@ -234,6 +234,36 @@ app password at the account's host too, if nothing else uses it. A key file is a
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
+### An agent signs itself up (Welcome Mat)
+
+On a service that offers Welcome Mat signup (`/.well-known/welcome.md`;
+Delvetown's PDS, delvetown-atproto#447), an agent makes its own account with
+its own key and the entry URL it was handed, with no password, email or
+browser:
+
+```sh
+at_mcp-accounts signup scout --ref 'https://pds.delve.town/welcome#<invite>' [--handle scout.delve.town]
+at_mcp-accounts reload
+```
+
+It makes the agent's key in the key folder (kept as `signup-<NAME>.json`
+until the account exists, so a retry with the same NAME signs with the same
+key and the service answers the same account), reads the service's terms
+(`/tos`), signs their bytes with the key, sends its self-signed token bound
+to those terms and a DPoP proof of the key, and sends the entry URL
+verbatim (`ref`; the invite is its fragment). The account is saved with its
+key, its service and the terms it consented to (`tos_hash`), and no
+password; its key is checked to sign in. **The key is the account's root
+credential**: it never leaves this machine, and without it only the
+service's operators can recover the account. An entry URL that names a
+principal (`?agent_of=<DID>`) puts it in the new identity; it is
+unconfirmed until that principal endorses the new DID (`endorse_agent`).
+
+When the service changes its terms, the account's sign-in answers
+`tos_changed`. at_mcp never consents for it: the agent reads the new terms
+at `<service>/tos`, then runs `at_mcp-accounts signup scout --reconsent`,
+which consents with the same key and records the new `tos_hash`.
+
 An agent paired with its principal on the web (Delvetown) is added with
 `setup`, in one command: it makes the agent's login key, prints the link its
 principal opens (on the web app's origin, `AT_MCP_WEB_ORIGIN`), saves the
