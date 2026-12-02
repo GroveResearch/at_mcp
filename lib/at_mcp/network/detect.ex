@@ -94,6 +94,42 @@ defmodule AtMcp.Network.Detect do
   def still([]), do: :ok
 
   def still(accounts) do
+    case detected() do
+      nil -> :ok
+      # Started with no account (delve by default): nothing ran on it, so
+      # the first accounts decide, as they would have at start.
+      :no_accounts -> redecide(accounts)
+      {:accounts, _} -> same(accounts)
+    end
+  end
+
+  defp redecide(accounts) do
+    case decide(accounts, fn _ -> {:error, "it has no PDS saved"} end) do
+      {:ok, network, how} ->
+        switched = network != Network.name()
+        Application.put_env(:at_mcp, :network, network)
+        Application.put_env(:at_mcp, :network_detected, how)
+        if switched, do: restart_inbound()
+        :ok
+
+      {:error, message} ->
+        {:error, {:network_mismatch, message <> " Nothing was reloaded."}}
+    end
+  end
+
+  # The shared event stream takes its network's collections when it starts
+  # (AtMcp.Inbound): it starts again on the new network. Nothing tracked
+  # yet, as no account ran.
+  defp restart_inbound do
+    with pid when is_pid(pid) <- Process.whereis(AtMcp.Supervisor),
+         :ok <- Supervisor.terminate_child(pid, AtMcp.Inbound) do
+      _ = Supervisor.restart_child(pid, AtMcp.Inbound)
+    end
+
+    :ok
+  end
+
+  defp same(accounts) do
     if detected() == nil do
       :ok
     else

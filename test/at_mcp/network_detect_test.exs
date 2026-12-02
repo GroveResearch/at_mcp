@@ -209,6 +209,26 @@ defmodule AtMcp.NetworkDetectTest do
     assert {:error, {:network_mismatch, mixed}} = Detect.still([@delve, @bsky])
     assert mixed =~ "different networks"
 
+    # A service that started with no account takes the first accounts'
+    # network at a reload (an install's first add, then reload), and is
+    # fixed from then on.
+    Application.delete_env(:at_mcp, :network)
+    Application.delete_env(:at_mcp, :network_detected)
+    assert :ok = Detect.ensure([], unasked())
+    assert AtMcp.Network.name() == :delve
+    assert :ok = Detect.still([])
+    assert {:error, {:network_mismatch, _}} = Detect.still([@delve, @bsky])
+    assert AtMcp.Network.name() == :delve
+    before = Process.whereis(AtMcp.Inbound)
+    assert :ok = Detect.still([@bsky])
+    assert AtMcp.Network.name() == :bluesky
+    assert {:accounts, 1} = Detect.detected()
+
+    # The shared event stream started again on the new network's collections.
+    assert Process.whereis(AtMcp.Inbound) != before
+    assert :sys.get_state(AtMcp.Inbound).collections == AtMcp.Network.inbound_collections()
+    assert {:error, {:network_mismatch, _}} = Detect.still([@delve])
+
     # Set explicitly: never second-guessed.
     Application.put_env(:at_mcp, :network, :delve)
     Application.delete_env(:at_mcp, :network_detected)
