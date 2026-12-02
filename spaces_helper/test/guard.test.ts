@@ -69,3 +69,17 @@ test("the helper's own fetch keeps the guard's dispatcher, so the check holds at
   await guardedFetch(ua)('https://groups.atgrp.test-host.net/xrpc/x')
   assert.ok(passed, 'the dispatcher reached the underlying fetch')
 })
+
+test("the operator's own origins (its group host, its PLC directory) are reached even when private, still without following a redirect", async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch, { trusted: [srv.url] })
+    const ok = await fetch(`${srv.url}/ok`)
+    assert.deepEqual(await ok.json(), { ok: true })
+    assert.equal((await fetch(`${srv.url}/redirect`)).status, 302)
+    // Another private address is still refused.
+    await assert.rejects(fetch('http://127.0.0.2:9/x'))
+  } finally {
+    srv.close()
+  }
+})

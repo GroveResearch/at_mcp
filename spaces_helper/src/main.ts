@@ -27,6 +27,8 @@ type Init = {
   plcDirectoryUrl?: string
   handleResolver?: string
   allowHttp?: boolean
+  /** Origins the operator configured (its group host, its PLC directory). */
+  trustedOrigins?: string[]
   inboxReaders?: string[]
   tosHash?: string
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
@@ -84,7 +86,7 @@ export class Helper {
         stateDir: config.stateDir,
         // Spaces reach the hosts DID documents name (a group's host above
         // all), so every request is guarded (guard.ts).
-        fetch: guardedFetch(fetch, { allowPrivate: !!config.allowHttp }),
+        fetch: guardedFetch(fetch, { allowPrivate: !!config.allowHttp, trusted: config.trustedOrigins ?? [] }),
         plcDirectoryUrl: config.plcDirectoryUrl,
         inboxReaders: config.inboxReaders ?? [],
       },

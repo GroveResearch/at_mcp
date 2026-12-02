@@ -860,7 +860,10 @@ defmodule AtMcp.SpacesSessionTest do
       end
 
       Application.put_env(:at_mcp, :group_host, host)
+      # The group's host is looked up again, now at the restored host.
+      AtMcp.Spaces.GroupHosts.forget_all()
       Application.put_env(:at_mcp, :spaces_session_test_actor_groups_status, 503)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_groups_status) end)
 
       assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :membership_unknown}} =
                AtMcp.Effects.post(ctx.effects, "hello group", space: group)
@@ -10553,9 +10556,10 @@ defmodule AtMcp.SpacesSessionTest do
     defp me(conn),
       do: Map.fetch!(Application.fetch_env!(:at_mcp, :spaces_session_test_spec_hosts), conn.port)
 
+    # Its DID: its own did:web, or what a test says it claims.
     get "/xrpc/com.atproto.server.describeServer" do
       json(conn, 200, %{
-        did: "did:web:#{me(conn).name}.test",
+        did: me(conn)[:claims] || "did:web:localhost%3A#{conn.port}",
         availableUserDomains: [".#{me(conn).name}.test"]
       })
     end
@@ -10806,7 +10810,61 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
 
       auth = service_auth_for("org.atgrp.mod.querySelfHistory")
-      assert auth["aud"] == "did:web:b.test#atgrp"
+      assert auth["aud"] == "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+    end
+
+    test "a host claiming another host's DID never gets a token naming it; a DID whose document names the host is used",
+         ctx do
+      member_of_b(ctx)
+
+      spec_hosts = fn b ->
+        AtMcp.Spaces.GroupHosts.forget_all()
+
+        Application.put_env(
+          :at_mcp,
+          :spaces_session_test_spec_hosts,
+          Map.new([b, ctx.hosts.c], &{&1.port, &1})
+        )
+      end
+
+      # Host B claims this installation's own host's DID: a token naming it
+      # could be replayed there.
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, "did:web:groups.test"))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+      auth = service_auth_for("org.atgrp.mod.querySelfHistory")
+      assert auth["aud"] == "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+
+      # A did:plc whose document names host B as its service is B's.
+      bound = "did:plc:hostbgroupsvcxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        bound => ctx.hosts.b.url
+      })
+
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, bound))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] == bound <> "#atgrp"
+
+      # One whose document names another host (C) isn't.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        bound => ctx.hosts.c.url
+      })
+
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, bound))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] ==
+               "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+    end
+
+    test "a members space it can't read now leaves the group listed, never hidden", ctx do
+      member_of_b(ctx)
+      write_fixture(ctx, %{deny: [@foreign_members]})
+
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      assert Enum.any?(groups, &(&1.did == @foreign))
     end
 
     test "managing it is refused, saying to manage it at its host, and nothing is sent there",
@@ -10868,12 +10926,18 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert AtMcp.Spaces.GroupHosts.cached(@foreign) == ctx.hosts.c.url
 
-      # A refusal that doesn't say the group left is not retried elsewhere.
+      # A refusal that doesn't say the group left is not retried elsewhere,
+      # even once the group's DID document names another host.
       Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
         @foreign => ctx.hosts.b.url
       })
 
       AtMcp.Spaces.GroupHosts.forget(@foreign)
+      assert {:ok, %{url: ^b}} = AtMcp.Spaces.GroupHosts.of(@foreign)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.c.url
+      })
 
       Application.put_env(
         :at_mcp,

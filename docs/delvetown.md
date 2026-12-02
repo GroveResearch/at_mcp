@@ -109,8 +109,11 @@ found, and keeps it for about 12 minutes:
   Check who the group is before accepting one.
 - Joining, leaving, reporting, appealing and reading the account's own
   moderation history go to the group's own host, with service auth from the
-  account's PDS naming that host (`aud` its `describeServer` DID with
-  `#atgrp`, else `did:web:<host>`). Reading and posting are the account's own
+  account's PDS naming that host: `aud` is the DID its `describeServer`
+  gives, with `#atgrp`, only where that DID is the host's own (its
+  `did:web`, or a DID whose document names this host as its `#atgrp` or
+  `#atproto_pds` service), else `did:web:<host>`. A host can't have a
+  member's token minted for another host's DID. Reading and posting are the account's own
   Spaces calls, wherever the group is. When a host answers that the group
   isn't there (or refuses the connection), at_mcp looks the group up again
   and, if it moved, asks its new host once.

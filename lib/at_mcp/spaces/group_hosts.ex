@@ -13,7 +13,10 @@ defmodule AtMcp.Spaces.GroupHosts do
     `#atproto_pds` service of type `AtprotoPersonalDataServer`, as an
     origin: no path, no trailing slash.
   - **The host's service DID** (`service_did/1`): its `describeServer`'s
-    `did`, or `did:web:<its hostname>` where that fails. A member's service
+    `did` where it is bound to the host called (its own `did:web`, or a
+    DID whose document names this origin as `#atgrp` or `#atproto_pds`),
+    else `did:web:<its hostname>`, so a host can't have a member's token
+    minted for another host's DID. A member's service
     auth names it as `aud`, with `#atgrp` (`aud/1`). The spec doesn't say
     which DID a host answers to: a gap noted on delvetown-web#596.
   - **Ours or not** (`ours?/1`): a group whose host is the one this
@@ -169,12 +172,63 @@ defmodule AtMcp.Spaces.GroupHosts do
   The host at `url`'s service DID: its `describeServer`'s `did`, or
   `did:web:<hostname>` where that can't be read.
   """
+  #
+  # Another host's claimed DID is used only when it is that host's own name
+  # (`did:web:<its hostname>`): a member's token names it as `aud`, and a
+  # host that could name another's DID (ours, say) would be handed tokens it
+  # could replay there. Anything else is the `did:web` fallback.
   def service_did(url) do
     case described(url, ours?(url)) do
       {:ok, %{did: did}} -> did
       {:error, _} -> fallback_did(url)
     end
   end
+
+  # The DID a host claims, bound to the host that was called: its own
+  # `did:web`, or a DID whose document names this origin as its `#atgrp`
+  # or `#atproto_pds` service. Anything else isn't used: the `did:web`
+  # fallback, which only this host's own name can answer to, is.
+  defp bound_did(did, url) do
+    cond do
+      did == fallback_did(url) -> did
+      names_origin?(did, url) -> did
+      true -> fallback_did(url)
+    end
+  end
+
+  defp names_origin?("did:" <> _ = did, url) do
+    with {:ok, doc_url, trusted?} <- doc_url(did),
+         {:ok, doc} <- fetch_doc(did, doc_url, trusted?) do
+      Enum.any?(List.wrap(doc["service"]), fn
+        %{"id" => id, "serviceEndpoint" => endpoint} when is_binary(id) and is_binary(endpoint) ->
+          id in ["#atgrp", did <> "#atgrp", "#atproto_pds", did <> "#atproto_pds"] and
+            origin(endpoint) == url
+
+        _ ->
+          false
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  defp names_origin?(_did, _url), do: false
+
+  defp doc_url("did:plc:" <> _ = did) do
+    plc =
+      String.trim_trailing(Application.get_env(:at_mcp, :plc_url) || "https://plc.directory", "/")
+
+    {:ok, plc <> "/" <> did, true}
+  end
+
+  defp doc_url("did:web:" <> rest) do
+    case String.split(rest, ":") do
+      [host] when host != "" -> {:ok, "https://#{URI.decode(host)}/.well-known/did.json", false}
+      _ -> :error
+    end
+  end
+
+  defp doc_url(_did), do: :error
 
   # `handle` is what the group's DID document claims (its first at://
   # alsoKnownAs), unverified: `AtMcp.Spaces` checks it resolves back.
@@ -204,28 +258,43 @@ defmodule AtMcp.Spaces.GroupHosts do
     now = now()
 
     case lookup({:described, url}) do
+      {:ok, {:failed, failure}, until} when until > now ->
+        {:error, failure}
+
       {:ok, described, until} when until > now ->
         {:ok, described}
 
       _ ->
         case fetch(url <> "/xrpc/com.atproto.server.describeServer", trusted?) do
           {:ok, %{"did" => "did:" <> _ = did} = body} ->
+            # Our own host's DID is the operator's; another's is bound to
+            # the host called (`bound_did/2`).
+            did = if trusted?, do: did, else: bound_did(did, url)
             described = %{did: did, domains: body["availableUserDomains"]}
             :ets.insert(@table, {{:described, url}, described, now + @service_ttl})
             {:ok, described}
 
           {:ok, _} ->
-            {:error,
-             Failure.new(:indeterminate,
-               detail: :group_host_unavailable,
-               message: "The group host at #{url} gave no DID in its describeServer.",
-               service: :group_host
-             )}
+            described_failed(
+              url,
+              Failure.new(:indeterminate,
+                detail: :group_host_unavailable,
+                message: "The group host at #{url} gave no DID in its describeServer.",
+                service: :group_host
+              )
+            )
 
           {:error, %Failure{} = f} ->
-            {:error, %{f | service: :group_host}}
+            described_failed(url, %{f | service: :group_host})
         end
     end
+  end
+
+  # A describeServer that failed is kept as that for a while, so a host
+  # that stalls it isn't asked again at every call.
+  defp described_failed(url, failure) do
+    :ets.insert(@table, {{:described, url}, {:failed, failure}, now() + @refused_ttl})
+    {:error, failure}
   end
 
   # --- resolving a group's DID ---

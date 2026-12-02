@@ -736,6 +736,11 @@ defmodule AtMcp.Spaces do
 
   # --- groups ---
 
+  # As many invite records as the inbox is read for, at most, and as many
+  # of their groups as are looked up.
+  @inbox_read 500
+  @invite_groups_read 20
+
   @doc """
   The invites waiting for this account: the `org.atgrp.invite` records
   groups wrote in its own inbox space (§10), read with its own session,
@@ -759,10 +764,25 @@ defmodule AtMcp.Spaces do
       {:ok, found} ->
         known = if found == [], do: MapSet.new(), else: known_hosts(session)
 
+        # Each group looked up once, and at most @invite_groups_read of
+        # them: anyone can write an invite, so a flood of them, or a host
+        # that stalls, can't make the listing hang. The rest are listed by
+        # DID, as requests.
+        views =
+          found
+          |> Enum.map(& &1.group)
+          |> Enum.uniq()
+          |> Enum.take(@invite_groups_read)
+          |> Map.new(&{&1, group_view(session, &1)})
+
         invites =
           for invite <- found do
-            view = group_view(session, invite.group)
-            host = GroupHosts.cached(invite.group)
+            view = Map.get(views, invite.group, %{did: invite.group})
+            # Where its host showed it (`group_view`'s host is set only
+            # when the host answered for the group): a DID document naming
+            # a host that doesn't have the group, ours included, is a
+            # request.
+            host = view[:host]
 
             %{
               group: view,
@@ -795,9 +815,6 @@ defmodule AtMcp.Spaces do
   end
 
   defp inbox_uri(session), do: "at:space/#{Session.did(session)}/org.atgrp.inbox/self"
-
-  # As many invite records as the inbox is read for, at most.
-  @inbox_read 500
 
   # The invites in this account's inbox, newest first: each valid
   # `org.atgrp.invite` record a group wrote there (its repo is the group),
@@ -1454,7 +1471,7 @@ defmodule AtMcp.Spaces do
   # isn't taken for a yes.
   # Unknown isn't taken for "not a member": the join waits, nothing sent.
   defp already_member(session, group) do
-    case member_groups(session, Session.did(session)) do
+    case member_groups_for(session, group) do
       {:ok, groups} ->
         if Enum.any?(groups, &(&1["did"] == group)),
           do: {:member, group},
@@ -1726,7 +1743,7 @@ defmodule AtMcp.Spaces do
   # Only a group this account is in has a level to set; a host that can't
   # be read isn't taken for a no.
   defp in_group(session, group, given) do
-    case member_groups(session, Session.did(session)) do
+    case member_groups_for(session, group) do
       {:ok, groups} ->
         case Enum.find(groups, &(&1["did"] == group)) do
           %{} = row ->
@@ -1801,6 +1818,47 @@ defmodule AtMcp.Spaces do
 
       {other, _} ->
         other
+    end
+  end
+
+  # The account's groups as far as `group` is concerned: on our own host,
+  # our host's list; on another host, the group's own membership record,
+  # with listSpaces saying whether the account ever wrote in its members
+  # space (a non-member can't read that space at all). So a question about
+  # one group isn't refused because the other source is down.
+  defp member_groups_for(session, group) do
+    me = Session.did(session)
+
+    case our_group?(group) do
+      true ->
+        our_member_groups(session, me)
+
+      false ->
+        member =
+          case group_detail(session, group) do
+            {:ok, %{"group" => %{"viewer" => %{"member" => m}} = g}} ->
+              {m, %{"did" => group, "handle" => g["handle"], "displayName" => g["displayName"]}}
+
+            _ ->
+              {nil, %{"did" => group}}
+          end
+
+        listed =
+          case listed_groups(session) do
+            {:ok, dids} -> group in dids
+            _ -> :unknown
+          end
+
+        case {member, listed} do
+          {{true, row}, _} -> {:ok, [row]}
+          {{false, _}, _} -> {:ok, []}
+          {{nil, _}, false} -> {:ok, []}
+          {{nil, row}, true} -> {:ok, [row]}
+          _ -> :unknown
+        end
+
+      :unknown ->
+        member_groups(session, me)
     end
   end
 
@@ -2171,8 +2229,9 @@ defmodule AtMcp.Spaces do
           case membership do
             {:ok, %{} = m} -> %{member: true, roles: List.wrap(m["roles"])}
             :none -> %{member: false}
-            # A members space this account can't read is one it isn't in.
-            :denied -> %{member: false}
+            # A members space this account can't read now says nothing
+            # either way: a session from before its scope, a host that
+            # refused for a moment, or one it isn't in.
             _ -> %{member: nil}
           end
 
@@ -2478,9 +2537,17 @@ defmodule AtMcp.Spaces do
 
   defp invited_by_handle(session, handle) do
     with {:ok, invites} <- inbox_invites(session) do
-      Enum.find_value(invites, :error, fn %{group: group} ->
+      invites
+      |> Enum.map(& &1.group)
+      |> Enum.uniq()
+      |> Enum.take(@invite_groups_read)
+      |> Enum.find_value(:error, fn group ->
+        # Only a group on this installation's own host, which gives its
+        # groups their handles: any group elsewhere can claim any handle in
+        # its DID document, and one that resolved would have been found
+        # already.
         case GroupHosts.of(group) do
-          {:ok, %{handle: ^handle}} -> {:ok, group}
+          {:ok, %{handle: ^handle, ours: true}} -> {:ok, group}
           _ -> nil
         end
       end)
@@ -5160,7 +5227,7 @@ defmodule AtMcp.Spaces do
         :ok
 
       [authority | _] ->
-        case member_groups(session, me) do
+        case member_groups_for(session, authority) do
           {:ok, groups} ->
             if Enum.any?(groups, &(&1["did"] == authority)),
               do: :ok,

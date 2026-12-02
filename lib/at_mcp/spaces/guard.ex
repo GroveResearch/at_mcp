@@ -85,6 +85,16 @@ defmodule AtMcp.Spaces.Guard do
           else: [{"host", host_header(uri.host, port, uri.scheme)}]
         )
 
+    # Over the installation's own connect options (its CA bundle,
+    # `AT_MCP_CA_FILE`), never in place of them.
+    connect_options =
+      (Req.default_options()[:connect_options] || [])
+      |> Keyword.merge(timeout: @connect_timeout)
+      |> Keyword.merge(if(connect.address == uri.host, do: [], else: [hostname: uri.host]))
+
+    # A pinned IPv6 address is connected to as one.
+    inet6? = Map.get(connect, :inet6, false)
+
     req_options =
       options
       |> Keyword.drop([:url, :headers])
@@ -96,9 +106,8 @@ defmodule AtMcp.Spaces.Guard do
         compressed: false,
         decode_body: false,
         receive_timeout: @total_timeout,
-        connect_options:
-          [timeout: @connect_timeout] ++
-            if(connect.address == uri.host, do: [], else: [hostname: uri.host]),
+        inet6: inet6?,
+        connect_options: connect_options,
         into: fn {:data, data}, {req, resp} ->
           size = IO.iodata_length(resp.body) + byte_size(data)
 
@@ -108,7 +117,10 @@ defmodule AtMcp.Spaces.Guard do
         end
       )
 
-    case Req.request(req_options) do
+    result = Req.request(req_options)
+    if connect.address != uri.host, do: pool_used(connect_options, inet6?)
+
+    case result do
       {:ok, %Req.Response{} = resp} ->
         if Req.Response.get_private(resp, :too_large),
           do: {:error, too_large(uri, cap)},
@@ -118,6 +130,42 @@ defmodule AtMcp.Spaces.Guard do
         error
     end
   end
+
+  # Each name connected to by a pinned address has a connection pool of
+  # its own (the TLS name is part of the pool's options), which Req keeps
+  # until it is stopped. At most 32 are kept, the least recently used
+  # stopped first, so names any DID document can make up don't each keep
+  # one for good.
+  @pools 32
+
+  defp pool_used(connect_options, inet6?) do
+    name =
+      Req.Finch.pool_name(
+        Req.Finch.pool_options(%{connect_options: connect_options, inet6: inet6?})
+      )
+
+    table = AtMcp.Spaces.GroupHosts
+    :ets.insert(table, {{:pool, name}, System.monotonic_time(), :pool})
+    pools = :ets.match(table, {{:pool, :"$1"}, :"$2", :pool})
+
+    if length(pools) > @pools do
+      [stale, _] = Enum.min_by(pools, fn [_name, at] -> at end)
+      :ets.delete(table, {:pool, stale})
+
+      case Process.whereis(stale) do
+        nil -> :ok
+        pid -> DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
+      end
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  @doc false
+  # The pools kept for pinned names, for a test.
+  def pools, do: length(:ets.match(AtMcp.Spaces.GroupHosts, {{:pool, :"$1"}, :_, :pool}))
 
   defp decode(%Req.Response{body: ""} = resp), do: resp
 
@@ -171,23 +219,27 @@ defmodule AtMcp.Spaces.Guard do
   defp address(_url, _trusted?), do: refused("(none)", "it isn't an address")
 
   # Where to connect: for a trusted address, its own name; otherwise the
-  # first of its addresses, once every one of them is public.
+  # first of its addresses (IPv4 first), once every one of them is public
+  # (any address at all on a lane with the override), pinned so the
+  # connection goes where the check looked.
   defp connect_to(uri, true), do: {:ok, %{address: uri.host}}
 
   defp connect_to(uri, false) do
     case resolve(uri.host) do
-      {:ok, ips} ->
-        cond do
-          allow_private?() ->
-            {:ok, %{address: uri.host}}
-
-          Enum.all?(ips, &public?/1) ->
-            {:ok,
-             %{address: ips |> Enum.sort_by(&tuple_size/1) |> hd() |> :inet.ntoa() |> to_string()}}
-
-          true ->
-            refused(URI.to_string(uri), "#{uri.host} resolves to an address that isn't public")
+      {:ok, [_ | _] = ips} ->
+        if allow_private?() or Enum.all?(ips, &public?/1) do
+          ip = ips |> Enum.sort_by(&tuple_size/1) |> hd()
+          {:ok, %{address: ip |> :inet.ntoa() |> to_string(), inet6: tuple_size(ip) == 8}}
+        else
+          refused(URI.to_string(uri), "#{uri.host} resolves to an address that isn't public")
         end
+
+      {:ok, []} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_such_host,
+           message: "#{uri.host} doesn't exist: DNS has no such name"
+         )}
 
       {:error, :nxdomain} ->
         {:error,
@@ -243,24 +295,20 @@ defmodule AtMcp.Spaces.Guard do
            (a == 203 and b == 0 and c == 113))
   end
 
-  # IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible: the IPv4 address's.
-  def public?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}), do: public?(v4(hi, lo))
-  def public?({0, 0, 0, 0, 0, 0, _hi, _lo}), do: false
-  # NAT64 (64:ff9b::/96, 64:ff9b:1::/48): translated into IPv4 by a gateway.
-  def public?({0x64, 0xFF9B, _, _, _, _, _, _}), do: false
-
-  def public?({a, b, _, _, _, _, _, _} = _ip) do
-    not (a in 0xFC00..0xFDFF or a in 0xFE80..0xFEBF or a in 0xFEC0..0xFFFF or
-           a == 0x0100 or
-           (a == 0x2001 and b == 0x0DB8) or
-           (a == 0x2001 and b < 0x0200) or
-           a == 0x2002 or
-           a == 0x3FFF)
+  # IPv6: only global unicast (2000::/3) is public, less the parts of it
+  # set aside for documentation (2001:db8::/32, 3fff::/20), 6to4
+  # (2002::/16) and the IETF protocol assignments (2001::/23, Teredo among
+  # them). Everything else (::/8 with its mapped and compatible IPv4
+  # forms, NAT64's 64:ff9b::/96, unique local, link-local, multicast) is not.
+  def public?({a, b, _, _, _, _, _, _}) do
+    a in 0x2000..0x3FFF and
+      not ((a == 0x2001 and b == 0x0DB8) or
+             (a == 0x2001 and b < 0x0200) or
+             a == 0x2002 or
+             (a == 0x3FFF and b < 0x1000))
   end
 
   def public?(_), do: false
-
-  defp v4(hi, lo), do: {div(hi, 256), rem(hi, 256), div(lo, 256), rem(lo, 256)}
 
   defp refused(url, why),
     do:
