@@ -523,7 +523,10 @@ itself, with `create_agent`, first needs its public PLC rotation key set:
   `key_file`, keeping the rest. The agent then reaches groups, notes and its
   invite inbox through the key's OAuth session; an app password never does.
   Its DID under a new name (`repair other --did <its DID>`) points at the
-  saved name instead. Then run `at_mcp-accounts reload`, as for setup.
+  saved name instead. Then run `at_mcp-accounts reload`, as for setup. That
+  key was approved by its principal: whoever holds the account's password
+  can later replace it with a key under the account's own root
+  (`at_mcp-accounts own-key scout`).
 - **Delete:** deletes the agent's account and repository (`delete_agent`).
   Its DID isn't deleted: the principal's recovery key still controls it.
 

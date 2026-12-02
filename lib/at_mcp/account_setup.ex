@@ -455,7 +455,12 @@ defmodule AtMcp.AccountSetup do
          fingerprint: paired.fingerprint,
          next:
            "Done; this command exits now. The agent signs in with its new key when the service runs it. " <>
-             reload_message()
+             reload_message() <>
+             if(new? == :keyless,
+               do:
+                 " This key was approved by your principal. If you hold this account's password, run at_mcp-accounts own-key #{id} to replace it with a key under your own root.",
+               else: ""
+             )
        }}
     else
       :cancel -> cancel_pairing(id, "repair", opts, dependencies)

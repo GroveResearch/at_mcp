@@ -2195,10 +2195,13 @@ defmodule AtMcp.PairingTest do
         base.get_json.(url)
     end
 
-    assert {:ok, %{account: account, key_file: key_file, fingerprint: fp}} =
+    assert {:ok, %{account: account, key_file: key_file, fingerprint: fp, next: next}} =
              AtMcp.AccountSetup.execute(["--file", path, "repair", "scout", "--did", @agent],
                pairing: %{base | get_json: get_json}
              )
+
+    # Only a saved account that had no key is pointed at own-key.
+    refute next =~ "approved by your principal"
 
     assert account == %{
              "id" => "scout",
@@ -2248,10 +2251,16 @@ defmodule AtMcp.PairingTest do
 
     assert AtMcp.AccountSetup.said(saved_as) =~ "Run repair scout"
 
-    assert {:ok, %{account: account, key_file: key_file}} =
+    assert {:ok, %{account: account, key_file: key_file, next: next}} =
              AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"],
                pairing: %{base | get_json: get_json}
              )
+
+    # A key its principal approved: how the account's own root replaces it.
+    assert next =~ "This key was approved by your principal."
+
+    assert next =~
+             "run at_mcp-accounts own-key scout to replace it with a key under your own root"
 
     assert account["did"] == @agent
     assert key_file == AtMcp.Spaces.key_path(@agent)
