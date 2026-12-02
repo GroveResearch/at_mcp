@@ -61,8 +61,12 @@ defmodule AtMcp.AccountSetup do
   @doc false
   def execute(args, dependencies \\ []) do
     case OptionParser.parse(args, strict: @switches) do
-      {opts, command, []} -> dispatch(command, opts, dependencies)
-      _ -> {:error, :usage}
+      {opts, command, []} ->
+        with :ok <- cli_network(command, opts, dependencies),
+             do: dispatch(command, opts, dependencies)
+
+      _ ->
+        {:error, :usage}
     end
   rescue
     _ -> {:error, :setup_failed}
@@ -186,13 +190,12 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(["add", id], opts, dependencies) do
-    with :ok <- node_ready(dependencies, :spaces),
-         handle when is_binary(handle) and handle != "" <- opts[:handle],
+    with handle when is_binary(handle) and handle != "" <- opts[:handle],
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          false <- Enum.any?(accounts, &(&1["id"] == id)),
+         {:ok, service} <- add_service(id, opts, handle, accounts, dependencies),
+         :ok <- node_ready(dependencies, {:spaces, AtMcp.Network.hosted_on(service)}),
          {:ok, password} <- password(opts, dependencies) do
-      service = opts[:service] || AtMcp.Network.default_service()
-
       case save_verified(path(opts), id, handle, password, service, dependencies) do
         {:ok, saved} ->
           {:ok,
@@ -843,13 +846,22 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp env_accounts do
+    for account <- env_account_list() do
+      Map.update!(account, :service, &(&1 || AtMcp.Network.default_service()))
+    end
+  end
+
+  @doc false
+  # The AT_MCP_HANDLE accounts, with the PDS AT_MCP_SERVICE names or nil:
+  # what network detection reads before a first boot migrates them.
+  def env_account_list do
     for {id, account} <- Application.get_env(:at_mcp, :env_accounts, []),
         is_binary(account[:handle]) and is_binary(account[:password]) do
       %{
         id: to_string(id),
         handle: String.trim(account[:handle]),
         password: String.trim(account[:password]),
-        service: account[:service] || AtMcp.Network.default_service()
+        service: account[:service]
       }
     end
   end
@@ -1864,6 +1876,77 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The network a command runs on, unless AT_MCP_NETWORK sets it: the one
+  # the accounts file's accounts are on (AtMcp.Network.Detect), delve with
+  # none. Accounts on different networks stop every command but those that
+  # list, fix or remove them.
+  @network_free [["list"], ["grants"]]
+  @network_free_verbs ["remove", "revoke", "update"]
+
+  defp cli_network(command, opts, dependencies) do
+    resolve = Keyword.get(dependencies, :resolve_pds, &AtMcp.Network.Detect.resolve_pds/1)
+
+    accounts =
+      case AccountConfig.load(path(opts)) do
+        {:ok, accounts} -> accounts
+        _ -> []
+      end
+
+    case AtMcp.Network.Detect.ensure(accounts, resolve) do
+      :ok ->
+        :ok
+
+      {:error, message} ->
+        if command in @network_free or match?([verb, _] when verb in @network_free_verbs, command),
+          do: :ok,
+          else: {:error, {:network, message <> " Nothing was changed."}}
+    end
+  end
+
+  # An account's PDS: --service; the network's own, when AT_MCP_NETWORK
+  # names it; else where its handle says it is hosted, so the network
+  # follows the account. One on another network than the file's accounts is
+  # refused: one at_mcp runs one network.
+  defp add_service(id, opts, handle, accounts, dependencies) do
+    resolve = Keyword.get(dependencies, :resolve_pds, &AtMcp.Network.Detect.resolve_pds/1)
+
+    service =
+      cond do
+        is_binary(opts[:service]) ->
+          {:ok, opts[:service]}
+
+        AtMcp.Network.Detect.explicit?() ->
+          {:ok, AtMcp.Network.default_service()}
+
+        true ->
+          case resolve.(handle) do
+            {:ok, pds} ->
+              {:ok, pds}
+
+            {:error, why} ->
+              {:error,
+               {:network,
+                "at_mcp couldn't find where @#{String.trim_leading(handle, "@")} is hosted: #{why}. Give its PDS with --service URL, or set AT_MCP_NETWORK. Nothing was saved."}}
+          end
+      end
+
+    with {:ok, url} <- service do
+      new = %{"id" => id, "handle" => handle, "service" => url}
+
+      cond do
+        AtMcp.Network.Detect.explicit?() or accounts == [] ->
+          {:ok, url}
+
+        match?({:ok, _, _}, AtMcp.Network.Detect.decide(accounts ++ [new], resolve)) ->
+          {:ok, url}
+
+        true ->
+          {:error, network} = AtMcp.Network.Detect.decide(accounts ++ [new], resolve)
+          {:error, {:network, network <> " Nothing was saved."}}
+      end
+    end
+  end
+
   # The Spaces helper's node, asked before anything else (#429): the
   # commands that run the helper (sign-ins, keys, pairing) always, and add
   # where the network has Spaces and the helper is on and built, since the
@@ -1881,14 +1964,16 @@ defmodule AtMcp.AccountSetup do
         :always ->
           true
 
-        :spaces ->
-          AtMcp.Network.spaces() != nil and Application.get_env(:at_mcp, :spaces_enabled, true) and
-            built?.()
+        # The network of the account being added (#433), not only the
+        # process's.
+        {:spaces, network} ->
+          AtMcp.Network.spaces_of(network) != nil and
+            Application.get_env(:at_mcp, :spaces_enabled, true) and built?.()
       end
 
     with true <- asked and needed,
          {:error, reason} <- check.() do
-      {:error, {:needs_node, reason, applies == :spaces}}
+      {:error, {:needs_node, reason, match?({:spaces, _}, applies)}}
     else
       _ -> :ok
     end
@@ -2126,6 +2211,8 @@ defmodule AtMcp.AccountSetup do
   defp message(:address_stdin_required),
     do:
       "--finish reads the address the browser ended on from standard input: add --address-stdin. Nothing was saved."
+
+  defp message({:network, message}), do: message
 
   defp message({:needs_node, reason, off}),
     do: AtMcp.Spaces.Helper.needs_node(reason, off)

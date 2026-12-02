@@ -16,15 +16,16 @@ command = "/home/you/at_mcp/current/bin/at_mcp-stdio"
 startup_timeout_sec = 30
 
 [mcp_servers.at_mcp.env]
-AT_MCP_NETWORK = "bluesky"
-AT_MCP_SERVICE = "https://bsky.social"
 AT_MCP_HANDLE = "your.handle"
 AT_MCP_APP_PASSWORD = "xxxx-xxxx-xxxx-xxxx"
 AT_MCP_STATE_DIR = "/home/you/at_mcp/state-stdio"
 ```
 
-For a Delvetown account, set `AT_MCP_NETWORK` and `AT_MCP_SERVICE` as
-[docs/delvetown.md](../delvetown.md#connect-the-agent) says. at_mcp logs in
+at_mcp finds the account's network from where it is hosted (Delvetown or
+Bluesky). To choose it, add `AT_MCP_NETWORK = "delve"` or `"bluesky"`; for an
+account on another server than `bsky.social` or `pds.delve.town`, add
+`AT_MCP_SERVICE` with its address
+([docs/delvetown.md](../delvetown.md#connect-the-agent)). at_mcp logs in
 before it answers, which can take longer than Codex's default of 10 seconds
 to start a server, hence `startup_timeout_sec`.
 

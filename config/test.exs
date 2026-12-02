@@ -51,6 +51,10 @@ config :logger, level: :warning
 # needs one starts its own (test/support/fake_spaces_helper.mjs).
 config :at_mcp, spaces_enabled: false
 
+# The network is set, as AT_MCP_NETWORK sets it: the tests of the detection
+# that runs without it (AtMcp.Network.Detect) unset it themselves.
+config :at_mcp, network: :bluesky
+
 # The up-front check for Node.js 22 (at_mcp-accounts and the server's start,
 # AtMcp.Spaces.Helper.node_check/1) is asked by the tests that are about it,
 # with the node they give; the rest run wherever the suite does.

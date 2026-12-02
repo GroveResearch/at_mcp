@@ -7,6 +7,60 @@ defmodule AtMcp.Application do
 
   @impl true
   def start(_type, _args) do
+    with :ok <- network() do
+      start_runtime_tree()
+    end
+  end
+
+  @doc false
+  # The network, before anything reads it (AtMcp.Network.Detect): from the
+  # accounts file, or the AT_MCP_HANDLE accounts it will be migrated from,
+  # unless AT_MCP_NETWORK sets it. A process that isn't running the
+  # configured accounts (at_mcp-stdio decides its own) skips this.
+  def network(resolve \\ &AtMcp.Network.Detect.resolve_pds/1) do
+    if AtMcp.Identities.boot_from_env?() do
+      case AtMcp.Network.Detect.ensure(configured_accounts(), resolve) do
+        :ok ->
+          if how = AtMcp.Network.Detect.detected(),
+            do: Logger.info(["network ", to_string(AtMcp.Network.name()), " (", said(how), ")"])
+
+          :ok
+
+        {:error, message} ->
+          message = message <> " Nothing was started."
+          Logger.error(message)
+          IO.puts(:stderr, message)
+          {:error, {:network_undetermined, message}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp said(:no_accounts), do: "no account yet; AT_MCP_NETWORK sets another"
+  defp said({:accounts, n}), do: "detected from #{n} account(s)' PDS; AT_MCP_NETWORK overrides"
+
+  # The accounts file's accounts; with no file, the AT_MCP_HANDLE accounts
+  # boot would migrate into it, which name no PDS unless AT_MCP_SERVICE does.
+  defp configured_accounts do
+    path = AtMcp.AccountConfig.path()
+
+    case AtMcp.AccountConfig.load(path) do
+      {:ok, []} ->
+        if File.lstat(path) == {:error, :enoent},
+          do: AtMcp.AccountSetup.env_account_list(),
+          else: []
+
+      {:ok, accounts} ->
+        accounts
+
+      _ ->
+        # An unreadable file is reported where it is read, with its own words.
+        []
+    end
+  end
+
+  defp start_runtime_tree do
     :ok = AtMcp.MCP.Input.load_validator()
     :ok = AtMcp.UserAgent.install()
     # The key a group feed's cursors are sealed with, made before any read.

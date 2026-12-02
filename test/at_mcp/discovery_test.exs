@@ -154,7 +154,7 @@ defmodule AtMcp.DiscoveryTest do
   describe "on delve.town" do
     setup do
       Application.put_env(:at_mcp, :network, :delve)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       :ok
     end
 
@@ -443,7 +443,7 @@ defmodule AtMcp.DiscoveryTest do
   describe "on Bluesky" do
     setup do
       Application.put_env(:at_mcp, :network, :bluesky)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       :ok
     end
 

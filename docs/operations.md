@@ -82,7 +82,6 @@ install -m 600 /dev/null ~/at_mcp/at_mcp.env
 Then fill it in. On Linux:
 
 ```sh
-AT_MCP_NETWORK=bluesky
 AT_MCP_ACCOUNTS_FILE=/var/lib/at_mcp/accounts.json
 AT_MCP_STATE_DIR=/var/lib/at_mcp
 RELEASE_COOKIE=paste-the-output-of-openssl-rand-hex-32
@@ -90,7 +89,10 @@ AT_MCP_DIST_PORT=4370
 AT_MCP_PORT=4400
 ```
 
-For Delvetown accounts, set `AT_MCP_NETWORK=delve`. On a Mac, write the paths
+at_mcp runs on the network its accounts are hosted on: Delvetown for accounts
+on `pds.delve.town` (and before there are any), Bluesky for any other. To
+choose, set `AT_MCP_NETWORK=delve` or `AT_MCP_NETWORK=bluesky`
+([settings.md](settings.md)). On a Mac, write the paths
 out in full, such as `/Users/you/at_mcp/state/accounts.json`, because launchd
 leaves `~` unexpanded.
 
@@ -924,9 +926,11 @@ a grant, and a `runtime` object:
 
 ## Run a second installation
 
-A service handles a single network. To serve Bluesky and Delvetown from the
-same machine, run a second installation with its own folder, environment file,
-state folder and service file. Give it its own values for
+A service handles a single network, and one whose accounts are hosted on both
+refuses to start. To serve Bluesky and Delvetown from the same machine, run a
+second installation with its own folder, accounts file, environment file,
+state folder and service file. Each detects its network from its own accounts,
+or names it with `AT_MCP_NETWORK`. Give it its own values for
 `AT_MCP_DIST_PORT`, `AT_MCP_PORT` and `RELEASE_NODE`, the service's internal
 node name. For example, on a Mac:
 

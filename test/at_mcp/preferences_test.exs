@@ -846,7 +846,7 @@ defmodule AtMcp.PreferencesTest do
   describe "on delve.town" do
     test "grouped notifications, which the town does not serve, are refused before anything is sent" do
       Application.put_env(:at_mcp, :network, :delve)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       %{effects: effects, pds: pds} = pds()
 
       result = call(%{effects: effects}, "get_notifications", %{"grouped" => true})
@@ -867,7 +867,7 @@ defmodule AtMcp.PreferencesTest do
   describe "on delve.town, settings" do
     setup do
       Application.put_env(:at_mcp, :network, :delve)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       :ok
     end
 

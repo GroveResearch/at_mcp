@@ -314,11 +314,36 @@ defmodule AtMcp.Network do
                    end)
 
   @doc """
-  The configured network's name. Defaults to `:bluesky`.
+  The network an account hosted at the PDS `url` is on: delve for delve's
+  own PDS (its `default_service`), bluesky for any other
+  (`AtMcp.Network.Detect`).
+  """
+  @spec hosted_on(String.t()) :: atom()
+  def hosted_on(url) when is_binary(url) do
+    host =
+      url |> String.trim() |> URI.parse() |> Map.get(:host) |> then(&(&1 && String.downcase(&1)))
+
+    delve = @networks.delve.default_service |> URI.parse() |> Map.get(:host)
+    if host == delve, do: :delve, else: :bluesky
+  end
+
+  @doc """
+  The configured network's name: `AT_MCP_NETWORK`, or the one
+  `AtMcp.Network.Detect` found from the accounts (delve with none) before
+  the service, `at_mcp-accounts` or `at_mcp-stdio` started. A process that
+  ran neither (an application embedding at_mcp without setting `:network`)
+  gets `:bluesky`.
   """
   @spec name() :: atom()
   def name do
-    case Application.get_env(:at_mcp, :network, :bluesky) do
+    # Unset reads as nil too: config/runtime.exs sets `network: nil` when
+    # AT_MCP_NETWORK is unset, and a process that decides nothing (a
+    # command on accounts on several networks, which may only list or
+    # remove them; `bin/at_mcp eval`) reads it.
+    case Application.get_env(:at_mcp, :network) do
+      nil ->
+        :bluesky
+
       name when name in @names ->
         name
 

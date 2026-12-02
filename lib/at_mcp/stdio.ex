@@ -20,6 +20,20 @@ defmodule AtMcp.Stdio do
     Logger.configure(level: :none)
 
     opts = account_options!()
+
+    # Its one account's network, unless AT_MCP_NETWORK sets it, before the
+    # state folder below (named with the network's default PDS) or anything
+    # else reads it (AtMcp.Network.Detect).
+    case AtMcp.Network.Detect.ensure([%{"handle" => opts[:handle], "service" => opts[:service]}]) do
+      :ok -> :ok
+      {:error, message} -> fail(message <> " Nothing was started.")
+    end
+
+    # Without AT_MCP_SERVICE it signs in at its network's own PDS
+    # (pds.delve.town, or bsky.social for Bluesky's hosts), not the sign-in
+    # library's bsky.social for every network.
+    opts = default_service(opts)
+
     Application.put_env(:at_mcp, :boot_from_env, false)
     Application.put_env(:at_mcp, :start_mcp, false)
     Application.put_env(:at_mcp, :jetstream_enabled, false)
@@ -145,6 +159,10 @@ defmodule AtMcp.Stdio do
       write_quota: AtMcp.WriteQuota
     ]
   end
+
+  @doc false
+  def default_service(opts),
+    do: Keyword.put(opts, :service, opts[:service] || AtMcp.Network.default_service())
 
   defp required!(account, key, name) do
     account[key] ||

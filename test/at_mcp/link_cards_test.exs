@@ -329,7 +329,7 @@ defmodule AtMcp.LinkCardsTest do
         assert AtMcp.Network.card_service() == service
       end
     after
-      Application.delete_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :bluesky)
       {:ok, value} = previous
       Application.put_env(:at_mcp, :card_service, value)
     end

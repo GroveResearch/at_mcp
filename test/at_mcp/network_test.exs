@@ -36,7 +36,7 @@ defmodule AtMcp.NetworkTest do
   end
 
   setup do
-    on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
     :ok
   end
 
@@ -354,7 +354,7 @@ defmodule AtMcp.NetworkTest do
     assert AtMcp.Network.label() == "Bluesky"
 
     Application.put_env(:at_mcp, :network, :delve)
-    on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
 
     assert AtMcp.Network.label() == "delve.town"
   end

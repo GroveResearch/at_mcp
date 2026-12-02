@@ -115,7 +115,9 @@ if config_env() != :test do
   settings = [
     {"AT_MCP_PORT", port, 4400},
     {"AT_MCP_CONTROL_PORT", port, nil},
-    {"AT_MCP_NETWORK", one_of.(AtMcp.Network.names()), :bluesky},
+    # Unset, detected from the accounts at start (AtMcp.Network.Detect):
+    # the network their PDS is on, delve with none.
+    {"AT_MCP_NETWORK", one_of.(AtMcp.Network.names()), nil},
     # The web app's origin, in place of the network's own (AtMcp.Network.web_origin/0).
     {"AT_MCP_WEB_ORIGIN", origin, nil},
     {"AT_MCP_APPVIEW_READS", one_of.([:proxy, :direct]), :proxy},
@@ -146,9 +148,11 @@ if config_env() != :test do
     {"AT_MCP_NODE", text, nil},
     {"AT_MCP_PLC_URL", url, nil},
     # Unset, the network's own (AtMcp.Network.default_group_host/1):
-    # https://groups.delve.town on delve, none on bluesky.
+    # https://groups.delve.town on delve, none on bluesky. With
+    # AT_MCP_NETWORK unset too, the detected network's, when it is used
+    # (AtMcp.Spaces.group_host/0).
     {"AT_MCP_GROUP_HOST", url,
-     AtMcp.Network.default_group_host(System.get_env("AT_MCP_NETWORK") || "bluesky")},
+     AtMcp.Network.default_group_host(System.get_env("AT_MCP_NETWORK"))},
     {"AT_MCP_KEYS_DIR", text, nil},
     {"AT_MCP_SPACES_ALLOW_HTTP", flag, false},
     # Whether a new inbox gets the town AppView as a standing read-only

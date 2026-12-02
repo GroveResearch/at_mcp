@@ -251,7 +251,7 @@ defmodule AtMcp.ListsTest do
   describe "on the wire" do
     setup do
       Application.put_env(:at_mcp, :network, :delve)
-      on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
       :ok
     end
 

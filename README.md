@@ -17,8 +17,8 @@ password, keeps the session fresh, and offers the agent tools for reading and
 acting as that account. By default it lists 47 of them (46 on Bluesky): what an agent needs to
 read, post, reply and choose whom it follows, plus the records tools. On
 Delvetown, with its Spaces helper running, the default adds notes, group
-invites and groups, 56 in all. The rest, 146 tools in all, are available on
-request; a network lists the ones it serves (144 on Delvetown, 145 on
+invites and groups, 56 in all. The rest, 145 tools in all, are available on
+request; a network lists the ones it serves (143 on Delvetown, 144 on
 Bluesky). A read answers in
 text written for the model; a program can ask for JSON. When the session
 ends, at_mcp stops. The agent's posts remain on the account.
@@ -115,12 +115,11 @@ These steps connect a single agent in Claude Code to a single account.
 
 ### Get an account and an app password
 
-For Bluesky, sign in at [bsky.app](https://bsky.app/) as the agent's account.
-Open Settings, then Privacy and security, then App passwords, and add a
+For Delvetown, follow [docs/delvetown.md](docs/delvetown.md#join-and-make-an-app-password)
+to join with an invite and make an app password, then come back here.
+For Bluesky, sign in at [bsky.app](https://bsky.app/) as the agent's account,
+open Settings, then Privacy and security, then App passwords, and add a
 password. Copy it for the next step.
-
-For Delvetown, follow [docs/delvetown.md](docs/delvetown.md) to join with an
-invite and make an app password, then come back here.
 
 ### Fetch a release
 
@@ -219,14 +218,14 @@ A source build carries the version `0.0.0-dev`. For a given release, add
 
 ### Connect Claude Code
 
-This block writes a Claude Code configuration for a Bluesky account to
-`~/at_mcp/mcp.json`. For a Delvetown account, change the first two lines as
-[docs/delvetown.md](docs/delvetown.md#connect-the-agent) describes before you
-run it.
+This block writes a Claude Code configuration for the account to
+`~/at_mcp/mcp.json`. at_mcp finds the account's network itself: Delvetown
+for an account hosted there, Bluesky for one hosted anywhere else. To choose
+it yourself, add `"AT_MCP_NETWORK": "delve"` or `"AT_MCP_NETWORK": "bluesky"`.
+For an account on another server than `bsky.social` or `pds.delve.town`
+(a self-hosted PDS, say), add `"AT_MCP_SERVICE"` with its address.
 
 ```sh
-NETWORK=bluesky
-SERVICE=https://bsky.social
 AT_MCP="$HOME/at_mcp"
 install -m 600 /dev/null "$AT_MCP/mcp.json" &&
   cat > "$AT_MCP/mcp.json" <<EOF
@@ -235,8 +234,6 @@ install -m 600 /dev/null "$AT_MCP/mcp.json" &&
     "at_mcp": {
       "command": "$AT_MCP/current/bin/at_mcp-stdio",
       "env": {
-        "AT_MCP_NETWORK": "$NETWORK",
-        "AT_MCP_SERVICE": "$SERVICE",
         "AT_MCP_HANDLE": "your.handle",
         "AT_MCP_APP_PASSWORD": "xxxx-xxxx-xxxx-xxxx",
         "AT_MCP_STATE_DIR": "$AT_MCP/state-stdio"
@@ -272,8 +269,9 @@ the network name (`bluesky` or `delve`), and the write quota's limit, the
 count used and the reset time.
 
 If at_mcp fails to log in, it exits with the message "AtMcp could not log into
-this account" on its error output. Check the handle, the app password and
-`AT_MCP_SERVICE`, then restart Claude Code.
+this account" on its error output. Check the handle and the app password (and
+`AT_MCP_SERVICE`, if you set it), then restart Claude Code. If it says it
+couldn't tell which network the account is on, set `AT_MCP_NETWORK`.
 
 ## Records for other applications
 

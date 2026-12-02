@@ -142,7 +142,7 @@ defmodule AtMcp.TelosTest do
     assert %{graphemes: 300, bytes: 3_000} = AtMcp.Network.post_limits()
 
     Application.put_env(:at_mcp, :network, :delve)
-    on_exit(fn -> Application.delete_env(:at_mcp, :network) end)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, :bluesky) end)
 
     assert AtMcp.Network.collection(:post) == "town.delve.feed.post"
     assert %{graphemes: 100_000, bytes: 500_000} = AtMcp.Network.post_limits()
