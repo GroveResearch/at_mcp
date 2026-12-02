@@ -28,6 +28,27 @@ defmodule AtMcp.SettingsTest do
     assert {"AT_MCP_DELIVERY_TOKEN", "unset", :default} in config[:settings]
   end
 
+  test "AT_MCP_GROUP_HOST defaults to the network's group host, and a setting wins" do
+    # delve's own, with the setting unset: the group tools have a host.
+    delve = boot(%{"AT_MCP_NETWORK" => "delve"})
+    assert delve[:group_host] == "https://groups.delve.town"
+
+    assert {"AT_MCP_GROUP_HOST", "https://groups.delve.town", :default} in delve[:settings]
+
+    # An explicit setting wins, on delve as anywhere.
+    assert boot(%{
+             "AT_MCP_NETWORK" => "delve",
+             "AT_MCP_GROUP_HOST" => "https://groups.example"
+           })[:group_host] == "https://groups.example"
+
+    # Bluesky names none.
+    assert boot(%{})[:group_host] == nil
+    assert boot(%{"AT_MCP_NETWORK" => "bluesky"})[:group_host] == nil
+
+    assert boot(%{"AT_MCP_GROUP_HOST" => "https://groups.example"})[:group_host] ==
+             "https://groups.example"
+  end
+
   test "AT_MCP_WEB_ORIGIN names the web app's origin; unset, the network's own" do
     assert boot(%{})[:web_origin] == nil
 
