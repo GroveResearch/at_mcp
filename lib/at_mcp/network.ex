@@ -85,7 +85,9 @@ defmodule AtMcp.Network do
       app_pinned_feeds: [],
       policies: %{},
       # Bluesky has no town space types or agent routes.
-      spaces: nil
+      spaces: nil,
+      # Nor a group host: AT_MCP_GROUP_HOST names one.
+      group_host: nil
     },
     delve: %{
       namespace: "town.delve",
@@ -137,7 +139,11 @@ defmodule AtMcp.Network do
         note: "town.delve.notes.note",
         feed: "town.delve.space.feed",
         agent: "town.delve.agent"
-      }
+      },
+      # The town's group host, the default for AT_MCP_GROUP_HOST: its
+      # did:web document (did:web:groups.delve.town) names it as the
+      # `#atgrp` service at this address (checked 2026-12-02).
+      group_host: "https://groups.delve.town"
     }
   }
 
@@ -527,6 +533,19 @@ defmodule AtMcp.Network do
       _ -> @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
     end
   end
+
+  @doc """
+  The group host the network's accounts use where `AT_MCP_GROUP_HOST` names
+  none, or nil: `config/runtime.exs` reads it for the setting's default, so
+  an explicit setting always wins. Takes the network's name as the setting
+  gives it; an unknown name has none (the setting's own check refuses it).
+  """
+  @spec default_group_host(atom() | String.t() | nil) :: String.t() | nil
+  def default_group_host(network) when is_atom(network),
+    do: @networks |> Map.get(network, %{}) |> Map.get(:group_host)
+
+  def default_group_host(name) when is_binary(name),
+    do: default_group_host(Enum.find(@names, &(Atom.to_string(&1) == name)))
 
   @doc """
   The AT URIs of the feeds this network's app pins as tabs for every account,

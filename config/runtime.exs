@@ -145,7 +145,10 @@ if config_env() != :test do
     {"AT_MCP_SPACES", flag, true},
     {"AT_MCP_NODE", text, nil},
     {"AT_MCP_PLC_URL", url, nil},
-    {"AT_MCP_GROUP_HOST", url, nil},
+    # Unset, the network's own (AtMcp.Network.default_group_host/1):
+    # https://groups.delve.town on delve, none on bluesky.
+    {"AT_MCP_GROUP_HOST", url,
+     AtMcp.Network.default_group_host(System.get_env("AT_MCP_NETWORK") || "bluesky")},
     {"AT_MCP_KEYS_DIR", text, nil},
     {"AT_MCP_SPACES_ALLOW_HTTP", flag, false},
     # Whether a new inbox gets the town AppView as a standing read-only
