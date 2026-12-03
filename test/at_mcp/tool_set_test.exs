@@ -87,7 +87,11 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-02: +700 for declare_principal, an agent naming its own
   # principal from its app password (B1), and endorse_agent saying the
   # endorsement lets the agent name it and how it is withdrawn; full set only.
-  @full_bound 138_500
+  # 2026-12-02: +200 for declare_principal back, signed with the account's
+  # own key and recorded at once (#main, 20:29); full set only.
+  # 2026-12-03: +600 for get_group_members (0.4.6, #450) beside
+  # declare_principal; full set only.
+  @full_bound 139_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

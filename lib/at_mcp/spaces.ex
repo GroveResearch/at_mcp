@@ -9891,6 +9891,458 @@ defmodule AtMcp.Spaces do
   defp error_name(detail),
     do: detail |> to_string() |> Macro.camelize()
 
+  # --- an account naming its own principal ---
+
+  @doc """
+  The checks `write_declaration/2` makes before it sends, on their own: the
+  principal as a DID (a handle is resolved), with its handle where its DID
+  document names one; or why nothing is sent. Only on a network with the
+  town's agent routes, and never this account itself. `AtMcp.Effects` runs
+  them before the call is dispatched, so a handle that can't be resolved now
+  is said as retryable with nothing sent.
+  """
+  def declare_check(session, principal) do
+    with {:ok, _names} <- declaring_network(),
+         :ok <- text_arg(principal, "principal"),
+         {:ok, did} <- resolve_actor(session, principal),
+         :ok <- not_declaring_self(session, did) do
+      handle =
+        case principal do
+          "did:" <> _ ->
+            case AtMcp.Actors.did_document(did) do
+              {:ok, doc} -> verified_handle(session, did, doc)
+              _ -> nil
+            end
+
+          "@" <> h ->
+            h
+
+          h ->
+            h
+        end
+
+      {:ok, %{principal: did, handle: handle}}
+    end
+  end
+
+  defp declaring_network do
+    case AtMcp.Network.spaces() do
+      %{agent: _} = names ->
+        {:ok, names}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :spaces_not_served,
+           message:
+             "Nothing was sent: declare_principal names this account's principal with delve.town's own PDS route (declarePrincipal), and at_mcp is on #{AtMcp.Network.label()}, which has none. On another host, the account's DID document names its principal instead (docs/bring-your-agent.md, \"An agent that joins as itself\")."
+         )}
+    end
+  end
+
+  defp not_declaring_self(session, did) do
+    if did == Session.did(session),
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :invalid_principal,
+           message:
+             "Nothing was sent: that is this account itself. declare_principal names the person or agent who answers for this account."
+         )},
+      else: :ok
+  end
+
+  @doc """
+  Names `principal` as this account's principal with the town PDS's
+  `declarePrincipal`, signed with the account's own key as its root
+  (`root_key/1`, `root_call/5`): never an app password or an OAuth session.
+  The principal's endorsement of this account must exist first. The PDS
+  decides how it lands: with a key from pairing or approval, at once
+  (agent-of written now); with a key minted from the account's password
+  (`own-key`), provisionally, with a window in which the password holder
+  can cancel (`cancelUntil`), as B1's declarations are. Each
+  refusal of the PDS is said with what would change it; nothing changes on
+  any of them.
+
+  The PDS's other declaration path (B1's, from an app password) still
+  leaves provisional principals, which a later call here meets as
+  `PrincipalRecorded`; its refusals and `getDeclaration`'s state keep their
+  provisional words for that reason.
+  """
+  def write_declaration(session, %{principal: principal} = checked) do
+    with {:ok, names} <- declaring_network(),
+         {:ok, key_file} <- root_key(session) do
+      method = names.agent <> ".declarePrincipal"
+      named = principal_named(principal, checked[:handle])
+
+      helper = Map.get(checked, :helper, &Helper.call/2)
+
+      sleep = Map.get(checked, :sleep, &Process.sleep/1)
+
+      case root_call_once_more(
+             helper,
+             session,
+             key_file,
+             method,
+             %{"principal" => principal},
+             sleep
+           ) do
+        {:ok, answer} ->
+          # The PDS decides: a key from pairing or approval confirms at
+          # once; a key minted from the password (own-key) declares
+          # provisionally, with a window to cancel (security, 2026-12-02
+          # 20:53). Provisional only when the PDS gives a window and doesn't
+          # say it confirmed.
+          cancel_until = field(answer, "cancelUntil", :cancel_until)
+          confirmed? = field(answer, "confirmed", :confirmed) == true or is_nil(cancel_until)
+
+          if not confirmed? and past?(cancel_until) do
+            # B2: a principal the account already has is a no-op, answered
+            # with its link's time (cancelUntil, else when it became full or
+            # was made). A window already over is no new declaration.
+            {:ok,
+             %{
+               did: field(answer, "did", :did) || Session.did(session),
+               principal: field(answer, "principal", :principal) || principal,
+               principal_handle: checked[:handle],
+               status: "already_recorded",
+               cancel_until: nil,
+               next:
+                 "#{named} is already this account's principal at its PDS; nothing new was recorded. get_principals shows whether the pair is confirmed."
+             }}
+          else
+            {:ok,
+             %{
+               did: field(answer, "did", :did) || Session.did(session),
+               principal: field(answer, "principal", :principal) || principal,
+               principal_handle: checked[:handle],
+               status: if(confirmed?, do: "full", else: "provisional"),
+               cancel_until: if(confirmed?, do: nil, else: cancel_until),
+               next:
+                 if(confirmed?,
+                   do: declared_next(named),
+                   else: provisional_next(named, cancel_until)
+                 )
+             }}
+          end
+
+        {:error, failure} ->
+          if already_named?(failure, session, principal) do
+            {:ok,
+             %{
+               did: Session.did(session),
+               principal: principal,
+               principal_handle: checked[:handle],
+               status: "already_named",
+               next:
+                 "Your identity already names #{named} as your principal; nothing to do, and the PDS recorded nothing new. get_principals shows whether the pair is confirmed."
+             }}
+          else
+            {:error, declare_refusal(failure, session, names, named) || failure}
+          end
+      end
+    end
+  end
+
+  def write_declaration(session, principal) when is_binary(principal),
+    do: write_declaration(session, %{principal: principal, handle: nil})
+
+  # The PDS's AgentOfPresent for the very principal asked for: the account's
+  # identity names it already, so there is nothing to do. Checked in the DID
+  # document read now; one naming someone else stays a refusal.
+  # On B2 an account with a full principal meets
+  # ApprovalRequired for any declaration of its own, the one it already
+  # names included: the same check says that case as nothing to do.
+  defp already_named?(%Failure{detail: detail}, session, principal) do
+    error_name(detail) in ["AgentOfPresent", "ApprovalRequired"] and
+      case resolve_did_doc(session, Session.did(session)) do
+        {:ok, %{} = doc} ->
+          ("https://ident.link/agent-of/" <> principal) in (doc["alsoKnownAs"] || [])
+
+        _ ->
+          false
+      end
+  end
+
+  defp past?(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, t, _} -> DateTime.compare(t, DateTime.utc_now()) != :gt
+      _ -> false
+    end
+  end
+
+  defp past?(_), do: false
+
+  @root_needed "Naming your principal changes your identity, so it needs this account's root credential: its own key (pair it, or run at_mcp-accounts own-key NAME). An app password can't."
+
+  # The account's own key on this installation: the root a declaration is
+  # signed with. Without one nothing is sent, whatever the session.
+  defp root_key(session) do
+    case AtMcp.Spaces.Login.key_file(Session.did(session)) do
+      file when is_binary(file) ->
+        {:ok, file}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :root_credential_required,
+           message: "Nothing was sent. " <> @root_needed
+         )}
+    end
+  end
+
+  # A root-key token minted in the same whole second as a credentials
+  # cutoff (a stop, a lift, a password change) is refused as revoked
+  # (401 ExpiredToken, the PDS's `iat <= cutoff` rule): after at least a
+  # second, a fresh token is minted and the call made once more. Any other
+  # answer, and a second refusal, stands.
+  defp root_call_once_more(helper, session, key_file, method, body, sleep) do
+    case root_call(helper, session, key_file, method, body) do
+      {:error, %Failure{status: 401, detail: "ExpiredToken"}} ->
+        sleep.(1_100)
+        root_call(helper, session, key_file, method, body)
+
+      result ->
+        result
+    end
+  end
+
+  # An XRPC call signed by the account's own key as its root
+  # (`key.request`: the key's wm+jwt and a DPoP proof with `ath`), to the
+  # account's own PDS. Its answer, or a failure classed as any other.
+  defp root_call(helper, session, key_file, method, body) do
+    %URI{scheme: scheme, host: host, port: port} = URI.parse(AtMcp.ATProto.base_url(session))
+    origin = "#{scheme}://#{host}" <> if(port in [nil, 80, 443], do: "", else: ":#{port}")
+
+    # The token binds the method (lxm, from the URL) and the body's fields,
+    # which the DPoP proof doesn't cover.
+    case helper.("key.request", %{
+           keyFile: key_file,
+           url: origin <> "/xrpc/" <> method,
+           body: body,
+           claims: body
+         }) do
+      {:ok, %{"status" => status, "body" => answer}} when status in 200..299 ->
+        {:ok, answer}
+
+      {:ok, %{"status" => status, "body" => answer}} ->
+        answer = if is_map(answer), do: answer, else: %{}
+
+        # The key-signed call uses no session, so a 401 refuses the key's
+        # request, never the session: refused, not a sign-in to recover.
+        kind =
+          cond do
+            status in 400..499 or status == 501 -> :refused
+            true -> :indeterminate
+          end
+
+        # A 401 refuses the key's request ("InvalidToken"), but for one
+        # minted in a cutoff's second, which is tried once more
+        # (`root_call_once_more/6`).
+        detail =
+          cond do
+            status == 401 and answer["error"] == "ExpiredToken" -> "ExpiredToken"
+            status == 401 -> "InvalidToken"
+            true -> answer["error"]
+          end
+
+        {:error,
+         Failure.new(kind,
+           status: status,
+           detail: detail,
+           message: answer["message"] || answer["error"] || "HTTP #{status}"
+         )}
+
+      {:error, %Failure{} = f} ->
+        {:error, f}
+
+      {:error, other} ->
+        {:error, to_failure(other)}
+    end
+  end
+
+  defp principal_named(did, nil), do: did
+  defp principal_named(did, handle), do: "@#{handle} (#{did})"
+
+  defp provisional_next(named, cancel_until) do
+    "#{named} is this account's principal provisionally at its PDS (recorded now, or by an earlier declaration still in its window): this key was made from the account's password, so whoever holds that password can cancel it at least until #{cancel_until} (cancelDeclaration, or the account page on the web), and the PDS emails the account when it records one, if its email is confirmed. " <>
+      "You can keep posting and using Spaces meanwhile; only \"Agent of\" #{named} appears after the window ends (cancel_until), unless the account's password holder cancels it. " <>
+      "After that window it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. " <>
+      "Where it stands: the account page on the web (getDeclaration)."
+  end
+
+  defp declared_next(named) do
+    "Recorded now: the PDS checked #{named}'s endorsement of this account, and this account's identity now says it is #{named}'s agent (agent-of, written now unless it was there already), on a request signed with this account's own key, so the pair is confirmed (get_principals shows it). " <>
+      "Nothing is provisional and there is no window: only this account's root credential can change it again."
+  end
+
+  # The PDS's refusals of `declarePrincipal`, by its error name, each with
+  # what would change it. Nothing changes on any of them.
+  defp declare_refusal(%Failure{detail: detail, status: status} = f, session, names, named) do
+    case declare_said(declare_error(detail, status, f.message), status, session, names, named) do
+      nil ->
+        nil
+
+      {code, message} ->
+        %{f | kind: :refused, detail: code, message: "Nothing changed: " <> message}
+    end
+  end
+
+  # A PDS that doesn't serve the route: one that isn't the town's (a stock
+  # PDS answers an unknown method it can't forward as InvalidRequest, "No
+  # service configured for ..."), or one that says so by name or status.
+  # Which PDS is the town's isn't decided here from its address, so a
+  # staging or self-hosted copy of it works.
+  defp declare_error(detail, status, message) do
+    name = error_name(detail)
+
+    cond do
+      name == "InvalidRequest" and is_binary(message) and
+          message =~ ~r/no service configured/i ->
+        "MethodNotImplemented"
+
+      status in [404, 501] and name not in ["PrincipalInactive", "EndorsementRequired"] ->
+        "MethodNotImplemented"
+
+      true ->
+        name
+    end
+  end
+
+  defp declare_said("EndorsementRequired", _status, session, _names, named),
+    do:
+      {:principal_not_endorsed,
+       "#{named} hasn't endorsed this account, or its endorsement didn't verify. The principal writes it first, from its own account: endorse_agent with this account's DID (#{Session.did(session)}), or \"Link an existing agent\" on the web (a link.ident.endorsement record keyed by this account's DID). Then declare_principal again."}
+
+  defp declare_said("EndorsementUnconfirmed", _status, _session, _names, named),
+    do:
+      {:endorsement_unconfirmed,
+       "the PDS couldn't check #{named}'s endorsement or a DID document now (a host or the DID directory didn't answer). Trying again later is safe."}
+
+  # On B2: the account has a principal but none of them full, so it
+  # names one principal at a time until one is full or cancelled.
+  defp declare_said("PrincipalRecorded", _status, session, names, _named),
+    do:
+      {:principal_recorded,
+       "this account already has a principal that isn't full yet, and until one is full it names one principal at a time. Once that one is full (or cancelled), declare again." <>
+         declaration_state(session, names)}
+
+  # On B2: with a full principal, a new one needs that principal's
+  # approval, which a declaration from the account alone doesn't carry.
+  defp declare_said("ApprovalRequired", _status, _session, _names, named),
+    do:
+      {:principal_approval_required,
+       "this account already has a full principal, and adding #{named} needs that principal's approval. Ask your principal to add #{named} from its own account; a declaration from this account alone can't."}
+
+  # Service auth from someone who isn't a full principal of the account.
+  # at_mcp declares as the account itself, so this is the PDS's word only.
+  defp declare_said("NotPrincipal", _status, _session, _names, _named),
+    do:
+      {:declare_not_principal,
+       "the PDS took this as an approval from an account that isn't a full principal of this one. Only a full principal of this account can approve a new principal."}
+
+  defp declare_said("TooManyPrincipals", _status, _session, _names, _named),
+    do:
+      {:too_many_principals,
+       "this account already has 8 principals, the most an account can have. One of them has to go before another is named."}
+
+  defp declare_said("AgentOfPresent", _status, session, _names, _named),
+    do:
+      {:agent_of_present,
+       "this account's identity already names a principal (an https://ident.link/agent-of/ entry in its DID document), so it can't declare one. get_principals with #{Session.did(session)} shows it."}
+
+  defp declare_said("AgentStopped", _status, _session, _names, _named),
+    do:
+      {:agent_stopped,
+       "this account is stopped, and a stopped account can't name a principal. The town's operators can say why."}
+
+  defp declare_said("PrincipalInactive", _status, _session, _names, named),
+    do:
+      {:principal_not_active,
+       "#{named} isn't an active did:plc account, or, where the town admits by invitation, an active member of it. Name an active account."}
+
+  defp declare_said("PrincipalTooNew", _status, _session, _names, named),
+    do:
+      {:principal_too_new,
+       "#{named} is less than 7 days old, and isn't an agent whose recorded chain ends at a person at least 7 days old. declare_principal again once it is 7 days old."}
+
+  defp declare_said("DeclarationLimit", _status, session, names, _named),
+    do:
+      {:declaration_limit,
+       "too many declarations. An account declares at most once a day, and not a principal it cancelled in the last 7 days; a principal is named in at most 3 declarations a day and holds at most 10 provisional ones. Try again later." <>
+         declaration_state(session, names)}
+
+  defp declare_said("InvalidPrincipal", _status, _session, _names, named),
+    do:
+      {:invalid_principal,
+       "#{named} is this account itself or one of its own agents. Name the person or agent who answers for this account."}
+
+  defp declare_said("PlcKeyMissing", _status, _session, _names, _named),
+    do:
+      {:plc_key_missing,
+       "this account's PDS can't sign a PLC update for it (its rotation key isn't in the account's PLC document), so it can't take a principal that would become full. The town's operators can say why."}
+
+  defp declare_said(name, _status, _session, names, _named)
+       when name in ["MethodNotImplemented", "MethodNotSupported", "XrpcNotSupported"],
+       do:
+         {:declaration_not_served,
+          "this account's PDS doesn't offer declarePrincipal (#{names.agent}.declarePrincipal isn't served). It works for an account on the town's own PDS; an account elsewhere names its principal in its DID document (docs/bring-your-agent.md, \"An agent that joins as itself\")."}
+
+  defp declare_said(_name, 429, _session, _names, _named),
+    do: {:declaration_limit, "the PDS is limiting declarations now. Try again later."}
+
+  # The key here isn't the account's root (a principal enrolled it), or the
+  # call reached the PDS some other way it won't take for identity.
+  defp declare_said("RootCredentialRequired", _status, _session, _names, _named),
+    do:
+      {:root_credential_required,
+       "the PDS didn't take this as the account's root. " <> @root_needed}
+
+  # A lost race: the account's principal, DID document or key changed (or
+  # it was stopped) while the PDS worked. Nothing was recorded.
+  defp declare_said("DeclarationConflict", _status, _session, _names, _named),
+    do:
+      {:declaration_conflict,
+       "something about this account changed while the PDS recorded it (its principal, identity or key, or it was stopped), so nothing was recorded. Trying again is safe."}
+
+  # The key-signed request itself refused: the PDS doesn't know the key as
+  # the account's live one, or the token was too old.
+  defp declare_said(name, 401, _session, _names, _named)
+       when name in ["InvalidToken", "ExpiredToken"],
+       do:
+         {:root_key_refused,
+          "the PDS didn't accept this account's key as its live key (unknown, revoked, or its signed token too old: check this machine's clock). If the key was replaced, its operator gets the new one here first."}
+
+  defp declare_said(_name, _status, _session, _names, _named), do: nil
+
+  # Where the account's declaration stands (`getDeclaration`), as a sentence,
+  # or nothing when it couldn't be read: the refusal stands without it.
+  defp declaration_state(session, names) do
+    case AtMcp.ATProto.agent_route(session, names.agent <> ".getDeclaration", nil) do
+      {:ok, %{} = d} ->
+        principal = field(d, "principal", :principal)
+        status = field(d, "status", :status)
+        cancel_until = field(d, "cancelUntil", :cancel_until)
+
+        cond do
+          is_nil(principal) ->
+            ""
+
+          status == "provisional" and cancel_until ->
+            " Its principal is #{principal}, provisional; the password holder can cancel until #{cancel_until}, and it stays provisional after that until the account's email is confirmed or someone confirms it."
+
+          status == "provisional" ->
+            " Its principal is #{principal}, provisional."
+
+          true ->
+            " Its principal is #{principal}, full."
+        end
+
+      _ ->
+        ""
+    end
+  end
+
   @doc """
   An account's principals as ident.link pairs them: each `agent-of` its DID
   document names, and whether that principal's endorsement of it exists.

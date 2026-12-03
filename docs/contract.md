@@ -506,6 +506,23 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `declare_principal`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `principal` (string): The principal: its handle or DID
+
+Structured content:
+
+- `cancel_until` (string): For a provisional principal: until when the password holder can cancel
+- `did` (string): This account's DID
+- `next` (string)
+- `principal` (string): The principal's DID
+- `principal_handle` (string)
+- `status` (string): full: recorded, with agent-of in this account's identity; provisional: the password holder can still cancel it; already_named: the identity named this principal already, nothing was done; already_recorded: the PDS has this principal for the account already, nothing new was recorded
+
 ## `delete_agent`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.

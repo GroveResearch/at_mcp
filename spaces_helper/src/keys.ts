@@ -73,14 +73,22 @@ const b64urlSha256 = (s: string) =>
 export async function wmToken(
   key: LoginKey,
   aud: string,
-  { tosHash, now = Date.now() }: { tosHash?: string; now?: number } = {},
+  {
+    tosHash,
+    now = Date.now(),
+    expiresIn,
+    claims,
+  }: { tosHash?: string; now?: number; expiresIn?: number; claims?: Record<string, unknown> } = {},
 ): Promise<string> {
+  const iat = Math.floor(now / 1000)
   const payload: Record<string, unknown> = {
+    ...(claims ?? {}),
     jti: randomUUID(),
     aud,
     cnf: { jkt: key.jkt },
-    iat: Math.floor(now / 1000),
+    iat,
   }
+  if (expiresIn) payload.exp = iat + expiresIn
   if (tosHash) payload.tos_hash = tosHash
   return new SignJWT(payload)
     .setProtectedHeader({ typ: 'wm+jwt', alg: 'ES256' })

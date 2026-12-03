@@ -8,6 +8,7 @@
 import { createInterface } from 'node:readline'
 import { HelperError } from './errors.ts'
 import { generateKey, keyProof, loadKey, publicKey } from './keys.ts'
+import { rootCall } from './rootcall.ts'
 import type { Log } from './log.ts'
 import { OAuthSessions } from './oauth.ts'
 import { Spaces } from './spaces.ts'
@@ -117,6 +118,22 @@ export class Helper {
       return asGroup(this.fetch, p as never)
     },
     'key.public': async (p) => strip(await publicKey(p.keyFile)),
+    // An XRPC call signed by the account's own key, as its root (identity
+    // changes): the service's status and body, for the caller to read.
+    'key.request': async (p) => {
+      if (!this.fetch) throw new HelperError('refused', 'not_initialized', 'call init first')
+      return rootCall(
+        this.fetch,
+        {
+          keyFile: String(p.keyFile),
+          url: String(p.url),
+          method: p.method === 'GET' ? 'GET' : 'POST',
+          body: p.body,
+          claims: p.claims && typeof p.claims === 'object' ? (p.claims as Record<string, unknown>) : undefined,
+        },
+        { allowHttp: this.allowHttp },
+      )
+    },
     'key.prove': async (p) => ({
       proof: await keyProof(await loadKey(p.keyFile), { iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }),
     }),

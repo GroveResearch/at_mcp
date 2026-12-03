@@ -178,7 +178,7 @@ defmodule AtMcp.EndorseAgentTest do
 
       assert text =~ "Endorsed @agent.test (#{@me})"
       assert text =~ "The endorsement is public"
-      assert text =~ "name this one as its principal."
+      assert text =~ "name this one as its principal (declare_principal)."
       assert text =~ "Deleting the record withdraws it"
     end
   end
