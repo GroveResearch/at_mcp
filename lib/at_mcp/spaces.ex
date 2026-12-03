@@ -1478,7 +1478,7 @@ defmodule AtMcp.Spaces do
           else: :not_member
 
       {:error, %Failure{detail: detail}} = error
-      when detail in [:no_group_host, :group_host_unreachable] ->
+      when detail in [:no_group_host, :group_host_unreachable, :group_unresolvable] ->
         error
 
       _ ->
@@ -1758,7 +1758,8 @@ defmodule AtMcp.Spaces do
              )}
         end
 
-      {:error, %Failure{detail: :group_host_unreachable}} = error ->
+      {:error, %Failure{detail: detail}} = error
+      when detail in [:group_host_unreachable, :group_unresolvable] ->
         error
 
       _ ->
@@ -1896,6 +1897,8 @@ defmodule AtMcp.Spaces do
 
   defp unreachable_host(_group, %Failure{detail: detail} = f) when detail in @own_failures, do: f
   defp unreachable_host(_group, %Failure{kind: :auth_refused} = f), do: f
+  # No host to reach: the group's DID has no document, or names none.
+  defp unreachable_host(_group, %Failure{detail: :group_unresolvable} = f), do: f
 
   defp unreachable_host(group, %Failure{} = f) do
     where =
@@ -1904,11 +1907,13 @@ defmodule AtMcp.Spaces do
         _ -> ""
       end
 
-    Failure.new(if(f.detail == :address_refused, do: :refused, else: :indeterminate),
+    # A refusal (an address the guard won't fetch, a name DNS doesn't have)
+    # stays one: trying again won't change it.
+    Failure.new(if(f.kind == :refused, do: :refused, else: :indeterminate),
       detail: :group_host_unreachable,
       message:
         "at_mcp couldn't reach the group host of #{group}#{where}: #{String.trim_trailing(f.message || "it didn't answer", ".")}. Nothing was sent, and this says nothing about whether this account is a member." <>
-          if(f.detail == :address_refused, do: "", else: " Trying again is safe."),
+          if(f.kind == :refused, do: "", else: " Trying again is safe."),
       service: :group_host
     )
   end
@@ -5324,8 +5329,9 @@ defmodule AtMcp.Spaces do
           {:error, %Failure{detail: :no_group_host}} ->
             :ok
 
-          # The group's host can't be reached: said as that.
-          {:error, %Failure{detail: :group_host_unreachable}} = error ->
+          # The group's host can't be found or reached: said as that.
+          {:error, %Failure{detail: detail}} = error
+          when detail in [:group_host_unreachable, :group_unresolvable] ->
             error
 
           other ->

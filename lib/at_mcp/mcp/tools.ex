@@ -2006,7 +2006,7 @@ defmodule AtMcp.MCP.Tools do
     do:
       {"group_host_unavailable", composed_words(f),
        stop(
-         ~L"Trying again will be refused the same way: at_mcp doesn't fetch that address. Tell the person who runs you."
+         ~L"Trying again will be refused the same way: the group's host can't be used from here. Tell the person who runs you."
        )}
 
   defp group_host_refusal(%{detail: :group_host_unreachable} = f),

@@ -11121,6 +11121,33 @@ defmodule AtMcp.SpacesSessionTest do
       refute said.message =~ "isn't a member"
     end
 
+    test "a group whose host can't be found says so as a refusal, never as one to retry or as not a member",
+         ctx do
+      # A group DID with no document at its directory.
+      gone = "did:plc:groupvanishedxxxxxxxxgone"
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: :group_unresolvable, message: m}} =
+               AtMcp.Effects.post(ctx.effects, "hello",
+                 space: "at:space/#{gone}/town.delve.space.feed/general"
+               )
+
+      assert m =~ "couldn't be found"
+      refute m =~ "isn't a member"
+      refute m =~ "Trying again is safe"
+
+      # A host whose name DNS doesn't have: a refusal too.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => "https://no-such-host.invalid"
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: m2}} =
+               AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
+
+      refute m2 =~ "Trying again is safe"
+      refute m2 =~ "isn't a member"
+    end
+
     test "a group on our host this account isn't in stays cached there: looking it up again can't lose the host, and happens at most once a minute",
          ctx do
       group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
