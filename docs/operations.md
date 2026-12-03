@@ -245,7 +245,7 @@ once they approve it in the app, with no link to open in time:
 
 ```sh
 at_mcp-accounts repair luna --request [--principal HANDLE_OR_DID]
-# ... the principal approves it in the app, typing the fingerprint ...
+# ... the principal approves it in the app, typing the key code ...
 at_mcp-accounts repair luna --resume
 at_mcp-accounts reload
 ```
@@ -262,19 +262,19 @@ then exits. Like every `at_mcp-accounts` command it prints JSON on stdout:
   "fingerprint": "ABCD-EFGH",
   "principal": "did:plc:…",
   "expires_at": "2026-12-03T22:00:00.000Z",
-  "message": "Requested; your principal approves it in the app. Send this to your principal: they type it to approve: ABCD-EFGH. …",
-  "next": "Once your principal has approved it, run at_mcp-accounts repair luna --resume to finish."
+  "message": "Requested; your principal approves it in the app. Send this key code to your principal: they type it to approve: ABCD-EFGH. …",
+  "next": "Send the key code ABCD-EFGH to your principal. Once they have approved it, run at_mcp-accounts repair luna --resume to finish."
 }
 ```
 
-**Send the `fingerprint` to the principal some other way than this
-account**: they type it to approve, and it proves the key is the one this
+**Send the key code (the `fingerprint` field) to the principal some other
+way than this account**: they type it to approve, and it proves the key is the one this
 machine made. The request lapses after 24 hours; one request waits at a
 time (`request_pending` until the principal approves or declines it).
 `--principal` is needed only when the identity names more than one.
 
 `--resume` reads where the request stands (`town.delve.agent.getKeyRequest`,
-no sign-in) once. `pending`: it says so, with the fingerprint
+no sign-in) once. `pending`: it says so, with the key code
 (`"status": "pending"`). Approved: it signs in with the key, moves it to the
 account's key path, saves it as the entry's `key_file`
 (`"status": "approved"`, `key_file`), and says how the account's own root

@@ -239,7 +239,10 @@ defmodule AtMcp.KeyRequestTest do
       assert result.message =~ "Requested; your principal approves it in the app."
 
       assert result.message =~
-               "Send this to your principal: they type it to approve: #{fingerprint}"
+               "Send this key code to your principal: they type it to approve: #{fingerprint}"
+
+      assert result.next =~ "Send the key code #{fingerprint} to your principal"
+      refute result.message =~ "fingerprint"
 
       assert result.next =~ "repair luna --resume"
 
@@ -264,6 +267,7 @@ defmodule AtMcp.KeyRequestTest do
                cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => "pending"}}}))
 
       assert waiting =~ "Still waiting"
+      assert waiting =~ "(key code "
       refute_received {:key_login, _, _}
 
       approved = deps(pending(), %{answer: {:ok, %{"status" => "approved"}}})

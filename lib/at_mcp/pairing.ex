@@ -253,7 +253,7 @@ defmodule AtMcp.Pairing do
       else: deps.say.("Made the agent's login key. It stays on this machine.")
 
     deps.say.(
-      "Key fingerprint: #{fingerprint(key["didKey"])}. Enter this code on the page: it tells the principal the link is for this key."
+      "Key code: #{fingerprint(key["didKey"])}. Enter this code on the page: it tells the principal the link is for this key."
     )
   end
 

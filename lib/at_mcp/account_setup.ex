@@ -777,13 +777,13 @@ defmodule AtMcp.AccountSetup do
          expires_at: filed.expires_at,
          principal: filed.principal,
          message:
-           "Requested; your principal approves it in the app. Send this to your principal: they type it to approve: #{filed.fingerprint}. " <>
+           "Requested; your principal approves it in the app. Send this key code to your principal: they type it to approve: #{filed.fingerprint}. " <>
              "Send it some way other than this account (a message from you, not from the agent): it proves the key is the one this machine made. " <>
              "The request lapses after 24 hours" <>
              if(filed.expires_at, do: " (#{filed.expires_at})", else: "") <>
              ". The key stays on this machine and isn't used until it's approved.",
          next:
-           "Once your principal has approved it, run at_mcp-accounts repair #{id} --resume to finish."
+           "Send the key code #{filed.fingerprint} to your principal. Once they have approved it, run at_mcp-accounts repair #{id} --resume to finish."
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -816,7 +816,7 @@ defmodule AtMcp.AccountSetup do
              status: "pending",
              fingerprint: fingerprint,
              message:
-               "Still waiting: your principal hasn't approved it yet (fingerprint #{fingerprint})" <>
+               "Still waiting: your principal hasn't approved it yet (key code #{fingerprint})" <>
                  if(state.expires_at, do: "; it lapses at #{state.expires_at}", else: "") <>
                  ". Run the same command again later."
            }}
@@ -2509,7 +2509,7 @@ defmodule AtMcp.AccountSetup do
                   [--cancel [--force]]
       repair NAME --request [--principal HANDLE_OR_DID]
                              (asks the principal for a first key, approved
-                              later in the app; prints the fingerprint)
+                              later in the app; prints the key code)
       repair NAME --resume   (finishes it once approved)
       rotation-key NAME --did-key did:key:...
       remove NAME

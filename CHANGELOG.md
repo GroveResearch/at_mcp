@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- Text people read calls the key's short code the **key code**, as the web does: `repair --request` ("Send this key code to your principal…", and its `next`), `repair --resume`, `setup` and `repair`'s pairing line ("Key code: XXXX-XXXX"), and the docs. The JSON field stays `fingerprint`, so scripts that read it are unchanged.
+
 ## 0.4.7
 
 - The README's install block ends by putting at_mcp's commands on the terminal's `PATH` (`export PATH="$HOME/at_mcp/current/bin:$PATH"`), and says how to keep them there, so "Bring your agent to Delvetown" can run `at_mcp-accounts setup` as written; it stopped with `command not found` (#458). `scripts/download_release_check.py` checks the commands resolve after the block.
