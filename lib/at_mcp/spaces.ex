@@ -7665,13 +7665,14 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names(),
          {:ok, listed} <-
            agent_get(session, names, "listAgents", %{includeDescendants: true, limit: 100}) do
+      me = Session.did(session)
+
       views =
         for a <- listed["agents"] || [] do
-          view = agent_view(a)
+          view = agent_view(a, me)
           Map.put(view, :credentials_here, credentials_here?(view.did))
         end
 
-      me = Session.did(session)
       by_principal = Enum.group_by(views, & &1.principal)
 
       nest = fn nest, principal ->
@@ -7685,6 +7686,16 @@ defmodule AtMcp.Spaces do
           [] -> for v <- views, v.depth in [nil, 1], do: Map.put(v, :agents, [])
           nested -> nested
         end
+
+      # A held agent no principal answers for may name none: listed at the
+      # top, since this account may start it.
+      shown = top |> Enum.flat_map(&[&1.did | Enum.map(&1.agents, fn a -> a.did end)])
+
+      top =
+        top ++
+          for v <- views,
+              v.held == true and v.did not in shown and v.principal != me,
+              do: Map.put(v, :agents, nest.(nest, v.did))
 
       {:ok, %{agents: top, count: length(views)}}
     end
@@ -7700,15 +7711,19 @@ defmodule AtMcp.Spaces do
 
   defp credentials_here?(_did), do: false
 
-  defp agent_view(a) do
+  defp agent_view(a, me) do
     keys = a["loginKeys"] || []
     suspended = Enum.find_value(keys, & &1["suspendedAt"])
     live = Enum.find(keys, &is_nil(&1["suspendedAt"]))
+    stops = standing_stops(a["standingStops"], me)
+    held = if is_boolean(a["held"]), do: a["held"]
 
     state =
       case a["status"] do
         "deactivated" -> "deactivated"
         "takendown" -> "taken down"
+        _ when held == true -> "held"
+        _ when stops != [] -> "stopped"
         _ -> if(keys != [] and is_nil(live), do: "stopped", else: "active")
       end
 
@@ -7724,9 +7739,29 @@ defmodule AtMcp.Spaces do
       sessions: (a["oauthSessionCount"] || 0) + (a["appPasswordCount"] || 0),
       # The later of its last commit and its last session refresh, where the
       # PDS knows either.
-      last_active_at: a["lastActiveAt"]
+      last_active_at: a["lastActiveAt"],
+      # Who stops it and since when, oldest first, as the PDS lists them;
+      # held: only the hold stands, and this account may lift it.
+      standing_stops: stops,
+      held: held
     }
   end
+
+  # The PDS's standingStops: each stopper (a principal's DID, operator:<name>,
+  # held:noPrincipal or legacy), how the stop came (via) and when, with
+  # whether it is this account's own, which start_agent lifts.
+  defp standing_stops(stops, me) when is_list(stops) do
+    for %{"stopper" => stopper} = s <- stops, is_binary(stopper) do
+      %{
+        stopper: stopper,
+        via: s["via"],
+        stopped_at: s["stoppedAt"],
+        by_you: stopper == me
+      }
+    end
+  end
+
+  defp standing_stops(_stops, _me), do: []
 
   # A GET to a `town.delve.agent.*` query with parameters, with the service
   # auth `agent_call/4` mints.

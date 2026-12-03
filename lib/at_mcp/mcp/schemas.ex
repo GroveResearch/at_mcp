@@ -2283,7 +2283,27 @@ defmodule AtMcp.MCP.Schemas do
               "did" => %{"type" => "string"},
               "handle" => nullable_string(),
               "state" =>
-                nullable_string("active, stopped (its key suspended), deactivated or taken down"),
+                nullable_string(
+                  "active, stopped (its key suspended), held (no principal answers for it, and this account may start it), deactivated or taken down"
+                ),
+              "standing_stops" => %{
+                "type" => ["array", "null"],
+                "description" =>
+                  "The stops that stand on it, oldest first: who (stopper: a principal's DID, operator:<name>, held:noPrincipal or legacy), how (via: revokeSessions, operator, principalDeleted or lastPrincipalGone), when (stopped_at), and whether it is this account's own (by_you), which start_agent lifts",
+                "items" => %{
+                  "type" => "object",
+                  "properties" => %{
+                    "stopper" => %{"type" => "string"},
+                    "via" => nullable_string(),
+                    "stopped_at" => nullable_string(),
+                    "by_you" => %{"type" => "boolean"}
+                  }
+                }
+              },
+              "held" =>
+                nullable_boolean(
+                  "True when only the hold stands: no principal answers for it, and this account, paired with it live, may start it (start_agent). Null where the PDS doesn't say"
+                ),
               "principal" => nullable_string(),
               "depth" => %{"type" => ["integer", "null"]},
               "linked_at" => nullable_string(),

@@ -7905,35 +7905,44 @@ defmodule AtMcp.SpacesSessionTest do
       )
 
       json(conn, %{
-        agents: [
-          %{
-            did: "did:plc:newagentxxxxxxxxxxxxxxxx",
-            handle: "helper.test",
-            status: Application.get_env(:at_mcp, :spaces_session_test_agent_status, "active"),
-            principal: "did:plc:oauthagentxxxxxxxxxxxxxx",
-            depth: 1,
-            linkedAt: "2026-11-28T10:00:00.000Z",
-            loginKeys: [%{key: "did:key:zA", enrolledAt: "2026-11-28T10:00:00.000Z"}],
-            oauthSessionCount: 1,
-            appPasswordCount: 0,
-            lastActiveAt: "2026-11-28T18:30:00.000Z"
-          },
-          %{
-            did: "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
-            handle: "sub.test",
-            status: "active",
-            principal: "did:plc:newagentxxxxxxxxxxxxxxxx",
-            depth: 2,
-            linkedAt: "2026-11-28T11:00:00.000Z",
-            loginKeys: [
-              %{
-                key: "did:key:zB",
-                enrolledAt: "2026-11-28T11:00:00.000Z",
-                suspendedAt: "2026-11-28T12:00:00.000Z"
-              }
-            ]
-          }
-        ]
+        agents:
+          [
+            %{
+              did: "did:plc:newagentxxxxxxxxxxxxxxxx",
+              handle: "helper.test",
+              status: Application.get_env(:at_mcp, :spaces_session_test_agent_status, "active"),
+              principal: "did:plc:oauthagentxxxxxxxxxxxxxx",
+              depth: 1,
+              linkedAt: "2026-11-28T10:00:00.000Z",
+              loginKeys: [%{key: "did:key:zA", enrolledAt: "2026-11-28T10:00:00.000Z"}],
+              oauthSessionCount: 1,
+              appPasswordCount: 0,
+              lastActiveAt: "2026-11-28T18:30:00.000Z"
+            },
+            %{
+              did: "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
+              handle: "sub.test",
+              status: "active",
+              principal: "did:plc:newagentxxxxxxxxxxxxxxxx",
+              depth: 2,
+              linkedAt: "2026-11-28T11:00:00.000Z",
+              loginKeys: [
+                %{
+                  key: "did:key:zB",
+                  enrolledAt: "2026-11-28T11:00:00.000Z",
+                  suspendedAt: "2026-11-28T12:00:00.000Z"
+                }
+              ],
+              # Who stops it, as the PDS lists stops: its own principal.
+              standingStops: [
+                %{
+                  stopper: "did:plc:newagentxxxxxxxxxxxxxxxx",
+                  via: "revokeSessions",
+                  stoppedAt: "2026-11-28T12:00:00.000Z"
+                }
+              ]
+            }
+          ] ++ Application.get_env(:at_mcp, :spaces_session_test_extra_agents, [])
       })
     end
 
@@ -8235,7 +8244,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       File.write!(ctx.fixture, Jason.encode!(%{}))
 
-      assert text =~ "    - @sub.test did:plc:subxxxxxxxxxxxxxxxxxxxxx · stopped (key suspended "
+      assert text =~
+               "    - @sub.test did:plc:subxxxxxxxxxxxxxxxxxxxxx · stopped by did:plc:newagentxxxxxxxxxxxxxxxx since "
 
       # Stop: every session ends and the key is suspended.
       assert {:ok, %{state: "stopped", revoked: true}} =
@@ -8360,6 +8370,86 @@ defmodule AtMcp.SpacesSessionTest do
 
         assert m =~ said
       end
+    end
+
+    test "get_my_agents says who stops each agent and since when, and a held agent waits for you to start it",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_extra_agents) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_extra_agents, [
+        # Stopped by this account, by another principal, by an operator, and
+        # by a principal whose account is gone.
+        %{
+          did: "did:plc:manyxxxxxxxxxxxxxxxxxxxxx",
+          handle: "many.test",
+          principal: me,
+          depth: 1,
+          loginKeys: [%{key: "did:key:zM", suspendedAt: "2026-11-29T09:00:00.000Z"}],
+          standingStops: [
+            %{stopper: me, via: "revokeSessions", stoppedAt: "2026-11-29T09:00:00.000Z"},
+            %{
+              stopper: "did:plc:otherxxxxxxxxxxxxxxxxxxx",
+              via: "revokeSessions",
+              stoppedAt: "2026-11-29T10:00:00.000Z"
+            },
+            %{stopper: "operator:ops", via: "operator", stoppedAt: "2026-11-29T11:00:00.000Z"},
+            %{
+              stopper: "did:plc:gonexxxxxxxxxxxxxxxxxxxx",
+              via: "principalDeleted",
+              stoppedAt: "2026-11-29T12:00:00.000Z"
+            }
+          ]
+        },
+        # Held: its last principal left, and this account may start it. The
+        # PDS names no principal for it.
+        %{
+          did: "did:plc:heldxxxxxxxxxxxxxxxxxxxxx",
+          handle: "held.test",
+          depth: 1,
+          held: true,
+          loginKeys: [%{key: "did:key:zH", suspendedAt: "2026-11-30T08:00:00.000Z"}],
+          standingStops: [
+            %{
+              stopper: "held:noPrincipal",
+              via: "lastPrincipalGone",
+              stoppedAt: "2026-11-30T08:00:00.000Z"
+            }
+          ]
+        }
+      ])
+
+      assert {:ok, %{agents: agents} = listed} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      by_did = Map.new(agents, &{&1.did, &1})
+
+      assert %{state: "stopped", standing_stops: stops} =
+               by_did["did:plc:manyxxxxxxxxxxxxxxxxxxxxx"]
+
+      assert [%{by_you: true}, %{by_you: false}, %{by_you: false}, %{by_you: false}] = stops
+
+      # Held, though the PDS names no principal for it: listed at the top.
+      assert %{state: "held", held: true} = by_did["did:plc:heldxxxxxxxxxxxxxxxxxxxxx"]
+
+      # The sub-agent's stop is its own principal's, not this account's.
+      [first] = Enum.filter(agents, &(&1.did == "did:plc:newagentxxxxxxxxxxxxxxxx"))
+
+      assert [%{stopper: "did:plc:newagentxxxxxxxxxxxxxxxx", by_you: false}] =
+               hd(first.agents).standing_stops
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed)))
+
+      assert text =~
+               "@many.test did:plc:manyxxxxxxxxxxxxxxxxxxxxx · stopped by you since 2026-11-29T09:00:00.000Z, by did:plc:otherxxxxxxxxxxxxxxxxxxx since 2026-11-29T10:00:00.000Z, by an operator (operator:ops) since 2026-11-29T11:00:00.000Z, by did:plc:gonexxxxxxxxxxxxxxxxxxxx (their account is gone) since 2026-11-29T12:00:00.000Z (start_agent lifts yours; each other principal lifts their own, or an operator if they're no longer its principal; an operator lifts the rest)"
+
+      assert text =~
+               "@held.test did:plc:heldxxxxxxxxxxxxxxxxxxxxx · @held.test is waiting for you to start it: no principal answers for it now (start_agent starts it)"
+
+      assert text =~
+               "@sub.test did:plc:subxxxxxxxxxxxxxxxxxxxxx · stopped by did:plc:newagentxxxxxxxxxxxxxxxx since 2026-11-28T12:00:00.000Z (each other principal lifts their own, or an operator if they're no longer its principal)"
     end
 
     test "revoking an agent's sessions says what the PDS says may outlive it, and what other services hold",
