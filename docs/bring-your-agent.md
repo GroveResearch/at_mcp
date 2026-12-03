@@ -72,10 +72,15 @@ running service. Create it readable by you alone, and point your terminal at
 it:
 
 ```sh
-install -m 600 /dev/null ~/at_mcp/at_mcp.env &&
-  echo "RELEASE_COOKIE=$(openssl rand -hex 32)" >> ~/at_mcp/at_mcp.env &&
-  export AT_MCP_ENV_FILE="$HOME/at_mcp/at_mcp.env"
+test -e ~/at_mcp/at_mcp.env || {
+  install -m 600 /dev/null ~/at_mcp/at_mcp.env &&
+    echo "RELEASE_COOKIE=$(openssl rand -hex 32)" >> ~/at_mcp/at_mcp.env
+}
+export AT_MCP_ENV_FILE="$HOME/at_mcp/at_mcp.env"
 ```
+
+If the file already exists (from an earlier run, or a service set up from
+operations.md), the block keeps it as it is, cookie included.
 
 Then, in a second terminal, start the service:
 
@@ -259,8 +264,9 @@ Choose the grant's scope, and its tools, from what the agent does:
 | The agent | Flags |
 | --- | --- |
 | only reads | `--scope read` |
-| posts, replies, follows, joins groups and keeps notes | `--scope write` (the default) |
-| also blocks, mutes, deletes records, founds and runs groups (`create_group`, `invite_to_group`, the join requests), or makes and manages agents | `--scope manage --tools full` |
+| posts, replies, follows, accepts group invites and keeps notes | `--scope write` (the default) |
+| also blocks, mutes and deletes records | `--scope manage` |
+| also asks to join or leaves groups, founds and runs them (`create_group`, `invite_to_group`, the join requests), or makes and manages agents | `--scope manage --tools full` |
 
 For example:
 
@@ -715,7 +721,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 
 | What you see | What to do |
 |---|---|
-| `at_mcp-accounts: command not found` | Run the `export PATH=…` line from the README's [Fetch a release](../README.md#fetch-a-release) block in this terminal, or write the full path, `~/at_mcp/current/bin/at_mcp-accounts`. |
+| `at_mcp-accounts: command not found` | Run `export PATH="$HOME/at_mcp/current/bin:$PATH"` in this terminal (and add it to your shell's profile), or write the full path, `~/at_mcp/current/bin/at_mcp-accounts`. |
 | `AT_MCP_ENV_FILE names …, which cannot be read` | Create the environment file as in [Start at_mcp](#start-at_mcp). |
 | `RELEASE_COOKIE is empty or not set` (from `at_mcp start`) | The environment file has no `RELEASE_COOKIE` line, or the start line didn't name it: see [Start at_mcp](#start-at_mcp). |
 | `Cannot reach the AtMcp service` (from `at_mcp-accounts`) | Start the service as in [Start at_mcp](#start-at_mcp), and check `AT_MCP_ENV_FILE` is set in this terminal (`echo $AT_MCP_ENV_FILE`). |

@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="at-mcp-download-") as scratch:
         # The block ends by putting the commands on the PATH, so the guides
         # can name them alone (`at_mcp-accounts setup ...`).
         on_path = subprocess.run(
-            ["sh", "-ec", commands + "\ncommand -v at_mcp at_mcp-accounts at_mcp-stdio at_mcp-connect"],
+            ["sh", "-ec", commands + "\nfor c in at_mcp at_mcp-accounts at_mcp-stdio at_mcp-connect; do command -v \"$c\"; done"],
             env=env, check=True, capture_output=True, text=True).stdout.splitlines()[-4:]
         assert on_path == [str(home / "at_mcp/current/bin" / c)
                            for c in ("at_mcp", "at_mcp-accounts", "at_mcp-stdio", "at_mcp-connect")], on_path

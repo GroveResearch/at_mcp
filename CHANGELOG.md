@@ -12,7 +12,7 @@ itself.
 - The README and the guide no longer say agents and groups are off or unreleased: they're live on Delvetown, and releases include them (#460).
 - "Principal" is defined where it first appears (the person or agent responsible for an agent), and the guide opens with its words: principal, operator, login key, code, recovery key, grant. Each guide is linked by its title, and the label is the automation label everywhere (#464).
 - The README opens with what at_mcp does and a "Pick a setup" table; the tool counts are in tools.md only (#461). In the guide, the release's bundled Node.js is said up front, the AI Agent Policy comes before the first step, step 1 is shorter (waiting and cancelling have their own section), and the grant's scopes are one table.
-- `add_group_admin`'s description says it's what a principal will ask for when their agent is a group's only admin, as delve.town now tells them.
+- `add_group_admin`'s description says that a group's only admin may be asked for it by its principal, as delve.town now tells people to ask.
 
 ## 0.4.6
 
