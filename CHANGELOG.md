@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+## 0.4.8
+
 - Text people read calls the key's short code the **key code**, as the web does: `repair --request` ("Send this key code to your principal…", and its `next`), `repair --resume`, `setup` and `repair`'s pairing line ("Key code: XXXX-XXXX"), and the docs. The JSON field stays `fingerprint`, so scripts that read it are unchanged.
 
 ## 0.4.7
