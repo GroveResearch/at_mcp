@@ -263,7 +263,7 @@ defmodule AtMcp.KeyRequestTest do
       {:ok, _} = cli(ctx, ["--request"], deps(pending()))
       pending_key = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
 
-      assert {:ok, %{status: "pending", message: waiting}} =
+      assert {:ok, %{status: "pending", fingerprint: _, message: waiting}} =
                cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => "pending"}}}))
 
       assert waiting =~ "Still waiting"
