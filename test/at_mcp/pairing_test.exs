@@ -873,7 +873,7 @@ defmodule AtMcp.PairingTest do
     assert File.read!(key_file) == key
     # Found at its first look: no code asked for, no link shown.
     msgs = drain()
-    refute Enum.any?(msgs, &match?({:said, "Key fingerprint" <> _}, &1))
+    refute Enum.any?(msgs, &match?({:said, "Key code" <> _}, &1))
     refute Enum.any?(msgs, &match?({:said, "https://" <> _}, &1))
   end
 
@@ -1273,7 +1273,7 @@ defmodule AtMcp.PairingTest do
 
     msgs = drain()
     refute Enum.any?(msgs, &match?({:proved, _}, &1))
-    refute Enum.any?(msgs, &match?({:said, "Key fingerprint" <> _}, &1))
+    refute Enum.any?(msgs, &match?({:said, "Key code" <> _}, &1))
     assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*")) == []
   end
 
@@ -2538,7 +2538,7 @@ defmodule AtMcp.PairingTest do
     assert {:said, "Contacting " <> contacting} = first
     assert contacting =~ @service
 
-    assert {:said, "Key fingerprint: " <> code} =
+    assert {:said, "Key code: " <> code} =
              Enum.find(msgs, &match?({:said, "Key" <> _}, &1))
 
     assert code =~ "Enter this code on the page: it tells the principal the link is for this key."
