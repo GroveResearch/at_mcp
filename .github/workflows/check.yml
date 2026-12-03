@@ -115,7 +115,7 @@ jobs:
       # The Spaces helper, a Node program the release ships built
       # (spaces_helper/, decisions.md "Spaces"): its type check and tests,
       # then the bundle in priv/spaces_helper/ that `mix release` copies.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - run: scripts/build_spaces_helper.sh
@@ -187,7 +187,7 @@ jobs:
           elixir-version: "1.19.6"
           otp-version: "28.5.0.9"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
 
@@ -280,7 +280,7 @@ jobs:
           elixir-version: "1.19.6"
           otp-version: "28.5.0.9"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
 
@@ -355,7 +355,7 @@ jobs:
           elixir-version: "1.19.6"
           otp-version: "28.5.0.9"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v6
         if: env.CREDENTIAL == 'true'
         with:
           node-version: "22"
@@ -428,7 +428,7 @@ jobs:
           elixir-version: "1.19.6"
           otp-version: "28.5.0.9"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
 
@@ -557,7 +557,7 @@ jobs:
       # The Spaces helper, a Node program the release ships built
       # (spaces_helper/, decisions.md "Spaces"): its type check and tests,
       # then the bundle in priv/spaces_helper/ that `mix release` copies.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - run: scripts/build_spaces_helper.sh
