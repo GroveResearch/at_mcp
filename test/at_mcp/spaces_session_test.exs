@@ -10993,6 +10993,11 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
       assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "before the move", space: feed)
 
+      # As staging run 6 (rd-20261203-0939-l18) went: the join's own check
+      # looked the group up again seconds before the move, so the
+      # once-a-minute limit is in force when the post after it comes.
+      assert AtMcp.Spaces.GroupHosts.recheck(group) == :same
+
       # `group move` to host B: its DID document names B, our host no
       # longer lists it and refuses it (RepoDeactivated); its records
       # (membership, space index) are served from B now.

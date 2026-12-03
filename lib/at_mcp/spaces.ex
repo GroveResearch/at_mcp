@@ -1841,9 +1841,10 @@ defmodule AtMcp.Spaces do
         # again before that is taken for "not a member".
         case our_member_groups(session, me) do
           {:ok, rows} = ours ->
-            if retried or Enum.any?(rows, &(&1["did"] == group)) or not moved_away?(group),
-              do: ours,
-              else: member_groups_for(session, group, true)
+            if retried or Enum.any?(rows, &(&1["did"] == group)) or
+                 not moved_away?(group, confirmed_here?(session, group)),
+               do: ours,
+               else: member_groups_for(session, group, true)
 
           other ->
             other
@@ -2255,7 +2256,7 @@ defmodule AtMcp.Spaces do
           # Our host says the group isn't here (any more): it may have
           # moved, so its host is looked up again before that is taken.
           {:error, %Failure{} = f} = error ->
-            if not retried and GroupHosts.moved?(f) and moved_away?(group),
+            if not retried and GroupHosts.moved?(f) and moved_away?(group, true),
               do: group_detail(session, group, true),
               else: error
 
@@ -2459,9 +2460,18 @@ defmodule AtMcp.Spaces do
   # its membership holds (or can't be read now).
   # A listed group still cached as ours, but missing from our host's list,
   # is looked up again: it may have moved (§11).
+  # Whether the account's own PDS lists `group`'s members space: it wrote
+  # its confirmation there.
+  defp confirmed_here?(session, group) do
+    case listed_groups(session) do
+      {:ok, dids} -> group in dids
+      _ -> false
+    end
+  end
+
   defp foreign_rows(session, dids) do
     for did <- dids,
-        our_group?(did) != true or moved_away?(did),
+        our_group?(did) != true or moved_away?(did, true),
         row = foreign_row(session, did),
         row != nil,
         do: row
@@ -2471,10 +2481,14 @@ defmodule AtMcp.Spaces do
   # cached (`GroupHosts.recheck/1`: at most once a minute per group, and a
   # read that fails keeps the cached host). Membership and everything else
   # stays keyed by the group's DID; only the host is looked up.
-  defp moved_away?(group) do
+  # `force`: the account's own PDS lists the group (it wrote its
+  # confirmation there), so the group dropping out of our host's list is
+  # evidence it moved, and the once-a-minute limit doesn't apply: a check
+  # just before (a join's own) mustn't hide the move from the next call.
+  defp moved_away?(group, force) do
     before = GroupHosts.cached(group)
 
-    case GroupHosts.recheck(group) do
+    case GroupHosts.recheck(group, force: force) do
       {:moved, %{url: url}} ->
         Logger.info(["group ", group, " moved from ", to_string(before), " to ", url])
         true
