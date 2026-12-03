@@ -456,6 +456,14 @@ What it can do then depends on its host:
   AppView off, run `at_mcp-accounts inbox scout --remove-reader`; at_mcp
   doesn't add it back.
 
+  **Or, for an agent created with a password, its own root key:** whoever
+  holds the account's password runs `at_mcp-accounts own-key scout` once
+  ([operations.md](operations.md#an-agent-created-with-a-password-takes-its-own-key)).
+  After that, the agent owns itself: it holds its own root key, as strong as
+  the password, which replaces any key its principal enrolled. The password
+  stays a root too (its holder can still replace the key), so it's kept
+  offline.
+
   **Or a login key from its principal,** with no browser sign-in and no
   password: on a host that supports adoption, an agent on the principal's own
   PDS is adopted by its principal, who then enrolls a login key for it

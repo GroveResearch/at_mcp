@@ -36,7 +36,9 @@ defmodule AtMcp.AccountSetup do
     finish: :boolean,
     address_stdin: :boolean,
     request: :boolean,
-    resume: :boolean
+    resume: :boolean,
+    retire_password: :boolean,
+    keep_app_passwords: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -425,6 +427,99 @@ defmodule AtMcp.AccountSetup do
            AccountConfig.update(path(opts), id, Map.put(current, "key_file", key_file)) do
       {:ok,
        %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :usage}
+    end
+  end
+
+  # The account's root key, for an agent whose account a person made with a
+  # password: whoever holds that password gives the agent its own key, once,
+  # and from then on the agent owns itself. The password is read here, used
+  # for one full sign-in, and never stored. The key is made here, enrolled
+  # uncapped (`AtMcp.Spaces.enroll_root_key/2`), replaces
+  # any key the account had (its principal's included), and is saved as the
+  # key_file of every saved account with its DID.
+  defp dispatch(["own-key", id], opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, current} <- find(accounts, id),
+         {:ok, password} <-
+           password(
+             opts,
+             dependencies,
+             "The account's own password, not an app password (hidden; it isn't stored): ",
+             # A real password may begin or end with spaces: only the
+             # line's end goes.
+             &String.trim_trailing(&1, "\n")
+           ),
+         {:ok, session} <- login(current["handle"], password, current["service"], dependencies),
+         :ok <-
+           if(ProtoRune.Session.did(session) == current["did"],
+             do: :ok,
+             else: {:error, :account_identity_changed}
+           ),
+         {:ok, enrolled} <-
+           pairing(dependencies, fn deps ->
+             enroll = Keyword.get(dependencies, :enroll_root_key, &AtMcp.Spaces.enroll_root_key/2)
+
+             enroll.(session,
+               helper: deps.helper,
+               accounts_file: path(opts),
+               retire_password: opts[:retire_password] == true,
+               keep_app_passwords: opts[:keep_app_passwords] == true
+             )
+           end) do
+      signs_in? = match?({:ok, _}, key_login(current["did"], enrolled.key_file, dependencies))
+      saved? = is_list(enrolled.saved_as) and id in enrolled.saved_as
+      old = current["key_file"]
+      moved? = is_binary(old) and old != enrolled.key_file
+
+      {:ok,
+       %{
+         account:
+           public(if(saved?, do: Map.put(current, "key_file", enrolled.key_file), else: current)),
+         key_file: enrolled.key_file,
+         key_saved: saved?,
+         fingerprint: enrolled.fingerprint,
+         enrolled_at: enrolled.enrolled_at,
+         signs_in_with_key: signs_in?,
+         message:
+           "The agent now owns itself: it holds its own root key, made on this machine and kept at key_file, enrolled at its PDS. The key is a root credential, as the account's password is: it signs the agent in and approves its sessions with no browser and no one else." <>
+             if(is_binary(old),
+               do:
+                 " It replaced the key the account had before, the one its principal approved included; that key no longer works.",
+               else: " It replaces any key the account had, one its principal approved included."
+             ) <>
+             if(opts[:retire_password],
+               do:
+                 " The account's password is retired: it no longer signs in, so the key is the account's only root." <>
+                   if(opts[:keep_app_passwords],
+                     do: " Every password session was signed out; the app passwords were kept.",
+                     else:
+                       " Retiring it also signed out every password and app-password session and deleted the app passwords (--keep-app-passwords keeps them), so an app password stored here no longer works: forget-password #{id} removes it."
+                   ) <>
+                   " The account's email can still reset the password; if it is reset, this key stops working. A principal the PDS records can still stop the agent.",
+               else:
+                 " The password stays a root credential too: whoever holds it can still replace this key, so keep it offline (it wasn't stored here); --retire-password retires it. If the password is changed or reset, this key stops working: run own-key #{id} again with the new password. A principal the PDS records can still stop the agent."
+             ) <>
+             if(saved?,
+               do: "",
+               else:
+                 " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+             ) <>
+             if(signs_in?,
+               do: "",
+               else:
+                 " It didn't sign in yet here; the running service tries it at its next sign-in."
+             ) <>
+             if(moved?,
+               do:
+                 " The old key at #{old} no longer works (the PDS replaced it), and the running service still points at it until it reloads: reload now, then delete that file.",
+               else: ""
+             ),
+         next: reload_message()
+       }}
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
@@ -1955,13 +2050,13 @@ defmodule AtMcp.AccountSetup do
 
   defp handle_of(_did), do: nil
 
-  defp password(opts, dependencies) do
+  defp password(opts, dependencies, prompt \\ "App password (hidden): ", trim \\ &String.trim/1) do
     read =
       Keyword.get(dependencies, :password, fn ->
         if opts[:password_stdin] do
           IO.read(:stdio, :line)
         else
-          IO.write(:stderr, "App password (hidden): ")
+          IO.write(:stderr, prompt)
           value = :io.get_password()
           IO.write(:stderr, "\n")
           value
@@ -1970,7 +2065,7 @@ defmodule AtMcp.AccountSetup do
 
     case read.() do
       value when is_binary(value) or is_list(value) ->
-        case value |> to_string() |> String.trim() do
+        case value |> to_string() |> trim.() do
           "" -> {:error, :password_required}
           password -> {:ok, password}
         end
@@ -2359,6 +2454,9 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
+      own-key NAME [--password-stdin] [--retire-password [--keep-app-passwords]]
+                             (the account's password holder gives the agent its
+                              own root key, once: then the agent owns itself)
       forget-password NAME   (removes the stored app password, once the account's
                               login key signs it in)
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)

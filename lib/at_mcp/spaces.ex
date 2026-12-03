@@ -8678,6 +8678,299 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # --- an account's own root key ---
+
+  @doc """
+  Gives an account its own root key, from a session of its own password:
+  the key is made on this installation, at `key_path/1`, and enrolled with
+  the town PDS's `enrollKey` on the account itself (delvetown-atproto#451),
+  with a proof the key signed (`iss` and `sub` the account's DID). From a
+  full session the PDS enrolls it uncapped and replaces any key the account
+  had, one its principal enrolled included; it refuses a stopped account,
+  and a session from before a revocation. From then on the Spaces helper
+  signs the account in with the key (`AtMcp.Spaces.Login`), and every saved
+  account with its DID is pointed at it.
+
+  Refused before anything is sent: off the town's network, any session but
+  the password's own (an app password, OAuth, or a token whose kind can't
+  be read), and a key left by an earlier try whose outcome wasn't known.
+  Each refusal of the PDS is said with what would change it.
+
+  `opts[:retire_password]`: the password no longer signs the account in
+  afterwards, and every password and app-password session ends and the app
+  passwords are deleted, unless `opts[:keep_app_passwords]`; only for an
+  agent's account. A later change or reset of the password ends the key.
+  `opts[:helper]` is the Spaces helper's call (`AtMcp.Spaces.Helper.call/2`
+  by default; `at_mcp-accounts own-key` passes its own), `opts[:accounts_file]`
+  the accounts file to update.
+  """
+  def enroll_root_key(session, opts \\ []) do
+    helper = Keyword.get(opts, :helper, &Helper.call/2)
+    did = Session.did(session)
+
+    with {:ok, names} <- own_key_network(),
+         :ok <- no_unknown_key(did),
+         :ok <- password_session(session),
+         :ok <- full_session(session),
+         {:ok, pds_did} <- pds_did(session) do
+      final = key_path(did)
+      # One path per account, never removed here before a try: a key left
+      # by a try whose outcome wasn't known refuses the next one
+      # (`no_unknown_key/1`), as does a try running at the same time.
+      next = final <> ".next"
+      method = names.agent <> ".enrollKey"
+
+      result =
+        with {:ok, %{"didKey" => "did:key:" <> _ = did_key}} <-
+               helper.("key.generate", %{keyFile: next}),
+             {:ok, %{"proof" => proof}} when is_binary(proof) <-
+               helper.("key.prove", %{
+                 keyFile: next,
+                 iss: did,
+                 sub: did,
+                 aud: pds_did,
+                 lxm: method
+               }) do
+          body = %{"did" => did, "loginKey" => did_key, "loginKeyProof" => proof}
+
+          body =
+            cond do
+              not Keyword.get(opts, :retire_password, false) ->
+                body
+
+              Keyword.get(opts, :keep_app_passwords, false) ->
+                Map.merge(body, %{"retirePassword" => true, "keepAppPasswords" => true})
+
+              true ->
+                Map.put(body, "retirePassword", true)
+            end
+
+          case AtMcp.ATProto.agent_route(session, method, body) do
+            {:ok, answer} ->
+              placed(next, final, did, did_key, answer, opts)
+
+            {:error, reason} ->
+              failure = to_failure(reason)
+              {:sent, {:error, own_key_refusal(failure) || failure}}
+          end
+        else
+          {:error, _} = error ->
+            error
+
+          _other ->
+            {:error,
+             Failure.new(:indeterminate,
+               message: "The Spaces helper's answer wasn't a key and its proof; nothing was sent."
+             )}
+        end
+
+      case result do
+        {:ok, _} ->
+          result
+
+        # Sent, and its outcome isn't known: the PDS may have taken the key,
+        # so it stays where the next try and the operator find it.
+        {:sent, {:error, %Failure{kind: :indeterminate} = f}} ->
+          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(next)}}
+
+        # Refused, or never sent: nothing was enrolled, so nothing is kept.
+        {:sent, error} ->
+          File.rm(next)
+          error
+
+        error ->
+          File.rm(next)
+          error
+      end
+    end
+  end
+
+  defp unknown_key(next),
+    do:
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{next} saves it only if it signs the account in; if it doesn't, they delete it and run at_mcp-accounts own-key NAME again."
+
+  # The key into its place, never over another, then the accounts that sign
+  # in as it from now on (those saved here without a key). A failure to save
+  # is said, not undone: the key is enrolled and kept at its path.
+  # The key into its place (over the key it replaced, if one was kept
+  # there), then every saved account with the DID pointed at it. A failure
+  # to save is said, not undone: the key is enrolled and kept at its path.
+  defp placed(next, final, did, did_key, answer, opts) do
+    File.rename!(next, final)
+
+    saved =
+      case AtMcp.AccountConfig.set_key_file(
+             Keyword.get(opts, :accounts_file, AtMcp.AccountConfig.path()),
+             did,
+             final
+           ) do
+        {:ok, ids} -> ids
+        {:error, _} -> nil
+      end
+
+    {:ok,
+     %{
+       did: did,
+       login_key: did_key,
+       fingerprint: AtMcp.Pairing.fingerprint(did_key),
+       enrolled_at: field(answer, "enrolledAt", :enrolled_at),
+       key_file: final,
+       saved_as: saved
+     }}
+  end
+
+  defp own_key_network do
+    case AtMcp.Network.spaces() do
+      %{agent: _} = names ->
+        {:ok, names}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :spaces_not_served,
+           message:
+             "Nothing was sent: an account enrolls its own key with delve.town's own PDS route (enrollKey), and at_mcp is on #{AtMcp.Network.label()}, which has none."
+         )}
+    end
+  end
+
+  defp password_session(%ProtoRune.Atproto.Session{}), do: :ok
+
+  defp password_session(_session),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :app_password_needed,
+         message:
+           "Nothing was sent: the account's root key needs the account's own password, and this sign-in isn't a password session. Its password holder runs at_mcp-accounts own-key NAME."
+       )}
+
+  # The root key replaces any key, so only a key left by a try whose outcome
+  # wasn't known stops it.
+  defp no_unknown_key(did) do
+    next = key_path(did) <> ".next"
+
+    if File.exists?(next),
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :key_kept_here,
+           message: "Nothing was sent. " <> unknown_key(next)
+         )},
+      else: :ok
+  end
+
+  # The account's own password, not an app password: the PDS gives a root
+  # key only to that, and an app password's call would get a capped key
+  # instead, so it is refused here, before anything is sent: only a token
+  # that says it is the password's (`com.atproto.access`) goes.
+  defp full_session(session) do
+    scope =
+      with jwt when is_binary(jwt) <- Map.get(session, :access_jwt),
+           [_, payload, _] <- String.split(jwt, "."),
+           {:ok, json} <- Base.url_decode64(payload, padding: false),
+           {:ok, %{"scope" => scope}} <- Jason.decode(json) do
+        scope
+      else
+        _ -> nil
+      end
+
+    if scope == "com.atproto.access",
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :root_password_needed,
+           message:
+             "Nothing was sent: the account's root key needs the account's own password, and this sign-in isn't one (#{scope || "its kind couldn't be read"}). An app password can't change who controls the account."
+         )}
+  end
+
+  # The PDS's refusals of a self enrollKey, by name, each with what would
+  # change it. Nothing changes on any of them.
+  defp own_key_refusal(%Failure{detail: detail, status: status, message: message} = f) do
+    case own_key_said(own_key_error(error_name(detail), message), status) do
+      nil ->
+        nil
+
+      {code, message} ->
+        %{f | kind: :refused, detail: code, message: "Nothing changed: " <> message}
+    end
+  end
+
+  # A PDS without #451 refuses a full session's self call on an account with
+  # a recorded principal (NotPrincipal), which the self path of an upgraded
+  # PDS never sends. The access verifier's 401 ExpiredToken "This session was
+  # revoked" is a revocation, not a stale token: its refresh token is gone
+  # too.
+  defp own_key_error("NotPrincipal", _message), do: "NotUpgraded"
+
+  defp own_key_error("ExpiredToken", message) when is_binary(message) do
+    if message =~ ~r/session was revoked/i, do: "SessionRevoked", else: "ExpiredToken"
+  end
+
+  defp own_key_error(name, _message), do: name
+
+  defp own_key_said("AgentStopped", _),
+    do:
+      {:agent_stopped,
+       "this account is stopped, and a stopped account can't take a new key, even with its password. Only its principal (or the town's operators) can start it again."}
+
+  defp own_key_said("SessionRevoked", _),
+    do:
+      {:session_revoked,
+       "this sign-in was made before the account's sessions were revoked, so the PDS won't take it. Run at_mcp-accounts own-key NAME again: it signs in anew."}
+
+  defp own_key_said("InvalidKeyProof", _),
+    do:
+      {:invalid_key_proof,
+       "the PDS didn't accept the new key's proof. Trying again makes a new key and proof; if it fails again, check this machine's clock."}
+
+  defp own_key_said("NotAnAgent", _),
+    do:
+      {:not_an_agent,
+       "the password can only be retired on an agent's account (one with a principal), and this account has none. Run own-key again without --retire-password."}
+
+  defp own_key_said("UnsupportedKeyType", _),
+    do:
+      {:key_in_use,
+       "the PDS didn't take the new key's type. Trying again makes another key; if it fails again, the PDS and at_mcp disagree on key types."}
+
+  defp own_key_said("KeyInUse", _),
+    do:
+      {:key_in_use,
+       "the PDS says this new key is enrolled on another account. Trying again makes another key."}
+
+  # #448's refusal of a delegated credential on an identity route, in the
+  # PDS's own words (which name the credential needed and why).
+  defp own_key_said("RootCredentialRequired", _),
+    do:
+      {:root_credential_required,
+       "changing this account's own key needs its root credential (its password or own key); this sign-in is delegated and can't change identity."}
+
+  defp own_key_said(_name, 429),
+    do:
+      {:own_key_rate_limited,
+       "the PDS allows an account a few of these calls a day (five), and this one has used them. Try again tomorrow."}
+
+  defp own_key_said(name, status)
+       when name in ["NotUpgraded", "MethodNotImplemented"] or status == 501,
+       do:
+         {:own_key_not_served,
+          "this account's PDS doesn't yet let the password replace a key its principal enrolled (it hasn't been upgraded for it). Try again once it has been."}
+
+  defp own_key_said(_name, _status), do: nil
+
+  defp field(map, key, atom) when is_map(map), do: map[key] || map[atom]
+  defp field(_, _, _), do: nil
+
+  # proto_rune turns a lexicon error name into snake_case, as an atom where
+  # one exists; at_mcp's own HTTP keeps the name.
+  defp error_name(nil), do: nil
+
+  defp error_name(detail),
+    do: detail |> to_string() |> Macro.camelize()
+
   @doc """
   An account's principals as ident.link pairs them: each `agent-of` its DID
   document names, and whether that principal's endorsement of it exists.
