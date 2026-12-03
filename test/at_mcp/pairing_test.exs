@@ -32,6 +32,17 @@ defmodule AtMcp.PairingTest do
   # A clock that moves only when the flow sleeps, a helper whose key is
   # unknown until `known_after` sign-in attempts, and a directory with the
   # ident.link pair.
+  # The saved account as an app password's that never had a key: its entry
+  # without a key_file, and no key where its key would go.
+  defp keyless(path, id, key_file) do
+    {:ok, _} =
+      AtMcp.AccountConfig.change(path, id, fn row ->
+        {:ok, row |> Map.delete("key_file") |> Map.put("password", "fixture-password")}
+      end)
+
+    File.rm(key_file)
+  end
+
   defp fakes(opts \\ []) do
     test = self()
     {:ok, clock} = Agent.start_link(fn -> 0 end)
@@ -1479,7 +1490,7 @@ defmodule AtMcp.PairingTest do
     assert is_integer(until)
 
     assert AtMcp.AccountSetup.said(reason) ==
-             "The agent @scout.example (#{@agent}) exists, but this pairing was cancelled: run the same command again before #{Calendar.strftime(DateTime.from_unix!(until), "%Y-%m-%d %H:%M UTC")} to save it; after that it needs repair."
+             "The agent @scout.example (#{@agent}) exists, but this pairing was cancelled: run the same command again before #{Calendar.strftime(DateTime.from_unix!(until), "%Y-%m-%d %H:%M UTC")} to save it; after that its key is gone here, and whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME."
 
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     assert [_] = Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "login-pending-*"))
@@ -1495,7 +1506,7 @@ defmodule AtMcp.PairingTest do
       )
 
     key_file = AtMcp.Spaces.key_path(@agent)
-    File.write!(key_file, "old")
+    keyless(path, "scout", key_file)
     base = fakes(known_after: 1)
     tries = :counters.new(1, [])
 
@@ -1518,14 +1529,14 @@ defmodule AtMcp.PairingTest do
              )
 
     assert is_integer(until)
-    assert File.read!(key_file) == "old"
+    refute File.exists?(key_file)
 
     # Repair's own words, with the account's name: no "@did:", no "NAME",
     # and no repair for a repair.
     said = AtMcp.AccountSetup.said(reason)
 
     assert said ==
-             "The new key for scout (#{@agent}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair scout again before #{Calendar.strftime(DateTime.from_unix!(until), "%Y-%m-%d %H:%M UTC")} to put it in place; until then scout keeps its old key."
+             "The new key for scout (#{@agent}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair scout again before #{Calendar.strftime(DateTime.from_unix!(until), "%Y-%m-%d %H:%M UTC")} to put it in place; until then nothing changes here."
 
     refute said =~ "@did:"
     refute said =~ "NAME"
@@ -2486,7 +2497,7 @@ defmodule AtMcp.PairingTest do
     refute_received {:proved, _}
   end
 
-  test "repair binds the proof to the agent's DID and the confirmed principal, then replaces the key",
+  test "repair binds the proof to the agent's DID and the confirmed principal, then places the first key",
        %{path: path} do
     {:ok, _} =
       AtMcp.AccountSetup.execute(
@@ -2495,7 +2506,7 @@ defmodule AtMcp.PairingTest do
       )
 
     key_file = AtMcp.Spaces.key_path(@agent)
-    File.write!(key_file, "old")
+    keyless(path, "scout", key_file)
     drain()
 
     assert {:ok, %{key_file: ^key_file}} =
@@ -2508,7 +2519,66 @@ defmodule AtMcp.PairingTest do
     # The sign-in is as the agent, with the new key.
     assert_received {:login, %{account: @agent, keyFile: "/" <> _ = new_key}}
     assert new_key != key_file
-    refute File.read!(key_file) == "old"
+    assert File.exists?(key_file)
+  end
+
+  # The PDS's B2 release: a principal never replaces an agent's
+  # key; the PDS answers MethodNotImplemented. So an account saved with a key
+  # is refused before a key is made or a link shown, and pointed at own-key.
+  # A repair begun before the upgrade (or cancelled with its key kept) for
+  # an account with a key is still taken up: a key its principal enrolled
+  # then is put in place, as the cancel's own words promise.
+  test "a repair already pending for a keyed account is taken up, not refused", %{path: path} do
+    {:ok, _} =
+      AtMcp.AccountSetup.execute(
+        ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service],
+        pairing: fakes()
+      )
+
+    {:ok, [%{"key_file" => key_file}]} = AtMcp.AccountConfig.load(path)
+    before = File.read!(key_file)
+
+    {:ok, pending} =
+      AtMcp.Pairing.Pending.start("scout", %{
+        "kind" => "repair",
+        "did" => @agent,
+        "service" => @service
+      })
+
+    # Its key made and a link shown, as a repair that waited had.
+    File.write!(pending["key_file"], "pending-key")
+    drain()
+
+    assert {:ok, %{key_file: ^key_file}} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"], pairing: fakes())
+
+    refute File.read!(key_file) == before
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
+  end
+
+  test "repair of an account saved with a key is refused up front, and says own-key",
+       %{path: path} do
+    {:ok, _} =
+      AtMcp.AccountSetup.execute(
+        ["--file", path, "setup", "scout", "--principal", @principal, "--service", @service],
+        pairing: fakes()
+      )
+
+    {:ok, [%{"key_file" => key_file}]} = AtMcp.AccountConfig.load(path)
+    before = File.read!(key_file)
+    drain()
+
+    assert {:error, {:principal_rekey_retired, "scout"} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "repair", "scout"], pairing: fakes())
+
+    assert drain() == []
+    assert File.read!(key_file) == before
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
+
+    said = AtMcp.AccountSetup.said(reason)
+    assert said =~ "Nothing was sent: scout already has a login key"
+    assert said =~ "a principal no longer replaces its agent's key"
+    assert said =~ "at_mcp-accounts own-key scout"
   end
 
   test "setup says the server before contacting it and asks for the code on the page; repair names the given principal",
@@ -2543,7 +2613,7 @@ defmodule AtMcp.PairingTest do
 
     assert code =~ "Enter this code on the page: it tells the principal the link is for this key."
 
-    File.write!(AtMcp.Spaces.key_path(@agent), "old")
+    keyless(path, "scout", AtMcp.Spaces.key_path(@agent))
 
     {:ok, _} =
       AtMcp.AccountSetup.execute(
@@ -2706,6 +2776,10 @@ defmodule AtMcp.PairingTest do
 
       refute Map.has_key?(result, :left)
       assert result.next =~ "Set up."
+
+      # The agent, now set up, is told its principal's backup key.
+      assert result.note_for_agent ==
+               "Your principal holds a backup key over this account's identity record, ranked above this server's key and below this server's operators' key. While it's your principal, it can change anything in that record (handle, 'agent of', even where the account is hosted) and undo identity changes made here within 72 hours. Only this server's operators can reverse its changes. When it stops being your principal its key is removed, though for 72 hours after that it could still undo the removal. If you hold your password, `own-key` gives you your own key."
     end
 
     test "a service that reloads another accounts file isn't said to have applied this one",

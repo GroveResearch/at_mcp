@@ -354,14 +354,17 @@ defmodule AtMcp.MCP.HTTPTest do
         {scope, response.body["result"]["tools"]}
       end)
 
-    # :manage is offered every tool the network serves; the other two are
+    # :manage is offered every tool the network serves, but the retired
+    # ones, which no set offers; the other two are
     # judged against each tool's own annotations as :manage was shown them.
     everything = listed.manage
     {:ok, declared, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
     unserved = Enum.map(declared -- AtMcp.MCP.Served.offered(declared), & &1.name)
 
     assert MapSet.new(everything, & &1["name"]) ==
-             MapSet.new(Map.keys(AtMcp.Grants.tool_scopes()) -- unserved)
+             MapSet.new(
+               Map.keys(AtMcp.Grants.tool_scopes()) -- (unserved ++ AtMcp.MCP.ToolSet.retired())
+             )
 
     hint = fn tool, key -> get_in(tool, ["annotations", key]) == true end
 

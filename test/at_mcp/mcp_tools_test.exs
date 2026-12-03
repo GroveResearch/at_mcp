@@ -364,7 +364,8 @@ defmodule AtMcp.MCP.ToolsTest do
     assert {:ok, %{structuredContent: %{code: "agent_stopped"}, content: [%{text: text}]}, :state} =
              AtMcp.MCP.Tools.respond({:error, failure}, :state)
 
-    assert text =~ "or its principal gave it a new key"
+    assert text =~ "or its login key was replaced"
+    assert text =~ "which makes its own key work again"
     refute text =~ "own account is deactivated"
   end
 
@@ -449,7 +450,6 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_my_group_moderation", %{"group" => "did:plc:group"}},
     {"appeal_group_moderation", %{"group" => "did:plc:group"}},
     {"confirm_group_membership", %{"group" => "did:plc:group"}},
-    {"set_agent_status", %{"agent" => "did:plc:agent", "status" => "deactivated"}},
     {"create_group", %{"name" => "garden", "display_name" => "Garden"}},
     {"invite_to_group", %{"group" => "did:plc:group", "who" => "did:plc:friend"}},
     {"get_join_requests", %{"group" => "did:plc:group"}},
@@ -463,9 +463,6 @@ defmodule AtMcp.MCP.ToolsTest do
     {"approve_group_app",
      %{"request_uri" => "urn:ietf:params:oauth:request_uri:x", "group" => "did:plc:group"}},
     {"create_agent", %{"handle" => "helper.test", "invite_code" => "town-abc"}},
-    {"adopt_agent", %{"agent" => "did:plc:agent"}},
-    {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
-    {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
     {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
@@ -473,9 +470,6 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_account_context", %{}},
     {"stop_agent", %{"agent" => "did:plc:agent"}},
     {"start_agent", %{"agent" => "did:plc:agent"}},
-    {"offer_agent_handoff", %{"agent" => "did:plc:agent", "to" => "did:plc:next"}},
-    {"get_agent_handoff_offers", %{}},
-    {"accept_agent_handoff", %{"agent" => "did:plc:agent"}},
     {"get_principals", %{"account" => "did:plc:agent"}},
     {"get_notifications", %{}},
     {"get_unread_count", %{}},
@@ -660,8 +654,7 @@ defmodule AtMcp.MCP.ToolsTest do
     "preview_group_app" => :group_app,
     "get_principals" => :principals,
     "get_my_agents" => :my_agents,
-    "get_account_context" => :account_context,
-    "get_agent_handoff_offers" => :agent_handoff_offers
+    "get_account_context" => :account_context
   }
 
   # A host reads these results' text as a map until it moves those calls
@@ -785,19 +778,114 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{"member" => "did:plc:friend"} = Jason.decode!(hd(json.content).text)
   end
 
-  test "start_agent says each step as it happened, and that it isn't started when one didn't" do
-    failed =
+  test "a retired tool refuses every call, sends nothing, and says what replaced it" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+
+    # Declared until their remove_after date, but offered in no set.
+    for name <- AtMcp.MCP.ToolSet.retired() do
+      assert Enum.any?(tools, &(&1.name == name)), "#{name} declared"
+
+      for set <- ~w(full default) do
+        refute Enum.any?(AtMcp.MCP.ToolSet.offered(tools, set), &(&1.name == name)),
+               "#{name} offered in #{set}"
+      end
+
+      args = %{
+        "agent" => "did:plc:agent",
+        "to" => "did:plc:next",
+        "confirm" => true,
+        "status" => "active"
+      }
+
+      assert {:ok, %{isError: true} = result, _} =
+               AtMcp.MCP.Server.handle_call_tool(name, args, state)
+
+      # A write says its code in its structured content; a read, in text.
+      if result[:structuredContent],
+        do: assert(result.structuredContent.code == "tool_retired")
+
+      text = Enum.find(result.content, &(&1.type == "text")).text
+      assert text =~ "#{name} is retired, and nothing was sent."
+    end
+  end
+
+  test "start_agent says whether the agent's own key works again, and who still stops it" do
+    started =
       AtMcp.Reading.written("start_agent", %{
         "did" => "did:plc:b",
-        "key_enrolled" => true,
-        "activation" => "failed",
-        "signed_in" => true,
-        "state" => "not_started"
+        "state" => "active",
+        "keys_restored" => 1
       })
 
-    assert failed =~ "Reactivating its deactivated account failed"
-    assert failed =~ "It isn't started yet."
-    refute failed =~ "It's started."
+    assert started =~ "Its own login key works again"
+
+    still =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "stopped",
+        "still_stopped_by" => ["did:plc:c"]
+      })
+
+    assert still =~ "it stays stopped. Another principal's stop still stands (did:plc:c)"
+
+    # A stop no principal made is named by a label: the hold, said in words.
+    held =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "stopped",
+        "still_stopped_by" => ["held:noPrincipal"]
+      })
+
+    assert held =~ "It is held: no principal answers for it now"
+    refute held =~ "Another principal"
+
+    # Keys retired on the last lift, a slot whose principal is gone: said
+    # beside the restore.
+    lifted =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "state" => "active",
+        "keys_restored" => 1,
+        "keys_retired" => 1
+      })
+
+    assert lifted =~ "Its own login key works again"
+    assert lifted =~ "The PDS also retired 1 suspended login key for good"
+    refute still =~ "works again"
+
+    # restore_key false: retired only as the PDS says; unknown otherwise.
+    said = fn extra ->
+      AtMcp.Reading.written(
+        "start_agent",
+        Map.merge(%{"did" => "did:plc:b", "state" => "active", "retire_requested" => true}, extra)
+      )
+    end
+
+    assert said.(%{"keys_retired" => 1, "keys_restored" => 0}) =~
+             "The PDS retired 1 suspended login key"
+
+    assert said.(%{}) =~ "doesn't say it retired"
+    refute said.(%{}) =~ "The PDS retired"
+    assert said.(%{"keys_restored" => 2}) =~ "the PDS restored 2 login keys anyway"
+
+    # The old key retired, and a key enrolled while it was stopped back with
+    # the last lift: both said, and no warning.
+    rekeyed = said.(%{"keys_retired" => 1, "keys_restored" => 1})
+    assert rekeyed =~ "The PDS retired 1 suspended login key (restore_key false)."
+    assert rekeyed =~ "1 login key enrolled while it was stopped works now."
+    refute rekeyed =~ "anyway"
+
+    # A stop no principal made: an operator lifts it.
+    assert AtMcp.Reading.written("start_agent", %{
+             "did" => "did:plc:b",
+             "state" => "stopped",
+             "still_stopped_by" => ["operator:o"]
+           }) =~ ~s(a stop no principal made: "operator:o"; an operator lifts it.)
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
@@ -820,6 +908,27 @@ defmodule AtMcp.MCP.ToolsTest do
       })
 
     assert linked =~ "Its login key stays on the machine that printed the link"
+
+    # The new agent's note, at_mcp's own line, said for the principal to
+    # pass on; any other text in its place isn't shown.
+    noted =
+      AtMcp.Reading.written("create_agent", %{
+        "did" => "did:plc:b",
+        "next" => AtMcp.Spaces.create_agent_link_next(),
+        "note_for_agent" => AtMcp.Spaces.backup_key_note()
+      })
+
+    assert noted =~
+             ~s(Tell the new agent: "Your principal holds a backup key over this account's identity record)
+
+    assert noted =~ ~s|If you hold your password, `own-key` gives you your own key."|
+
+    refute AtMcp.Reading.written("create_agent", %{
+             "did" => "did:plc:b",
+             "next" => AtMcp.Spaces.create_agent_link_next(),
+             "note_for_agent" => "something else"
+           }) =~ "Tell the new agent"
+
     assert linked =~ "nothing is kept here"
     refute linked =~ "keeps on this installation"
     refute linked =~ "Ask the person who runs you to start it there"
@@ -860,10 +969,11 @@ defmodule AtMcp.MCP.ToolsTest do
     assert {:ok, _} = AtMcp.Effects.login(effects)
     state = %{effects: effects, tools: "full"}
 
-    # Every published tool, whether or not this network serves it.
+    # Every published tool, whether or not this network serves it, but the
+    # retired ones, which refuse every call (below).
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
 
-    assert Enum.map(tools, & &1.name) |> Enum.sort() ==
+    assert (Enum.map(tools, & &1.name) -- AtMcp.MCP.ToolSet.retired()) |> Enum.sort() ==
              @calls |> Enum.map(&elem(&1, 0)) |> Enum.sort()
 
     for {name, arguments} <- @calls do

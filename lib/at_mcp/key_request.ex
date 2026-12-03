@@ -285,7 +285,7 @@ defmodule AtMcp.KeyRequest do
   defp said("KeyPresent", _, _),
     do:
       {:key_present,
-       "this account has had a login key, and a first-key request is only for an account that never had one. Pair a new key with its principal instead (at_mcp-accounts repair NAME)."}
+       "this account has had a login key, and a first-key request is only for an account that never had one. A principal no longer replaces an agent's key: if you hold the account's password, at_mcp-accounts own-key NAME gives it a new one."}
 
   defp said("RequestPending", _, _),
     do:

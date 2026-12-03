@@ -7,7 +7,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-02"
     },
     "accept_group_invite": {
       "arguments": {
@@ -44,7 +45,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-02"
     },
     "appeal_group_moderation": {
       "arguments": {
@@ -183,7 +185,8 @@
       "required": [
         "agent",
         "confirm"
-      ]
+      ],
+      "remove_after": "2027-03-02"
     },
     "delete_draft": {
       "arguments": {
@@ -270,7 +273,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-02"
     },
     "feed_feedback": {
       "arguments": {
@@ -335,7 +339,8 @@
       "arguments": {
         "format": "string"
       },
-      "required": []
+      "required": [],
+      "remove_after": "2027-03-02"
     },
     "get_author_feed": {
       "arguments": {
@@ -911,7 +916,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-02"
     },
     "pin_post": {
       "arguments": {
@@ -1227,7 +1233,8 @@
     },
     "start_agent": {
       "arguments": {
-        "agent": "string"
+        "agent": "string",
+        "restore_key": "boolean"
       },
       "required": [
         "agent"

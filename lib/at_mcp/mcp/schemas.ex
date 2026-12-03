@@ -2211,27 +2211,34 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
-        "adopted" =>
-          nullable_boolean("adopt_agent: the PDS records this account as the agent's principal"),
         "revoked" => nullable_boolean(),
-        "state" =>
-          nullable_string(
-            "active or stopped, after the call; not_started when a step of start_agent didn't happen"
+        "state" => nullable_string("active or stopped, after the call"),
+        "still_stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "start_agent: the stops that still stand after this account's was lifted, as the PDS names them: a principal's DID, or a label for a stop no principal made (held:noPrincipal: no principal answers for the agent until one paired with it live starts it); the agent stays stopped while any does",
+          "items" => %{"type" => "string"}
+        },
+        "keys_restored" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "start_agent: how many suspended login keys the PDS says work again (0 while another stop stands); null when its answer doesn't say"
+        },
+        "keys_retired" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "start_agent: how many suspended login keys the PDS says it retired for good: with restore_key false, or on the last lift a key whose principal no longer answers for the agent; null when its answer doesn't say, which isn't a none"
+        },
+        "retire_requested" =>
+          nullable_boolean(
+            "start_agent: this call sent restore_key false, asking the PDS to retire the suspended login keys for good; keys_restored and keys_retired say what the PDS did"
           ),
-        "key_enrolled" => nullable_boolean("start_agent: the new login key is enrolled"),
-        "activation" =>
-          nullable_string(
-            "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
-          ),
-        "signed_in" => nullable_boolean("start_agent: the new key signs in as the agent here"),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),
         "automation_label" =>
           nullable_string(
             "Whether the agent's profile carries the Automation label (bot), and how it changes"
           ),
-        "reactivated" => nullable_boolean(),
-        "new_login_key" => nullable_boolean(),
         "outstanding" => %{
           "description" => "What the PDS says may outlive the revoke, as it gives it",
           "type" => ["array", "object", "string", "null"]
@@ -2239,38 +2246,12 @@ defmodule AtMcp.MCP.Schemas do
         "revocation_complete_at" =>
           nullable_string("When the PDS says nothing it issued works any more"),
         "elsewhere" => nullable_string("What other services hold, which no PDS ends"),
-        "deleted" => nullable_boolean(),
         "last_admin" => last_admin_schema(),
         "next" => nullable_string("How to run the new agent"),
-        "status" => nullable_string(),
-        "principal" => nullable_string("The agent's principal, after a hand-off"),
-        "principal_changed" =>
-          nullable_boolean("accept_agent_handoff: this account is now the agent's principal"),
-        "endorsement_confirmed" =>
+        "note_for_agent" =>
           nullable_string(
-            "accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)"
+            "create_agent: what to tell the new agent: its principal holds a backup key over its identity record, what it can do with it and for how long, and how the agent gets its own key"
           ),
-        "state_space_ready" =>
-          nullable_boolean(
-            "accept_agent_handoff: the agent's state space under this account exists"
-          ),
-        "pairing_required" =>
-          nullable_boolean(
-            "accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls"
-          ),
-        "records_carried" =>
-          nullable_boolean(
-            "accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them"
-          ),
-        "next_steps" => %{
-          "type" => ["array", "null"],
-          "description" => "accept_agent_handoff: what is left, in order, each with who acts",
-          "items" => %{
-            "type" => "object",
-            "properties" => %{"who" => %{"type" => "string"}, "step" => %{"type" => "string"}}
-          }
-        },
-        "previous_principal" => nullable_string("Its principal before the hand-off"),
         "agent_space" => %{"type" => ["string", "object", "null"]},
         "password" => nullable_string()
       })

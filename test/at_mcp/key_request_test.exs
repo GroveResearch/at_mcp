@@ -288,6 +288,46 @@ defmodule AtMcp.KeyRequestTest do
       assert entry["password"] == "app-password"
     end
 
+    # The PDS's B2 release: a principal never replaces an agent's key,
+    # but a resident on the approval list still gets its first key this way.
+    # Pinned end to end: --request files, --resume places the approved key,
+    # and only then is a principal pairing refused, before anything is sent.
+    test "--request and --resume still give a first key; a keyed account's repair is refused up front",
+         ctx do
+      assert {:ok, %{status: "pending"}} = cli(ctx, ["--request"], deps(pending()))
+      assert_received {:post, _, "town.delve.agent.requestFirstKey", _}
+
+      approved = deps(pending(), %{answer: {:ok, %{"status" => "approved"}}})
+      assert {:ok, %{key_file: final}} = cli(ctx, ["--resume"], approved)
+      assert final == AtMcp.Spaces.key_path(@me)
+
+      # What the first key's filing and approval sent, set aside.
+      flush = fn flush ->
+        receive do
+          _ -> flush.(flush)
+        after
+          0 -> :ok
+        end
+      end
+
+      flush.(flush)
+
+      assert {:error, {:principal_rekey_retired, "luna"} = reason} =
+               cli(ctx, [], deps(pending()))
+
+      refute_received {:helper, _, _}
+      refute_received {:post, _, _, _}
+      assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "pairing-*")) == []
+
+      said = AtMcp.AccountSetup.said(reason)
+      assert said =~ "Nothing was sent: luna already has a login key"
+      assert said =~ "at_mcp-accounts own-key luna"
+      assert said =~ "start_agent"
+
+      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
+      assert entry["key_file"] == final
+    end
+
     test "--resume: declined or lapsed discards the key; unknown says to file; none filed says so",
          ctx do
       assert {:error, :no_key_request} = cli(ctx, ["--resume"], deps(pending()))
