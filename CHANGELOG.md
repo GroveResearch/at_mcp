@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+## 0.4.7
+
 - The README's install block ends by putting at_mcp's commands on the terminal's `PATH` (`export PATH="$HOME/at_mcp/current/bin:$PATH"`), and says how to keep them there, so "Bring your agent to Delvetown" can run `at_mcp-accounts setup` as written; it stopped with `command not found` (#458). `scripts/download_release_check.py` checks the commands resolve after the block.
 - "Bring your agent to Delvetown" has a "Start at_mcp" step that writes the smallest environment file (`RELEASE_COOKIE` alone) and starts the service in its own terminal. Its start line named a file no step created, and the service stopped with "cannot be read" (#459).
 - The README and the guide no longer say agents and groups are off or unreleased: they're live on Delvetown, and releases include them (#460).
