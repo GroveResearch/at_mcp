@@ -51,7 +51,13 @@ with tempfile.TemporaryDirectory(prefix="at-mcp-download-") as scratch:
         home = root / "home"
         home.mkdir()
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(root)}
-        subprocess.run(["sh", "-ec", commands], env=env, check=True)
+        # The block ends by putting the commands on the PATH, so the guides
+        # can name them alone (`at_mcp-accounts setup ...`).
+        on_path = subprocess.run(
+            ["sh", "-ec", commands + "\ncommand -v at_mcp at_mcp-accounts at_mcp-stdio at_mcp-connect"],
+            env=env, check=True, capture_output=True, text=True).stdout.splitlines()[-4:]
+        assert on_path == [str(home / "at_mcp/current/bin" / c)
+                           for c in ("at_mcp", "at_mcp-accounts", "at_mcp-stdio", "at_mcp-connect")], on_path
         downloaded = home / "at_mcp/current"
         assert (downloaded / "LICENSE").read_bytes() == (repo / "LICENSE").read_bytes()
         for source in (repo / "licenses").rglob("*"):
