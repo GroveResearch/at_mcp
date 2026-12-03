@@ -11179,6 +11179,21 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{group => ctx.hosts.b.url})
       assert AtMcp.Spaces.GroupHosts.recheck(group) == :same
       assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+
+      # A forced look (the account's own listing names the group, or our
+      # host refused it) has a floor of its own: one directory read per
+      # group every 5 seconds at most.
+      AtMcp.Spaces.GroupHosts.forget_all()
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{})
+      assert {:ok, %{url: ^ours}} = AtMcp.Spaces.GroupHosts.of(group)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{group => ctx.hosts.b.url})
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [group])
+      assert AtMcp.Spaces.GroupHosts.recheck(group, force: true) == :same
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      assert AtMcp.Spaces.GroupHosts.recheck(group, force: true) == :same
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{})
     end
 
     test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",

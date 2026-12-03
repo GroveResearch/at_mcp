@@ -131,6 +131,7 @@ defmodule AtMcp.Spaces.GroupHosts do
   end
 
   @recheck_every 60_000
+  @forced_every 5_000
 
   @doc """
   Whether `group` has moved away from its cached host: its DID document is
@@ -149,7 +150,11 @@ defmodule AtMcp.Spaces.GroupHosts do
     now = now()
 
     with url when is_binary(url) <- cached(group),
-         true <- Keyword.get(opts, :force, false) or recheck_due?(group, now),
+         true <-
+           if(Keyword.get(opts, :force, false),
+             do: recheck_due?({:forced, group}, now, @forced_every),
+             else: recheck_due?(group, now, @recheck_every)
+           ),
          {:ok, new, handle} when new != url <- resolve(group) do
       :ets.insert(@table, {{:group, group}, {:host, new, handle}, now + @host_ttl})
 
@@ -164,13 +169,16 @@ defmodule AtMcp.Spaces.GroupHosts do
 
   def recheck(_group, _opts), do: :same
 
-  defp recheck_due?(group, now) do
-    case lookup({:recheck, group}) do
+  # A forced recheck has its own, short floor: the strong signals that
+  # force one (our host refusing the group, the account's own listing
+  # naming it) can't each cost a directory read, call after call.
+  defp recheck_due?(key, now, every) do
+    case lookup({:recheck, key}) do
       {:ok, _, until} when until > now ->
         false
 
       _ ->
-        :ets.insert(@table, {{:recheck, group}, :recheck, now + @recheck_every})
+        :ets.insert(@table, {{:recheck, key}, :recheck, now + every})
         true
     end
   end
