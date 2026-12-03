@@ -1,8 +1,11 @@
 defmodule AtMcp.Pairing do
   @moduledoc """
   Pairs an agent this installation runs with a principal on the web, so the
-  principal's own client creates the agent's account (`setup`) or gives a
-  stopped agent a new key (`repair`).
+  principal's own client creates the agent's account (`setup`) or approves
+  the first login key of an agent that never had one (`repair`,
+  the PDS's first-key approval). A principal no longer replaces a key an
+  agent has: `at_mcp-accounts` refuses `repair` for an account saved with
+  a key before anything is sent.
 
   The agent's login key is made here and never leaves this machine. What
   goes to the web is a pairing link carrying the key's public half and a

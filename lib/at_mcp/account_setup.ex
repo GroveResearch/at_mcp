@@ -434,13 +434,9 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # A stopped agent's way back: a new login key here, a link for its
-  # principal to enroll it with, and the account's key file replaced once
-  # the new key signs in. On a machine with no entry for NAME, --did names
-  # the agent: its PDS and handle come from its DID document, and the
-  # account is saved once the new key signs in.
-  # A first key asked of the principal, approved later in the app
-  # (`AtMcp.KeyRequest`): --request files it and exits; --resume checks once.
+  # A first key: paired with the principal (`repair_paired/3`), or asked of
+  # the principal and approved later in the app (`AtMcp.KeyRequest`):
+  # --request files it and exits; --resume checks once.
   defp dispatch(["repair", id], opts, dependencies) do
     cond do
       opts[:request] -> request_first_key(id, opts, dependencies)
@@ -902,6 +898,16 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # A first login key for an agent that never had one: a new key here, a
+  # link for its principal to approve it with (the PDS's first-key
+  # approval), and the account saved with it once the key signs in. On a
+  # machine with no entry for NAME, --did names the agent: its PDS and
+  # handle come from its DID document. An account saved with a key is
+  # refused up front: since the PDS's B2 release a principal never replaces
+  # its agent's key (the PDS answers MethodNotImplemented); the account
+  # re-keys itself with its password (own-key). Only a repair already
+  # pending for it (begun before the upgrade, or cancelled with its key
+  # kept) is taken up, so a key the principal enrolled then is put in place.
   defp repair_paired(id, opts, dependencies) do
     with :ok <- node_ready(dependencies, :always),
          :ok <- if(opts[:force] && !opts[:cancel], do: {:error, :force_without_cancel}, else: :ok),
@@ -909,6 +915,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- wait_valid(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
+         :ok <- keyed_repair(new?, id, current["did"]),
          service = current["service"],
          wanted = %{"kind" => "repair", "did" => current["did"], "service" => service},
          {:ok, pending, resume} <- pending_pairing(id, wanted, dependencies),
@@ -970,6 +977,20 @@ defmodule AtMcp.AccountSetup do
       _ -> {:error, :usage}
     end
   end
+
+  # A repair for an account saved with a key: only one already pending for
+  # its DID goes on.
+  defp keyed_repair(false, id, did) do
+    case AtMcp.Pairing.Pending.load(id) do
+      {:ok, %{"kind" => "repair", "did" => ^did}} -> :ok
+      # A record that can't be read as it should: said by the pairing's
+      # own check (`pending_pairing/3`), not hidden behind this refusal.
+      {:error, _} -> :ok
+      _ -> {:error, {:principal_rekey_retired, id}}
+    end
+  end
+
+  defp keyed_repair(_new?, _id, _did), do: :ok
 
   # What `connection` prints for an account, and what `setup` ends with.
   # The grant is issued here, so its id is said beside it: a script that
@@ -1245,6 +1266,9 @@ defmodule AtMcp.AccountSetup do
       end
     )
     |> then(&if(left == [], do: &1, else: Map.put(&1, :left, left)))
+    # The agent, now set up, is told its principal holds a backup key over
+    # its identity, and how it can re-key.
+    |> Map.put(:note_for_agent, AtMcp.Spaces.backup_key_note())
   end
 
   defp finish_wake(id, opts) do
@@ -1663,7 +1687,7 @@ defmodule AtMcp.AccountSetup do
       next:
         "Cancelled. " <>
           links <>
-          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it needs repair to get a key."
+          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it has no key here: whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME."
     }
   end
 
@@ -1673,7 +1697,7 @@ defmodule AtMcp.AccountSetup do
       # at_mcp discarded nothing: the key file was missing before.
       key_file_missing: key_file,
       next:
-        "Cancelled. Its key file (#{key_file}) was already missing before this cancel; at_mcp removed only the pairing's record. An agent made from a link it printed has no key here and needs repair."
+        "Cancelled. Its key file (#{key_file}) was already missing before this cancel; at_mcp removed only the pairing's record. An agent made from a link it printed has no key here: whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME."
     }
   end
 
@@ -1760,7 +1784,7 @@ defmodule AtMcp.AccountSetup do
             else:
               " Run the same command again without --cancel to save it here (a setup still waiting saves it at its next look)."
           ) <>
-          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can delete its account (delete_agent, or Delete on the agents page)."
+          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can stop it (stop_agent, or Stop on the agents page)."
     }
   end
 
@@ -2507,6 +2531,8 @@ defmodule AtMcp.AccountSetup do
                  service, and writes its connection, as connection does)
       repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
                   [--cancel [--force]]
+                             (a first key, paired with the principal; an
+                              account with a key re-keys with own-key)
       repair NAME --request [--principal HANDLE_OR_DID]
                              (asks the principal for a first key, approved
                               later in the app; prints the key code)
@@ -2605,26 +2631,30 @@ defmodule AtMcp.AccountSetup do
     do:
       "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{key_file} (under another name if #{id} is taken now)."
 
+  defp message({:principal_rekey_retired, id}),
+    do:
+      "Nothing was sent: #{id} already has a login key, and a principal no longer replaces its agent's key (repair pairs only a first key). If #{id} was stopped, its principal starts it again (start_agent, or the agents page) and its key works again. If its key is lost or leaked and you hold #{id}'s password, at_mcp-accounts own-key #{id} gives it a new key under its own root."
+
   defp message({:found_but_stopped, "repair", id, _handle, did, key_file}),
     do:
-      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: give it to #{id} with at_mcp-accounts key #{id} --key-file #{key_file}, or remove it."
+      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed here. The new key is in #{key_file}: give it to #{id} with at_mcp-accounts key #{id} --key-file #{key_file}, or remove it."
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs repair."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that its key is gone here, and whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME."
 
   defp message({:found_but_cancelled, "setup", id, handle, did, _}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: give it one with at_mcp-accounts repair #{id} --did #{did}."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone. A principal can't give it another: whoever holds its password saves it with at_mcp-accounts add #{id} --handle #{handle} (with an app password of the agent's) and gives it a new key with own-key #{id}."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, until})
        when is_integer(until),
        do:
-         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair #{id} again before #{day_clock(until)} to put it in place; until then #{id} keeps its old key."
+         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair #{id} again before #{day_clock(until)} to put it in place; until then nothing changes here."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, _}),
     do:
-      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key, and at_mcp-accounts repair #{id} makes a new one."
+      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone here. Nothing changed here; if you hold #{id}'s password, at_mcp-accounts own-key #{id} gives it a key under its own root."
 
   defp message({:pairing_stopped, id, key_file}),
     do:
@@ -2632,13 +2662,13 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
-      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent's key isn't on this machine, and a principal can't give it another: whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME (delve.town/agents lists its DID)."
 
   defp message({:pairing_cancelled, _}), do: message(:pairing_cancelled)
 
   defp message(:pairing_cancelled),
     do:
-      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, its key isn't on this machine, and a principal can't give it another: whoever holds its password saves it with at_mcp-accounts add NAME --handle HANDLE (with an app password of the agent's) and gives it a new key with own-key NAME (delve.town/agents lists its DID)."
 
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 

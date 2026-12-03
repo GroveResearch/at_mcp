@@ -235,8 +235,8 @@ defmodule AtMcp.SignInsTest do
     assert message ==
              "Groups, notes and the invite inbox need an OAuth session with Spaces permission for @remote.example, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs at_mcp-accounts add remote --handle remote.example (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login remote on this installation."
 
-    # Where the network has agent routes (delve.town), the other way: a key
-    # its principal enrolls.
+    # Where the network has agent routes (delve.town), the other way: a
+    # login key of the account's own.
     previous_network = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
 
@@ -245,10 +245,10 @@ defmodule AtMcp.SignInsTest do
                AtMcp.Spaces.sign_in_needed(session, helper_said)
 
       assert on_delve =~ "Sign it in with at_mcp-accounts login"
-      assert on_delve =~ "Or have its principal enroll a login key for it"
+      assert on_delve =~ "Or give the account a login key of its own"
 
-      assert on_delve =~
-               "enroll_agent_key, after adopt_agent if its principal doesn't manage it yet"
+      assert on_delve =~ "An agent that joins as itself"
+      refute on_delve =~ "enroll_agent_key"
     after
       if previous_network,
         do: Application.put_env(:at_mcp, :network, previous_network),

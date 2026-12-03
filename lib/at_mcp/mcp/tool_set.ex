@@ -46,7 +46,15 @@ defmodule AtMcp.MCP.ToolSet do
   # group it joined and reads it without the full set.
   @notes ~w(create_note get_note get_notes update_note delete_note get_group_invites accept_group_invite get_my_groups get_space_feed)
 
+  # Tools that refuse every call (`AtMcp.Spaces.retired/1`): declared until
+  # their `remove_after` date, as published tools must be
+  # (`test/at_mcp/tool_surface_test.exs`), and offered in no set.
+  @retired ~w(enroll_agent_key set_agent_status delete_agent adopt_agent offer_agent_handoff get_agent_handoff_offers accept_agent_handoff)
+
   @sets ["default", "full"]
+
+  @doc "The retired tools: declared, refusing, offered in no set."
+  def retired, do: @retired
 
   @doc "The tools the default set always offers."
   def default, do: @default
@@ -91,7 +99,7 @@ defmodule AtMcp.MCP.ToolSet do
   end
 
   @doc "Filters tools down to those in set."
-  def offered(tools, "full"), do: tools
+  def offered(tools, "full"), do: Enum.reject(tools, &(&1.name in @retired))
 
   def offered(tools, "default") do
     names = default_names()
@@ -110,7 +118,9 @@ defmodule AtMcp.MCP.ToolSet do
 
     networks =
       Map.new(AtMcp.Network.names(), fn network ->
-        served = for t <- AtMcp.MCP.Served.offered(tools, network), do: t.name
+        served =
+          for t <- AtMcp.MCP.Served.offered(tools, network), t.name not in @retired, do: t.name
+
         count = fn names -> Enum.count(names, &(&1 in served)) end
 
         {network,
@@ -122,7 +132,7 @@ defmodule AtMcp.MCP.ToolSet do
          }}
       end)
 
-    %{all: length(tools), networks: networks}
+    %{all: Enum.count(tools, &(&1.name not in @retired)), networks: networks}
   end
 
   @doc "Whether the set a session is offered (`of/1`) holds the tool `name`."

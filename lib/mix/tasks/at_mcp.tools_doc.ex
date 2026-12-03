@@ -43,7 +43,12 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
   @doc "The file's contents, from the tools the server declares."
   def render do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
-    tools = Enum.sort_by(tools, & &1.name)
+
+    {retired, tools} =
+      tools
+      |> Enum.sort_by(& &1.name)
+      |> Enum.split_with(&(&1.name in AtMcp.MCP.ToolSet.retired()))
+
     {reads, writes} = Enum.split_with(tools, &(&1.annotations[:readOnlyHint] == true))
 
     """
@@ -131,6 +136,17 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     | Tool | Set | Publishes | Scope | What it does |
     | --- | --- | --- | --- | --- |
     #{Enum.map_join(writes, "\n", &write_row/1)}
+
+    ## Retired
+
+    These tools are still declared, so a caller that names one gets a clear \
+    answer until the date in its description, when it is removed. Each \
+    refuses every call with `tool_retired`, sends nothing, and says what \
+    replaced it. No set lists them.
+
+    | Tool | What it says |
+    | --- | --- |
+    #{Enum.map_join(retired, "\n", &"| `#{&1.name}` | #{summary(&1)} |")}
     """
   end
 

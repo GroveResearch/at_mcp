@@ -101,7 +101,8 @@ defmodule AtMcp.Spaces.StateHome do
   end
 
   @doc """
-  The records already carried for `did` during a hand-off still under way:
+  The records already carried for `did` during a change of principal still
+  under way:
   the space they came from, and their `collection/rkey` keys. A record
   carried once is never carried again, so a note the agent deleted in its
   new space can't come back from the old one.

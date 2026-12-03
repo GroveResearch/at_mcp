@@ -37,7 +37,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   since.
 
   Each pass also carries an agent's records into its new state space after
-  it was handed to another principal (`AtMcp.Spaces.carry_agent_state/2`).
+  its principal changed (`AtMcp.Spaces.carry_agent_state/1`).
 
   Whatever the AppView answers, no space gets a token more often than every
   8 minutes, except one at once after the account's session is established
@@ -176,8 +176,8 @@ defmodule AtMcp.Spaces.InboxTokens do
     {status, state}
   end
 
-  # An agent handed to another principal carries its records into its new
-  # state space (`AtMcp.Spaces.carry_agent_state/2`), so its notes move
+  # An agent whose principal changed carries its records into its new
+  # state space (`AtMcp.Spaces.carry_agent_state/1`), so its notes move
   # while it runs, not only at its next note: the old space goes with the
   # old principal's account. Nothing is sent unless its principal changed,
   # which is looked at every 5 minutes.

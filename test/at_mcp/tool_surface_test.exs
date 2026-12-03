@@ -12,6 +12,9 @@ defmodule AtMcp.ToolSurfaceTest do
     * a rename declares the new name and keeps the old one, both served; the
       old one's entry in the file gains `"remove_after": "YYYY-MM-DD"`, and its
       description in `AtMcp.MCP.Server` says what replaced it and that date;
+    * a tool retired with no successor stays declared the same way, with a
+      `remove_after` date its description names: it refuses every call and
+      is offered in no set (`AtMcp.MCP.ToolSet.retired/0`);
     * after that date the old entry and the old declaration are deleted
       together, and this test says so until they are;
     * a new tool or argument is added to the file when it is added to the

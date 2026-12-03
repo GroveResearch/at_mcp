@@ -75,7 +75,6 @@ defmodule AtMcp.PublishingQuotaTest do
     },
     "appeal_group_moderation" => %{"group" => "did:plc:group"},
     "confirm_group_membership" => %{"group" => "did:plc:group"},
-    "set_agent_status" => %{"agent" => "did:plc:agent", "status" => "active"},
     "create_group" => %{"name" => "garden", "display_name" => "Garden"},
     "invite_to_group" => %{"group" => "did:plc:group", "who" => "did:plc:friend"},
     "approve_join_request" => %{"group" => "did:plc:group", "member" => "did:plc:friend"},
@@ -89,16 +88,11 @@ defmodule AtMcp.PublishingQuotaTest do
       "deny" => false
     },
     "create_agent" => %{"handle" => "helper.test", "invite_code" => "town-abc"},
-    "adopt_agent" => %{"agent" => "did:plc:agent"},
-    "enroll_agent_key" => %{"agent" => "did:plc:agent"},
-    "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
     "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},
     "endorse_agent" => %{"agent" => "did:plc:agent"},
     "set_group_notifications" => %{"group" => "did:plc:group", "level" => "all"},
     "stop_agent" => %{"agent" => "did:plc:agent"},
     "start_agent" => %{"agent" => "did:plc:agent"},
-    "offer_agent_handoff" => %{"agent" => "did:plc:agent", "to" => "did:plc:next"},
-    "accept_agent_handoff" => %{"agent" => "did:plc:agent"},
     "post" => %{"text" => "t"},
     "reply" => %{"uri" => "at://did:plc:x/app.bsky.feed.post/3k22222222222", "text" => "t"},
     "like" => %{"uri" => "at://u", "cid" => "c"},
@@ -176,7 +170,12 @@ defmodule AtMcp.PublishingQuotaTest do
 
   test "every mutating tool's description and annotation say what the quota does to it" do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
-    writes = Enum.reject(tools, &(&1.annotations[:readOnlyHint] == true))
+    # The retired tools refuse every call, quota or not.
+    writes =
+      Enum.reject(
+        tools,
+        &(&1.annotations[:readOnlyHint] == true or &1.name in AtMcp.MCP.ToolSet.retired())
+      )
 
     assert Enum.sort(Enum.map(writes, & &1.name)) == Enum.sort(Map.keys(@arguments))
 

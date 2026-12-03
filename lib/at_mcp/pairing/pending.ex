@@ -22,7 +22,7 @@ defmodule AtMcp.Pairing.Pending do
   again within that time takes it up again; after it, the next look
   discards the key. A pending pairing older than #{7} days is discarded when next
   looked at: its links expired long ago, and a principal who acted on one
-  has an agent whose key `repair` can replace.
+  has an agent with a key: a new one comes from its password (`own-key`).
   """
 
   @max_age_s 7 * 86_400

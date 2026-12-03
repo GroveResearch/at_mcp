@@ -28,7 +28,13 @@ defmodule AtMcp.StdioTest do
     # config/runtime.exs as a release reads it; the other, the default set.
     # Both are cut to what the network serves (`AtMcp.MCP.Served`).
     {:ok, declared, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
-    served = AtMcp.MCP.Served.offered(declared)
+    # Retired tools stay declared (they answer tool_retired) but no set
+    # offers them.
+    served =
+      declared
+      |> Enum.reject(&(&1.name in AtMcp.MCP.ToolSet.retired()))
+      |> AtMcp.MCP.Served.offered()
+
     default = Enum.count(served, &(&1.name in AtMcp.MCP.ToolSet.default()))
     assert output =~ ~s("output_schemas":0)
 
