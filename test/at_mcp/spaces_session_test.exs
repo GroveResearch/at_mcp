@@ -7794,9 +7794,12 @@ defmodule AtMcp.SpacesSessionTest do
               did = String.trim_leading(req.url.path, "/")
 
               endpoint =
-                if did == elsewhere,
-                  do: "http://elsewhere.test",
-                  else: "#{town.scheme}://#{town.host}:#{town.port}"
+                cond do
+                  did == elsewhere -> "http://elsewhere.test"
+                  # The group is on the group host the test runs.
+                  String.contains?(did, "group") -> Application.get_env(:at_mcp, :group_host)
+                  true -> "#{town.scheme}://#{town.host}:#{town.port}"
+                end
 
               {req,
                Req.Response.new(
@@ -11194,6 +11197,35 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Spaces.GroupHosts.recheck(group, force: true) == :same
       assert AtMcp.Spaces.GroupHosts.cached(group) == ours
       Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{})
+    end
+
+    test "get_group_members lists a group on our host as before, and refuses one on another host with nothing sent",
+         ctx do
+      # Our host: its own member list, as before per-group hosts.
+      Application.put_env(:at_mcp, :spaces_session_test_members_by_group, %{
+        "did:plc:groupxxxxxxxxxxxxxxxxxxx" => [{@me, ["member"]}]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members_by_group) end)
+
+      assert {:ok, %{count: 1, members: [%{did: @me}]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_group_members, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+               ])
+
+      # Host B: its members are listed only through group-host's own
+      # method, which at_mcp calls on its own host alone.
+      member_of_b(ctx)
+      _ = spec_calls()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :foreign_group_host} = refused} =
+               AtMcp.Effects.spaces(ctx.effects, :get_group_members, [@foreign])
+
+      assert spec_calls() == []
+
+      {:ok, %{structuredContent: said}, _} = AtMcp.MCP.Tools.respond({:error, refused}, %{})
+      assert said.code == "group_on_another_host"
+      assert said.message =~ ctx.hosts.b.url
     end
 
     test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",

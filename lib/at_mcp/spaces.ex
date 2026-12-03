@@ -4624,7 +4624,7 @@ defmodule AtMcp.Spaces do
     params = %{"group" => group, "limit" => 100}
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
-    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
+    case internal_get(session, group, "org.atgrp.internal.listMembers", params) do
       {:ok, %{"members" => found} = body} when is_list(found) ->
         acc =
           acc ++
