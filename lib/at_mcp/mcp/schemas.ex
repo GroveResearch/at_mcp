@@ -1847,6 +1847,13 @@ defmodule AtMcp.MCP.Schemas do
       }
     }
 
+  # Whether an account labels itself a bot: its own "bot" self-label.
+  defp bot_schema,
+    do:
+      nullable_boolean(
+        "Whether the account labels itself a bot (its own bot self-label, the app's Automated account): null when neither its public profile nor its profile record could be read, which isn't a no"
+      )
+
   defp spaces_schema(:groups),
     do:
       object(%{
@@ -1991,6 +1998,7 @@ defmodule AtMcp.MCP.Schemas do
             "type" => "object",
             "properties" => %{
               "member" => %{"type" => "string", "description" => "Who asks: their DID"},
+              "bot" => bot_schema(),
               "createdAt" => nullable_string(),
               "message" => nullable_string(),
               "actor" => any_object()
@@ -1998,6 +2006,26 @@ defmodule AtMcp.MCP.Schemas do
           }
         },
         "cursor" => nullable_string()
+      })
+
+  defp spaces_schema(:group_members),
+    do:
+      object(%{
+        "group" => nullable_string(),
+        "count" => %{"type" => ["integer", "null"], "description" => "Members listed"},
+        "members" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "display_name" => nullable_string(),
+              "roles" => %{"type" => ["array", "null"], "items" => %{"type" => "string"}},
+              "bot" => bot_schema()
+            }
+          }
+        }
       })
 
   defp spaces_schema(:join_decided),

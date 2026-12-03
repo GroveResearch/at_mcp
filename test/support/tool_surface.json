@@ -425,6 +425,15 @@
       },
       "required": []
     },
+    "get_group_members": {
+      "arguments": {
+        "format": "string",
+        "group": "string"
+      },
+      "required": [
+        "group"
+      ]
+    },
     "get_invite_codes": {
       "arguments": {
         "format": "string"

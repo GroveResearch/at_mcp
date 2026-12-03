@@ -1180,6 +1180,21 @@ Structured content:
 - `notice` (string): Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it
 - `notifications` (string): Whether the town AppView raises this inbox's invites in get_notifications (registered), or why not; off when this installation does not add it
 
+## `get_group_members`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `group` (string): The group: its DID, or its handle
+
+Structured content:
+
+- `count` (integer): Members listed
+- `group` (string)
+- `members` (array) Fields: `bot`, `did`, `display_name`, `handle`, `roles`.
+
 ## `get_invite_codes`
 
 A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
@@ -1207,7 +1222,7 @@ Structured content:
 
 - `cursor` (string)
 - `group` (string)
-- `requests` (array) Fields: `actor`, `createdAt`, `member`.
+- `requests` (array) Fields: `actor`, `bot`, `createdAt`, `member`.
 
 ## `get_known_followers`
 

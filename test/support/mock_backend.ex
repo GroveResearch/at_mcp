@@ -419,6 +419,16 @@ defmodule AtMcp.Test.MockBackend do
       requests: [%{"member" => "did:plc:friend", "createdAt" => "2026-11-27T00:00:00Z"}]
     }
 
+  defp spaces_summary(:get_group_members, [group]),
+    do: %{
+      group: group,
+      count: 2,
+      members: [
+        %{did: "did:plc:friend", handle: "friend.test", roles: ["admin"], bot: false},
+        %{did: "did:plc:agent", handle: "agent.test", roles: ["member"], bot: true}
+      ]
+    }
+
   defp spaces_summary(:approve_join_request, [group, member]),
     do: %{group: group, member: member, admitted: true}
 

@@ -3770,6 +3770,21 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "get_group_members",
+       "List a group's members, each with their roles and whether they label themselves a bot (bot: true, false, or null when it couldn't be read): know which members are bots before answering them. Only a member of the group can list them. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:group_members))
+    param(:group, :string, required: true, description: "The group: its DID, or its handle")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_group_members, [Map.fetch!(a, :group)]),
+        state,
+        :group_members
+      )
+    end)
+  end
+
   tool "approve_join_request",
        write_description(
          :approve_join_request,
