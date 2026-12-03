@@ -83,3 +83,33 @@ test("the operator's own origins (its group host, its PLC directory) are reached
     srv.close()
   }
 })
+
+test('an IPv4 address answered as IPv6 is judged and connected to as IPv4; NAT64 and private ones are refused', async () => {
+  const { unmapAddress, unmappedLookupWith } = await import('../src/guard.ts')
+  const { unicastLookupWrap } = await import('@atproto-labs/fetch-node')
+  assert.deepEqual(unmapAddress('::ffff:64.23.191.107'), { address: '64.23.191.107', family: 4 })
+  assert.deepEqual(unmapAddress('::8.8.8.8'), { address: '8.8.8.8', family: 4 })
+  assert.deepEqual(unmapAddress('64:ff9b::808:808'), { address: '64:ff9b::808:808', family: 6 })
+  assert.deepEqual(unmapAddress('2606:4700::1111'), { address: '2606:4700::1111', family: 6 })
+
+  // The lane's resolver: the mapped AAAA first, then the A record.
+  const answering = (addresses: { address: string; family: number }[]) =>
+    ((_h: string, _o: unknown, cb: (e: null, a: unknown) => void) => cb(null, addresses)) as never
+  const check = (addresses: { address: string; family: number }[]) =>
+    new Promise<{ err: Error | null; address: unknown }>((resolve) =>
+      unicastLookupWrap(unmappedLookupWith(answering(addresses)))('groups-b.groups.staging.delve.town', { all: true } as never, ((err: Error | null, address: unknown) =>
+        resolve({ err, address })) as never),
+    )
+
+  const lane = await check([
+    { address: '::ffff:64.23.191.107', family: 6 },
+    { address: '64.23.191.107', family: 4 },
+  ])
+  assert.equal(lane.err, null)
+  assert.deepEqual(lane.address, [{ address: '64.23.191.107', family: 4 }])
+
+  for (const bad of ['::ffff:10.0.0.1', '::ffff:127.0.0.1', '64:ff9b::a00:1', '::ffff:0:808:808']) {
+    const r = await check([{ address: bad, family: 6 }])
+    assert.ok(r.err, `${bad} is refused`)
+  }
+})

@@ -841,7 +841,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
 
       # The group host down, or failing: neither a no nor a yes. Nothing is
-      # sent or counted, and trying again is safe.
+      # sent or counted, and trying again is safe. A host that can't be
+      # reached at all is said as that.
       group = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
       host = Application.get_env(:at_mcp, :group_host)
 
@@ -851,12 +852,15 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:error,
                 %AtMcp.Effects.Failure{
                   kind: :indeterminate,
-                  detail: :membership_unknown,
+                  detail: :group_host_unreachable,
                   message: m
                 }} =
                  AtMcp.Effects.post(ctx.effects, "hello group", space: group)
 
-        assert m =~ "nothing was sent" and m =~ "Trying again is safe"
+        assert m =~ "couldn't reach the group host" and m =~ "Nothing was sent" and
+                 m =~ "Trying again is safe"
+
+        refute m =~ "isn't a member"
       end
 
       Application.put_env(:at_mcp, :group_host, host)
@@ -11077,6 +11081,46 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:b, "org.atgrp.leaveGroup", %{"group" => ^group}} = List.last(spec_calls())
     end
 
+    test "a group that moved to a host at_mcp can't reach is said as that, never as not a member",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      unreachable = "https://10.255.255.1"
+
+      # A member on our host, cached there; then the group moves to a host
+      # whose address the guard refuses (or that doesn't answer), so its
+      # records can't be read.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_moved_away) end)
+      Application.put_env(:at_mcp, :spaces_session_test_moved_away, [group])
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      Application.put_env(:at_mcp, :spaces_allow_http, false)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => unreachable
+      })
+
+      write_fixture(ctx, %{unreachable: ["at:space/#{group}/org.atgrp.meta/self"]})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :group_host_unreachable, message: message}} =
+               AtMcp.Effects.post(ctx.effects, "after the move", space: feed)
+
+      assert message =~ "couldn't reach the group host of #{group} (#{unreachable})"
+      assert message =~ "says nothing about whether this account is a member"
+      refute message =~ "isn't a member"
+
+      {:ok, %{structuredContent: said}, _} =
+        AtMcp.MCP.Tools.respond(
+          AtMcp.Effects.spaces(ctx.effects, :join_group, [group, nil, nil]),
+          %{}
+        )
+
+      assert said.code == "group_host_unavailable"
+      refute said.message =~ "isn't a member"
+    end
+
     test "a group on our host this account isn't in stays cached there: looking it up again can't lose the host, and happens at most once a minute",
          ctx do
       group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
@@ -11130,7 +11174,12 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       Application.put_env(:at_mcp, :spaces_allow_http, false)
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :address_refused, message: message}} =
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :group_host_unreachable,
+                message: message
+              }} =
                AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
 
       assert message =~ "https from public addresses only"

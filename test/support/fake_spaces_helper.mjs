@@ -200,6 +200,11 @@ const methods = {
   },
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // A space whose host can't be reached (the helper's guard refused it,
+    // or it didn't answer), where a test says so.
+    if ((fixture().unreachable ?? []).includes(p.space)) {
+      throw { class: 'indeterminate', code: 'TypeError', message: "Couldn't reach the space's host." }
+    }
     // A generic NotFound for a record, where a test says so.
     if ((fixture().not_found ?? []).includes(uri)) {
       throw { class: 'refused', code: 'NotFound', status: 404, message: 'not found' }

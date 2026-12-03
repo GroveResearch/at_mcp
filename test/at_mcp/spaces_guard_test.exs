@@ -88,7 +88,6 @@ defmodule AtMcp.SpacesGuardTest do
     for ip <- [
           {0, 0, 0, 0, 0, 0xFFFF, 0, 0x0808},
           {0, 0, 0, 0, 0xFFFF, 0, 0x0808, 0x0808},
-          {0, 0, 0, 0, 0, 0, 0x0808, 0x0808},
           {0x0100, 0, 0, 0, 0, 0, 0, 1},
           {0x1FFF, 0xFFFF, 0, 0, 0, 0, 0, 1},
           {0x4000, 0, 0, 0, 0, 0, 0, 1},
@@ -123,6 +122,54 @@ defmodule AtMcp.SpacesGuardTest do
           {0x2001, 0x0DB8, 0, 0, 0, 0, 0, 1}
         ],
         do: refute(Guard.public?(ip), inspect(ip))
+  end
+
+  test "an IPv4 address answered as IPv6 is judged and connected to as that IPv4 address; NAT64 and SIIT are refused" do
+    # IPv4-mapped (as the staging lane's resolver answers AAAA) and the
+    # deprecated IPv4-compatible form are their IPv4 address.
+    assert Guard.unmap({0, 0, 0, 0, 0, 0xFFFF, 0x4017, 0xBF6B}) == {64, 23, 191, 107}
+    assert Guard.unmap({0, 0, 0, 0, 0, 0, 0x0808, 0x0808}) == {8, 8, 8, 8}
+    assert Guard.public?({0, 0, 0, 0, 0, 0xFFFF, 0x4017, 0xBF6B})
+    assert Guard.public?({0, 0, 0, 0, 0, 0, 0x0808, 0x0808})
+
+    for ip <- [
+          # ::ffff:10.0.0.1, ::ffff:127.0.0.1, ::ffff:169.254.169.254
+          {0, 0, 0, 0, 0, 0xFFFF, 0x0A00, 0x0001},
+          {0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 0x0001},
+          {0, 0, 0, 0, 0, 0xFFFF, 0xA9FE, 0xA9FE},
+          # ::127.0.0.1, and :: and ::1 themselves
+          {0, 0, 0, 0, 0, 0, 0x7F00, 0x0001},
+          {0, 0, 0, 0, 0, 0, 0, 0},
+          {0, 0, 0, 0, 0, 0, 0, 1},
+          # NAT64 and SIIT, even to a public IPv4 address
+          {0x64, 0xFF9B, 0, 0, 0, 0, 0x0808, 0x0808},
+          {0, 0, 0, 0, 0xFFFF, 0, 0x0808, 0x0808}
+        ],
+        do: refute(Guard.public?(ip), inspect(ip))
+
+    # The connection goes to the IPv4 address, over IPv4.
+    assert {:ok, %{address: "64.23.191.107", inet6: false}} =
+             Guard.connect_address("https://[::ffff:64.23.191.107]/xrpc/x")
+
+    for url <- [
+          "https://[::ffff:10.0.0.1]/x",
+          "https://[::ffff:127.0.0.1]/x",
+          "https://[64:ff9b::808:808]/x"
+        ] do
+      assert {:error, %AtMcp.Effects.Failure{detail: :address_refused}} =
+               Guard.connect_address(url),
+             url
+    end
+  end
+
+  test "a host answered as an IPv4-mapped address is reached over IPv4", ctx do
+    Application.put_env(:at_mcp, :spaces_allow_http, true)
+    port = :ranch.get_port(:guard_stub)
+
+    assert {:ok, %{status: 200, body: %{"ok" => true}}} =
+             Guard.request(method: :get, url: "http://[::ffff:127.0.0.1]:#{port}/ok")
+
+    _ = ctx
   end
 
   test "an address someone names is refused unless it is https and public, before any connection",

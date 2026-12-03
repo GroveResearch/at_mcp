@@ -257,31 +257,66 @@ defmodule AtMcp.Spaces.Guard do
     end
   end
 
+  @doc false
+  # Where `url` would be connected to, after the address checks: for tests.
+  def connect_address(url) do
+    with {:ok, uri} <- address(url, false), do: connect_to(uri, false)
+  end
+
   defp resolve(host) do
     charhost = String.to_charlist(host)
 
-    case :inet.parse_address(charhost) do
-      {:ok, ip} ->
-        {:ok, [ip]}
+    found =
+      case :inet.parse_address(charhost) do
+        {:ok, ip} ->
+          {:ok, [ip]}
 
-      _ ->
-        v4 = :inet.getaddrs(charhost, :inet)
-        v6 = :inet.getaddrs(charhost, :inet6)
+        _ ->
+          v4 = :inet.getaddrs(charhost, :inet)
+          v6 = :inet.getaddrs(charhost, :inet6)
 
-        case {v4, v6} do
-          {{:ok, a}, {:ok, b}} -> {:ok, a ++ b}
-          {{:ok, a}, _} -> {:ok, a}
-          {_, {:ok, b}} -> {:ok, b}
-          {{:error, :nxdomain}, {:error, :nxdomain}} -> {:error, :nxdomain}
-          {{:error, reason}, _} -> {:error, reason}
-        end
-    end
+          case {v4, v6} do
+            {{:ok, a}, {:ok, b}} -> {:ok, a ++ b}
+            {{:ok, a}, _} -> {:ok, a}
+            {_, {:ok, b}} -> {:ok, b}
+            {{:error, :nxdomain}, {:error, :nxdomain}} -> {:error, :nxdomain}
+            {{:error, reason}, _} -> {:error, reason}
+          end
+      end
+
+    # An IPv4 address written as IPv6 is that IPv4 address: checked as one,
+    # and connected to as one.
+    with {:ok, ips} <- found, do: {:ok, ips |> Enum.map(&unmap/1) |> Enum.uniq()}
   end
 
   @doc """
-  Whether `ip` (an `:inet` address tuple) is a public unicast address:
-  none of the special-purpose ranges of RFC 6890 and its successors.
+  An IPv4 address carried in IPv6 as itself: IPv4-mapped
+  (`::ffff:a.b.c.d`, as some resolvers answer AAAA for a name with only an
+  A record) and the deprecated IPv4-compatible form (`::a.b.c.d`) become
+  `a.b.c.d`, so the IPv4 rules decide them. Every other IPv6 address is
+  left as it is, NAT64's `64:ff9b::/96` and SIIT's `::ffff:0:a.b.c.d`
+  among them: those reach IPv4 through a translator whose network at_mcp
+  can't see, so they are refused (`public?/1`).
   """
+  def unmap({0, 0, 0, 0, 0, 0xFFFF, hi, lo}), do: v4(hi, lo)
+  def unmap({0, 0, 0, 0, 0, 0, hi, lo}) when hi > 0 or lo > 1, do: v4(hi, lo)
+  def unmap(ip), do: ip
+
+  defp v4(hi, lo), do: {div(hi, 256), rem(hi, 256), div(lo, 256), rem(lo, 256)}
+
+  @doc """
+  Whether `ip` (an `:inet` address tuple) is a public unicast address:
+  none of the special-purpose ranges of RFC 6890 and its successors. An
+  IPv4 address written as IPv6 is judged as the IPv4 address (`unmap/1`).
+  """
+  def public?({0, 0, 0, 0, 0, _, _, _} = ip)
+      when ip != {0, 0, 0, 0, 0, 0, 0, 0} and ip != {0, 0, 0, 0, 0, 0, 0, 1} do
+    case unmap(ip) do
+      {_, _, _, _} = v4 -> public?(v4)
+      _ -> false
+    end
+  end
+
   def public?({a, b, c, _d}) do
     not (a == 0 or a == 10 or a == 127 or a >= 224 or
            (a == 100 and b in 64..127) or
@@ -298,8 +333,8 @@ defmodule AtMcp.Spaces.Guard do
   # IPv6: only global unicast (2000::/3) is public, less the parts of it
   # set aside for documentation (2001:db8::/32, 3fff::/20), 6to4
   # (2002::/16) and the IETF protocol assignments (2001::/23, Teredo among
-  # them). Everything else (::/8 with its mapped and compatible IPv4
-  # forms, NAT64's 64:ff9b::/96, unique local, link-local, multicast) is not.
+  # them). Everything else (the rest of ::/8, SIIT's ::ffff:0:a.b.c.d,
+  # NAT64's 64:ff9b::/96, unique local, link-local, multicast) is not.
   def public?({a, b, _, _, _, _, _, _}) do
     a in 0x2000..0x3FFF and
       not ((a == 0x2001 and b == 0x0DB8) or

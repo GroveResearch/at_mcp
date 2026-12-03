@@ -1477,7 +1477,8 @@ defmodule AtMcp.Spaces do
           do: {:member, group},
           else: :not_member
 
-      {:error, %Failure{detail: :no_group_host}} = error ->
+      {:error, %Failure{detail: detail}} = error
+      when detail in [:no_group_host, :group_host_unreachable] ->
         error
 
       _ ->
@@ -1757,6 +1758,9 @@ defmodule AtMcp.Spaces do
              )}
         end
 
+      {:error, %Failure{detail: :group_host_unreachable}} = error ->
+        error
+
       _ ->
         {:error,
          Failure.new(:indeterminate,
@@ -1845,32 +1849,68 @@ defmodule AtMcp.Spaces do
         end
 
       false ->
-        member =
-          case group_detail(session, group) do
-            {:ok, %{"group" => %{"viewer" => %{"member" => m}} = g}} ->
+        case group_detail(session, group) do
+          {:ok, %{"group" => %{"viewer" => %{"member" => m}} = g}} ->
+            foreign_membership(
+              session,
+              group,
               {m, %{"did" => group, "handle" => g["handle"], "displayName" => g["displayName"]}}
+            )
 
-            _ ->
-              {nil, %{"did" => group}}
-          end
+          # The group's host couldn't be reached (or its answer read): that
+          # says nothing about membership, and is said as what it is.
+          {:error, %Failure{} = f} ->
+            {:error, unreachable_host(group, f)}
 
-        listed =
-          case listed_groups(session) do
-            {:ok, dids} -> group in dids
-            _ -> :unknown
-          end
-
-        case {member, listed} do
-          {{true, row}, _} -> {:ok, [row]}
-          {{false, _}, _} -> {:ok, []}
-          {{nil, _}, false} -> {:ok, []}
-          {{nil, row}, true} -> {:ok, [row]}
-          _ -> :unknown
+          _ ->
+            foreign_membership(session, group, {nil, %{"did" => group}})
         end
 
       :unknown ->
-        member_groups(session, me)
+        case GroupHosts.of(group) do
+          {:error, %Failure{} = f} -> {:error, unreachable_host(group, f)}
+          _ -> member_groups(session, me)
+        end
     end
+  end
+
+  defp foreign_membership(session, group, member) do
+    listed =
+      case listed_groups(session) do
+        {:ok, dids} -> group in dids
+        _ -> :unknown
+      end
+
+    case {member, listed} do
+      {{true, row}, _} -> {:ok, [row]}
+      {{false, _}, _} -> {:ok, []}
+      {{nil, _}, false} -> {:ok, []}
+      {{nil, row}, true} -> {:ok, [row]}
+      _ -> :unknown
+    end
+  end
+
+  # A group whose host couldn't be found or reached, said as that, never as
+  # "not a member". A failure of this account's own sign-in stays its own.
+  @own_failures [:sign_in_needed, :sign_in_ended, :no_spaces_host, "no_session"]
+
+  defp unreachable_host(_group, %Failure{detail: detail} = f) when detail in @own_failures, do: f
+  defp unreachable_host(_group, %Failure{kind: :auth_refused} = f), do: f
+
+  defp unreachable_host(group, %Failure{} = f) do
+    where =
+      case GroupHosts.cached(group) do
+        url when is_binary(url) -> " (#{url})"
+        _ -> ""
+      end
+
+    Failure.new(if(f.detail == :address_refused, do: :refused, else: :indeterminate),
+      detail: :group_host_unreachable,
+      message:
+        "at_mcp couldn't reach the group host of #{group}#{where}: #{String.trim_trailing(f.message || "it didn't answer", ".")}. Nothing was sent, and this says nothing about whether this account is a member." <>
+          if(f.detail == :address_refused, do: "", else: " Trying again is safe."),
+      service: :group_host
+    )
   end
 
   defp our_member_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
@@ -5283,6 +5323,10 @@ defmodule AtMcp.Spaces do
           # No group host configured here: nothing to ask, so as before.
           {:error, %Failure{detail: :no_group_host}} ->
             :ok
+
+          # The group's host can't be reached: said as that.
+          {:error, %Failure{detail: :group_host_unreachable}} = error ->
+            error
 
           other ->
             why =
