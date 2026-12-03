@@ -108,23 +108,18 @@ defmodule AtMcp.ToolSurfaceTest do
            "docs/contract.md is out of date: run mix at_mcp.contract_doc"
   end
 
-  # The counts README.md and docs/settings.md give are written by hand in
-  # their sentences, so they are checked against the tools the server
-  # declares (docs/tools.md's are generated).
-  test "README.md and docs/settings.md give the tool counts the server declares" do
-    %{all: all, networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
+  # The counts docs/settings.md gives are written by hand in its sentences,
+  # so they are checked against the tools the server declares
+  # (docs/tools.md's are generated). The README leaves counts to tools.md.
+  test "docs/settings.md gives the tool counts the server declares, and the README none" do
+    %{networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
 
-    readme = File.read!("README.md") |> String.replace(~r/\s+/, " ")
     settings = File.read!("docs/settings.md") |> String.replace(~r/\s+/, " ")
 
+    refute File.read!("README.md") =~ ~r/\b\d+ (of them|tools)\b/,
+           "README.md gives a tool count: leave counts to docs/tools.md, which is generated"
+
     for {doc, text, phrases} <- [
-          {"README.md", readme,
-           [
-             "lists #{d.default} of them (#{b.default} on Bluesky)",
-             "groups, #{d.with_spaces} in all",
-             "#{all} tools in all",
-             "(#{d.full} on Delvetown, #{b.full} on Bluesky)"
-           ]},
           {"docs/settings.md", settings,
            [
              "`default`, #{d.default} tools (",

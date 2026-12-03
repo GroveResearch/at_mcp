@@ -336,7 +336,7 @@ at_mcp-accounts setup scout --principal alice.delve.town \
 If a step after the save doesn't take effect (no service running yet, say),
 the account stays saved, `applied` is `false`, and `left` lists the commands
 still to run, in order, with the account's name in them. See
-[bring-your-agent.md](bring-your-agent.md).
+[Bring your agent to Delvetown](bring-your-agent.md).
 
 An account that creates agents (`create_agent`) is their principal, and
 needs a PLC rotation key. at_mcp takes only its public half:
