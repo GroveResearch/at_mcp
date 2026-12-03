@@ -62,8 +62,47 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # `revoke`'s argument is a grant id, taken as it is even when it begins
+  # with `-` (as an id may: it is base64url), so OptionParser never reads it
+  # as a switch. `revoke -- ID` is accepted too. The word `revoke` counts as
+  # the command only where it isn't another switch's value.
+  defp revoke_argument(args) do
+    valued =
+      for {name, type} <- @switches,
+          type != :boolean,
+          do: "--" <> String.replace(Atom.to_string(name), "_", "-")
+
+    index =
+      args
+      |> Enum.with_index()
+      |> Enum.find_value(fn {arg, i} ->
+        if arg == "revoke" and (i == 0 or Enum.at(args, i - 1) not in valued), do: i
+      end)
+
+    case index && Enum.drop(args, index + 1) do
+      ["--", id | rest] -> {Enum.take(args, index + 1) ++ rest, id}
+      [id | rest] when id != "--" -> {Enum.take(args, index + 1) ++ rest, id}
+      _ -> {args, nil}
+    end
+  end
+
   @doc false
   def execute(args, dependencies \\ []) do
+    # `revoke ID` with the id taken as it is, only when that is exactly what
+    # the rest parses to; anything else is parsed as it always was.
+    {rest, grant_id} = revoke_argument(args)
+
+    case grant_id && OptionParser.parse(rest, strict: @switches) do
+      {opts, ["revoke"], []} -> dispatch(["revoke", grant_id], opts, dependencies)
+      _ -> execute_parsed(args, dependencies)
+    end
+  rescue
+    _ -> {:error, :setup_failed}
+  catch
+    :exit, _ -> {:error, :setup_failed}
+  end
+
+  defp execute_parsed(args, dependencies) do
     case OptionParser.parse(args, strict: @switches) do
       {opts, command, []} ->
         with :ok <- cli_network(command, opts, dependencies),
@@ -72,10 +111,6 @@ defmodule AtMcp.AccountSetup do
       _ ->
         {:error, :usage}
     end
-  rescue
-    _ -> {:error, :setup_failed}
-  catch
-    :exit, _ -> {:error, :setup_failed}
   end
 
   defp dispatch(["list"], opts, _) do

@@ -112,8 +112,19 @@ defmodule AtMcp.AccountSetupTest do
     {:ok, before} = AtMcp.Grants.list(path: grants)
     assert Enum.any?(before, &(&1.id == json_id and &1.format == "json"))
 
+    # Every order that worked before still does (#456's review): the file
+    # after the command, with = or apart; extra arguments are still usage.
+    assert {:error, :usage} =
+             AtMcp.AccountSetup.execute(["revoke", json_id, "other", "--file", path])
+
+    assert {:error, :unknown_grant} =
+             AtMcp.AccountSetup.execute(["revoke", "--file=#{path}", "nosuchid"])
+
+    # An account named revoke is just a name to the other commands.
+    assert {:error, :not_found} = AtMcp.AccountSetup.execute(["remove", "revoke", "--file", path])
+
     assert {:ok, %{revoked: true}} =
-             AtMcp.AccountSetup.execute(["--file", path, "revoke", json_id])
+             AtMcp.AccountSetup.execute(["revoke", "--file", path, json_id])
 
     assert AtMcp.Grants.resolve(json_token, path: grants) == {:error, :unknown_grant}
     assert AtMcp.Grants.resolve(reader_token, path: grants) == {:ok, "reader"}

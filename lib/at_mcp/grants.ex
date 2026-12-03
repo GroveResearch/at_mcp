@@ -124,7 +124,7 @@ defmodule AtMcp.Grants do
       token = "at_mcp-" <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
       row = %{
-        "id" => Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false),
+        "id" => new_id(),
         "account" => account,
         "scope" => Atom.to_string(scope),
         "digest" => digest(token),
@@ -451,5 +451,14 @@ defmodule AtMcp.Grants do
 
       {tool.name, required}
     end)
+  end
+
+  # A grant's id: base64url, never beginning with `-`, so no command line
+  # reads it as a switch. Ids issued before are unchanged and still revoke.
+  defp new_id do
+    case Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false) do
+      "-" <> _ -> new_id()
+      id -> id
+    end
   end
 end

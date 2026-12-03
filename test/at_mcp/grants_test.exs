@@ -31,6 +31,35 @@ defmodule AtMcp.GrantsTest do
     assert Grants.issue("alice", [format: "yaml"] ++ ctx.opts) == {:error, :invalid_format}
   end
 
+  # A grant id is base64url, so one in 64 would begin with `-`, which a
+  # command line reads as a switch: new ids never do, and one issued before
+  # still revokes, by `revoke ID` or `revoke -- ID` (#455).
+  test "a grant id never begins with '-', and one that does still revokes from the command line",
+       ctx do
+    ids =
+      for _ <- 1..300 do
+        {:ok, %{id: id}} = AtMcp.Grants.issue("alice", ctx.opts)
+        id
+      end
+
+    refute Enum.any?(ids, &String.starts_with?(&1, "-"))
+
+    file = Keyword.fetch!(ctx.opts, :path)
+    accounts = Path.join(Path.dirname(file), "accounts.json")
+
+    for {old, args} <- [
+          {"-dashedA", fn id -> ["--file", accounts, "revoke", id] end},
+          {"-dashedB", fn id -> ["revoke", "--", id, "--file", accounts] end}
+        ] do
+      %{"grants" => [first | rest]} = stored = Jason.decode!(File.read!(file))
+      File.write!(file, Jason.encode!(%{stored | "grants" => [%{first | "id" => old} | rest]}))
+
+      assert {:ok, %{grant: ^old, revoked: true}} = AtMcp.AccountSetup.execute(args.(old))
+      {:ok, left} = AtMcp.Grants.list(ctx.opts)
+      refute Enum.any?(left, &(&1.id == old))
+    end
+  end
+
   test "a new grant's token starts with at_mcp-", ctx do
     {:ok, grant} = Grants.issue("alice", ctx.opts)
     assert "at_mcp-" <> rest = grant.token
