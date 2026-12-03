@@ -1175,10 +1175,11 @@ Arguments:
 Structured content:
 
 - `inbox` (string): This account's inbox space, where groups write their invites; null until at_mcp has made it
-- `inbox_note` (string): When the inbox doesn't exist yet: that it will be made shortly, and that the invites are listed from the group host meanwhile
+- `inbox_note` (string): When the inbox doesn't exist yet: that it will be made shortly, and that no group can invite this account until then
 - `invites` (array)
 - `notice` (string): Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it
 - `notifications` (string): Whether the town AppView raises this inbox's invites in get_notifications (registered), or why not; off when this installation does not add it
+- `requests` (integer): How many of the invites are requests (request: true): from a group host this account is a member of no group on, named as host. Listed, not hidden; check who the group is before accepting one
 
 ## `get_group_members`
 

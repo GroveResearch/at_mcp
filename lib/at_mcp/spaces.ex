@@ -10,11 +10,17 @@ defmodule AtMcp.Spaces do
     principal's at_mcp makes it when it creates the agent. A space decides who
     can read it, but it is **not encrypted**: the operators of the PDS holding
     it can read it. `readable_by/0` says so in every note result.
-  - **Groups** are on a group host (`AT_MCP_GROUP_HOST`). Joining, leaving,
-    accepting an invite and approving an app for a group are `org.atgrp.*`
-    calls to the host with service auth from the account's own PDS. A group
-    space is read and written through the Spaces helper, with the account's
-    OAuth session.
+  - **Groups** are on any host that follows the Atmosphere Groups spec,
+    each found from the group's own DID document
+    (`AtMcp.Spaces.GroupHosts`). Joining, leaving, reporting and appeals
+    are `org.atgrp.*` calls to the group's host with service auth from the
+    account's own PDS. The account's groups come from its own PDS
+    (`listSpaces`), its invites from its own inbox space, and a group's
+    profile from the group's own records. Managing a group (group-host's
+    `org.atgrp.internal.*`, acting as the group) happens only on this
+    installation's own host (`AT_MCP_GROUP_HOST`). A group space is read
+    and written through the Spaces helper, with the account's OAuth
+    session.
   - **Principal** routes are the town PDS's `town.delve.agent.*`, called
     with service auth from the account's own PDS (`aud` the PDS's DID).
   - **Identity**: the ident.link pair. A principal writes
@@ -37,6 +43,7 @@ defmodule AtMcp.Spaces do
   require Logger
 
   alias AtMcp.Effects.Failure
+  alias AtMcp.Spaces.GroupHosts
   alias AtMcp.Spaces.Helper
   alias ProtoRune.Session
 
@@ -47,7 +54,7 @@ defmodule AtMcp.Spaces do
 
   @readable_by "This agent and its principal, and the apps they have granted access. Spaces are not encrypted: the operators of the server holding them can read them, so keep no secrets here."
 
-  @inbox_soon "Your invite inbox will be created shortly; until then, invites are listed from the group host."
+  @inbox_soon "Your invite inbox will be created shortly; until then, no group can invite this account."
   @tokens_notice "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView has read-only access to it through the read grant this account approves when the AppView asks; until then it reads it with the short-lived tokens at_mcp hands it while it runs, and group invites reach get_notifications only while at_mcp runs, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @tokens_notice_no_key "This installation doesn't list the town's AppView as a reader of this account's invite inbox (AT_MCP_TOWN_INBOX_READER is off), so the AppView reads it, read-only, with the short-lived tokens at_mcp hands it while it runs. Without a login key, the town AppView hears about new invitations for this account only while at_mcp is running, up to about 8 minutes after they arrive. They are always listed in get_group_invites at once."
   @reader_notice "The town's AppView is now a listed reader of this account's invite inbox, so it can read the invites there and tell this account about them in get_notifications. It reads only the invites; nothing else in the account becomes readable. To remove it, the account's operator runs at_mcp-accounts inbox NAME --remove-reader, and at_mcp doesn't add it back; a read grant the account approved and the tokens at_mcp hands the AppView while it runs stay as they are. The installation's operator can stop at_mcp adding it to new inboxes (AT_MCP_TOWN_INBOX_READER=false)."
@@ -729,51 +736,136 @@ defmodule AtMcp.Spaces do
 
   # --- groups ---
 
+  # As many invite records as the inbox is read for, at most, and as many
+  # of their groups as are looked up.
+  @inbox_read 500
+  @invite_groups_read 20
+
   @doc """
-  The invites waiting for this account, from the group host's own list. A
-  read: the account's inbox is made by `AtMcp.Spaces.InboxTokens` when AtMcp
-  starts (`prepare_inbox/1`), not here. Until it exists, the invites are
-  still listed from the group host, and the result says the inbox will be
-  made shortly. The one-time notice about the inbox's reader comes with the
-  first read after the inbox was made that answers (`take_notice/1`).
+  The invites waiting for this account: the `org.atgrp.invite` records
+  groups wrote in its own inbox space (§10), read with its own session,
+  on whatever host each group is. A read: the account's inbox is made by
+  `AtMcp.Spaces.InboxTokens` when AtMcp starts (`prepare_inbox/1`), not
+  here; until it exists no group can invite this account, and the result
+  says the inbox will be made shortly. The one-time notice about the
+  inbox's reader comes with the first read after the inbox was made that
+  answers (`take_notice/1`).
+
+  An invite from a group whose host isn't one this account is a member on
+  (this installation's own, or a host of one of its groups) is a
+  **request** (`request: true`, with the host): listed, not hidden, so an
+  agent knows not to accept it blindly. An invite past its `expiresAt` is
+  left out; one whose group can't be resolved now is listed as a request.
   """
   def list_group_invites(session) do
-    space = "at:space/#{Session.did(session)}/org.atgrp.inbox/self"
+    space = inbox_uri(session)
 
-    inbox =
-      case helper(session, "space.get", %{space: space}) do
-        {:ok, _} -> space
-        {:error, %Failure{detail: "SpaceNotFound"}} -> nil
-        # Can't tell now: the group host's list still answers.
-        {:error, _} -> :unknown
-      end
+    case inbox_invites(session) do
+      {:ok, found} ->
+        known = if found == [], do: MapSet.new(), else: known_hosts(session)
 
-    with {:ok, body} <- group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
-      invites =
-        for invite <- Map.get(body, "invites", []) do
-          did = get_in(invite, ["group", "did"])
-          view = if did, do: group_view(session, did, invite["group"] || %{}), else: %{}
+        # Each group looked up once, and at most @invite_groups_read of
+        # them: anyone can write an invite, so a flood of them, or a host
+        # that stalls, can't make the listing hang. The rest are listed by
+        # DID, as requests.
+        views =
+          found
+          |> Enum.map(& &1.group)
+          |> Enum.uniq()
+          |> Enum.take(@invite_groups_read)
+          |> Map.new(&{&1, group_view(session, &1)})
 
-          %{
-            group: view,
-            message: invite["message"],
-            created_at: invite["createdAt"]
-          }
-        end
+        invites =
+          for invite <- found do
+            view = Map.get(views, invite.group, %{did: invite.group})
+            # Where its host showed it (`group_view`'s host is set only
+            # when the host answered for the group): a DID document naming
+            # a host that doesn't have the group, ours included, is a
+            # request.
+            host = view[:host]
 
-      result =
-        %{
-          invites: invites,
-          inbox: if(is_binary(inbox), do: inbox),
-          notifications:
-            if(is_binary(inbox),
-              do: :persistent_term.get({__MODULE__, :inbox_status, Session.did(session)}, nil)
-            )
-        }
-        |> put_present(:inbox_note, if(is_nil(inbox), do: @inbox_soon))
-        |> put_present(:notice, if(is_binary(inbox), do: take_notice(Session.did(session))))
+            %{
+              group: view,
+              message: invite.message,
+              created_at: invite.created_at,
+              uri: invite.uri,
+              host: host,
+              request: is_nil(host) or not MapSet.member?(known, host)
+            }
+            |> put_present(:expires_at, invite.expires_at)
+          end
 
-      {:ok, result}
+        {:ok,
+         %{
+           invites: invites,
+           requests: Enum.count(invites, & &1.request),
+           inbox: space,
+           notifications:
+             :persistent_term.get({__MODULE__, :inbox_status, Session.did(session)}, nil)
+         }
+         |> put_present(:notice, take_notice(Session.did(session)))}
+
+      {:error, :no_inbox} ->
+        {:ok,
+         %{invites: [], requests: 0, inbox: nil, notifications: nil, inbox_note: @inbox_soon}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp inbox_uri(session), do: "at:space/#{Session.did(session)}/org.atgrp.inbox/self"
+
+  # The invites in this account's inbox, newest first: each valid
+  # `org.atgrp.invite` record a group wrote there (its repo is the group),
+  # not past its `expiresAt`. `{:error, :no_inbox}` when there is no inbox.
+  defp inbox_invites(session) do
+    space = inbox_uri(session)
+    now = DateTime.utc_now()
+
+    case helper(session, "space.all", %{space: space, limit: @inbox_read}) do
+      {:ok, %{"records" => records}} when is_list(records) ->
+        invites =
+          for %{"collection" => "org.atgrp.invite", "repo" => group, "record" => %{} = record} = r <-
+                records,
+              r["valid"] != false,
+              AtMcp.WebLink.did?(group),
+              not expired?(record["expiresAt"], now) do
+            %{
+              group: group,
+              uri:
+                r["uri"] ||
+                  if(is_binary(r["rkey"]), do: "#{space}/#{group}/org.atgrp.invite/#{r["rkey"]}"),
+              message: if(is_binary(record["message"]), do: record["message"]),
+              created_at: if(is_binary(record["createdAt"]), do: record["createdAt"]),
+              expires_at: if(is_binary(record["expiresAt"]), do: record["expiresAt"])
+            }
+          end
+
+        {:ok, Enum.sort_by(invites, &(&1.created_at || ""), :desc)}
+
+      {:ok, _} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :inbox_unread,
+           message:
+             "This account's invite inbox answered without its records. Trying again is safe."
+         )}
+
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        {:error, :no_inbox}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # The newest invite from `group` waiting in the inbox, or nil.
+  defp invite_from(session, group) do
+    case inbox_invites(session) do
+      {:ok, invites} -> {:ok, Enum.find(invites, &(&1.group == group))}
+      {:error, :no_inbox} -> {:ok, nil}
+      error -> error
     end
   end
 
@@ -1222,7 +1314,7 @@ defmodule AtMcp.Spaces do
          if register?, do: hearing(session, did, register_space(session, %{space: members}))
 
          member? =
-           case group_host_get(session, "org.atgrp.internal.listMembers", %{
+           case internal_get(session, did, "org.atgrp.internal.listMembers", %{
                   "group" => did,
                   "q" => reader,
                   "limit" => 1
@@ -1303,12 +1395,9 @@ defmodule AtMcp.Spaces do
   """
   def accept_group_invite(session, group) do
     with {:ok, group} <- group_arg(session, group),
-         {:ok, body} <- group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
-      invited? =
-        Enum.any?(Map.get(body, "invites", []), &(get_in(&1, ["group", "did"]) == group))
-
-      if invited?,
-        do: join_group(session, group),
+         {:ok, invite} <- invite_from(session, group) do
+      if invite,
+        do: join_group(session, group, invite.uri),
         else:
           {:error,
            Failure.new(:refused,
@@ -1356,7 +1445,7 @@ defmodule AtMcp.Spaces do
     body =
       %{"group" => group} |> put_present("invite", invite) |> put_present("message", message)
 
-    with {:ok, joined} <- group_host_post(session, "org.atgrp.requestJoin", body) do
+    with {:ok, joined} <- group_host_post(session, group, "org.atgrp.requestJoin", body) do
       case joined["status"] do
         "admitted" ->
           # Confirmed first, so the group as answered counts it. If it
@@ -1382,13 +1471,14 @@ defmodule AtMcp.Spaces do
   # isn't taken for a yes.
   # Unknown isn't taken for "not a member": the join waits, nothing sent.
   defp already_member(session, group) do
-    case member_groups(session, Session.did(session)) do
+    case member_groups_for(session, group) do
       {:ok, groups} ->
         if Enum.any?(groups, &(&1["did"] == group)),
           do: {:member, group},
           else: :not_member
 
-      {:error, %Failure{detail: :no_group_host}} = error ->
+      {:error, %Failure{detail: detail}} = error
+      when detail in [:no_group_host, :group_host_unreachable, :group_unresolvable] ->
         error
 
       _ ->
@@ -1654,7 +1744,7 @@ defmodule AtMcp.Spaces do
   # Only a group this account is in has a level to set; a host that can't
   # be read isn't taken for a no.
   defp in_group(session, group, given) do
-    case member_groups(session, Session.did(session)) do
+    case member_groups_for(session, group) do
       {:ok, groups} ->
         case Enum.find(groups, &(&1["did"] == group)) do
           %{} = row ->
@@ -1667,6 +1757,10 @@ defmodule AtMcp.Spaces do
                message: "This account isn't in #{given}; nothing was changed."
              )}
         end
+
+      {:error, %Failure{detail: detail}} = error
+      when detail in [:group_host_unreachable, :group_unresolvable] ->
+        error
 
       _ ->
         {:error,
@@ -1701,15 +1795,139 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp member_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
+  # Every group the account is in, on any host: the groups its own PDS
+  # lists it as holding a repo in (`listed_groups/1`), each on another
+  # host kept while its membership holds, and our own host's list of its
+  # groups there. Either list that can't be read whole is "couldn't tell",
+  # except a listSpaces that says this account has no Spaces here, which
+  # leaves our own host's list.
+  defp member_groups(session, me) do
+    ours =
+      case GroupHosts.founding_url() do
+        nil -> {:ok, []}
+        _ -> our_member_groups(session, me)
+      end
 
-  defp member_groups(_session, _me, _cursor, _acc, _seen, @member_group_pages), do: :unknown
+    listed = listed_groups(session)
 
-  defp member_groups(session, me, cursor, acc, seen, page) do
+    case {ours, listed} do
+      {{:ok, rows}, {:ok, dids}} ->
+        known = MapSet.new(rows, & &1["did"])
+        {:ok, rows ++ foreign_rows(session, Enum.reject(dids, &MapSet.member?(known, &1)))}
+
+      {{:ok, rows}, {:error, %Failure{} = f}} ->
+        if no_spaces_here?(f), do: {:ok, rows}, else: :unknown
+
+      {{:ok, _rows}, :unknown} ->
+        :unknown
+
+      {other, _} ->
+        other
+    end
+  end
+
+  # The account's groups as far as `group` is concerned: on our own host,
+  # our host's list; on another host, the group's own membership record,
+  # with listSpaces saying whether the account ever wrote in its members
+  # space (a non-member can't read that space at all). So a question about
+  # one group isn't refused because the other source is down.
+  defp member_groups_for(session, group, retried \\ false) do
+    me = Session.did(session)
+
+    case our_group?(group) do
+      true ->
+        # Our host's list without the group may only mean the group moved
+        # away (§11): our host no longer has it. Its host is looked up
+        # again before that is taken for "not a member".
+        case our_member_groups(session, me) do
+          {:ok, rows} = ours ->
+            if retried or Enum.any?(rows, &(&1["did"] == group)) or
+                 not moved_away?(group, confirmed_here?(session, group)),
+               do: ours,
+               else: member_groups_for(session, group, true)
+
+          other ->
+            other
+        end
+
+      false ->
+        case group_detail(session, group) do
+          {:ok, %{"group" => %{"viewer" => %{"member" => m}} = g}} ->
+            foreign_membership(
+              session,
+              group,
+              {m, %{"did" => group, "handle" => g["handle"], "displayName" => g["displayName"]}}
+            )
+
+          # The group's host couldn't be reached (or its answer read): that
+          # says nothing about membership, and is said as what it is.
+          {:error, %Failure{} = f} ->
+            {:error, unreachable_host(group, f)}
+
+          _ ->
+            foreign_membership(session, group, {nil, %{"did" => group}})
+        end
+
+      :unknown ->
+        case GroupHosts.of(group) do
+          {:error, %Failure{} = f} -> {:error, unreachable_host(group, f)}
+          _ -> member_groups(session, me)
+        end
+    end
+  end
+
+  defp foreign_membership(session, group, member) do
+    listed =
+      case listed_groups(session) do
+        {:ok, dids} -> group in dids
+        _ -> :unknown
+      end
+
+    case {member, listed} do
+      {{true, row}, _} -> {:ok, [row]}
+      {{false, _}, _} -> {:ok, []}
+      {{nil, _}, false} -> {:ok, []}
+      {{nil, row}, true} -> {:ok, [row]}
+      _ -> :unknown
+    end
+  end
+
+  # A group whose host couldn't be found or reached, said as that, never as
+  # "not a member". A failure of this account's own sign-in stays its own.
+  @own_failures [:sign_in_needed, :sign_in_ended, :no_spaces_host, "no_session"]
+
+  defp unreachable_host(_group, %Failure{detail: detail} = f) when detail in @own_failures, do: f
+  defp unreachable_host(_group, %Failure{kind: :auth_refused} = f), do: f
+  # No host to reach: the group's DID has no document, or names none.
+  defp unreachable_host(_group, %Failure{detail: :group_unresolvable} = f), do: f
+
+  defp unreachable_host(group, %Failure{} = f) do
+    where =
+      case GroupHosts.cached(group) do
+        url when is_binary(url) -> " (#{url})"
+        _ -> ""
+      end
+
+    # A refusal (an address the guard won't fetch, a name DNS doesn't have)
+    # stays one: trying again won't change it.
+    Failure.new(if(f.kind == :refused, do: :refused, else: :indeterminate),
+      detail: :group_host_unreachable,
+      message:
+        "at_mcp couldn't reach the group host of #{group}#{where}: #{String.trim_trailing(f.message || "it didn't answer", ".")}. Nothing was sent, and this says nothing about whether this account is a member." <>
+          if(f.kind == :refused, do: "", else: " Trying again is safe."),
+      service: :group_host
+    )
+  end
+
+  defp our_member_groups(session, me, cursor \\ nil, acc \\ [], seen \\ MapSet.new(), page \\ 0)
+
+  defp our_member_groups(_session, _me, _cursor, _acc, _seen, @member_group_pages), do: :unknown
+
+  defp our_member_groups(session, me, cursor, acc, seen, page) do
     params = %{"actor" => me, "limit" => 100}
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
-    case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
+    case founding_get(session, "org.atgrp.internal.getActorGroups", params) do
       {:ok, %{"groups" => groups} = body} when is_list(groups) ->
         rows_ok? =
           Enum.all?(
@@ -1728,7 +1946,14 @@ defmodule AtMcp.Spaces do
             if MapSet.member?(seen, next) or groups == [],
               do: :unknown,
               else:
-                member_groups(session, me, next, acc ++ groups, MapSet.put(seen, next), page + 1)
+                our_member_groups(
+                  session,
+                  me,
+                  next,
+                  acc ++ groups,
+                  MapSet.put(seen, next),
+                  page + 1
+                )
 
           _ ->
             :unknown
@@ -1898,7 +2123,7 @@ defmodule AtMcp.Spaces do
   # own words, never the host's: its words for these tell a person to go
   # back to an app, which an agent can't do.
   defp authorization(session, uri) do
-    case group_host_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
+    case founding_get(session, "org.atgrp.internal.getAuthorization", %{"requestUri" => uri}) do
       {:error, %Failure{kind: :refused, status: 400, detail: "ExpiredRequest"} = f} ->
         {:error,
          %{
@@ -1974,11 +2199,11 @@ defmodule AtMcp.Spaces do
     }
   end
 
-  # A group as the host shows it to this account (getGroup): who it is,
-  # and, once this account is a member, its spaces.
+  # A group as its host shows it to this account (`group_detail/2`): who it
+  # is, and, once this account is a member, its spaces.
   defp group_view(session, did, basic \\ %{}) do
     detail =
-      case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => did}) do
+      case group_detail(session, did) do
         {:ok, body} -> body
         _ -> %{}
       end
@@ -1992,6 +2217,10 @@ defmodule AtMcp.Spaces do
       handle: group["handle"],
       display_name: group["displayName"],
       description: group["description"],
+      # Where the group lives (its DID document's host), and whether that
+      # is this installation's own: elsewhere it is managed at its host.
+      host: detail["host"],
+      host_is_ours: detail["ours"],
       spaces: spaces,
       feeds: for(%{type: ^feed_type, uri: uri} <- spaces, do: uri),
       # Whether the group host counts this account's own confirmation of its
@@ -2002,6 +2231,301 @@ defmodule AtMcp.Spaces do
       added_by_group:
         get_in(detail, ["group", "viewer", "accepted"]) == false and not asked?(session, did)
     }
+  end
+
+  # --- a group as its host shows it ---
+  #
+  # On this installation's own host, group-host's getGroup, which also says
+  # this account's roles and the group's role bindings. On any other host,
+  # the same shape read from the group's own records, as the spec gives
+  # them to every app (§4, §5, §8): `org.atgrp.about` and `org.atgrp.config`
+  # in its meta space, this account's `org.atgrp.membership` (the group's
+  # side) and `org.atgrp.confirmation` (its own) in its members space, and
+  # the members space's index of the group's spaces (`org.atgrp.space`).
+  # Each answer says where the group is (`host`) and whether that host is
+  # ours (`ours`).
+
+  @doc false
+  def group_detail(session, group, retried \\ false) do
+    case GroupHosts.of(group) do
+      {:ok, %{ours: true, url: url}} ->
+        case internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
+          {:ok, body} ->
+            {:ok, Map.merge(body, %{"host" => url, "ours" => true})}
+
+          # Our host says the group isn't here (any more): it may have
+          # moved, so its host is looked up again before that is taken.
+          {:error, %Failure{} = f} = error ->
+            if not retried and GroupHosts.moved?(f) and moved_away?(group, true),
+              do: group_detail(session, group, true),
+              else: error
+
+          error ->
+            error
+        end
+
+      {:ok, %{url: url} = host} ->
+        foreign_detail(session, group, host)
+        |> case do
+          {:ok, body} -> {:ok, Map.merge(body, %{"host" => url, "ours" => false})}
+          error -> error
+        end
+
+      error ->
+        error
+    end
+  end
+
+  defp meta_space(group), do: "at:space/#{group}/org.atgrp.meta/self"
+
+  defp foreign_detail(session, group, host) do
+    me = Session.did(session)
+
+    about = group_record(session, meta_space(group), group, "org.atgrp.about", "self")
+
+    case about do
+      {:error, %Failure{} = f} ->
+        {:error, f}
+
+      about ->
+        config = group_record(session, meta_space(group), group, "org.atgrp.config", "self")
+
+        membership =
+          group_record(session, members_space(group), group, "org.atgrp.membership", me)
+
+        member =
+          case membership do
+            {:ok, %{} = m} -> %{member: true, roles: List.wrap(m["roles"])}
+            :none -> %{member: false}
+            # A members space this account can't read now says nothing
+            # either way: a session from before its scope, a host that
+            # refused for a moment, or one it isn't in.
+            _ -> %{member: nil}
+          end
+
+        accepted =
+          case member.member && membership_confirmed?(session, group) do
+            {:ok, confirmed} -> confirmed
+            false -> false
+            _ -> nil
+          end
+
+        about = record_or_empty(about)
+
+        {:ok,
+         %{
+           "group" =>
+             %{
+               "did" => group,
+               "handle" => group_handle_checked(session, group, host),
+               "displayName" => about["displayName"],
+               "description" => about["description"],
+               "joinPolicy" => record_or_empty(config)["joinPolicy"],
+               "viewer" => %{"member" => member.member, "accepted" => accepted}
+             }
+             |> put_present("roles", member[:roles]),
+           "spaces" => if(member.member, do: indexed_spaces(session, group), else: [])
+         }}
+    end
+  end
+
+  defp record_or_empty({:ok, %{} = value}), do: value
+  defp record_or_empty(_), do: %{}
+
+  # A record of the group's in one of its spaces: `{:ok, value}`, `:none`
+  # (not there), `:denied` (a space this account can't read), or the
+  # failure. A meta space that isn't public is read with this account's
+  # space credentials, which the helper gets from the group's host.
+  defp group_record(session, space, repo, collection, rkey) do
+    case helper(session, "space.records.get", %{
+           space: space,
+           collection: collection,
+           rkey: rkey,
+           repo: repo
+         }) do
+      {:ok, %{"value" => %{} = value}} ->
+        {:ok, value}
+
+      {:ok, _} ->
+        :none
+
+      {:error, %Failure{detail: detail}} when detail in ["RecordNotFound", "NotFound"] ->
+        :none
+
+      {:error, %Failure{detail: detail, status: status}}
+      when detail in ["ScopeMissingError", "ScopeMissing", "SpaceNotFound", "Forbidden"] or
+             status == 403 ->
+        :denied
+
+      {:error, %Failure{}} = error ->
+        error
+
+      {:error, other} ->
+        {:error, to_failure(other)}
+    end
+  end
+
+  # The group's own index of its spaces, in its members space: each
+  # `org.atgrp.space` record's space, with the members space itself.
+  defp indexed_spaces(session, group) do
+    members = %{"uri" => members_space(group), "spaceType" => "org.atgrp.members"}
+
+    listed =
+      case helper(session, "space.records.list", %{
+             space: members_space(group),
+             repo: group,
+             collection: "org.atgrp.space",
+             limit: 100
+           }) do
+        {:ok, %{"records" => records}} when is_list(records) ->
+          for %{"value" => %{"space" => "at:space/" <> rest = uri}} <- records,
+              [^group, type, _key] <- [String.split(rest, "/")],
+              do: %{"uri" => uri, "spaceType" => type}
+
+        _ ->
+          []
+      end
+
+    [members | Enum.reject(listed, &(&1["uri"] == members["uri"]))]
+  end
+
+  # The handle the group's DID document claims, where it resolves back to
+  # the group (as a handle must, both ways), else none.
+  defp group_handle_checked(session, group, %{handle: handle}) when is_binary(handle) do
+    case AtMcp.ATProto.pds_get(session, "com.atproto.identity.resolveHandle", %{handle: handle}) do
+      {:ok, %{did: ^group}} -> handle
+      {:ok, %{"did" => ^group}} -> handle
+      _ -> nil
+    end
+  end
+
+  defp group_handle_checked(_session, _group, _host), do: nil
+
+  # --- this account's groups ---
+  #
+  # The groups where it holds a repo: its own PDS's listSpaces of
+  # `org.atgrp.members` spaces (each one it wrote its confirmation in), on
+  # any host. A group there whose membership is gone (the group's side,
+  # §5) isn't listed. On this installation's own host, also group-host's
+  # own list of the account's groups, which knows a membership the account
+  # hasn't confirmed yet (a group that added it) and serves an account with
+  # no Spaces session.
+
+  @listed_pages 50
+
+  defp listed_groups(session, cursor \\ nil, acc \\ [], page \\ 0)
+
+  defp listed_groups(_session, _cursor, _acc, @listed_pages), do: :unknown
+
+  defp listed_groups(session, cursor, acc, page) do
+    params = put_present(%{type: "org.atgrp.members", limit: 100}, :cursor, cursor)
+
+    case helper(session, "space.list", params) do
+      {:ok, %{"spaces" => spaces} = body} when is_list(spaces) ->
+        dids =
+          for %{"space" => "at:space/" <> rest} <- spaces,
+              [did, "org.atgrp.members", "self"] <- [String.split(rest, "/")],
+              AtMcp.WebLink.did?(did),
+              do: did
+
+        case body["cursor"] do
+          next when is_binary(next) and next != "" and next != cursor and spaces != [] ->
+            listed_groups(session, next, acc ++ dids, page + 1)
+
+          _ ->
+            {:ok, Enum.uniq(acc ++ dids)}
+        end
+
+      {:ok, _} ->
+        :unknown
+
+      {:error, %Failure{} = f} ->
+        {:error, f}
+
+      _ ->
+        :unknown
+    end
+  end
+
+  # Whether a failure of listSpaces says this account has no Spaces here
+  # (no session, no Spaces host): then only our own host's list answers.
+  defp no_spaces_here?(%Failure{detail: detail})
+       when detail in [:no_spaces_host, :sign_in_needed, :sign_in_ended, "no_session"],
+       do: true
+
+  defp no_spaces_here?(%Failure{kind: :auth_refused}), do: true
+  defp no_spaces_here?(_failure), do: false
+
+  # The groups listSpaces names that are on another host, each kept while
+  # its membership holds (or can't be read now).
+  # A listed group still cached as ours, but missing from our host's list,
+  # is looked up again: it may have moved (§11).
+  # Whether the account's own PDS lists `group`'s members space: it wrote
+  # its confirmation there.
+  defp confirmed_here?(session, group) do
+    case listed_groups(session) do
+      {:ok, dids} -> group in dids
+      _ -> false
+    end
+  end
+
+  defp foreign_rows(session, dids) do
+    for did <- dids,
+        our_group?(did) != true or moved_away?(did, true),
+        row = foreign_row(session, did),
+        row != nil,
+        do: row
+  end
+
+  # Whether `group`'s DID document now names another host than the one
+  # cached (`GroupHosts.recheck/1`: at most once a minute per group, and a
+  # read that fails keeps the cached host). Membership and everything else
+  # stays keyed by the group's DID; only the host is looked up.
+  # `force`: the account's own PDS lists the group (it wrote its
+  # confirmation there), so the group dropping out of our host's list is
+  # evidence it moved, and the once-a-minute limit doesn't apply: a check
+  # just before (a join's own) mustn't hide the move from the next call.
+  defp moved_away?(group, force) do
+    before = GroupHosts.cached(group)
+
+    case GroupHosts.recheck(group, force: force) do
+      {:moved, %{url: url}} ->
+        Logger.info(["group ", group, " moved from ", to_string(before), " to ", url])
+        true
+
+      :same ->
+        false
+    end
+  end
+
+  defp foreign_row(session, did) do
+    case group_detail(session, did) do
+      {:ok, %{"group" => %{"viewer" => %{"member" => false}}}} ->
+        nil
+
+      {:ok, %{"group" => g}} ->
+        %{"did" => did, "handle" => g["handle"], "displayName" => g["displayName"]}
+
+      _ ->
+        %{"did" => did}
+    end
+  end
+
+  # The hosts this account is a member on: ours, and each listed group's.
+  # An invite from any other host is a request (`list_group_invites/1`).
+  defp known_hosts(session) do
+    ours = GroupHosts.founding_url()
+
+    listed =
+      case listed_groups(session) do
+        {:ok, dids} ->
+          for did <- dids, {:ok, %{url: url}} <- [GroupHosts.of(did)], do: url
+
+        _ ->
+          []
+      end
+
+    MapSet.new(Enum.reject([ours | listed], &is_nil/1))
   end
 
   # How many posts others made in a group's feeds after this account last
@@ -2082,56 +2606,69 @@ defmodule AtMcp.Spaces do
 
       _ ->
         # A group's handle that does not resolve may still be the handle its
-        # invite to this account names, as get_group_invites shows it.
-        case invited_by_handle(session, String.downcase(handle)) do
-          {:ok, did} -> {:ok, did}
-          _ -> invalid("group", "must be a group's DID or handle; #{handle} does not resolve")
+        # invite to this account names, as get_group_invites shows it, or
+        # one of its groups' as their hosts name them.
+        with {:ok, did} <- invited_by_handle(session, String.downcase(handle)) do
+          {:ok, did}
+        else
+          _ ->
+            case member_by_handle(session, String.downcase(handle)) do
+              {:ok, did} -> {:ok, did}
+              _ -> invalid("group", "must be a group's DID or handle; #{handle} does not resolve")
+            end
         end
     end
   end
 
   defp group_arg(_session, _), do: invalid("group", "must be a group's DID or handle")
 
-  defp invited_by_handle(session, handle) do
-    with {:ok, body} <- group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
-      Enum.find_value(Map.get(body, "invites", []), :error, fn invite ->
-        group = invite["group"] || %{}
+  defp member_by_handle(session, handle) do
+    case member_groups(session, Session.did(session)) do
+      {:ok, rows} ->
+        Enum.find_value(rows, :error, fn row ->
+          if is_binary(row["handle"]) and String.downcase(row["handle"]) == handle,
+            do: {:ok, row["did"]}
+        end)
 
-        if is_binary(group["did"]) and is_binary(group["handle"]) and
-             String.downcase(group["handle"]) == handle,
-           do: {:ok, group["did"]}
+      _ ->
+        :error
+    end
+  end
+
+  defp invited_by_handle(session, handle) do
+    with {:ok, invites} <- inbox_invites(session) do
+      invites
+      |> Enum.map(& &1.group)
+      |> Enum.uniq()
+      |> Enum.take(@invite_groups_read)
+      |> Enum.find_value(:error, fn group ->
+        # Only a group on this installation's own host, which gives its
+        # groups their handles: any group elsewhere can claim any handle in
+        # its DID document, and one that resolved would have been found
+        # already.
+        case GroupHosts.of(group) do
+          {:ok, %{handle: ^handle, ours: true}} -> {:ok, group}
+          _ -> nil
+        end
       end)
     end
   end
 
   @doc """
-  The groups that invited this account, by DID, as the group host names them
-  (`handle`, `display_name`), for the groups among `dids`: what a
-  `space-invite` notification shows, where the AppView's view of the group's
-  account may have no name. A group no longer inviting it is looked up
-  itself, at most five of them.
+  The groups that invited this account, by DID, as each one's host names
+  it (`handle`, `display_name`), for the groups among `dids`: what a
+  `space-invite` notification shows, where the AppView's view of the
+  group's account may have no name. At most ten are looked up.
   """
   def invite_groups(session, dids) when is_list(dids) do
     named =
-      case group_host_get(session, "org.atgrp.internal.getActorInvites", %{}) do
-        {:ok, body} ->
-          for %{"group" => %{"did" => did} = g} <- Map.get(body, "invites", []),
-              did in dids,
-              into: %{},
-              do: {did, %{handle: g["handle"], display_name: g["displayName"]}}
-
-        _ ->
-          %{}
-      end
-
-    rest =
-      for did <- dids |> Enum.uniq() |> Enum.reject(&Map.has_key?(named, &1)) |> Enum.take(5),
+      for did <- dids |> Enum.uniq() |> Enum.take(10),
           view = group_view(session, did),
           view.handle || view.display_name,
           into: %{},
           do: {did, %{handle: view.handle, display_name: view.display_name}}
 
-    {:ok, Map.merge(named, rest)}
+    {:ok, named}
   end
 
   def leave_group(session, group) do
@@ -2141,7 +2678,7 @@ defmodule AtMcp.Spaces do
       # it leave.
       unconfirmed = unconfirm_membership(session, group)
 
-      case group_host_post(session, "org.atgrp.leaveGroup", %{"group" => group}) do
+      case group_host_post(session, group, "org.atgrp.leaveGroup", %{"group" => group}) do
         {:ok, _} ->
           forget_asked(session, group)
 
@@ -2243,7 +2780,8 @@ defmodule AtMcp.Spaces do
         |> put_present("cid", cid)
         |> put_present("reason", details)
 
-      case group_host_post(session, "org.atgrp.mod.submitReport", body) |> receipt(:report) do
+      case group_host_post(session, group, "org.atgrp.mod.submitReport", body)
+           |> receipt(:report) do
         {:ok, sent} ->
           remember_sent(session, "report", group, subject, sent["createdAt"])
 
@@ -2401,10 +2939,15 @@ defmodule AtMcp.Spaces do
     {:record, space, _, _, _} = space_uri(uri)
     group = group_of(space)
 
-    with {:ok, %{"spaces" => [_ | _] = spaces}} <-
-           group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}),
+    with {:ok, %{"spaces" => [_ | _] = spaces} = detail} <- group_detail(session, group),
          listed when is_list(listed) <- listed_spaces(spaces, group) do
-      if space in listed, do: :inside, else: :outside
+      cond do
+        space in listed -> :inside
+        # Another host's list is the group's space index, which leaves out
+        # the spaces a group keeps unlisted (§4): not evidence of absence.
+        detail["ours"] != true -> :unknown
+        true -> :outside
+      end
     else
       _ -> :unknown
     end
@@ -2500,7 +3043,7 @@ defmodule AtMcp.Spaces do
     with {:ok, group} <- group_arg(session, group),
          {:ok, subject} <- own_subject(session, subject),
          {:ok, body} <-
-           group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
+           group_host_get(session, group, "org.atgrp.mod.querySelfHistory", %{
              "group" => group,
              "subject" => subject,
              # at_mcp's own default, as every paged read's; the group host's
@@ -2600,7 +3143,8 @@ defmodule AtMcp.Spaces do
          :ok <- no_appeal_waiting(session, group, subject) do
       body = put_present(%{"group" => group, "subject" => subject}, "note", note)
 
-      case group_host_post(session, "org.atgrp.mod.submitAppeal", body) |> receipt(:appeal) do
+      case group_host_post(session, group, "org.atgrp.mod.submitAppeal", body)
+           |> receipt(:appeal) do
         {:ok, sent} ->
           {:ok,
            %{
@@ -2650,7 +3194,7 @@ defmodule AtMcp.Spaces do
        )}
     end
 
-    case group_host_get(session, "org.atgrp.mod.querySelfHistory", %{
+    case group_host_get(session, group, "org.atgrp.mod.querySelfHistory", %{
            "group" => group,
            "subject" => subject,
            "limit" => 100
@@ -2953,7 +3497,7 @@ defmodule AtMcp.Spaces do
          {:ok, asked} <- authorization(session, uri),
          :ok <- appview_asking(session, asked, group),
          {:ok, %{"redirectUrl" => redirect}} <-
-           group_host_post(session, "org.atgrp.internal.approveAuthorization", %{
+           internal_post(session, group, "org.atgrp.internal.approveAuthorization", %{
              "requestUri" => uri,
              "group" => group
            }) do
@@ -3506,7 +4050,7 @@ defmodule AtMcp.Spaces do
          :ok <- can_found(session),
          same_name = same_name_note(session, display_name),
          {:ok, made} <-
-           group_host_post(
+           founding_post(
              session,
              "org.atgrp.internal.createGroup",
              %{
@@ -3764,7 +4308,7 @@ defmodule AtMcp.Spaces do
   defp same_name_note(session, name) do
     wanted = String.downcase(name)
 
-    case group_host_get(session, "org.atgrp.internal.getActorGroups", %{
+    case founding_get(session, "org.atgrp.internal.getActorGroups", %{
            "actor" => Session.did(session),
            "limit" => 50
          }) do
@@ -3789,7 +4333,7 @@ defmodule AtMcp.Spaces do
   defp admin_of?(session, group) when is_binary(group) do
     did = Session.did(session)
 
-    case group_host_get(session, "org.atgrp.internal.listMembers", %{
+    case internal_get(session, group, "org.atgrp.internal.listMembers", %{
            "group" => group,
            "q" => did,
            "limit" => 1
@@ -3872,7 +4416,7 @@ defmodule AtMcp.Spaces do
   # group, or else the group's own config record. nil when neither says.
   defp effective_join_policy(session, group, meta) do
     from_view =
-      case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+      case internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
         {:ok, %{"group" => %{"joinPolicy" => p}}} when is_binary(p) -> p
         {:ok, %{"joinPolicy" => p}} when is_binary(p) -> p
         _ -> nil
@@ -3899,7 +4443,7 @@ defmodule AtMcp.Spaces do
     members = members || members_space(group)
 
     with {:ok, %{"requests" => requests}} <-
-           group_host_get(session, "org.atgrp.listJoinRequests", %{"group" => group}),
+           internal_get(session, group, "org.atgrp.listJoinRequests", %{"group" => group}),
          true <-
            Enum.any?(requests, &((&1["member"] || get_in(&1, ["actor", "did"])) == reader)) ||
              {:error, :not_asked} do
@@ -4006,7 +4550,8 @@ defmodule AtMcp.Spaces do
   """
   def get_join_requests(session, group) do
     with {:ok, group} <- group_arg(session, group),
-         {:ok, body} <- group_host_get(session, "org.atgrp.listJoinRequests", %{"group" => group}) do
+         {:ok, body} <-
+           internal_get(session, group, "org.atgrp.listJoinRequests", %{"group" => group}) do
       {:ok,
        %{group: group, requests: named(session, body["requests"] || []), cursor: body["cursor"]}}
     end
@@ -4079,7 +4624,7 @@ defmodule AtMcp.Spaces do
     params = %{"group" => group, "limit" => 100}
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
-    case group_host_get(session, "org.atgrp.internal.listMembers", params) do
+    case internal_get(session, group, "org.atgrp.internal.listMembers", params) do
       {:ok, %{"members" => found} = body} when is_list(found) ->
         acc =
           acc ++
@@ -4290,7 +4835,7 @@ defmodule AtMcp.Spaces do
     with {:ok, group} <- group_arg(session, group),
          {:ok, member} <- account_arg(session, member),
          {:ok, _} <-
-           group_host_post(session, "org.atgrp.denyJoinRequest", %{
+           internal_post(session, group, "org.atgrp.denyJoinRequest", %{
              "group" => group,
              "member" => member
            }),
@@ -4512,7 +5057,7 @@ defmodule AtMcp.Spaces do
   # first (`getGroup`'s viewer), and nothing is written unless it says this
   # account is a member; where it can't say, nothing is written either.
   defp member_now(session, group) do
-    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+    case group_detail(session, group) do
       {:ok, %{"group" => %{"viewer" => %{"member" => true}}}} ->
         :ok
 
@@ -4782,7 +5327,7 @@ defmodule AtMcp.Spaces do
         :ok
 
       [authority | _] ->
-        case member_groups(session, me) do
+        case member_groups_for(session, authority) do
           {:ok, groups} ->
             if Enum.any?(groups, &(&1["did"] == authority)),
               do: :ok,
@@ -4797,6 +5342,11 @@ defmodule AtMcp.Spaces do
           # No group host configured here: nothing to ask, so as before.
           {:error, %Failure{detail: :no_group_host}} ->
             :ok
+
+          # The group's host can't be found or reached: said as that.
+          {:error, %Failure{detail: detail}} = error
+          when detail in [:group_host_unreachable, :group_unresolvable] ->
+            error
 
           other ->
             why =
@@ -5821,10 +6371,10 @@ defmodule AtMcp.Spaces do
 
   defp expired?(_exp, _now), do: false
 
-  # The group as getGroup shows it to anyone, member or not: its DID, and its
-  # name and handle where the host gives them.
+  # The group as its host shows it to anyone, member or not: its DID, and
+  # its name and handle where the host gives them.
   defp group_name_view(session, group) do
-    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+    case group_detail(session, group) do
       {:ok, %{"group" => %{} = g}} ->
         %{"did" => group, "display_name" => g["displayName"], "handle" => g["handle"]}
 
@@ -5836,7 +6386,7 @@ defmodule AtMcp.Spaces do
   # The group as people know it, as the web names it: its name, else its
   # handle, else its DID.
   defp group_name(session, group) do
-    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+    case group_detail(session, group) do
       {:ok, %{"group" => %{"displayName" => n}}} when is_binary(n) and n != "" -> n
       {:ok, %{"group" => %{"handle" => h}}} when is_binary(h) -> "@" <> h
       _ -> group
@@ -6060,7 +6610,7 @@ defmodule AtMcp.Spaces do
 
       if approve? do
         with {:ok, approved} <-
-               group_host_post(session, "org.atgrp.internal.approveAuthorization", %{
+               internal_post(session, group, "org.atgrp.internal.approveAuthorization", %{
                  "requestUri" => request_uri,
                  "group" => group
                }) do
@@ -6090,7 +6640,7 @@ defmodule AtMcp.Spaces do
         end
       else
         with {:ok, declined} <-
-               group_host_post(session, "org.atgrp.internal.declineAuthorization", %{
+               internal_post(session, group, "org.atgrp.internal.declineAuthorization", %{
                  "requestUri" => request_uri
                }) do
           Logger.info(
@@ -6237,49 +6787,209 @@ defmodule AtMcp.Spaces do
   defp post_text(_), do: invalid("text", "is required")
 
   # --- the group host ---
+  #
+  # Each group is on its own host, found from the group's DID document
+  # (`AtMcp.Spaces.GroupHosts`), never assumed. A member's calls about a
+  # group go to that group's host, with service auth from the account's
+  # own PDS (`aud` the host's DID with `#atgrp`, `lxm` the method).
+  # group-host's own `org.atgrp.internal.*` methods are called only where
+  # the group's host is the one this installation founds groups on (ours);
+  # anywhere else the group is managed at its host.
 
   @doc false
-  # The configured group host's URL and DID (from its describeServer).
+  # The founding host's URL and DID (from its describeServer).
   def group_host do
-    # AT_MCP_GROUP_HOST, else the running network's own: a network detected
-    # at start (AtMcp.Network.Detect) gives its group host as one set does.
-    case Application.get_env(:at_mcp, :group_host) ||
-           AtMcp.Network.default_group_host(AtMcp.Network.name()) do
-      nil ->
-        {:error,
-         Failure.new(:refused,
-           detail: :no_group_host,
-           message: "No group host is configured for this installation (AT_MCP_GROUP_HOST)."
-         )}
+    with {:ok, %{url: url, did: did}} <- GroupHosts.founding(), do: {:ok, {url, did}}
+  end
 
-      url ->
-        url = String.trim_trailing(url, "/")
+  # A member's call about `group`, to the group's own host. When the host
+  # turns it down in a way that says the group may have left it (§11), the
+  # group is resolved once more and, if its host changed, the call goes
+  # there once.
+  defp group_host_get(session, group, method, params),
+    do: member_call(session, group, :get, method, params)
 
-        case :persistent_term.get({__MODULE__, :group_host, url}, nil) do
-          nil ->
-            with {:ok, %{"did" => did} = described} <-
-                   http(:get, url <> "/xrpc/com.atproto.server.describeServer", nil, %{})
-                   |> from_group_host() do
-              :persistent_term.put({__MODULE__, :group_host, url}, {url, did})
+  defp group_host_post(session, group, method, body),
+    do: member_call(session, group, :post, method, body)
 
-              :persistent_term.put(
-                {__MODULE__, :group_domains, url},
-                described["availableUserDomains"]
-              )
+  defp member_call(session, group, verb, method, payload) do
+    with {:ok, host} <- GroupHosts.of(group) do
+      case host_call(session, host, verb, method, payload) do
+        # Only the group host's own answer says the group moved: a refusal
+        # of the account's own (its PDS declining service auth) doesn't.
+        {:error, %Failure{service: :group_host} = f} = error ->
+          if GroupHosts.moved?(f),
+            do: moved_call(session, group, host, verb, method, payload, error),
+            else: error
 
-              {:ok, {url, did}}
-            end
-
-          known ->
-            {:ok, known}
-        end
+        ok ->
+          ok
+      end
     end
   end
 
-  defp group_host_get(session, method, params) do
-    with {:ok, {url, did}} <- group_host(),
-         {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:get, "#{url}/xrpc/#{method}", token, params) |> from_group_host()
+  # The group's DID document read again (`GroupHosts.recheck/1`): a read
+  # that fails keeps the cached host, and only another host is asked.
+  defp moved_call(session, group, host, verb, method, payload, error) do
+    case GroupHosts.recheck(group, force: true) do
+      {:moved, %{url: url} = now} when url != host.url ->
+        Logger.info([
+          "group ",
+          group,
+          " moved from ",
+          host.url,
+          " to ",
+          url,
+          "; asked again there"
+        ])
+
+        host_call(session, now, verb, method, payload)
+
+      _ ->
+        error
+    end
+  end
+
+  defp host_call(session, %{url: url, did: did, ours: ours}, verb, method, payload) do
+    with {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, GroupHosts.aud(did), method) do
+      host_http(verb, "#{url}/xrpc/#{method}", token, payload, ours) |> from_group_host()
+    end
+  end
+
+  # A call to the founding host itself, about no group in particular
+  # (founding a group, an app's request to sign in as one).
+  defp founding_get(session, method, params) do
+    with {:ok, %{url: url, did: did}} <- GroupHosts.founding(),
+         {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, GroupHosts.aud(did), method) do
+      host_http(:get, "#{url}/xrpc/#{method}", token, params, true) |> from_group_host()
+    end
+  end
+
+  defp founding_post(session, method, body) do
+    with {:ok, %{url: url, did: did}} <- GroupHosts.founding(),
+         {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, GroupHosts.aud(did), method) do
+      host_http(:post, "#{url}/xrpc/#{method}", token, body, true) |> from_group_host()
+    end
+  end
+
+  # One of group-host's own methods about `group` (`org.atgrp.internal.*`,
+  # and the group-session methods at_mcp calls with a member's service
+  # auth): only where the group's host is ours. Elsewhere nothing is sent,
+  # and the refusal says to manage the group at its host.
+  defp internal_get(session, group, method, params) do
+    with {:ok, host} <- our_host(group, method),
+         do: host_call(session, host, :get, method, params)
+  end
+
+  defp internal_post(session, group, method, body) do
+    with {:ok, host} <- our_host(group, method),
+         do: host_call(session, host, :post, method, body)
+  end
+
+  defp our_host(group, method) do
+    case GroupHosts.of(group) do
+      {:ok, %{ours: true} = host} -> {:ok, host}
+      {:ok, host} -> {:error, foreign_host(group, host, method)}
+      error -> error
+    end
+  end
+
+  @doc false
+  # Whether `group`'s host is this installation's own: `true`, `false`, or
+  # `:unknown` when it can't be resolved now.
+  def our_group?(group) do
+    case GroupHosts.of(group) do
+      {:ok, %{ours: ours}} -> ours
+      _ -> :unknown
+    end
+  end
+
+  defp foreign_host(group, %{url: url}, method) do
+    Failure.new(:refused,
+      detail: :foreign_group_host,
+      message:
+        "#{group} is on another group host, #{url}, and at_mcp manages groups only on this installation's own host (#{GroupHosts.founding_url() || "none configured"}); #{what_foreign(method)} Manage this group at its host: #{url}. Nothing was sent.",
+      service: :group_host
+    )
+  end
+
+  defp what_foreign("org.atgrp.internal.getGroupAuth"),
+    do:
+      "acting as the group there needs the group's own OAuth session (Atmosphere Groups §6), which at_mcp doesn't hold yet."
+
+  defp what_foreign(_method),
+    do:
+      "that is done through this installation's own host, and the spec gives no other host a way to do it for a member."
+
+  # Every request to a group host goes through the guard: the founding
+  # host's address is the operator's (trusted); any other is checked
+  # (`AtMcp.Spaces.Guard`).
+  defp host_http(verb, url, token, payload, trusted?) do
+    headers = if token, do: [{"authorization", "Bearer " <> token}], else: []
+
+    options =
+      case verb do
+        :get ->
+          [
+            method: :get,
+            url: url,
+            headers: headers,
+            params: Enum.reject(payload || %{}, fn {_k, v} -> is_nil(v) end)
+          ]
+
+        :post ->
+          [method: :post, url: url, headers: headers, json: payload]
+      end
+
+    case AtMcp.Spaces.Guard.request(options,
+           cap: AtMcp.Spaces.Guard.cap(:listing),
+           trusted: trusted?
+         ) do
+      {:ok, %{status: status, body: body}} when status in 200..299 ->
+        {:ok, if(is_map(body), do: body, else: %{})}
+
+      {:ok, %{status: status, body: body}} ->
+        body = if is_map(body), do: body, else: %{}
+
+        kind =
+          cond do
+            status == 401 -> :auth_refused
+            status in 400..499 or status == 501 -> :refused
+            true -> :indeterminate
+          end
+
+        {:error,
+         Failure.new(kind,
+           status: status,
+           detail: body["error"],
+           message: body["message"] || body["error"] || "HTTP #{status}"
+         )}
+
+      {:error, %Failure{} = f} ->
+        {:error, f}
+
+      {:error, %Req.TransportError{reason: :nxdomain}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_such_host,
+           message: "#{URI.parse(url).host} doesn't exist: DNS has no such name"
+         )}
+
+      # Nothing reached the host: refused at its door, so a group that left
+      # it is looked for again (`GroupHosts.moved?/1`).
+      {:error, %Req.TransportError{reason: :econnrefused} = error} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :connection_refused,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
+
+      {:error, error} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :transport,
+           message: String.trim_trailing(unreached(URI.parse(url).host, error), ".")
+         )}
     end
   end
 
@@ -6302,7 +7012,14 @@ defmodule AtMcp.Spaces do
     do: {:error, %{f | service: :group_host}}
 
   defp from_group_host({:error, %Failure{detail: detail} = f})
-       when detail in [:transport, :no_such_host],
+       when detail in [
+              :transport,
+              :no_such_host,
+              :connection_refused,
+              :address_refused,
+              :answer_too_large,
+              :dns_unavailable
+            ],
        do: {:error, %{f | service: :group_host}}
 
   defp from_group_host(result), do: result
@@ -6310,8 +7027,8 @@ defmodule AtMcp.Spaces do
   # The handle domain the group host gives new groups (its describeServer's
   # first `availableUserDomains`), as ".groups.example".
   defp group_domain do
-    with {:ok, {url, _did}} <- group_host() do
-      case :persistent_term.get({__MODULE__, :group_domains, url}, nil) do
+    with {:ok, %{domains: domains}} <- GroupHosts.founding() do
+      case domains do
         [domain | _] when is_binary(domain) ->
           {:ok, if(String.starts_with?(domain, "."), do: domain, else: "." <> domain)}
 
@@ -6328,10 +7045,17 @@ defmodule AtMcp.Spaces do
   # Calls as `group` with a group token for `space` (its host's
   # getGroupAuth, bound to a DPoP key of its own, in the helper): what this
   # account's roles let it write there, as the group.
+  # Only on this installation's own host: getGroupAuth is group-host's own,
+  # and acting as a group on another host takes the group's OAuth session
+  # (§6), a follow-up.
   defp as_group(session, group, space, calls) do
-    with {:ok, {url, did}} <- group_host(),
+    with {:ok, %{url: url, did: did}} <- our_host(group, "org.atgrp.internal.getGroupAuth"),
          {:ok, service} <-
-           AtMcp.ATProto.ServiceAuth.issue_for(session, did, "org.atgrp.internal.getGroupAuth") do
+           AtMcp.ATProto.ServiceAuth.issue_for(
+             session,
+             GroupHosts.aud(did),
+             "org.atgrp.internal.getGroupAuth"
+           ) do
       Helper.call("group.act", %{
         hostUrl: url,
         serviceToken: service,
@@ -6414,13 +7138,6 @@ defmodule AtMcp.Spaces do
     do: "the group's #{collection |> String.split(".") |> List.last()} record"
 
   defp step({method, _body}), do: "the call #{method |> String.split(".") |> List.last()}"
-
-  defp group_host_post(session, method, body) do
-    with {:ok, {url, did}} <- group_host(),
-         {:ok, token} <- AtMcp.ATProto.ServiceAuth.issue_for(session, did, method) do
-      http(:post, "#{url}/xrpc/#{method}", token, body) |> from_group_host()
-    end
-  end
 
   # --- principal ---
 
@@ -6725,7 +7442,10 @@ defmodule AtMcp.Spaces do
                 %{
                   did: g[:did] || g["did"],
                   handle: g[:handle] || g["handle"],
-                  display_name: g[:display_name] || g["display_name"]
+                  display_name: g[:display_name] || g["display_name"],
+                  # From a host this account isn't a member on: not one to
+                  # accept blindly (`list_group_invites/1`).
+                  request: i[:request] == true
                 }
               end
           }
@@ -7413,7 +8133,7 @@ defmodule AtMcp.Spaces do
     params = %{"actor" => me, "limit" => 100}
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
-    case group_host_get(session, "org.atgrp.internal.getActorGroups", params) do
+    case founding_get(session, "org.atgrp.internal.getActorGroups", params) do
       {:ok, %{"groups" => groups} = body} when is_list(groups) ->
         acc = acc ++ groups
 
@@ -7483,7 +8203,7 @@ defmodule AtMcp.Spaces do
   end
 
   defp group_bindings(session, group) do
-    case group_host_get(session, "org.atgrp.internal.getGroup", %{"group" => group}) do
+    case internal_get(session, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
       {:ok, %{"bindings" => bindings}} when is_list(bindings) ->
         Enum.reduce_while(bindings, {:ok, %{}}, fn
           %{"role" => role, "actions" => actions}, {:ok, acc}
@@ -7514,7 +8234,7 @@ defmodule AtMcp.Spaces do
     params = if cursor, do: Map.put(params, "cursor", cursor), else: params
 
     with {:ok, %{"members" => found} = body} when is_list(found) <-
-           group_host_get(session, "org.atgrp.internal.listMembers", params),
+           internal_get(session, group, "org.atgrp.internal.listMembers", params),
          {:ok, admins} <- page_admins(found, group, roles, admin_roles) do
       acc = acc ++ admins
 
@@ -7731,7 +8451,7 @@ defmodule AtMcp.Spaces do
   defp viewer_configures(nil, _group), do: :ok
 
   defp viewer_configures(viewer, group) do
-    case group_host_get(viewer, "org.atgrp.internal.getGroup", %{"group" => group}) do
+    case internal_get(viewer, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
       {:ok, %{"group" => %{"viewer" => %{"actions" => actions}}}} when is_list(actions) ->
         if "group.configure" in actions,
           do: :ok,
@@ -9647,6 +10367,7 @@ defmodule AtMcp.Spaces do
              detail: :no_such_space,
              message:
                "No such space, or not one this account can read or write: #{space}. " <>
+                 group_spaces_said(session, space) <>
                  "This account's own spaces are " <>
                  Enum.join(
                    Enum.reject(
@@ -9663,6 +10384,32 @@ defmodule AtMcp.Spaces do
 
       other ->
         other
+    end
+  end
+
+  # Where the space is a group's: the spaces that group lists, so a group
+  # with no General (one founded on another host, say) is said as that.
+  defp group_spaces_said(session, space) do
+    with "at:space/" <> rest <- space,
+         [group | _] <- String.split(rest, "/"),
+         true <- group != Session.did(session),
+         {:ok, %{"group" => %{"viewer" => %{"member" => true}} = g, "spaces" => spaces}} <-
+           group_detail(session, group) do
+      name = g["displayName"] || g["handle"] || group
+
+      case for(
+             %{"uri" => uri, "spaceType" => type} <- spaces,
+             type != "org.atgrp.members",
+             do: uri
+           ) do
+        [] ->
+          "#{name} lists no feed or other space for its members, so there is nothing there to read or post in. "
+
+        uris ->
+          "#{name}'s spaces are #{Enum.join(uris, ", ")}. "
+      end
+    else
+      _ -> ""
     end
   end
 

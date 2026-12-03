@@ -40,7 +40,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_feed_info` | full | Read what the service knows about custom feeds, by their generator AT URIs (1-25 per call): name, description, maker, likes, and whether it takes feedback. |
 | `get_followers` | default | List the accounts that follow a handle or DID. |
 | `get_follows` | default | List the accounts a handle or DID follows. |
-| `get_group_invites` | default with Spaces | List the invites groups have sent this account, waiting to be accepted, each with the group to pass to accept_group_invite. |
+| `get_group_invites` | default with Spaces | List the invites groups have sent this account, each with the group to pass to accept_group_invite. |
 | `get_group_members` | full | List a group's members, each with their roles and whether they label themselves a bot (bot: true, false, or null when it couldn't be read): know which members are bots before answering them. |
 | `get_invite_codes` | full | List this account's delve.town invitation codes, as the town's app shows them: each code, how many accounts it admits and who has used it. |
 | `get_join_requests` | full | List the requests to join a group you run, waiting for an admin: who asks, when, and their message. |

@@ -288,6 +288,18 @@ defmodule AtMcp.SpacesSessionTest do
     File.rm(marks)
     on_exit(fn -> File.rm(marks) end)
 
+    # Each group's DID resolves through the stand-in PLC directory to its
+    # host (`AtMcp.Spaces.GroupHosts`): the group host a test runs, unless
+    # it names another. Nothing is cached from one test to the next.
+    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+    AtMcp.Spaces.GroupHosts.forget_all()
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :plc_url)
+      Application.delete_env(:at_mcp, :spaces_session_test_group_hosts)
+      AtMcp.Spaces.GroupHosts.forget_all()
+    end)
+
     log = Path.join(System.tmp_dir!(), "fake-helper-#{System.unique_integer([:positive])}.log")
     System.put_env("FAKE_LOG", log)
     System.put_env("FAKE_DID", "did:plc:oauthagentxxxxxxxxxxxxxx")
@@ -379,6 +391,39 @@ defmodule AtMcp.SpacesSessionTest do
       Plug.Cowboy.shutdown(ref)
       Application.delete_env(:at_mcp, :group_host)
     end)
+  end
+
+  @inbox "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/org.atgrp.inbox/self"
+
+  # An invite in this account's inbox, as `space.all` lists it: the group
+  # wrote it, in its own repo there.
+  defp inbox_invite(group, record \\ %{}) do
+    rkey = "3kinvite" <> String.slice(group, -6, 6)
+
+    %{
+      "repo" => group,
+      "collection" => "org.atgrp.invite",
+      "rkey" => rkey,
+      "uri" => "#{@inbox}/#{group}/org.atgrp.invite/#{rkey}",
+      "cid" => "bafyinvite",
+      "valid" => true,
+      "record" =>
+        Map.merge(%{"message" => "join us", "createdAt" => "2026-11-26T00:00:00.000Z"}, record)
+    }
+  end
+
+  # The fake helper's fixture, merged into what a test wrote before.
+  defp write_fixture(ctx, more) do
+    current =
+      case File.read(ctx.fixture) do
+        {:ok, text} -> Jason.decode!(text)
+        _ -> %{}
+      end
+
+    File.write!(
+      ctx.fixture,
+      Jason.encode!(Map.merge(current, Jason.decode!(Jason.encode!(more))))
+    )
   end
 
   defp receive_all(acc \\ []) do
@@ -796,7 +841,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
 
       # The group host down, or failing: neither a no nor a yes. Nothing is
-      # sent or counted, and trying again is safe.
+      # sent or counted, and trying again is safe. A host that can't be
+      # reached at all is said as that.
       group = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
       host = Application.get_env(:at_mcp, :group_host)
 
@@ -806,16 +852,22 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:error,
                 %AtMcp.Effects.Failure{
                   kind: :indeterminate,
-                  detail: :membership_unknown,
+                  detail: :group_host_unreachable,
                   message: m
                 }} =
                  AtMcp.Effects.post(ctx.effects, "hello group", space: group)
 
-        assert m =~ "nothing was sent" and m =~ "Trying again is safe"
+        assert m =~ "couldn't reach the group host" and m =~ "Nothing was sent" and
+                 m =~ "Trying again is safe"
+
+        refute m =~ "isn't a member"
       end
 
       Application.put_env(:at_mcp, :group_host, host)
+      # The group's host is looked up again, now at the restored host.
+      AtMcp.Spaces.GroupHosts.forget_all()
       Application.put_env(:at_mcp, :spaces_session_test_actor_groups_status, 503)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_actor_groups_status) end)
 
       assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :membership_unknown}} =
                AtMcp.Effects.post(ctx.effects, "hello group", space: group)
@@ -1519,9 +1571,9 @@ defmodule AtMcp.SpacesSessionTest do
     assert c.notes.ready == true
     assert c.notes.readable_by =~ "not encrypted"
 
-    # No group host here: invites and groups say they couldn't be read,
-    # never that there are none.
-    assert c.invites.status == "unavailable" or is_integer(c.invites[:count])
+    # No group host here: groups say they couldn't be read, never that
+    # there are none. Invites come from the account's own inbox.
+    assert c.invites[:status] == "unavailable" or is_integer(c.invites[:count])
     assert c.groups.status == "unavailable"
     refute Map.has_key?(c.groups, :count)
 
@@ -2087,9 +2139,25 @@ defmodule AtMcp.SpacesSessionTest do
     end
 
     get "/xrpc/org.atgrp.internal.getGroup" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      # A group that moved away: this host refuses it at once, as
+      # group-host does once `group move` deactivated it here.
+      if conn.query_params["group"] in Application.get_env(
+           :at_mcp,
+           :spaces_session_test_moved_away,
+           []
+         ),
+         do:
+           conn
+           |> put_resp_content_type("application/json")
+           |> send_resp(400, ~s({"error":"RepoDeactivated","message":"repo deactivated"})),
+         else: get_group(conn)
+    end
+
+    defp get_group(conn) do
       # Each group's own read, told to a test that counts them.
       with pid when is_pid(pid) <- Application.get_env(:at_mcp, :spaces_session_test_group_reads) do
-        conn = Plug.Conn.fetch_query_params(conn)
         send(pid, {:group_read, conn.query_params["group"]})
       end
 
@@ -2364,15 +2432,15 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       # No inbox, so no group could invite this account yet. get_group_invites
-      # is a read: it makes nothing, still lists the group host's invites,
-      # and says the inbox comes shortly.
+      # is a read: it makes nothing, lists no invites, and says the inbox
+      # comes shortly.
       assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound"}} =
                AtMcp.Effects.spaces(ctx.effects, :vouch_inbox, [])
 
       assert {:ok, before} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
       assert before.inbox == nil
       assert before.inbox_note =~ "will be created shortly"
-      assert [%{group: %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx"}}] = before.invites
+      assert before.invites == []
       refute "inbox.ensure" in Enum.map(calls(ctx.log), & &1["method"])
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
 
@@ -4931,7 +4999,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Service auth for the group host, bound to the one method.
       auth = service_auth_for("org.atgrp.mod.submitReport")
-      assert auth["aud"] == "did:web:groups.test"
+      assert auth["aud"] == "did:web:groups.test#atgrp"
 
       assert sent.reported
       assert sent.event_id == "7"
@@ -5287,7 +5355,9 @@ defmodule AtMcp.SpacesSessionTest do
                      5_000
 
       refute Map.has_key?(asked, "subject")
-      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] == "did:web:groups.test"
+
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] ==
+               "did:web:groups.test#atgrp"
 
       # No limit given: at_mcp's default (20), as every paged read's, not
       # the group host's own (50).
@@ -6094,8 +6164,10 @@ defmodule AtMcp.SpacesSessionTest do
       end)
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      write_fixture(ctx, %{all: %{@inbox => [inbox_invite("did:plc:groupxxxxxxxxxxxxxxxxxxx")]}})
 
-      # The stand-in PDS resolves no handle; the invite names this one.
+      # The stand-in PDS resolves no handle; the invite's group's DID
+      # document names this one.
       assert {:ok, _} =
                AtMcp.Effects.spaces(
                  ctx.effects,
@@ -6803,6 +6875,8 @@ defmodule AtMcp.SpacesSessionTest do
       host = Application.get_env(:at_mcp, :group_host)
       on_exit(fn -> Application.put_env(:at_mcp, :group_host, host) end)
       Application.put_env(:at_mcp, :group_host, unresolvable("unresolved-host.test"))
+      # The group is there too, as its DID document says, freshly resolved.
+      AtMcp.Spaces.GroupHosts.forget_all()
 
       {unreachable, text} = said.(invite.())
       assert unreachable.code == "group_host_unavailable"
@@ -7720,9 +7794,12 @@ defmodule AtMcp.SpacesSessionTest do
               did = String.trim_leading(req.url.path, "/")
 
               endpoint =
-                if did == elsewhere,
-                  do: "http://elsewhere.test",
-                  else: "#{town.scheme}://#{town.host}:#{town.port}"
+                cond do
+                  did == elsewhere -> "http://elsewhere.test"
+                  # The group is on the group host the test runs.
+                  String.contains?(did, "group") -> Application.get_env(:at_mcp, :group_host)
+                  true -> "#{town.scheme}://#{town.host}:#{town.port}"
+                end
 
               {req,
                Req.Response.new(
@@ -7935,6 +8012,24 @@ defmodule AtMcp.SpacesSessionTest do
         )
     )
 
+    # The DIDs that are groups: any whose name says so, and those a test
+    # gives a host.
+    defp group_doc?(did) do
+      String.contains?(did, "group") or
+        Map.has_key?(Application.get_env(:at_mcp, :spaces_session_test_group_hosts, %{}), did) or
+        Map.has_key?(
+          Application.get_env(:at_mcp, :spaces_session_test_members_by_group, %{}),
+          did
+        ) or
+        Enum.any?(
+          Map.values(Application.get_env(:at_mcp, :spaces_session_test_actor_group_pages) || %{}),
+          fn page ->
+            is_map(page) and
+              Enum.any?(List.wrap(page[:groups]), &(is_map(&1) and &1[:did] == did))
+          end
+        )
+    end
+
     # A stand-in PLC directory: each DID's document names this PDS and a
     # signing key; did:plc:gonexxxxxxxxxxxxxxxxxxxx has none.
     get "/plc/:did" do
@@ -7949,6 +8044,38 @@ defmodule AtMcp.SpacesSessionTest do
         # A directory failing, where a test asks for it.
         did == "did:plc:brokenxxxxxxxxxxxxxxxxxx" or String.ends_with?(did, "broken") ->
           send_resp(conn, 503, "unavailable")
+
+        # A directory failing for the DIDs a test names.
+        did in Application.get_env(:at_mcp, :spaces_session_test_plc_down, []) ->
+          send_resp(conn, 503, "unavailable")
+
+        # A group: its host is the one a test names for it, else the group
+        # host the test runs (`AtMcp.Spaces.GroupHosts` resolves it here).
+        group_doc?(did) ->
+          json(conn, %{
+            id: did,
+            alsoKnownAs: [
+              "at://" <>
+                Map.get(
+                  Application.get_env(:at_mcp, :spaces_session_test_group_handles, %{}),
+                  did,
+                  "g.groups.test"
+                )
+            ],
+            verificationMethod: [],
+            service: [
+              %{
+                id: "#atproto_pds",
+                type: "AtprotoPersonalDataServer",
+                serviceEndpoint:
+                  Map.get(
+                    Application.get_env(:at_mcp, :spaces_session_test_group_hosts, %{}),
+                    did,
+                    Application.get_env(:at_mcp, :group_host, "https://groups.invalid")
+                  )
+              }
+            ]
+          })
 
         true ->
           agent_of = Application.get_env(:at_mcp, :spaces_session_test_agent_of, %{})[did] || []
@@ -10437,6 +10564,727 @@ defmodule AtMcp.SpacesSessionTest do
 
       creates = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert creates == 1
+    end
+  end
+
+  defmodule SpecHost do
+    # A group host that follows the spec and is not this installation's
+    # own: it answers the member's methods and refuses every one of
+    # group-host's internal methods (501), as the staging host B's filter
+    # does. Every request is told to the test, with the host's name (its
+    # port's entry in :spaces_session_test_spec_hosts). A host a test marks
+    # `gone` answers every member call with GroupNotFound, as the old host
+    # of a group that moved does.
+    use Plug.Router
+    plug(:match)
+    plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
+    plug(:dispatch)
+
+    defp me(conn),
+      do: Map.fetch!(Application.fetch_env!(:at_mcp, :spaces_session_test_spec_hosts), conn.port)
+
+    # Its DID: its own did:web, or what a test says it claims.
+    get "/xrpc/com.atproto.server.describeServer" do
+      json(conn, 200, %{
+        did: me(conn)[:claims] || "did:web:localhost%3A#{conn.port}",
+        availableUserDomains: [".#{me(conn).name}.test"]
+      })
+    end
+
+    match "/xrpc/:method" do
+      host = me(conn)
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:spec_host, host.name, method, Map.merge(conn.query_params, conn.body_params)}
+      )
+
+      cond do
+        String.starts_with?(method, "org.atgrp.internal.") ->
+          json(conn, 501, %{error: "MethodNotImplemented", message: "not on this host"})
+
+        host[:gone] ->
+          json(conn, 400, %{error: "GroupNotFound", message: "no such group here"})
+
+        # A refusal that says nothing of the group leaving, where a test
+        # gives one.
+        host[:refuse] ->
+          json(conn, 400, %{error: host.refuse, message: "refused"})
+
+        method == "org.atgrp.requestJoin" ->
+          json(conn, 200, %{status: "admitted", membership: %{uri: "at:space/x", cid: "c"}})
+
+        method in ["org.atgrp.leaveGroup"] ->
+          json(conn, 200, %{})
+
+        method in ["org.atgrp.mod.submitReport", "org.atgrp.mod.submitAppeal"] ->
+          json(conn, 200, %{eventId: "11", createdAt: "2026-12-02T01:02:03.000Z"})
+
+        method == "org.atgrp.mod.querySelfHistory" ->
+          json(conn, 200, %{
+            events: [
+              %{
+                eventId: "4",
+                createdAt: "2026-12-01T11:00:00.000Z",
+                subject: "did:plc:oauthagentxxxxxxxxxxxxxx",
+                event: %{"$type" => "org.atgrp.mod.defs#ejectEvent"}
+              }
+            ]
+          })
+
+        true ->
+          json(conn, 400, %{error: "InvalidRequest", message: "unexpected"})
+      end
+    end
+
+    defp json(conn, status, body),
+      do:
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(status, Jason.encode!(body))
+  end
+
+  describe "a group on another spec host" do
+    @foreign "did:plc:foreignbxxxxxxxxxxxxxxxxx"
+    @foreign_members "at:space/did:plc:foreignbxxxxxxxxxxxxxxxxx/org.atgrp.members/self"
+    @foreign_meta "at:space/did:plc:foreignbxxxxxxxxxxxxxxxxx/org.atgrp.meta/self"
+    @foreign_feed "at:space/did:plc:foreignbxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
+    @me "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+    setup ctx do
+      delve(ctx)
+      # This installation's own host, where nothing about the group may go.
+      start_group_host(:spec_ours)
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      Application.put_env(:at_mcp, :spaces_session_test_group_reads, self())
+
+      hosts =
+        for name <- [:b, :c], into: %{} do
+          ref = :"spec_host_#{name}"
+          {:ok, _} = Plug.Cowboy.http(SpecHost, [], port: 0, ref: ref)
+          on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+          port = :ranch.get_port(ref)
+          {name, %{name: name, port: port, url: "http://localhost:#{port}"}}
+        end
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_spec_hosts,
+        Map.new(hosts, fn {_name, h} -> {h.port, h} end)
+      )
+
+      # The group's DID document names host B, and its handle.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{@foreign => hosts.b.url})
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_handles, %{
+        @foreign => "gb.b.test"
+      })
+
+      # Host B is on this lane's own private network: the lane's override.
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_member,
+              :spaces_session_test_group_reads,
+              :spaces_session_test_spec_hosts,
+              :spaces_session_test_group_handles,
+              :spaces_allow_http
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      # What the group's spaces hold, as its host serves them through the
+      # account's own helper: its profile and policy in meta, and the space
+      # index in members.
+      write_fixture(ctx, %{
+        records: %{
+          "#{@foreign_meta}/#{@foreign}/org.atgrp.about/self" => %{
+            cid: "bafyabout",
+            value: %{displayName: "Group B", description: "On host B"}
+          },
+          "#{@foreign_meta}/#{@foreign}/org.atgrp.config/self" => %{
+            cid: "bafyconfig",
+            value: %{joinPolicy: "invite"}
+          }
+        },
+        lists: %{
+          "#{@foreign_members} org.atgrp.space" => [
+            %{
+              collection: "org.atgrp.space",
+              rkey: "3kspace",
+              cid: "bafyspace",
+              value: %{space: @foreign_feed, createdAt: "2026-12-01T00:00:00.000Z"}
+            }
+          ]
+        },
+        all: %{@inbox => [inbox_invite(@foreign, %{"message" => "come to B"})]}
+      })
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      %{hosts: hosts}
+    end
+
+    # The group, a member now: its membership in its members space, and its
+    # members space among the account's own.
+    defp member_of_b(ctx) do
+      write_fixture(ctx, %{
+        spaces_list: [@foreign_members],
+        records:
+          Map.merge(
+            Jason.decode!(File.read!(ctx.fixture))["records"],
+            %{
+              "#{@foreign_members}/#{@foreign}/org.atgrp.membership/#{@me}" => %{
+                cid: "bafymembership",
+                value: %{roles: ["member"], createdAt: "2026-12-02T00:00:00.000Z"}
+              }
+            }
+          )
+      })
+    end
+
+    defp spec_calls(acc \\ []) do
+      receive do
+        {:spec_host, name, method, params} -> spec_calls([{name, method, params} | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+
+    test "its invite is listed from the inbox as a request; joining, reading, posting, appealing and leaving go to its host, and nothing internal does",
+         ctx do
+      # Listed from the account's own inbox, named as the group's own
+      # records name it, and marked as a request: this account is a member
+      # on no group at host B.
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+      assert [invite] = listed.invites
+      assert listed.requests == 1
+      assert invite.request == true
+      assert invite.host == ctx.hosts.b.url
+      assert invite.message == "come to B"
+      assert invite.group.did == @foreign
+      assert invite.group.display_name == "Group B"
+      assert invite.group.host_is_ours == false
+
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond({:ok, listed}, %{}, :invites)
+
+      assert text =~ "A request: from a group host this account isn't a member on"
+
+      # Accepting redeems that invite at host B, with service auth for B.
+      assert {:ok, joined} =
+               AtMcp.Effects.spaces(ctx.effects, :accept_group_invite, [@foreign])
+
+      assert joined["status"] == "admitted"
+      assert joined["confirmed"] == true
+
+      assert [{:b, "org.atgrp.requestJoin", %{"group" => @foreign, "invite" => invite_uri}}] =
+               spec_calls()
+
+      assert invite_uri == invite.uri
+      assert String.starts_with?(invite_uri, @inbox <> "/" <> @foreign <> "/org.atgrp.invite/")
+
+      member_of_b(ctx)
+
+      # Listed among its groups from its own PDS, with its feed from the
+      # group's space index, and where it lives.
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert %{feeds: [@foreign_feed], host: host, host_is_ours: false} =
+               Enum.find(groups, &(&1.did == @foreign))
+
+      assert host == ctx.hosts.b.url
+
+      # Posting in its feed and reading it are the account's own Spaces
+      # calls, through its helper.
+      assert {:ok, %{uri: uri}} = AtMcp.Effects.post(ctx.effects, "hello B", space: @foreign_feed)
+      assert String.starts_with?(uri, @foreign_feed <> "/" <> @me <> "/")
+
+      write_fixture(ctx, %{all: %{@foreign_feed => [space_record_of(uri, "bafyfake")]}})
+      assert {:ok, feed} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [@foreign_feed, nil])
+      assert [%{author_did: @me}] = feed.items
+
+      # Its own moderation history there, and an appeal, at host B.
+      assert {:ok, %{events: [_]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+
+      assert {:ok, %{appealed: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :appeal_group_moderation, [
+                 @foreign,
+                 nil,
+                 "please"
+               ])
+
+      # Leaving tells host B.
+      assert {:ok, %{left: true}} = AtMcp.Effects.spaces(ctx.effects, :leave_group, [@foreign])
+
+      calls = spec_calls()
+      methods = Enum.map(calls, &elem(&1, 1))
+      assert "org.atgrp.mod.querySelfHistory" in methods
+      assert "org.atgrp.mod.submitAppeal" in methods
+      assert "org.atgrp.leaveGroup" in methods
+      assert Enum.all?(calls, &(elem(&1, 0) == :b))
+
+      # Nothing internal reached host B, and this installation's own host
+      # was never asked about the group.
+      refute Enum.any?(methods, &String.starts_with?(&1, "org.atgrp.internal."))
+      refute_received {:group_read, @foreign}
+    end
+
+    test "each member call names host B's DID as aud, and the method as lxm", ctx do
+      member_of_b(ctx)
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+
+      auth = service_auth_for("org.atgrp.mod.querySelfHistory")
+      assert auth["aud"] == "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+    end
+
+    test "a host claiming another host's DID never gets a token naming it; a DID whose document names the host is used",
+         ctx do
+      member_of_b(ctx)
+
+      spec_hosts = fn b ->
+        AtMcp.Spaces.GroupHosts.forget_all()
+
+        Application.put_env(
+          :at_mcp,
+          :spaces_session_test_spec_hosts,
+          Map.new([b, ctx.hosts.c], &{&1.port, &1})
+        )
+      end
+
+      # Host B claims this installation's own host's DID: a token naming it
+      # could be replayed there.
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, "did:web:groups.test"))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+      auth = service_auth_for("org.atgrp.mod.querySelfHistory")
+      assert auth["aud"] == "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+
+      # A did:plc whose document names host B as its service is B's.
+      bound = "did:plc:hostbgroupsvcxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        bound => ctx.hosts.b.url
+      })
+
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, bound))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] == bound <> "#atgrp"
+
+      # One whose document names another host (C) isn't.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        bound => ctx.hosts.c.url
+      })
+
+      spec_hosts.(Map.put(ctx.hosts.b, :claims, bound))
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :get_my_group_moderation, [@foreign])
+
+      assert service_auth_for("org.atgrp.mod.querySelfHistory")["aud"] ==
+               "did:web:localhost%3A#{ctx.hosts.b.port}#atgrp"
+    end
+
+    test "a members space it can't read now leaves the group listed, never hidden", ctx do
+      member_of_b(ctx)
+      write_fixture(ctx, %{deny: [@foreign_members]})
+
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+      assert Enum.any?(groups, &(&1.did == @foreign))
+    end
+
+    test "managing it is refused, saying to manage it at its host, and nothing is sent there",
+         ctx do
+      member_of_b(ctx)
+
+      for {op, args} <- [
+            invite_to_group: [@foreign, "did:plc:friendxxxxxxxxxxxxxxxxxx", nil],
+            get_join_requests: [@foreign],
+            remove_group_member: [@foreign, "did:plc:friendxxxxxxxxxxxxxxxxxx"]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :foreign_group_host, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, op, args)
+
+        assert message =~ "Manage this group at its host: #{ctx.hosts.b.url}"
+      end
+
+      assert spec_calls() == []
+
+      {:ok, %{structuredContent: said}, _} =
+        AtMcp.MCP.Tools.respond(
+          AtMcp.Effects.spaces(ctx.effects, :get_join_requests, [@foreign]),
+          %{}
+        )
+
+      assert said.code == "group_on_another_host"
+      refute said.message =~ "org.atgrp"
+    end
+
+    test "a group that moved is resolved again after its old host refuses, and the call goes to its new host once",
+         ctx do
+      member_of_b(ctx)
+      # Resolved and cached at host B.
+      assert {:ok, %{url: b}} = AtMcp.Spaces.GroupHosts.of(@foreign)
+      assert b == ctx.hosts.b.url
+      # A look within the last minute found it unchanged: the host's own
+      # refusal below is still followed at once.
+      assert AtMcp.Spaces.GroupHosts.recheck(@foreign) == :same
+
+      # The group moves to host C: its DID document says so, and host B no
+      # longer has it.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.c.url
+      })
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_spec_hosts,
+        Map.new(
+          [%{ctx.hosts.b | name: :b} |> Map.put(:gone, true), ctx.hosts.c],
+          &{&1.port, &1}
+        )
+      )
+
+      assert {:ok, %{left: true}} = AtMcp.Effects.spaces(ctx.effects, :leave_group, [@foreign])
+
+      assert [
+               {:b, "org.atgrp.leaveGroup", _},
+               {:c, "org.atgrp.leaveGroup", %{"group" => @foreign}}
+             ] =
+               spec_calls()
+
+      assert AtMcp.Spaces.GroupHosts.cached(@foreign) == ctx.hosts.c.url
+
+      # A refusal that doesn't say the group left is not retried elsewhere,
+      # even once the group's DID document names another host.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url
+      })
+
+      AtMcp.Spaces.GroupHosts.forget(@foreign)
+      assert {:ok, %{url: ^b}} = AtMcp.Spaces.GroupHosts.of(@foreign)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.c.url
+      })
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_spec_hosts,
+        Map.new([Map.put(ctx.hosts.b, :refuse, "InvalidSubject"), ctx.hosts.c], &{&1.port, &1})
+      )
+
+      assert {:error, _} =
+               AtMcp.Effects.spaces(ctx.effects, :report_in_group, [
+                 @foreign,
+                 "did:plc:friendxxxxxxxxxxxxxxxxxx",
+                 "other"
+               ])
+
+      refute Enum.any?(spec_calls(), &(elem(&1, 0) == :c))
+    end
+
+    test "a group that moves from our host to host B is followed at once when our host refuses it: post, read and list work without waiting",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      members = "at:space/#{group}/org.atgrp.members/self"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+
+      # A member of the group on our own host, resolved and cached there.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+      assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "before the move", space: feed)
+
+      # As staging run 6 (rd-20261203-0939-l18) went: the join's own check
+      # looked the group up again seconds before the move, so the
+      # once-a-minute limit is in force when the post after it comes.
+      assert AtMcp.Spaces.GroupHosts.recheck(group) == :same
+
+      # `group move` to host B: its DID document names B, our host no
+      # longer lists it and refuses it (RepoDeactivated); its records
+      # (membership, space index) are served from B now.
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_moved_away) end)
+      Application.put_env(:at_mcp, :spaces_session_test_moved_away, [group])
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      write_fixture(ctx, %{
+        spaces_list: [members],
+        records: %{
+          "#{members}/#{group}/org.atgrp.membership/#{@me}" => %{
+            cid: "bafymembership",
+            value: %{roles: ["member"], createdAt: "2026-12-02T00:00:00.000Z"}
+          }
+        },
+        lists: %{
+          "#{members} org.atgrp.space" => [
+            %{
+              collection: "org.atgrp.space",
+              rkey: "3kspace",
+              cid: "bafyspace",
+              value: %{space: feed, createdAt: "2026-12-01T00:00:00.000Z"}
+            }
+          ]
+        }
+      })
+
+      # Still cached at our host: nothing waits for the cache to run out.
+      assert AtMcp.Spaces.GroupHosts.cached(group) != ctx.hosts.b.url
+
+      assert {:ok, %{uri: uri}} = AtMcp.Effects.post(ctx.effects, "after the move", space: feed)
+      assert String.starts_with?(uri, feed)
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ctx.hosts.b.url
+
+      write_fixture(ctx, %{all: %{feed => [space_record_of(uri, "bafyfake")]}})
+      assert {:ok, %{items: [_]}} = AtMcp.Effects.spaces(ctx.effects, :space_feed, [feed, nil])
+
+      # get_my_groups, with the group cached at our host again (its DID
+      # document read just before the move): listed at B, with its feed,
+      # not dropped because our host no longer lists it.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => Application.get_env(:at_mcp, :group_host)
+      })
+
+      AtMcp.Spaces.GroupHosts.forget_all()
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      assert {:ok, %{groups: groups}} = AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert %{host: host, host_is_ours: false, feeds: [^feed]} =
+               Enum.find(groups, &(&1.did == group))
+
+      assert host == ctx.hosts.b.url
+
+      # The group's details, with it cached at our host and our host
+      # refusing it: read from B.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => Application.get_env(:at_mcp, :group_host)
+      })
+
+      AtMcp.Spaces.GroupHosts.forget_all()
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => ctx.hosts.b.url
+      })
+
+      assert {:ok, %{"ours" => false, "host" => ^host}} =
+               AtMcp.Spaces.group_detail(session_of(), group)
+
+      # Leaving goes to B, never to our host.
+      assert {:ok, %{left: true}} = AtMcp.Effects.spaces(ctx.effects, :leave_group, [group])
+      assert {:b, "org.atgrp.leaveGroup", %{"group" => ^group}} = List.last(spec_calls())
+    end
+
+    test "a group that moved to a host at_mcp can't reach is said as that, never as not a member",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      unreachable = "https://10.255.255.1"
+
+      # A member on our host, cached there; then the group moves to a host
+      # whose address the guard refuses (or that doesn't answer), so its
+      # records can't be read.
+      Application.put_env(:at_mcp, :spaces_session_test_member, true)
+      assert {:ok, %{ours: true}} = AtMcp.Spaces.GroupHosts.of(group)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_moved_away) end)
+      Application.put_env(:at_mcp, :spaces_session_test_moved_away, [group])
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      Application.put_env(:at_mcp, :spaces_allow_http, false)
+
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => ctx.hosts.b.url,
+        group => unreachable
+      })
+
+      write_fixture(ctx, %{unreachable: ["at:space/#{group}/org.atgrp.meta/self"]})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :group_host_unreachable, message: message}} =
+               AtMcp.Effects.post(ctx.effects, "after the move", space: feed)
+
+      assert message =~ "couldn't reach the group host of #{group} (#{unreachable})"
+      assert message =~ "says nothing about whether this account is a member"
+      refute message =~ "isn't a member"
+
+      {:ok, %{structuredContent: said}, _} =
+        AtMcp.MCP.Tools.respond(
+          AtMcp.Effects.spaces(ctx.effects, :join_group, [group, nil, nil]),
+          %{}
+        )
+
+      assert said.code == "group_host_unavailable"
+      refute said.message =~ "isn't a member"
+    end
+
+    test "a group whose host can't be found says so as a refusal, never as one to retry or as not a member",
+         ctx do
+      # A group DID with no document at its directory.
+      gone = "did:plc:groupvanishedxxxxxxxxgone"
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: :group_unresolvable, message: m}} =
+               AtMcp.Effects.post(ctx.effects, "hello",
+                 space: "at:space/#{gone}/town.delve.space.feed/general"
+               )
+
+      assert m =~ "couldn't be found"
+      refute m =~ "isn't a member"
+      refute m =~ "Trying again is safe"
+
+      # A host whose name DNS doesn't have: a refusal too.
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{
+        @foreign => "https://no-such-host.invalid"
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: m2}} =
+               AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
+
+      refute m2 =~ "Trying again is safe"
+      refute m2 =~ "isn't a member"
+    end
+
+    test "a group on our host this account isn't in stays cached there: looking it up again can't lose the host, and happens at most once a minute",
+         ctx do
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      ours = Application.get_env(:at_mcp, :group_host)
+      Application.put_env(:at_mcp, :spaces_session_test_member, false)
+      assert {:ok, %{url: ^ours}} = AtMcp.Spaces.GroupHosts.of(group)
+
+      # The directory fails while the check looks again: the cached host
+      # stays, and the answer is a plain "not a member", not "unknown".
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_plc_down) end)
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [group])
+
+      for _ <- 1..2 do
+        assert {:error, %AtMcp.Effects.Failure{detail: :not_a_member}} =
+                 AtMcp.Effects.post(ctx.effects, "hello", space: feed)
+
+        assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+      end
+
+      # The directory back, naming another host: within the minute it isn't
+      # asked again, so nothing moves yet.
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{group => ctx.hosts.b.url})
+      assert AtMcp.Spaces.GroupHosts.recheck(group) == :same
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+
+      # A forced look (the account's own listing names the group, or our
+      # host refused it) has a floor of its own: one directory read per
+      # group every 5 seconds at most.
+      AtMcp.Spaces.GroupHosts.forget_all()
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{})
+      assert {:ok, %{url: ^ours}} = AtMcp.Spaces.GroupHosts.of(group)
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{group => ctx.hosts.b.url})
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [group])
+      assert AtMcp.Spaces.GroupHosts.recheck(group, force: true) == :same
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+      assert AtMcp.Spaces.GroupHosts.recheck(group, force: true) == :same
+      assert AtMcp.Spaces.GroupHosts.cached(group) == ours
+      Application.put_env(:at_mcp, :spaces_session_test_group_hosts, %{})
+    end
+
+    test "get_group_members lists a group on our host as before, and refuses one on another host with nothing sent",
+         ctx do
+      # Our host: its own member list, as before per-group hosts.
+      Application.put_env(:at_mcp, :spaces_session_test_members_by_group, %{
+        "did:plc:groupxxxxxxxxxxxxxxxxxxx" => [{@me, ["member"]}]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_members_by_group) end)
+
+      assert {:ok, %{count: 1, members: [%{did: @me}]}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_group_members, [
+                 "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+               ])
+
+      # Host B: its members are listed only through group-host's own
+      # method, which at_mcp calls on its own host alone.
+      member_of_b(ctx)
+      _ = spec_calls()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :foreign_group_host} = refused} =
+               AtMcp.Effects.spaces(ctx.effects, :get_group_members, [@foreign])
+
+      assert spec_calls() == []
+
+      {:ok, %{structuredContent: said}, _} = AtMcp.MCP.Tools.respond({:error, refused}, %{})
+      assert said.code == "group_on_another_host"
+      assert said.message =~ ctx.hosts.b.url
+
+      # Through the tool itself, as a program calls it: a read asked for
+      # json carries its refusal's code (in text, the default, a read
+      # answers in words alone, decisions.md), and still nothing reaches
+      # host B.
+      assert {:ok, result, _} =
+               AtMcp.MCP.Server.handle_call_tool(
+                 "get_group_members",
+                 %{"group" => @foreign, "format" => "json"},
+                 %{effects: ctx.effects}
+               )
+
+      assert result[:isError]
+      assert result.structuredContent.code == "group_on_another_host"
+      assert spec_calls() == []
+    end
+
+    test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",
+         ctx do
+      member_of_b(ctx)
+      write_fixture(ctx, %{lists: %{"#{@foreign_members} org.atgrp.space" => []}})
+
+      assert {:ok, %{groups: groups} = page} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_groups, [])
+
+      assert %{feeds: []} = Enum.find(groups, &(&1.did == @foreign))
+
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond({:ok, page}, %{}, :groups)
+
+      assert text =~ "No feed: this group, on another host"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_such_space, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :space_feed, [@foreign_feed, nil])
+
+      assert message =~ "Group B lists no feed or other space for its members"
+    end
+
+    test "without the lane's override, a group whose host is http or private is never fetched",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_allow_http, false)
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :group_host_unreachable,
+                message: message
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
+
+      assert message =~ "https from public addresses only"
+      assert spec_calls() == []
+
+      # Its invite is still listed, as a request whose host couldn't be used.
+      assert {:ok, %{invites: [invite]}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+
+      assert invite.request == true
+      assert spec_calls() == []
     end
   end
 end

@@ -1048,7 +1048,15 @@ defmodule AtMcp.Reading do
             cat([
               ~L"Feeds (post there with post's space; read with get_space_feed): ",
               join(Enum.map(feeds, &ident/1), :comma)
-            ])
+            ]),
+          else:
+            if(g["host_is_ours"] == false,
+              do:
+                ~L"No feed: this group, on another host, lists no Delvetown feed among its spaces, so there is nothing here to read or post in."
+            )
+        ),
+        if(g["host_is_ours"] == false and is_binary(g["host"]),
+          do: cat([~L"On another group host: ", literal(g["host"]), ~L"; it is managed there."])
         )
       ],
       :line
@@ -1113,6 +1121,20 @@ defmodule AtMcp.Reading do
               )
             ]),
             fence(invite["message"]),
+            if(invite["request"] == true,
+              do:
+                cat([
+                  ~L"A request: from a group host this account isn't a member on",
+                  if(is_binary(invite["host"]),
+                    do: cat([~L" (", literal(invite["host"]), ~L")"]),
+                    else: ~L""
+                  ),
+                  ~L". Check who the group is before accepting it."
+                ])
+            ),
+            if(is_binary(invite["expires_at"]),
+              do: cat([~L"Expires ", time(invite["expires_at"]), ~L"."])
+            ),
             if(is_binary(group["did"]),
               do: cat([~L"Join with accept_group_invite (group: ", ident(group["did"]), ~L")."])
             )

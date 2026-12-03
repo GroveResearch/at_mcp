@@ -1,0 +1,115 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { guardedFetch } from '../src/guard.ts'
+
+// A local server: an answer, a redirect, and an answer larger than the cap.
+async function server() {
+  const s = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1:1/elsewhere' })
+      return res.end()
+    }
+    if (req.url === '/big') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end('"' + 'x'.repeat(4096) + '"')
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"ok":true}')
+  })
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r))
+  const port = (s.address() as { port: number }).port
+  return { url: `http://127.0.0.1:${port}`, close: () => { s.closeAllConnections(); s.close() } }
+}
+
+test('a host a DID document names is refused over http, and at a private address', async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch)
+    await assert.rejects(fetch(`${srv.url}/xrpc/x`))
+    // https to a loopback address: the address is refused before any connection.
+    await assert.rejects(fetch('https://127.0.0.1/xrpc/x'))
+    await assert.rejects(fetch('https://10.0.0.1/xrpc/x'))
+    await assert.rejects(fetch('https://[::1]/xrpc/x'))
+    await assert.rejects(fetch('https://localhost/xrpc/x'))
+  } finally {
+    srv.close()
+  }
+})
+
+test('on a test network or lane, http and private addresses answer; a redirect is never followed, and a big answer is cut off', async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch, { allowPrivate: true, maxAnswer: 1024 })
+    const ok = await fetch(`${srv.url}/ok`)
+    assert.deepEqual(await ok.json(), { ok: true })
+    const redirected = await fetch(`${srv.url}/redirect`)
+    assert.equal(redirected.status, 302)
+    await assert.rejects(async () => (await fetch(`${srv.url}/big`)).text())
+  } finally {
+    srv.close()
+  }
+})
+
+test("the helper's own fetch keeps the guard's dispatcher, so the check holds at connect time", async () => {
+  // As main.ts builds it: a fetch that sets the user agent, then the guard.
+  let passed: unknown
+  const base = (async (_req: Request, init?: RequestInit & { dispatcher?: unknown }) => {
+    passed = init?.dispatcher
+    return new Response('{}', { status: 200 })
+  }) as unknown as typeof globalThis.fetch
+  const ua: typeof globalThis.fetch = (input, init) => {
+    const req = new Request(input as RequestInfo, init)
+    const pass: Record<string, unknown> = {}
+    if (init?.redirect) pass.redirect = init.redirect
+    const d = (init as { dispatcher?: unknown } | undefined)?.dispatcher
+    if (d) pass.dispatcher = d
+    return base(req, pass as RequestInit)
+  }
+  await guardedFetch(ua)('https://groups.atgrp.test-host.net/xrpc/x')
+  assert.ok(passed, 'the dispatcher reached the underlying fetch')
+})
+
+test("the operator's own origins (its group host, its PLC directory) are reached even when private, still without following a redirect", async () => {
+  const srv = await server()
+  try {
+    const fetch = guardedFetch(globalThis.fetch, { trusted: [srv.url] })
+    const ok = await fetch(`${srv.url}/ok`)
+    assert.deepEqual(await ok.json(), { ok: true })
+    assert.equal((await fetch(`${srv.url}/redirect`)).status, 302)
+    // Another private address is still refused.
+    await assert.rejects(fetch('http://127.0.0.2:9/x'))
+  } finally {
+    srv.close()
+  }
+})
+
+test('an IPv4 address answered as IPv6 is judged and connected to as IPv4; NAT64 and private ones are refused', async () => {
+  const { unmapAddress, unmappedLookupWith } = await import('../src/guard.ts')
+  const { unicastLookupWrap } = await import('@atproto-labs/fetch-node')
+  assert.deepEqual(unmapAddress('::ffff:64.23.191.107'), { address: '64.23.191.107', family: 4 })
+  assert.deepEqual(unmapAddress('::8.8.8.8'), { address: '8.8.8.8', family: 4 })
+  assert.deepEqual(unmapAddress('64:ff9b::808:808'), { address: '64:ff9b::808:808', family: 6 })
+  assert.deepEqual(unmapAddress('2606:4700::1111'), { address: '2606:4700::1111', family: 6 })
+
+  // The lane's resolver: the mapped AAAA first, then the A record.
+  const answering = (addresses: { address: string; family: number }[]) =>
+    ((_h: string, _o: unknown, cb: (e: null, a: unknown) => void) => cb(null, addresses)) as never
+  const check = (addresses: { address: string; family: number }[]) =>
+    new Promise<{ err: Error | null; address: unknown }>((resolve) =>
+      unicastLookupWrap(unmappedLookupWith(answering(addresses)))('groups-b.groups.staging.delve.town', { all: true } as never, ((err: Error | null, address: unknown) =>
+        resolve({ err, address })) as never),
+    )
+
+  const lane = await check([
+    { address: '::ffff:64.23.191.107', family: 6 },
+    { address: '64.23.191.107', family: 4 },
+  ])
+  assert.equal(lane.err, null)
+  assert.deepEqual(lane.address, [{ address: '64.23.191.107', family: 4 }])
+
+  for (const bad of ['::ffff:10.0.0.1', '::ffff:127.0.0.1', '64:ff9b::a00:1', '::ffff:0:808:808']) {
+    const r = await check([{ address: bad, family: 6 }])
+    assert.ok(r.err, `${bad} is refused`)
+  }
+})

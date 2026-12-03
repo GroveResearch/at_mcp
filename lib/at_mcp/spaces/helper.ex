@@ -436,6 +436,19 @@ defmodule AtMcp.Spaces.Helper do
         Keyword.get(opts, :allow_http, Application.get_env(:at_mcp, :spaces_allow_http, false))
     }
     |> put_present(:plcDirectoryUrl, plc)
+    # This installation's own group host and PLC directory are the
+    # operator's addresses, not ones a DID document named: the helper's
+    # guard lets them be http or private, as at_mcp's does.
+    |> Map.put(
+      :trustedOrigins,
+      Enum.reject(
+        [
+          AtMcp.Spaces.GroupHosts.founding_url(),
+          plc && AtMcp.Spaces.GroupHosts.origin(plc)
+        ],
+        &is_nil/1
+      )
+    )
     |> put_present(:handleResolver, handle_resolver)
     |> put_present(:signInBudget, Application.get_env(:at_mcp, :spaces_sign_in_budget))
     # The helper logs its own requests to the same file (AtMcp.RequestLog).

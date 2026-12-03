@@ -15,6 +15,8 @@ import { asGroup } from './group.ts'
 import { readOnlySpaces } from './scopes.ts'
 import { verifiedRecord } from './records.ts'
 import { logged } from './requestlog.ts'
+import { classify } from './classify.ts'
+import { guardedFetch } from './guard.ts'
 
 export const PROTOCOL = 1
 export const HELPER_VERSION = '0.1.0'
@@ -25,6 +27,8 @@ type Init = {
   plcDirectoryUrl?: string
   handleResolver?: string
   allowHttp?: boolean
+  /** Origins the operator configured (its group host, its PLC directory). */
+  trustedOrigins?: string[]
   inboxReaders?: string[]
   tosHash?: string
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
@@ -53,7 +57,13 @@ export class Helper {
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
       }
-      const sent = this.baseFetch(req, init?.redirect ? { redirect: init.redirect } : undefined)
+      // The redirect mode, and the dispatcher a guarded fetch connects
+      // through (guard.ts), go on with the request.
+      const pass: Record<string, unknown> = {}
+      if (init?.redirect) pass.redirect = init.redirect
+      const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
+      if (dispatcher) pass.dispatcher = dispatcher
+      const sent = this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined)
       return config.requestLog ? logged(config.requestLog, req, sent) : sent
     }
     this.fetch = fetch
@@ -74,7 +84,9 @@ export class Helper {
     this.spaces = new Spaces(
       {
         stateDir: config.stateDir,
-        fetch,
+        // Spaces reach the hosts DID documents name (a group's host above
+        // all), so every request is guarded (guard.ts).
+        fetch: guardedFetch(fetch, { allowPrivate: !!config.allowHttp, trusted: config.trustedOrigins ?? [] }),
         plcDirectoryUrl: config.plcDirectoryUrl,
         inboxReaders: config.inboxReaders ?? [],
       },
@@ -175,85 +187,7 @@ export class Helper {
 
 const strip = ({ didKey, jkt }: { didKey: string; jkt: string }) => ({ didKey, jkt })
 
-const SESSION_ERRORS = ['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError', 'AuthMethodUnsatisfiableError']
-
-// The name of an OAuth session error among `err`'s causes, if any.
-function sessionErrorIn(err: unknown): string | null {
-  let e = (err as { cause?: unknown })?.cause
-  for (let i = 0; e && i < 4; i++) {
-    const n = errorName(e)
-    if (SESSION_ERRORS.includes(n)) return n
-    e = (e as { cause?: unknown }).cause
-  }
-  return null
-}
-
-// An error's class name: oauth-client's TokenRefreshError leaves `name` as
-// "Error", so its constructor's name says what it is.
-function errorName(e: unknown): string {
-  const n = (e as { name?: unknown })?.name
-  const c = (e as { constructor?: { name?: unknown } })?.constructor?.name
-  if (typeof c === 'string' && SESSION_ERRORS.includes(c)) return c
-  return typeof n === 'string' ? n : ''
-}
-
-/**
- * Each failure in at_mcp's classes. An XRPC error from a server is a
- * refusal (it answered, and said no), with its name as the code; 401s and
- * the session errors of oauth-client are `auth_refused`; anything else
- * (network, timeouts, our own faults) is `indeterminate`.
- */
-export function classify(err: unknown) {
-  if (err instanceof HelperError) {
-    return { code: -32000, message: err.message, data: { class: err.failureClass, code: err.code, ...(err.details ?? {}) } }
-  }
-  const e = err as { name?: string; message?: string; error?: string; status?: number; code?: string }
-  const name = errorName(err)
-  if (SESSION_ERRORS.includes(name)) {
-    return { code: -32000, message: e.message ?? name, data: { class: 'auth_refused', code: name } }
-  }
-  // The same session error, from inside an XRPC call's fetch: lex-rpc wraps
-  // what the OAuth session's fetchHandler threw ("Unexpected fetchHandler()
-  // error: The session was deleted by another process"). The session's
-  // tokens are got (or refreshed after a 401) before the request is sent or
-  // once it was refused, so nothing was applied: auth_refused, as unwrapped,
-  // not indeterminate.
-  const sessionCause = sessionErrorIn(err)
-  if (name === 'XrpcFetchError' && sessionCause) {
-    return { code: -32000, message: e.message ?? name, data: { class: 'auth_refused', code: sessionCause } }
-  }
-  // A DID the directory has no identity for (as for a made-up group): its
-  // answer, so a refusal, not a failure to get one. A directory that fails
-  // stays indeterminate.
-  // Only an answer counts: the directory said 404 or 410, or the DID is not
-  // one at all. A fetch that failed is also a did-fetch-error (status 400,
-  // from no response): that stays indeterminate.
-  const did = err as { did?: unknown; code?: unknown; status?: unknown; cause?: { response?: { status?: unknown } } }
-  if (typeof did?.did === 'string' && typeof did.code === 'string') {
-    const answered = did.cause?.response?.status
-    const gone = did.code === 'did-fetch-error' && (answered === 404 || answered === 410)
-    const invalid = did.code === 'did-invalid' || did.code === 'did-method-invalid'
-    if (gone || invalid) {
-      return { code: -32000, message: `${did.did} has no identity at its directory: ${e.message ?? did.code}`, data: { class: 'refused', code: 'DidNotFound', status: typeof answered === 'number' ? answered : 400 } }
-    }
-  }
-  if (name === 'PrivateFileError') {
-    return { code: -32000, message: e.message ?? name, data: { class: 'refused', code: e.code } }
-  }
-  if (name === 'TypeError' && /space|collection/i.test(e.message ?? '')) {
-    return { code: -32000, message: e.message ?? name, data: { class: 'refused', code: 'TypeError' } }
-  }
-  const status = typeof e?.status === 'number' ? e.status : undefined
-  const xrpcError = typeof e?.error === 'string' ? e.error : undefined
-  if (status !== undefined && xrpcError) {
-    const cls = status === 401 ? 'auth_refused' : status >= 500 ? 'indeterminate' : 'refused'
-    return { code: -32000, message: e.message ?? xrpcError, data: { class: cls, code: xrpcError, status } }
-  }
-  if (name === 'SpaceRepoVerificationError' || name === 'RepoGapError' || name === 'UnsupportedSpacePolicyError') {
-    return { code: -32000, message: e.message ?? name, data: { class: 'refused', code: name } }
-  }
-  return { code: -32000, message: e?.message ?? String(err), data: { class: 'indeterminate', code: name || 'error' } }
-}
+export { classify }
 
 export function run() {
   const write = (s: string) => process.stdout.write(s + '\n')

@@ -1905,13 +1905,18 @@ defmodule AtMcp.MCP.Schemas do
     do:
       object(%{
         "invites" => any_list(),
+        "requests" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many of the invites are requests (request: true): from a group host this account is a member of no group on, named as host. Listed, not hidden; check who the group is before accepting one"
+        },
         "inbox" =>
           nullable_string(
             "This account's inbox space, where groups write their invites; null until at_mcp has made it"
           ),
         "inbox_note" =>
           nullable_string(
-            "When the inbox doesn't exist yet: that it will be made shortly, and that the invites are listed from the group host meanwhile"
+            "When the inbox doesn't exist yet: that it will be made shortly, and that no group can invite this account until then"
           ),
         "notice" =>
           nullable_string(
