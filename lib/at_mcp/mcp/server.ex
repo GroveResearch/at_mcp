@@ -3469,7 +3469,7 @@ defmodule AtMcp.MCP.Server do
   # --- Spaces: groups ---
 
   tool "get_group_invites",
-       "List the invites groups have sent this account, waiting to be accepted, each with the group to pass to accept_group_invite, from the account's own invite inbox, on whatever group host each group is. An invite marked request: true comes from a group host where this account is a member of no group: check who the group is before accepting it. at_mcp makes the account's invite inbox when it starts; until then no group can invite it. Only on delve.town." do
+       "List the invites groups have sent this account, each with the group to pass to accept_group_invite. request: true marks one from a host where this account is in no group: check the group first. at_mcp makes the invite inbox when it starts. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:invites))
 
