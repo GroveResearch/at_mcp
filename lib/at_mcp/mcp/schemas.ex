@@ -2369,6 +2369,23 @@ defmodule AtMcp.MCP.Schemas do
         "cid" => nullable_string()
       })
 
+  defp spaces_schema(:declaration),
+    do:
+      object(%{
+        "did" => nullable_string("This account's DID"),
+        "principal" => nullable_string("The principal's DID"),
+        "principal_handle" => nullable_string(),
+        "status" =>
+          nullable_string(
+            "full: recorded, with agent-of in this account's identity; provisional: the password holder can still cancel it; already_named: the identity named this principal already, nothing was done; already_recorded: the PDS has this principal for the account already, nothing new was recorded"
+          ),
+        "cancel_until" =>
+          nullable_string(
+            "For a provisional principal: until when the password holder can cancel"
+          ),
+        "next" => nullable_string()
+      })
+
   defp spaces_schema(:principals),
     do:
       object(%{

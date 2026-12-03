@@ -1548,6 +1548,9 @@ defmodule AtMcp.Reading do
         )
       ])
 
+  # Its sentence says what's next in fixed words; `next` repeats it for json.
+  defp written_next("declare_principal", _r), do: nil
+
   # Its steps say what's next, each with who acts.
   defp written_next("accept_agent_handoff", %{"next_steps" => [_ | _]}), do: nil
 
@@ -1724,6 +1727,17 @@ defmodule AtMcp.Reading do
 
     if parts == [], do: ~L"the group", else: join(parts, :space)
   end
+
+  defp principal_named_line(r),
+    do:
+      cat([
+        if(r["principal_handle"],
+          do: cat([~L"@", ident(r["principal_handle"]), ~L" ("]),
+          else: ~L""
+        ),
+        ident(r["principal"]),
+        if(r["principal_handle"], do: ~L")", else: ~L"")
+      ])
 
   defp written_line("create_agent", r) do
     cat([
@@ -2127,7 +2141,42 @@ defmodule AtMcp.Reading do
         if(r["handle"], do: ~L")", else: ~L""),
         ~L" as this account's agent (",
         ident(r["uri"]),
-        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal. Deleting the record withdraws it (com.atproto.repo.deleteRecord of link.ident.endorsement with the agent's DID as its key, from any atproto client; at_mcp's delete_record doesn't touch it): do that if a declaration was cancelled or never made, or the agent could declare this account again."
+        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal (declare_principal). Deleting the record withdraws it (com.atproto.repo.deleteRecord of link.ident.endorsement with the agent's DID as its key, from any atproto client; at_mcp's delete_record doesn't touch it): do that if a declaration was cancelled or never made, or the agent could declare this account again."
+      ])
+
+  defp written_line("declare_principal", %{"status" => "already_named"} = r),
+    do:
+      cat([
+        ~L"Your identity already names ",
+        principal_named_line(r),
+        ~L" as your principal; nothing to do, and the PDS recorded nothing new. get_principals shows whether the pair is confirmed."
+      ])
+
+  defp written_line("declare_principal", %{"status" => "already_recorded"} = r),
+    do:
+      cat([
+        principal_named_line(r),
+        ~L" is already this account's principal at its PDS; nothing new was recorded. get_principals shows whether the pair is confirmed."
+      ])
+
+  defp written_line("declare_principal", %{"status" => "provisional"} = r),
+    do:
+      cat([
+        principal_named_line(r),
+        ~L" is this account's principal, provisionally (declared now, or by an earlier declaration still in its window): this key was made from the account's password, so whoever holds that password can cancel it",
+        if(r["cancel_until"],
+          do: cat([~L" at least until ", time(r["cancel_until"])]),
+          else: ~L" for 24 hours"
+        ),
+        ~L" (cancelDeclaration, or the account page on the web), and the PDS emails the account when it records one, if its email is confirmed. You can keep posting and using Spaces meanwhile; only 'Agent of' the principal appears after the window ends (cancel_until), unless the account's password holder cancels it. After that it becomes full, with agent-of written to this account's identity, once the account's email is confirmed; sooner if the password holder confirms it (confirmDeclaration) or a town operator does. Where it stands: the account page on the web (getDeclaration)."
+      ])
+
+  defp written_line("declare_principal", r),
+    do:
+      cat([
+        ~L"Declared ",
+        principal_named_line(r),
+        ~L" as this account's principal: recorded now. The PDS checked the principal's endorsement of this account, and this account's identity now says it is that principal's agent (agent-of, written now unless it was there already), on a request signed with this account's own key, so the pair is confirmed (get_principals shows it). Nothing is provisional and there is no window; only this account's root credential (its own key or password) can change it again."
       ])
 
   # A delete that found nothing at the key: nothing was there, and nothing
