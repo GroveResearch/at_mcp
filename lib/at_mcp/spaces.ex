@@ -4145,10 +4145,11 @@ defmodule AtMcp.Spaces do
     {seen, unseen} = Enum.split_with(dids, &is_map(profiles[&1]))
 
     from_appview = Map.new(seen, fn did -> {did, self_labelled_bot?(did, profiles[did])} end)
+    town = if unseen == [], do: [], else: town_pds(session)
 
     from_record =
       unseen
-      |> Task.async_stream(fn did -> {did, bot_from_record(did, town_pds(session))} end,
+      |> Task.async_stream(fn did -> {did, bot_from_record(did, town)} end,
         max_concurrency: 8,
         timeout: 15_000,
         on_timeout: :kill_task
