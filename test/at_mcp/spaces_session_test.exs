@@ -11226,6 +11226,21 @@ defmodule AtMcp.SpacesSessionTest do
       {:ok, %{structuredContent: said}, _} = AtMcp.MCP.Tools.respond({:error, refused}, %{})
       assert said.code == "group_on_another_host"
       assert said.message =~ ctx.hosts.b.url
+
+      # Through the tool itself, as a program calls it: a read asked for
+      # json carries its refusal's code (in text, the default, a read
+      # answers in words alone, decisions.md), and still nothing reaches
+      # host B.
+      assert {:ok, result, _} =
+               AtMcp.MCP.Server.handle_call_tool(
+                 "get_group_members",
+                 %{"group" => @foreign, "format" => "json"},
+                 %{effects: ctx.effects}
+               )
+
+      assert result[:isError]
+      assert result.structuredContent.code == "group_on_another_host"
+      assert spec_calls() == []
     end
 
     test "a group with no General says so: get_my_groups shows no feed, and reading one says what the group has",
