@@ -124,7 +124,7 @@ defmodule AtMcp.Spaces.Guard do
       {:ok, %Req.Response{} = resp} ->
         if Req.Response.get_private(resp, :too_large),
           do: {:error, too_large(uri, cap)},
-          else: {:ok, decode(%{resp | body: IO.iodata_to_binary(resp.body)})}
+          else: {:ok, decode(%{resp | body: collected(resp.body)})}
 
       error ->
         error
@@ -167,6 +167,12 @@ defmodule AtMcp.Spaces.Guard do
   # The pools kept for pinned names, for a test.
   def pools, do: length(:ets.match(AtMcp.Spaces.GroupHosts, {{:pool, :"$1"}, :_, :pool}))
 
+  # What `into` collected; a body an adapter already decoded (a test's
+  # stand-in) is taken as it is.
+  defp collected(body) when is_binary(body) or is_list(body), do: IO.iodata_to_binary(body)
+  defp collected(body), do: body
+
+  defp decode(%Req.Response{body: body} = resp) when not is_binary(body), do: resp
   defp decode(%Req.Response{body: ""} = resp), do: resp
 
   defp decode(%Req.Response{body: body} = resp) do
