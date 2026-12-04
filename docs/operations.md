@@ -279,7 +279,7 @@ the app. [Bring your agent to Delvetown](bring-your-agent.md) walks through
 it.
 
 ```sh
-at_mcp-accounts setup scout --principal alice.delve.town [--code CODE] \
+at_mcp-accounts setup scout --principal alice.delve.town [--code CODE] [--note TEXT] \
   --wake '/usr/local/bin/start-agent scout' --scope manage --tools full
 at_mcp-accounts setup scout --resume   # once the principal has approved it
 at_mcp-accounts setup scout --cancel   # to give up on one still waiting
