@@ -40,7 +40,14 @@ defmodule AtMcp.AccountsReloadTest do
         end
       end
 
-      if conn.body_params["password"] == "bad" do
+      # Refused while a test says so, then let in: a sign-in refused at one
+      # start and accepted at a later one, as an agent's once its principal
+      # approves it.
+      refused_now? =
+        conn.body_params["password"] == "later" and
+          :persistent_term.get({AtMcp.AccountsReloadTest, :refuse_later}, false)
+
+      if conn.body_params["password"] == "bad" or refused_now? do
         send_resp(conn, 401, ~s({"error":"AuthenticationRequired"}))
       else
         body = %{
@@ -151,6 +158,33 @@ defmodule AtMcp.AccountsReloadTest do
 
   # What a reload compares and what it starts come from one read of the
   # file, so a change written between two reads can't be started unnamed.
+  # An account whose start was refused isn't retried by itself, and says it
+  # waits for a reconnect or a reload: a reload of the same file starts it
+  # (staging rd-20261204-1315-l7: an agent let in after `setup --resume`).
+  test "a reload starts an account whose last start was refused, though its entry is unchanged",
+       %{config_file: file, rows: [a, b], prefix: prefix, service: service} do
+    :persistent_term.put({__MODULE__, :refuse_later}, true)
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :refuse_later}) end)
+    c = row(prefix <> "c", service) |> Map.put("password", "later")
+    write(file, [a, b, c])
+
+    assert {:ok, %{accounts: [%{id: id, status: "unavailable", retried: false}]}} =
+             Accounts.reload()
+
+    assert id == c["id"]
+    refute Identity.whereis(c["id"])
+
+    # Let in now; the file is the same.
+    :persistent_term.put({__MODULE__, :refuse_later}, false)
+    a_pid = Identity.whereis(a["id"])
+
+    assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
+    assert Identity.whereis(c["id"])
+    assert Store.ready(c["id"]) == :ok
+    # Only the refused account was started again.
+    assert Identity.whereis(a["id"]) == a_pid
+  end
+
   test "a reload reads the accounts file once", %{config_file: file, rows: [a, b]} do
     write(file, [
       Map.put(a, "rotation_key", "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"),
