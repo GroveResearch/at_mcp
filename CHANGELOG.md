@@ -7,7 +7,7 @@ itself.
 
 ## Unreleased
 
-- `request_principal` says `root_credential_required` only for an account with no session of its key here (an app password alone). A Spaces helper that is restarting, or a token refresh that timed out, is said as itself and is safe to retry; before, both were said as a missing root credential (#476 review).
+- `request_principal` says `root_credential_required` only for an account with no session of its key here (an app password alone). A Spaces helper that is restarting, or a token refresh that timed out, is said as itself and is safe to retry; before, both were said as a missing root credential (code review of #475).
 - An approver hosted on another PDS asks for `acceptRequest` with the town PDS as audience too, as it does for `sendRequest`, so `approve_request` works from there where its host grants it.
 
 ## 0.5.0
