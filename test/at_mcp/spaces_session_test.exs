@@ -8745,6 +8745,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert m =~ "isn't a principal"
       refute_received {:agent_route, :enroll, _}
+
+      # AgentNotFound, at 404 as a PDS may answer it: said as that, never
+      # taken for a PDS without startAgent (code review, 1a31853).
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {404, "AgentNotFound"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "AgentNotFound", message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      assert m =~ "doesn't host it"
+      refute_received {:agent_route, :enroll, _}
     end
 
     test "an agent is offered to another principal, withdrawn, and one offered here is listed and accepted",

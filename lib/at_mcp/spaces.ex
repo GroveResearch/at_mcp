@@ -8623,11 +8623,6 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: "NotStopped"}} ->
           started(session, agent, nil, nil)
 
-        {:error, %Failure{detail: d, status: st}}
-        when d in ["MethodNotImplemented", "XrpcNotSupported"] or st in [404, 501] ->
-          with {:ok, enrolled} <- enroll_agent_key(session, agent),
-               do: started(session, agent, nil, enrolled[:login_key])
-
         {:error, %Failure{detail: "NotPrincipal"} = f} ->
           {:error,
            %{
@@ -8638,6 +8633,15 @@ defmodule AtMcp.Spaces do
 
         {:error, %Failure{detail: "AgentNotFound"} = f} ->
           {:error, %{f | message: "Not started: #{agent}'s PDS doesn't host it."}}
+
+        # A PDS that doesn't serve startAgent: the method named as missing, or
+        # a 404 or 501 with no error of its own. Never a named refusal, so a
+        # refused start can't turn into a principal's re-key.
+        {:error, %Failure{detail: d, status: st}}
+        when d in ["MethodNotImplemented", "XrpcNotSupported"] or
+               (st in [404, 501] and (is_nil(d) or is_atom(d))) ->
+          with {:ok, enrolled} <- enroll_agent_key(session, agent),
+               do: started(session, agent, nil, enrolled[:login_key])
 
         {:error, _} = error ->
           error
