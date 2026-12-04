@@ -2857,6 +2857,7 @@ Structured content:
 - `next` (string)
 - `to` (string): The DID asked to be a principal
 - `uri` (string): The request record, in their agent inbox
+- `warning` (string): They declined this agent earlier: the request may be dropped unseen
 
 ## `revoke_agent_sessions`
 
