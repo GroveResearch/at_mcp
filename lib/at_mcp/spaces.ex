@@ -171,11 +171,16 @@ defmodule AtMcp.Spaces do
             []
           end ++
             if(is_binary(town) and is_binary(own_pds) and own_pds != town,
-              # An agent hosted elsewhere asks a Delvetown person through the
-              # town PDS: service auth from its own host, for that audience.
-              # Whether its host grants it is the host's; a refusal is said
-              # (`send_request_refusal/2`).
-              do: ["rpc:#{agent}.sendRequest?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"],
+              # An account hosted elsewhere reaches the town PDS with service
+              # auth from its own host, for that audience: an agent asking a
+              # Delvetown person (sendRequest), and an approver letting in an
+              # agent there (acceptRequest). Whether its host grants it is the
+              # host's; a refusal is said (`remote_auth_refused`).
+              do:
+                Enum.map(
+                  ["acceptRequest", "sendRequest"],
+                  &"rpc:#{agent}.#{&1}?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"
+                ),
               else: []
             )
 
@@ -9326,7 +9331,14 @@ defmodule AtMcp.Spaces do
          {:ok, _} <- agent_inbox_session(session) do
       {:ok, :space}
     else
-      _ -> {:error, root_credential_required()}
+      # No session of its key here: what an account with only an app
+      # password has. Anything else (the helper restarting, a refresh that
+      # timed out) is said as it is, nothing having been sent.
+      {:error, %Failure{detail: d}} when d in [:no_login_key, "no_session", "session_lost"] ->
+        {:error, root_credential_required()}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
     end
   end
 
