@@ -9017,7 +9017,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :agent_routes_not_granted,
          message:
-           "This account is a principal, but a fresh sign-in with its key wasn't granted #{method}: its PDS didn't grant the agent routes it asked for. Check that the PDS offers them; AT_MCP_AGENT_SCOPE=rpc asks for each by name (docs/settings.md)."
+           "A fresh sign-in with this account's key wasn't granted #{method}: its PDS didn't grant the agent routes it asked for. Check that the PDS offers them; AT_MCP_AGENT_SCOPE=rpc asks for each by name (docs/settings.md)."
        )}
 
   # Its session lacks the routes, and with no login key here at_mcp can't

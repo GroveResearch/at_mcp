@@ -8509,18 +8509,20 @@ defmodule AtMcp.SpacesSessionTest do
 
     @rotation "did:key:zDnaeTiq1PdzvZXUaMdezchcMJQpBdH2VN4pgrrEhMCCbmwSb"
 
-    test "asks for the agent routes by name for its PDS's service, and an account that isn't one doesn't",
+    test "asks for the agent routes for its PDS's service, with or without a rotation key",
          ctx do
       # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
       on_exit(fn -> Application.delete_env(:at_mcp, :town_pds_did) end)
       ctx.write_accounts.(nil)
 
-      # Any account may ask a person to let it in (sendRequest, at the
-      # person's PDS wherever it is, as an agent hosted elsewhere does) and
-      # let an agent in (acceptRequest); only a principal asks for the routes
-      # that act on its agents.
+      # Any account may ask a person to let it in (sendRequest) and let an
+      # agent in (acceptRequest), and asks for the routes that act on its
+      # agents: it becomes a principal by approving a join, with no rotation
+      # key, and the PDS allows each call by the live pair
+      # (staging rd-20261204-1444-l7).
       plain = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      assert plain =~ "include:town.delve.authManageAgents?aud="
 
       own = URI.encode_www_form("did:web:pds.test#atproto_pds")
 
@@ -8547,8 +8549,6 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
       at_town = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
       assert at_town |> String.split() |> Enum.count(&String.contains?(&1, "sendRequest")) == 1
-
-      refute plain =~ "include:"
 
       ctx.write_accounts.(@rotation)
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
@@ -8926,54 +8926,60 @@ defmodule AtMcp.SpacesSessionTest do
              ]
     end
 
-    test "an account made a principal while its session runs logs in again for the agent routes",
+    # A session signed in before this release asked for no agent routes: the
+    # first agent call signs in again with the key, once, for them. Every
+    # town account asks for them now, with or without a rotation key.
+    test "a session from before the agent routes signs in again once for them",
          ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      # Now a principal: its session began without the agent routes.
-      ctx.write_accounts.(@rotation)
+      File.write!(ctx.fixture, "{}")
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
 
       assert {:ok, %{enrolled: true}} =
                AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [
                  "did:plc:someagentxxxxxxxxxxxxxxx"
                ])
 
-      [login] = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
-      assert login["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
+      logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
+      assert length(logins) == before + 1
+      assert List.last(logins)["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
     end
 
     # A fresh login that still lacks the agent routes says why, so nobody is
-    # told to log in again where that can't help: an account with no
-    # rotation key isn't a principal; a principal's PDS withheld them.
-    test "an account without the agent routes after a fresh login is told why: not a principal, or not granted",
+    # told to log in again where that can't help: its PDS withheld them. An
+    # account with no rotation key asks for them too (a principal by
+    # approval has none), so no rotation-key advice is given.
+    test "an account without the agent routes after a fresh login is told its PDS didn't grant them",
          ctx do
       ctx.write_accounts.(nil)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{withhold_methods: ["authManageAgents"], withhold_agent_routes: true})
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_principal, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
-
-      assert message =~ "rotation-key"
-      refute message =~ "reconnect"
-
-      ctx.write_accounts.(@rotation)
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_agent_routes: true}))
 
       assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_granted, message: message}} =
                AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
 
-      assert message =~ "is a principal"
+      assert message =~ "wasn't granted"
       refute message =~ "rotation-key"
+      refute message =~ "reconnect"
     end
 
     # Two calls at once, right after the account became a principal: one
     # fresh login between them, the second waiting for the first and taking
     # its session, never the advice for a session that began too early.
-    test "two agent calls at once after becoming a principal share one fresh login", ctx do
+    test "two agent calls at once on a session from before the agent routes share one fresh login",
+         ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      ctx.write_accounts.(@rotation)
       File.write!(ctx.fixture, Jason.encode!(%{login_delay_ms: 300}))
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
@@ -8992,8 +8998,9 @@ defmodule AtMcp.SpacesSessionTest do
     # never that the session began before the account was a principal.
     test "a fresh login that fails now is said as safe to retry", ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      ctx.write_accounts.(@rotation)
       File.write!(ctx.fixture, Jason.encode!(%{login_error: "rate_limited"}))
 
       assert {:error,
