@@ -36,6 +36,7 @@ defmodule AtMcp.AccountSetup do
     finish: :boolean,
     address_stdin: :boolean,
     code: :string,
+    note: :string,
     resume: :boolean,
     retire_password: :boolean,
     keep_app_passwords: :boolean
@@ -714,6 +715,7 @@ defmodule AtMcp.AccountSetup do
                    handle: handle,
                    principal: principal,
                    code: opts[:code],
+                   note: opts[:note],
                    key_file: pending_key
                  },
                  deps
@@ -2574,7 +2576,7 @@ defmodule AtMcp.AccountSetup do
       login NAME|HANDLE --begin                  (the same, in two steps: prints
       login NAME|HANDLE --finish --address-stdin  the link; then reads the address
                                                  the browser ended on from stdin)
-      setup NAME | --name NAME --principal HANDLE [--code CODE] [--handle HANDLE]
+      setup NAME | --name NAME --principal HANDLE [--code CODE] [--note TEXT] [--handle HANDLE]
                  [--service URL] [--wake CMD]
                  [--transport http|stdio] [--scope read|write|manage]
                  [--format text|json] [--tools default|full] [--expires-in DAYS]

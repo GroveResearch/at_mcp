@@ -101,6 +101,7 @@ defmodule AtMcp.Join do
 
     with {:ok, names} <- names(),
          :ok <- code_valid(opts[:code]),
+         :ok <- note_valid(opts[:note]),
          {:ok, pds_did} <- pds_did(base, deps),
          {:ok, principal} <- principal_did(opts.principal, base, deps),
          {:ok, did_key} <- key(opts.key_file, deps),
@@ -128,6 +129,9 @@ defmodule AtMcp.Join do
         }
         |> put_present("tosSignature", tos && tos["tosSignature"])
         |> put_present("code", opts[:code] && normalize_code(opts[:code]))
+        # A few words for the principal, which the PDS copies into the join
+        # request it writes; not bound by the proof, as a request's note isn't.
+        |> put_present("note", opts[:note])
 
       case post.(base <> "/xrpc/" <> method, body) do
         # The same key, handle and principal again, for an account whose
@@ -304,6 +308,19 @@ defmodule AtMcp.Join do
         status: s,
         message: "The PDS answered #{s} when asked about the join."
       )
+
+  defp note_valid(nil), do: :ok
+
+  defp note_valid(note) do
+    if String.length(note) <= 300 and byte_size(note) <= 3000,
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :invalid_note,
+           message: "Nothing was sent: a note is at most 300 characters."
+         )}
+  end
 
   defp code_valid(nil), do: :ok
 

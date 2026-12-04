@@ -470,6 +470,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"list_requests", %{}},
     {"approve_request", %{"agent" => "did:plc:agent"}},
     {"decline_request", %{"agent" => "did:plc:agent"}},
+    {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
     {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},

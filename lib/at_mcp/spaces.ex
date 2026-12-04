@@ -7242,7 +7242,18 @@ defmodule AtMcp.Spaces do
           %{status: "unavailable", why: to_failure(f).message}
       end
 
-    {:ok, %{principal: principal, notes: notes, invites: invites, groups: groups}}
+    # The requests this account sent that still wait.
+    {:ok, sent} = outgoing_requests(session)
+    outgoing = %{count: length(sent), items: Enum.take(sent, 5)}
+
+    {:ok,
+     %{
+       principal: principal,
+       notes: notes,
+       invites: invites,
+       groups: groups,
+       outgoing_requests: outgoing
+     }}
   end
 
   # --- the Automation label ---
@@ -7423,6 +7434,9 @@ defmodule AtMcp.Spaces do
 
   defp self_refusal(:approve_request),
     do: "An account can't approve itself as its own agent: that DID is this account."
+
+  defp self_refusal(:hand_on),
+    do: "An account can't hand on its place for itself: that DID is this account."
 
   defp self_refusal(:decline_request),
     do: "An account can't decline itself: that DID is this account."
@@ -9202,12 +9216,130 @@ defmodule AtMcp.Spaces do
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
          :ok <- no_principal_yet(claimed),
-         {:ok, _session} <- agent_inbox_session(session) do
-      {:ok, %{who: who, candidate: candidate, code: code, note: note}}
+         {:ok, target} <- person_pds(session, candidate),
+         via = request_via(session, target),
+         :ok <- if(via == :space, do: not_declined_by(session, candidate, who), else: :ok) do
+      {:ok, %{who: who, candidate: candidate, code: code, note: note, via: via, target: target}}
+    end
+  end
+
+  # How the request is written:
+  #
+  #   * `:space`: into their inbox with this account's own Spaces session
+  #     (its OAuth session), when both accounts are on the same PDS;
+  #   * `:send_request`: by the person's PDS (`sendRequest`), which writes the
+  #     same record in this account's repository: with this account's own
+  #     session on that PDS (an app password too: space writes need a full
+  #     session, which an app password isn't), or with service auth from
+  #     this account's own host when it is hosted elsewhere.
+  defp request_via(session, %{ours: true}) do
+    with {:ok, _} <- helper_ready(),
+         {:ok, _} <- oauth_session(session),
+         {:ok, _} <- agent_inbox_session(session) do
+      :space
+    else
+      _ -> :send_request
+    end
+  end
+
+  defp request_via(_session, _elsewhere), do: :send_request
+
+  # The person's PDS, from their own identity, with the audience a token
+  # for it names, bound to the host called (`accept_target/2`).
+  defp person_pds(session, person) do
+    with {:ok, doc} <- resolve_did_doc(session, person),
+         {:ok, pds, _key} <- repo_service(doc) |> host_of(person) do
+      accept_target(session, pds)
+    else
+      {:error, %Failure{detail: :agent_host_unknown} = f} ->
+        {:error,
+         %{f | message: "Nothing was sent: #{person}'s identity names no PDS to send it to."}}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
+    end
+  end
+
+  # A person who declined this agent drops its requests unseen, and the
+  # agent can't read their decline (each writer reads only its own records
+  # in their inbox). Its own PDS tells it, in its own inbox
+  # (`requestDeclined`): a request to someone who did is refused before
+  # anything is written, unless they have let it in since.
+  defp not_declined_by(session, candidate, who) do
+    me = Session.did(session)
+
+    case inbox_records(session, me) do
+      {:ok, records} ->
+        notices =
+          for r <- records,
+              r["collection"] == agent_collection("notice"),
+              n = r["record"] || %{},
+              r["repo"] == me and n["agent"] == me and n["actor"] == candidate,
+              do: n
+
+        last = notices |> Enum.sort_by(&(&1["createdAt"] || "")) |> List.last()
+
+        if last && last["action"] == "requestDeclined",
+          do:
+            {:error,
+             Failure.new(:refused,
+               detail: :agent_declined,
+               message:
+                 "Nothing was sent: #{who} declined this agent#{if last["createdAt"], do: " (#{last["createdAt"]})", else: ""}, and their inbox drops its requests while that stands. Only they can lift it, in the app's Declined agents (or their decline_request with undo); ask them by another channel."
+             )},
+          else: :ok
+
+      # Unread now: the PDS drops a declined request anyway.
+      _ ->
+        :ok
     end
   end
 
   @doc "The request itself, for one `request_check/4` passed."
+  def request_write(session, %{via: :send_request} = checked) do
+    %{who: who, candidate: candidate, code: code, note: note, target: target} = checked
+
+    with {:ok, names} <- names() do
+      method = "#{names.agent}.sendRequest"
+
+      body =
+        %{"principal" => candidate, "kind" => "join"}
+        |> put_present("code", code && AtMcp.Join.normalize_code(code))
+        |> put_present("note", note)
+
+      sent =
+        if target.ours do
+          # Its own session on the PDS they share: full, app password or OAuth.
+          AtMcp.ATProto.agent_route(session, method, body)
+        else
+          # From elsewhere: service auth from this account's own host, for the
+          # person's PDS (bound to the host called), sent through the guard.
+          with {:ok, token} <-
+                 AtMcp.ATProto.ServiceAuth.issue_for(
+                   session,
+                   target.did <> "#atproto_pds",
+                   method
+                 ),
+               do: host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
+        end
+
+      case sent do
+        {:ok, _answer} ->
+          remember_outgoing(Session.did(session), candidate, "join")
+          result = requested(who, candidate, code, nil)
+
+          {:ok,
+           if(target.ours,
+             do: result,
+             else: Map.update!(result, :next, &(&1 <> " " <> identity_elsewhere(who)))
+           )}
+
+        {:error, reason} ->
+          {:error, send_request_refusal(to_failure(reason), who)}
+      end
+    end
+  end
+
   def request_write(session, %{who: who, candidate: candidate, code: code, note: note}) do
     me = Session.did(session)
 
@@ -9223,15 +9355,8 @@ defmodule AtMcp.Spaces do
            record: record
          }) do
       {:ok, written} ->
-        {:ok,
-         %{
-           to: candidate,
-           kind: "join",
-           uri: written["uri"],
-           invited: is_binary(code),
-           next:
-             "#{who} sees it on their Agents page and in their notifications. Once they approve it, their DID is on this account's identity as its principal, and a principalAdded notice arrives (list_notices). Asking again replaces this request."
-         }}
+        remember_outgoing(me, candidate, "join")
+        {:ok, requested(who, candidate, code, written["uri"])}
 
       {:error, %Failure{detail: "SpaceNotFound"}} ->
         {:error,
@@ -9243,6 +9368,327 @@ defmodule AtMcp.Spaces do
 
       {:error, f} ->
         {:error, to_failure(f)}
+    end
+  end
+
+  # An agent hosted elsewhere: Delvetown's PDS can't add agent-of to an
+  # identity it doesn't host, and at_mcp has no tool that changes one.
+  defp identity_elsewhere(who),
+    do:
+      "This account is hosted on another PDS: once #{who} approves, the pair is complete only when this account's own identity names them (agent-of, https://ident.link/agent-of/<their DID>), which its own host or its operator adds (the host's settings, or a PLC update). get_principals shows it complete then."
+
+  @doc """
+  `hand_on`: this account, a principal of `agent`, offers its own place to
+  `to`: a `handOn` request (key: the agent's DID; `candidate`: the
+  newcomer, the inbox's owner) in their agent inbox. They accept with
+  approve_request; the agent's PDS then swaps this account's `agent-of`
+  for theirs, and the agent's other principals stay. `note` is a few words
+  for them.
+  """
+  def hand_on(session, agent, to, note \\ nil) do
+    with {:ok, checked} <- hand_on_check(session, agent, to, note),
+         do: hand_on_write(session, checked)
+  end
+
+  @doc "The reads `hand_on/4` makes before it writes (as `request_check/4`)."
+  def hand_on_check(session, agent, to, note \\ nil) do
+    me = Session.did(session)
+
+    with {:ok, _} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent, :hand_on),
+         :ok <- request_note(note),
+         {:ok, candidate} <- resolve_actor(session, to),
+         :ok <-
+           if(candidate in [me, agent],
+             do: invalid("to", "is this account or the agent itself"),
+             else: :ok
+           ),
+         {:ok, named} <- agent_principals(session, agent),
+         :ok <- your_agent(session, me, agent, named),
+         :ok <-
+           if(candidate in named,
+             do: invalid("to", "is a principal of the agent already"),
+             else: :ok
+           ),
+         {:ok, _session} <- agent_inbox_session(session) do
+      {:ok, %{agent: agent, to: to, candidate: candidate, note: note}}
+    end
+  end
+
+  @doc "The hand-off request itself, for one `hand_on_check/4` passed."
+  def hand_on_write(session, %{agent: agent, to: to, candidate: candidate, note: note}) do
+    me = Session.did(session)
+
+    record =
+      %{
+        "kind" => "handOn",
+        "agent" => agent,
+        "candidate" => candidate,
+        "createdAt" => now_ms_iso()
+      }
+      |> put_present("note", note)
+
+    case helper(session, "space.records.put", %{
+           space: agent_inbox_uri(candidate),
+           collection: agent_collection("request"),
+           rkey: agent,
+           record: record
+         }) do
+      {:ok, written} ->
+        remember_outgoing(me, candidate, "handOn", agent)
+
+        {:ok,
+         %{
+           agent: agent,
+           to: candidate,
+           kind: "handOn",
+           uri: written["uri"],
+           next:
+             "#{to} sees it on their Agents page and in their notifications, and accepts it there (or with approve_request). The agent's PDS then puts them in your place, and its other principals stay. Your endorsement of the agent stays in your repository after that, a one-sided pair that counts as nothing; at_mcp can't withdraw it yet (at_mcp#477). Asking again replaces the offer."
+         }}
+
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_agent_inbox,
+           message:
+             "Nothing was sent: #{to} has no agent inbox yet. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
+         )}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
+    end
+  end
+
+  # The principals the agent's identity names (agent-of).
+  defp agent_principals(session, agent) do
+    case resolve_did_doc(session, agent) do
+      {:ok, doc} ->
+        {:ok, for("https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)}
+
+      {:error, f} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :identity_unavailable,
+           message:
+             "#{agent}'s identity couldn't be read now (#{failure_text(to_failure(f))}): nothing was sent. Try again shortly."
+         )}
+    end
+  end
+
+  # Only one of the agent's principals by a live pair hands its place on.
+  defp your_agent(session, me, agent, named) do
+    if me in named and endorsement(session, me, agent) == "confirmed",
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :not_your_agent,
+           message:
+             "Nothing was sent: this account isn't a principal of #{agent} by a live pair (its identity names #{if named == [], do: "no principal", else: Enum.join(named, ", ")}, and only one whose endorsement confirms it hands its place on)."
+         )}
+  end
+
+  defp requested(who, candidate, code, uri),
+    do: %{
+      to: candidate,
+      kind: "join",
+      uri: uri,
+      invited: is_binary(code),
+      next:
+        "#{who} sees it on their Agents page and in their notifications. Once they approve it, their DID is on this account's identity as its principal, and a principalAdded notice arrives (list_notices). Asking again replaces this request; get_account_context lists the requests still waiting."
+    }
+
+  # sendRequest's refusals, each with what would change it. Nothing was
+  # written on any of them.
+  defp send_request_refusal(%Failure{detail: detail, status: status} = f, who) do
+    said =
+      case detail do
+        "AlreadyHasPrincipal" ->
+          {:already_has_principal,
+           "this account has a principal already, and adding another isn't open on Delvetown yet."}
+
+        "PrincipalNotFound" ->
+          {:principal_not_found,
+           "the PDS found no account for #{who}. Check the handle with them."}
+
+        "InvalidCode" ->
+          {:invalid_code,
+           "the code is unknown, used or past its 24 hours. Ask #{who} for a new one, or ask without it."}
+
+        "AgentDeclined" ->
+          {:agent_declined,
+           "#{who} declined this agent, and that stands. Only they can lift it (the app's Declined agents, or their decline_request with undo); ask them by another channel."}
+
+        "AgentSignupDisabled" ->
+          {:agent_signup_disabled,
+           "the PDS has agent requests switched off for now. Try again later."}
+
+        "RemoteRequestsUnsupported" ->
+          {:remote_requests_unsupported,
+           "#{who}'s PDS doesn't take requests from agents hosted on another PDS (yet). An agent on their own PDS can ask."}
+
+        d when d in ["RateLimitExceeded"] or status == 429 ->
+          {:join_rate_limited,
+           "the PDS is limiting this account's requests now. Try again later."}
+
+        d when d in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501] ->
+          {:join_request_not_supported,
+           "#{who}'s PDS doesn't take a join request this way (no sendRequest). One on Delvetown's PDS takes it; an account there can also write it itself once it signs in with a login key or at_mcp-accounts login."}
+
+        _ ->
+          nil
+      end
+
+    case said do
+      {code, message} ->
+        %{f | kind: :refused, detail: code, message: "Nothing was sent: " <> message}
+
+      nil ->
+        f
+    end
+  end
+
+  # The requests this account sent and that may still wait, kept beside the
+  # inbound store (`outgoing-requests.json`, 0600): an agent can't list
+  # another account's inbox, so it remembers where it wrote, and
+  # `get_account_context` reads each back (`outgoing_requests/1`).
+  defp outgoing_path,
+    do: Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
+
+  defp read_outgoing do
+    case AtMcp.PrivateFile.read(outgoing_path()) do
+      {:ok, body} ->
+        case Jason.decode(body) do
+          {:ok, %{"version" => 1, "requests" => %{} = all}} -> all
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp change_outgoing(fun) do
+    AtMcp.PrivateFile.mutate(outgoing_path(), fn current ->
+      all =
+        case current do
+          :missing ->
+            %{}
+
+          body ->
+            case Jason.decode(body) do
+              {:ok, %{"version" => 1, "requests" => %{} = all}} -> all
+              _ -> %{}
+            end
+        end
+
+      {:ok, Jason.encode!(%{"version" => 1, "requests" => fun.(all)}), :ok}
+    end)
+  end
+
+  defp remember_outgoing(me, to, kind, agent \\ nil) do
+    entry =
+      %{"to" => to, "kind" => kind, "at" => now_ms_iso()}
+      |> put_present("agent", agent)
+
+    change_outgoing(fn all ->
+      mine =
+        Enum.reject(
+          all[me] || [],
+          &(&1["to"] == to and &1["kind"] == kind and &1["agent"] == agent)
+        )
+
+      Map.put(all, me, mine ++ [entry])
+    end)
+  end
+
+  @doc """
+  The requests this account sent that still wait: each one at_mcp wrote
+  (`request_principal`, `hand_on`), read back where it can be (a writer
+  reads its own records in their inbox), and left out once it is gone or
+  the person is on the identity it asked about. `declined` where this
+  account's own inbox holds their `requestDeclined`.
+  """
+  def outgoing_requests(session) do
+    me = Session.did(session)
+    sent = read_outgoing()[me] || []
+
+    if sent == [] do
+      {:ok, []}
+    else
+      claimed =
+        case principals_claimed(session, me) do
+          {:ok, c} -> c
+          _ -> []
+        end
+
+      declined =
+        case inbox_records(session, me) do
+          {:ok, records} ->
+            for r <- records,
+                r["collection"] == agent_collection("notice"),
+                n = r["record"] || %{},
+                r["repo"] == me and n["agent"] == me and n["action"] == "requestDeclined",
+                into: MapSet.new(),
+                do: n["actor"]
+
+          _ ->
+            MapSet.new()
+        end
+
+      {waiting, settled} =
+        Enum.split_with(sent, fn r ->
+          r["kind"] != "join" or r["to"] not in claimed
+        end)
+
+      {waiting, gone} = Enum.split_with(waiting, &still_there?(session, me, &1))
+
+      # Gone from their inbox and endorsed by them, but not yet on this
+      # account's identity: approved, and the pair waits for its own host to
+      # add agent-of (an account hosted elsewhere).
+      {approved, gone} =
+        Enum.split_with(gone, &(endorsement(session, &1["to"], me) == "confirmed"))
+
+      if settled != [] or gone != [] do
+        dropped = settled ++ gone
+        change_outgoing(fn all -> Map.put(all, me, (all[me] || []) -- dropped) end)
+      end
+
+      {:ok,
+       for r <- waiting do
+         %{to: r["to"], kind: r["kind"], sent_at: r["at"], status: "waiting"}
+         |> put_present(:agent, r["agent"])
+         |> Map.put(:declined, MapSet.member?(declined, r["to"]))
+       end ++
+         for r <- approved do
+           %{
+             to: r["to"],
+             kind: r["kind"],
+             sent_at: r["at"],
+             status: "approved_identity_pending",
+             declined: false,
+             next: identity_elsewhere(r["to"])
+           }
+         end}
+    end
+  end
+
+  # Whether the request is still in their inbox: read back as its writer.
+  # One that can't be read now (no Spaces session, a host down) is kept.
+  defp still_there?(session, me, r) do
+    rkey = r["agent"] || me
+
+    case helper(session, "space.records.get", %{
+           space: agent_inbox_uri(r["to"]),
+           collection: agent_collection("request"),
+           rkey: rkey,
+           repo: me
+         }) do
+      {:ok, _} -> true
+      {:error, %Failure{detail: d}} when d in ["RecordNotFound", "SpaceNotFound"] -> false
+      _ -> true
     end
   end
 

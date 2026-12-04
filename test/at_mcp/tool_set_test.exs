@@ -93,7 +93,10 @@ defmodule AtMcp.ToolSetTest do
   # elsewhere spends) and decline_request, less create_agent's and
   # adopt_agent's descriptions, which now only say what replaced them; full
   # set only.
-  @full_bound 142_800
+  # 2026-12-04: +1,000 for hand_on, a principal's hand-off for an agent that
+  # joined by asking (#at-mcp-lead's 07:28 additions), and the older
+  # hand-off saying which agents it is for; full set only.
+  @full_bound 143_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

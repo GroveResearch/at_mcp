@@ -835,6 +835,17 @@
       },
       "required": []
     },
+    "hand_on": {
+      "arguments": {
+        "agent": "string",
+        "note": "string",
+        "to": "string"
+      },
+      "required": [
+        "agent",
+        "to"
+      ]
+    },
     "hide_reply": {
       "arguments": {
         "uri": "string"

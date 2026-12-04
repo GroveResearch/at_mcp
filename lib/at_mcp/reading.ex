@@ -2490,7 +2490,8 @@ defmodule AtMcp.Reading do
                 _ ->
                   cat([~L"unavailable now", why(groups), ~L"."])
               end
-            ])
+            ]),
+            outgoing_line(c["outgoing_requests"])
           ],
           &is_nil/1
         ),
@@ -2500,6 +2501,41 @@ defmodule AtMcp.Reading do
   end
 
   def account_context(_other), do: nil
+
+  # The requests this account sent that still wait (request_principal,
+  # hand_on), only when there are any.
+  defp outgoing_line(%{"count" => n, "items" => [_ | _] = items}) when is_integer(n) do
+    cat([
+      ~L"Requests sent: ",
+      join(
+        for r <- items do
+          cat([
+            case r["kind"] do
+              "handOn" -> cat([~L"your place on ", ident(r["agent"]), ~L" offered to "])
+              _ -> ~L"to be let in by "
+            end,
+            ident(r["to"]),
+            case r["status"] do
+              "approved_identity_pending" ->
+                ~L": approved; the pair is complete once this account's own host adds agent-of"
+
+              _ ->
+                cat([
+                  if(is_binary(r["sent_at"]),
+                    do: cat([~L", waiting since ", time(r["sent_at"])])
+                  ),
+                  if(r["declined"] == true, do: ~L" (they declined this agent)")
+                ])
+            end
+          ])
+        end,
+        :semi
+      ),
+      ~L"."
+    ])
+  end
+
+  defp outgoing_line(_none), do: nil
 
   # Why a part couldn't be read, quoted: it may be a service's words.
   defp why(%{"why" => w}) when is_binary(w), do: cat([~L" (", literal(w), ~L")"])

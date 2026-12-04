@@ -1251,6 +1251,7 @@ defmodule AtMcp.Effects do
     endorse_agent: {:endorse_check, :write_endorsement},
     request_principal: {:request_check, :request_write},
     approve_request: {:approve_check, :approve_write},
+    hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join}
   }

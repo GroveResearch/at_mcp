@@ -604,6 +604,12 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:approve_write, [%{agent: agent}]),
     do: spaces_summary(:approve_request, [agent])
 
+  defp spaces_summary(:hand_on_check, [agent, to, note]),
+    do: %{agent: agent, to: to, candidate: to, note: note}
+
+  defp spaces_summary(:hand_on_write, [%{agent: agent, candidate: to}]),
+    do: %{agent: agent, to: to, kind: "handOn", uri: "at:space/x", next: "Offered."}
+
   defp spaces_summary(:request_principal, [who | _]),
     do: %{
       to: who,

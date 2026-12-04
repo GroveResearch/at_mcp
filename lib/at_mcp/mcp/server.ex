@@ -4399,7 +4399,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space."
+         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space. For an agent that joined by asking its principal, use hand_on instead."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4670,6 +4670,42 @@ defmodule AtMcp.MCP.Server do
         AtMcp.Effects.spaces(state.effects, :decline_request, [
           Map.fetch!(a, :agent),
           a[:undo] == true
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "hand_on",
+       write_description(
+         :hand_on,
+         "Hand this account's place as one of an agent's principals on to someone else: a request in their agent inbox, which they accept on their Agents page (or with approve_request, if they are an agent). The agent's PDS then puts them in this account's place, and its other principals stay. For an agent that joined by asking; offer_agent_handoff is the older hand-off, which the PDS refuses for those. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:hand_on, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:handed_on))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:to, :string,
+      required: true,
+      description: "Who takes this account's place: their handle or DID"
+    )
+
+    param(:note, :string, description: "A few words for them, at most 300 characters")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :hand_on, [
+          Map.fetch!(a, :agent),
+          Map.fetch!(a, :to),
+          a[:note]
         ]),
         state
       )

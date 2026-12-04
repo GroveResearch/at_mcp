@@ -954,6 +954,17 @@ defmodule AtMcp.MCP.Tools do
     remote_hand_on_unsupported:
       ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
     accept_auth_refused: ~L"Trying again may help once; if it is refused again, it won't.",
+    principal_not_found: ~L"Trying again will not help until the handle is right.",
+    invalid_code:
+      ~L"Trying again will not help with this code: ask for a new one, or ask without it.",
+    agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
+    join_rate_limited: ~L"Trying again later may help.",
+    remote_requests_unsupported:
+      ~L"Trying again will not help until their PDS takes requests from other hosts.",
+    join_request_not_supported:
+      ~L"Trying again will not help until this account has a Spaces session or its PDS takes the request.",
+    not_your_agent:
+      ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 

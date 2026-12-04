@@ -939,6 +939,7 @@ Structured content:
 - `next` (array): The calls this view offers, each with its exact arguments, only tools this connection's grant reaches Fields: `about`, `arguments`, `tool`.
 - `notes` (object)
 - `notifications` (object)
+- `outgoing_requests` (object): The requests this account sent that still wait: to whom, the kind, since when
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
@@ -2106,6 +2107,24 @@ Arguments:
 Structured content:
 
 - `count` (integer)
+
+## `hand_on`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `note` (string): A few words for them, at most 300 characters
+- `to` (string): Who takes this account's place: their handle or DID
+
+Structured content:
+
+- `agent` (string)
+- `kind` (string): handOn
+- `next` (string)
+- `to` (string): The DID offered this account's place
+- `uri` (string): The request record, in their agent inbox
 
 ## `hide_reply`
 

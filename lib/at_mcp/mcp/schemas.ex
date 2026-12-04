@@ -2460,6 +2460,16 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string()
       })
 
+  defp spaces_schema(:handed_on),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "to" => nullable_string("The DID offered this account's place"),
+        "kind" => nullable_string("handOn"),
+        "uri" => nullable_string("The request record, in their agent inbox"),
+        "next" => nullable_string()
+      })
+
   defp spaces_schema(:endorsement),
     do:
       object(%{
@@ -2556,7 +2566,13 @@ defmodule AtMcp.MCP.Schemas do
         "notes" => any_object(),
         "notifications" => any_object(),
         "invites" => any_object(),
-        "groups" => any_object()
+        "groups" => any_object(),
+        "outgoing_requests" =>
+          Map.put(
+            any_object(),
+            "description",
+            "The requests this account sent that still wait: to whom, the kind, since when"
+          )
       })
 
   defp object(properties) do
