@@ -9422,7 +9422,7 @@ defmodule AtMcp.Spaces do
           {:error, reason} ->
             f = to_failure(reason)
 
-            if f.kind == :indeterminate,
+            if f.kind in [:indeterminate, :auth_refused],
               do: {:error, f},
               else: {:error, remote_auth_refused(f, who)}
         end
@@ -10414,11 +10414,13 @@ defmodule AtMcp.Spaces do
 
             # This account's own host wouldn't give it service auth for the
             # agent's PDS: nothing reached that PDS, and approving again won't
-            # help until its host does (as `request_write/2` says it).
+            # help until its host does (as `request_write/2` says it). A stale
+            # session of its own (auth_refused) goes back as it is, so it is
+            # recovered and tried once more.
             {:error, reason} ->
               f = to_failure(reason)
 
-              if f.kind == :indeterminate,
+              if f.kind in [:indeterminate, :auth_refused],
                 do: {:error, f},
                 else:
                   {:error,
