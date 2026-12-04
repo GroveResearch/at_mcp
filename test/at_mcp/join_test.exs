@@ -284,6 +284,46 @@ defmodule AtMcp.JoinTest do
 
   # --- the command ---
 
+  test "setup --note sends a few words for the principal; a longer one is refused before anything is made",
+       %{path: path} do
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, ["--note", "Hi, it's Scout"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert_received {:posted, _url, %{"note" => "Hi, it's Scout"}}
+
+    # Without --note: no note key at all.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    AtMcp.Join.Pending.delete(@agent)
+    File.rm(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
+
+    assert_received {:posted, _url, body}
+    refute Map.has_key?(body, "note")
+
+    # Over 300 characters: refused, no key made and nothing posted.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    AtMcp.Join.Pending.delete(@agent)
+    File.rm(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    assert {:error, %Failure{detail: :invalid_note}} =
+             AtMcp.AccountSetup.execute(
+               setup_args(path, ["--note", String.duplicate("a", 301)]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    seen = drain()
+    refute Enum.any?(seen, &match?({:posted, _, _}, &1))
+    refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
   test "setup signs up, saves the account with its key and no password, and records it waiting",
        %{path: path} do
     assert {:ok, result} =
