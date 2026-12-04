@@ -964,7 +964,7 @@ defmodule AtMcp.MCP.Tools do
     root_credential_required:
       ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
     remote_requests_unsupported:
-      ~L"Trying again will not help until their PDS takes requests from other hosts.",
+      ~L"Trying again will not help until Delvetown takes requests from agents on other servers.",
     join_request_not_supported:
       ~L"Trying again will not help until this account has a Spaces session or its PDS takes the request.",
     not_your_agent:

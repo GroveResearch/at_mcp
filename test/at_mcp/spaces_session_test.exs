@@ -8453,6 +8453,34 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # startAgent, where a test serves it (:spaces_session_test_start_agent:
+    # the answer, or {status, error}); otherwise not served, as on a PDS
+    # without it.
+    post "/xrpc/town.delve.agent.startAgent" do
+      case Application.get_env(:at_mcp, :spaces_session_test_start_agent) do
+        nil ->
+          send_resp(conn, 404, "")
+
+        {status, error} ->
+          send(
+            Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+            {:agent_route, :start, conn.body_params}
+          )
+
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        %{} = answer ->
+          send(
+            Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+            {:agent_route, :start, conn.body_params}
+          )
+
+          json(conn, answer)
+      end
+    end
+
     post "/xrpc/town.delve.agent.enrollKey" do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
@@ -8532,7 +8560,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert plain |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
                  "rpc:town.delve.agent.acceptRequest?aud=#{own}",
-                 "rpc:town.delve.agent.sendRequest?aud=#{own}"
+                 "rpc:town.delve.agent.sendRequest?aud=#{own}",
+                 "rpc:town.delve.agent.startAgent?aud=#{own}"
                ]
 
       refute plain =~ "aud=*"
@@ -8562,7 +8591,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
                  "rpc:town.delve.agent.acceptRequest?aud=#{aud}",
-                 "rpc:town.delve.agent.sendRequest?aud=#{aud}"
+                 "rpc:town.delve.agent.sendRequest?aud=#{aud}",
+                 "rpc:town.delve.agent.startAgent?aud=#{aud}"
                ]
 
       # The agent inbox: its own (read, made, its reader set), its codes and
@@ -8667,6 +8697,54 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :enroll, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
       assert_received {:agent_account, :activate, _}
+    end
+
+    # A principal starts its agent with startAgent: the stop lifted and the
+    # agent's own key restored, nothing new chosen for it. An agent that
+    # joined by asking has only its own key, and the PDS refuses a key a
+    # principal chooses (staging rd-20261204-2115-l7).
+    test "start_agent lifts the stop with startAgent and restores the agent's own key, enrolling nothing",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:joinedagentxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_agent_status, "active")
+
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, %{
+        did: agent,
+        restoredLoginKey: true
+      })
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_start_agent)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_status)
+      end)
+
+      assert {:ok, started} = AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+      assert started.key_restored == true
+      assert started.key_enrolled == false
+      # Its key isn't on this installation (it runs elsewhere): not signed in
+      # here, and not said as failing to.
+      assert started.signed_in == nil
+      assert_received {:agent_route, :start, %{"did" => ^agent}}
+      refute_received {:agent_route, :enroll, _}
+
+      # Not stopped: nothing to lift, and still not an enrollment.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {400, "NotStopped"})
+
+      assert {:ok, %{key_enrolled: false}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      refute_received {:agent_route, :enroll, _}
+
+      # Not a principal of it by a live pair: said, nothing enrolled.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {403, "NotPrincipal"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "NotPrincipal", message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      assert m =~ "isn't a principal"
+      refute_received {:agent_route, :enroll, _}
     end
 
     test "an agent is offered to another principal, withdrawn, and one offered here is listed and accepted",
@@ -10896,6 +10974,18 @@ defmodule AtMcp.SpacesSessionTest do
 
         assert m =~ "Nothing was sent", inspect(answer)
       end
+
+      # Tonight's PDS has no relay: said plainly, as the release says it.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_send_request,
+        {400, "RemoteRequestsUnsupported"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_requests_unsupported, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      assert m =~ "agents on other servers can't ask to join Delvetown yet"
 
       Application.delete_env(:at_mcp, :spaces_session_test_send_request)
     end

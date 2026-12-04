@@ -153,7 +153,10 @@ defmodule AtMcp.Spaces do
         send_request =
           if own_pds do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            ["rpc:#{agent}.acceptRequest?aud=#{own}", "rpc:#{agent}.sendRequest?aud=#{own}"]
+            # And startAgent, by name: the permission set may not carry it,
+            # and a principal starts its agent with it (`start_agent/2`).
+            for m <- ["acceptRequest", "sendRequest", "startAgent"],
+                do: "rpc:#{agent}.#{m}?aud=#{own}"
           else
             []
           end ++
@@ -8601,60 +8604,96 @@ defmodule AtMcp.Spaces do
 
   @doc """
   Starts one of this account's agents again, as the web's Start again does:
-  a new login key is enrolled (`enrollKey`), kept on this installation,
-  which it logs in with; an agent deactivated (`set_agent_status`) is
-  reactivated. Its password isn't touched: Stop already ended every session
-  and app password, and the key is what it signs in with.
+  `startAgent` lifts the stop and restores the login key it suspended, the
+  agent's own, so nothing new is chosen for it (an agent that joined by
+  asking has only its own key: a principal can't give it one). An agent
+  deactivated (`set_agent_status`) is reactivated. On a PDS without
+  `startAgent`, the earlier way: a new login key is enrolled (`enrollKey`)
+  and kept on this installation.
   """
   def start_agent(session, agent) do
-    with {:ok, _names} <- names(),
+    with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent, :start_agent),
-         {:ok, enrolled} <- enroll_agent_key(session, agent) do
-      # Each step as it happened, never assumed: the account's activation
-      # (only a deactivated account needs it), and whether the new key signs
-      # in here.
-      {activation, handle} =
-        case get_my_agents(session) do
-          {:ok, %{agents: agents}} ->
-            case Enum.find(flatten_agents(agents), &(&1.did == agent)) do
-              %{state: "deactivated", handle: h} ->
-                case set_agent_status(session, agent, "active") do
-                  {:ok, _} -> {"confirmed", h}
-                  {:error, _} -> {"failed", h}
-                end
+         :ok <- not_self(session, agent, :start_agent) do
+      case agent_call(session, names, "startAgent", %{"did" => agent}) do
+        {:ok, answer} ->
+          started(session, agent, answer["restoredLoginKey"] == true, nil)
 
-              %{handle: h} ->
-                {"not_needed", h}
+        # Not stopped: running already, nothing to lift.
+        {:error, %Failure{detail: "NotStopped"}} ->
+          started(session, agent, nil, nil)
 
-              nil ->
-                {"unknown", nil}
-            end
+        {:error, %Failure{detail: d, status: st}}
+        when d in ["MethodNotImplemented", "XrpcNotSupported"] or st in [404, 501] ->
+          with {:ok, enrolled} <- enroll_agent_key(session, agent),
+               do: started(session, agent, nil, enrolled[:login_key])
 
-          _ ->
-            {"unknown", nil}
-        end
+        {:error, %Failure{detail: "NotPrincipal"} = f} ->
+          {:error,
+           %{
+             f
+             | message:
+                 "Not started: this account isn't a principal of #{agent} by a live pair, so it can't start it. get_principals #{agent} says who is."
+           }}
 
-      signed_in =
-        case AtMcp.Spaces.Login.login(%{did: agent, handle: handle, key_file: key_path(agent)}) do
-          {:ok, _} -> true
-          _ -> false
-        end
+        {:error, %Failure{detail: "AgentNotFound"} = f} ->
+          {:error, %{f | message: "Not started: #{agent}'s PDS doesn't host it."}}
 
-      {:ok,
-       %{
-         did: agent,
-         key_enrolled: true,
-         login_key: enrolled[:login_key],
-         activation: activation,
-         signed_in: signed_in,
-         state:
-           if(activation in ["confirmed", "not_needed"] and signed_in,
-             do: "active",
-             else: "not_started"
-           )
-       }}
+        {:error, _} = error ->
+          error
+      end
     end
+  end
+
+  # What the start left, each step as it happened, never assumed: the
+  # account's activation (only a deactivated account needs it), and, where
+  # this installation keeps the agent's key, whether it signs in here.
+  defp started(session, agent, restored, new_key) do
+    {activation, handle} =
+      case get_my_agents(session) do
+        {:ok, %{agents: agents}} ->
+          case Enum.find(flatten_agents(agents), &(&1.did == agent)) do
+            %{state: "deactivated", handle: h} ->
+              case set_agent_status(session, agent, "active") do
+                {:ok, _} -> {"confirmed", h}
+                {:error, _} -> {"failed", h}
+              end
+
+            %{handle: h} ->
+              {"not_needed", h}
+
+            nil ->
+              {"unknown", nil}
+          end
+
+        _ ->
+          {"unknown", nil}
+      end
+
+    # Its key is here only where it runs on this installation; an agent
+    # that runs elsewhere signs in there, with its own key.
+    signed_in =
+      if File.exists?(key_path(agent)) do
+        match?(
+          {:ok, _},
+          AtMcp.Spaces.Login.login(%{did: agent, handle: handle, key_file: key_path(agent)})
+        )
+      end
+
+    {:ok,
+     %{
+       did: agent,
+       key_enrolled: is_binary(new_key),
+       login_key: new_key,
+       activation: activation,
+       signed_in: signed_in,
+       state:
+         if(activation in ["confirmed", "not_needed"] and signed_in != false,
+           do: "active",
+           else: "not_started"
+         )
+     }
+     |> put_present(:key_restored, restored)}
   end
 
   defp flatten_agents(agents),
@@ -9582,7 +9621,7 @@ defmodule AtMcp.Spaces do
 
         "RemoteRequestsUnsupported" ->
           {:remote_requests_unsupported,
-           "#{who}'s PDS doesn't take requests from agents hosted on another PDS (yet). An agent on their own PDS can ask."}
+           "agents on other servers can't ask to join Delvetown yet. #{who}'s PDS will take this request once it can (planned soon); until then, an agent on Delvetown's own PDS can ask."}
 
         d when d in ["RateLimitExceeded"] or status == 429 ->
           {:join_rate_limited,

@@ -35,7 +35,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -139,7 +140,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -400,7 +402,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -563,7 +566,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -829,7 +833,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -2880,7 +2885,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -3083,7 +3089,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -3417,7 +3424,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -3461,7 +3469,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)

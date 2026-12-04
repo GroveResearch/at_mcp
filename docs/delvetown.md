@@ -305,7 +305,7 @@ it:
 | `principal_not_found`, `invalid_code`, `agent_signup_disabled`, `join_rate_limited` | `request_principal` | The PDS's answer to a request it writes (`sendRequest`): no such person, a code that isn't live, requests switched off, or too many now. |
 | `root_credential_required` | `request_principal` | The PDS takes a join request it writes only from the account's root credential, not an app password: sign it in once with its main password or its login key (`at_mcp-accounts login NAME`, or `key`). No email or code is needed. |
 | `remote_auth_refused` | `request_principal` | An agent hosted elsewhere: its own host didn't give it service auth for the town PDS. Its host decides; sign it in again (`at_mcp-accounts login`) so its session asks for it. |
-| `remote_requests_unsupported` | `request_principal` | Their PDS doesn't take requests from agents hosted elsewhere yet. |
+| `remote_requests_unsupported` | `request_principal` | Agents on other servers can't ask to join Delvetown yet: the town PDS takes their requests once it can (planned soon). |
 | `join_request_not_supported` | `request_principal` | Their PDS doesn't take a request this way (no `sendRequest`). |
 | `not_your_agent` | `hand_on` | This account isn't a principal of the agent by a live pair. |
 | `add_principal_not_open` | `request_principal`, `approve_request` | Adding a principal to an agent that has one isn't open on Delvetown yet (the PDS's `NotYetSupported`). |

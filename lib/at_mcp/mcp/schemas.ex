@@ -2216,7 +2216,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "active or stopped, after the call; not_started when a step of start_agent didn't happen"
           ),
-        "key_enrolled" => nullable_boolean("start_agent: the new login key is enrolled"),
+        "key_enrolled" =>
+          nullable_boolean("start_agent on a PDS without startAgent: a new login key is enrolled"),
+        "key_restored" =>
+          nullable_boolean(
+            "start_agent: the login key the stop suspended, the agent's own, is live again"
+          ),
         "activation" =>
           nullable_string(
             "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
