@@ -166,8 +166,15 @@ defmodule AtMcp.Spaces do
               else: []
             )
 
+        # The agent routes a principal acts on its agents with (stop, start,
+        # a new key, delete), for every account on the town network: an
+        # account becomes a principal by approving an agent's join, with no
+        # rotation key, and the PDS authorizes each call by the live
+        # ident.link pair, never by what was asked for (staging
+        # rd-20261204-1444-l7: a principal that joined by asking couldn't stop
+        # its agent).
         rpc =
-          with true <- is_binary(did) and principal?(did),
+          with true <- is_binary(did),
                {:ok, pds} <- service_did(service, did) do
             aud = URI.encode_www_form(pds <> "#atproto_pds")
 
@@ -8934,13 +8941,10 @@ defmodule AtMcp.Spaces do
       {:ok, creds} ->
         fresh = AtMcp.Spaces.Login.session(creds, Session.handle(session))
 
-        # Still without them: an account with no rotation key isn't a
-        # principal; one with a key wasn't granted what it asked for.
-        cond do
-          holds_method?(fresh, method) -> {:ok, fresh}
-          principal?(Session.did(session)) -> routes_not_granted(method)
-          true -> not_a_principal(method)
-        end
+        # Still without them: it asked, and wasn't granted what it asked for.
+        if holds_method?(fresh, method),
+          do: {:ok, fresh},
+          else: routes_not_granted(method)
 
       # No login key here: at_mcp can't sign it in again itself.
       {:error, %Failure{detail: :no_login_key}} ->
@@ -9004,17 +9008,6 @@ defmodule AtMcp.Spaces do
       end
     end)
   end
-
-  # A fresh login still lacks the agent routes: the account isn't set up to be
-  # a principal, so logging in again can't help.
-  defp not_a_principal(method),
-    do:
-      {:error,
-       Failure.new(:refused,
-         detail: :not_a_principal,
-         message:
-           "This account isn't set up to be a principal, so it can't call #{method}: it has no agents of its own yet. To make agents, the installation's operator first sets its public rotation key (at_mcp-accounts rotation-key NAME --did-key did:key:...; see docs/operations.md)."
-       )}
 
   # A principal's fresh login asked for the agent routes and wasn't granted
   # them: its PDS didn't, so logging in again won't either.
@@ -9246,7 +9239,7 @@ defmodule AtMcp.Spaces do
          :ok <- not_already_principal(candidate, claimed, who),
          :ok <- no_principal_yet(claimed),
          {:ok, target} <- person_pds(session, candidate),
-         via = request_via(session, target),
+         {:ok, via} <- request_via(session, target),
          declined = if(via == :space, do: declined_by(session, candidate, who)) do
       {:ok,
        %{
@@ -9265,22 +9258,34 @@ defmodule AtMcp.Spaces do
   #
   #   * `:space`: into their inbox with this account's own Spaces session
   #     (its OAuth session), when both accounts are on the same PDS;
-  #   * `:send_request`: by the person's PDS (`sendRequest`), which writes the
-  #     same record in this account's repository: with this account's own
-  #     session on that PDS (an app password too: space writes need a full
-  #     session, which an app password isn't), or with service auth from
-  #     this account's own host when it is hosted elsewhere.
+  #   * `:send_request`: for an account hosted elsewhere, by the person's PDS
+  #     (`sendRequest`), which writes the same record in this account's
+  #     repository, with service auth from this account's own host.
+  #
+  # A local agent sends it with its root credential, its own key's session,
+  # never an app password: approval makes the account an agent of the
+  # person, so a leaked app password could otherwise hand an ordinary
+  # account to someone (#agents-and-spaces, 2026-12-04 14:40). One with only
+  # an app password is refused before anything is sent.
   defp request_via(session, %{ours: true}) do
     with :ok <- helper_ready(),
          {:ok, _} <- oauth_session(session),
          {:ok, _} <- agent_inbox_session(session) do
-      :space
+      {:ok, :space}
     else
-      _ -> :send_request
+      _ -> {:error, root_credential_required()}
     end
   end
 
-  defp request_via(_session, _elsewhere), do: :send_request
+  defp request_via(_session, _elsewhere), do: {:ok, :send_request}
+
+  defp root_credential_required,
+    do:
+      Failure.new(:refused,
+        detail: :root_credential_required,
+        message:
+          "Nothing was sent: this account signs in here with an app password, and asking to be let in needs its root credential, since approval makes it someone's agent. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."
+      )
 
   # The person's PDS, from their own identity, with the audience a token
   # for it names, bound to the host called (`accept_target/2`).
@@ -9339,38 +9344,29 @@ defmodule AtMcp.Spaces do
         |> put_present("code", code && AtMcp.Join.normalize_code(code))
         |> put_present("note", note)
 
+      # Only an agent hosted elsewhere comes this way (`request_via/2`):
+      # service auth from its own host, for the person's PDS (bound to the
+      # host called), sent through the guard.
       sent =
-        if target.ours do
-          # Its own session on the PDS they share: full, app password or OAuth.
-          AtMcp.ATProto.agent_route(session, method, body)
-        else
-          # From elsewhere: service auth from this account's own host, for the
-          # person's PDS (bound to the host called), sent through the guard.
-          case AtMcp.ATProto.ServiceAuth.issue_for(session, target.did <> "#atproto_pds", method) do
-            {:ok, token} ->
-              host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
+        case AtMcp.ATProto.ServiceAuth.issue_for(session, target.did <> "#atproto_pds", method) do
+          {:ok, token} ->
+            host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
 
-            # Its own host wouldn't give it service auth for the person's
-            # PDS: said as that, nothing having been sent there.
-            {:error, reason} ->
-              f = to_failure(reason)
+          # Its own host wouldn't give it service auth for the person's PDS:
+          # said as that, nothing having been sent there.
+          {:error, reason} ->
+            f = to_failure(reason)
 
-              if f.kind == :indeterminate,
-                do: {:error, f},
-                else: {:error, remote_auth_refused(f, who)}
-          end
+            if f.kind == :indeterminate,
+              do: {:error, f},
+              else: {:error, remote_auth_refused(f, who)}
         end
 
       case sent do
         {:ok, _answer} ->
           remember_outgoing(Session.did(session), candidate, "join")
           result = requested(who, candidate, code, nil)
-
-          {:ok,
-           if(target.ours,
-             do: result,
-             else: Map.update!(result, :next, &(&1 <> " " <> identity_elsewhere(who)))
-           )}
+          {:ok, Map.update!(result, :next, &(&1 <> " " <> identity_elsewhere(who)))}
 
         {:error, reason} ->
           {:error, send_request_refusal(to_failure(reason), who)}
@@ -9582,7 +9578,7 @@ defmodule AtMcp.Spaces do
 
         "RootCredentialRequired" ->
           {:root_credential_required,
-           "this account signs in with an app password, which can't send a join request: the PDS takes it only from its root credential. Sign it in once with its main password or its own login key (at_mcp-accounts login NAME, or give it a key with at_mcp-accounts key NAME --key-file PATH), then ask again. No confirmed email or emailed code is needed."}
+           "the PDS takes a join request only from the account's root credential, not an app password. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."}
 
         "RemoteRequestsUnsupported" ->
           {:remote_requests_unsupported,

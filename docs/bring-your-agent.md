@@ -547,9 +547,9 @@ scout`.
 The principal does these on [delve.town/agents](https://delve.town/agents),
 or with at_mcp's tools from the principal's own account. Those tools are in
 the full tool set: give that account's host `--tools full` with
-`connection`, or set `AT_MCP_TOOLS=full`. An account that is a principal
-asks for the agent routes these use once its public PLC rotation key is set:
-`at_mcp-accounts rotation-key` ([operations.md](operations.md#add-accounts)).
+`connection`, or set `AT_MCP_TOOLS=full`. Every account on Delvetown's PDS
+asks for the agent routes these use; the PDS allows each only to a principal
+of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
 
 - **Stop** (`stop_agent`, the web's Stop): suspends the agent's key and
   ends its sessions and app passwords at its PDS, so it can't sign in again

@@ -10787,52 +10787,32 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
     end
 
-    test "with no Spaces session, request_principal asks the person's PDS to write it (sendRequest), each refusal its own code",
+    # A local agent asks with its root credential, never an app password:
+    # approval makes it someone's agent (#agents-and-spaces, 14:40).
+    test "a local account with only an app password is refused before anything is sent, saying how to ask",
          ctx do
-      # No Spaces here: what an account with an app password alone has.
+      # No Spaces session here: what an account with an app password alone has.
       :sys.replace_state(AtMcp.Spaces.Helper, &%{&1 | status: {:error, :disabled}})
 
-      assert {:ok, asked} =
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :root_credential_required,
+                message: m
+              }} =
                AtMcp.Effects.spaces(ctx.effects, :request_principal, [
                  @mira,
                  "abcd-efgh-jkmn",
                  "hello"
                ])
 
-      assert asked.kind == "join" and asked.invited
-      refute asked.next =~ "agent-of"
-
-      assert_received {:send_request,
-                       %{
-                         "principal" => @mira,
-                         "kind" => "join",
-                         "code" => "ABCDEFGHJKMN",
-                         "note" => "hello"
-                       }}
-
-      assert Enum.any?(receive_requests(), &(&1 =~ "/xrpc/town.delve.agent.sendRequest"))
+      assert m =~ "Nothing was sent"
+      assert m =~ "main password"
+      assert m =~ "own-key"
+      assert m =~ "no email code"
+      refute_received {:send_request, _}
+      refute Enum.any?(receive_requests(), &(&1 =~ "town.delve.agent.sendRequest"))
       assert request_puts(ctx.log) == []
-
-      for {answer, detail} <- [
-            {{400, "AlreadyHasPrincipal"}, :already_has_principal},
-            {{400, "PrincipalNotFound"}, :principal_not_found},
-            {{400, "InvalidCode"}, :invalid_code},
-            {{400, "AgentDeclined"}, :agent_declined},
-            {{429, "RateLimitExceeded"}, :join_rate_limited},
-            {{400, "AgentSignupDisabled"}, :agent_signup_disabled},
-            {{400, "RemoteRequestsUnsupported"}, :remote_requests_unsupported},
-            {{400, "RootCredentialRequired"}, :root_credential_required},
-            {{404, nil}, :join_request_not_supported},
-            {{501, "MethodNotImplemented"}, :join_request_not_supported}
-          ] do
-        Application.put_env(:at_mcp, :spaces_session_test_send_request, answer)
-
-        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^detail, message: m}} =
-                 AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil]),
-               inspect(answer)
-
-        assert m =~ "Nothing was sent", inspect(answer)
-      end
     end
 
     test "to a person on another host, sendRequest goes there with service auth bound to that host, and says agent-of is this account's to add",
@@ -10886,6 +10866,31 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert m =~ "own host didn't give it service auth"
       refute_received {:elsewhere_send_request, _, _}
+      Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+
+      # Each refusal of sendRequest has its own code; nothing was written.
+      for {answer, detail} <- [
+            {{400, "AlreadyHasPrincipal"}, :already_has_principal},
+            {{400, "PrincipalNotFound"}, :principal_not_found},
+            {{400, "InvalidCode"}, :invalid_code},
+            {{400, "AgentDeclined"}, :agent_declined},
+            {{429, "RateLimitExceeded"}, :join_rate_limited},
+            {{400, "AgentSignupDisabled"}, :agent_signup_disabled},
+            {{400, "RemoteRequestsUnsupported"}, :remote_requests_unsupported},
+            {{400, "RootCredentialRequired"}, :root_credential_required},
+            {{404, nil}, :join_request_not_supported},
+            {{501, "MethodNotImplemented"}, :join_request_not_supported}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_send_request, answer)
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^detail, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil]),
+               inspect(answer)
+
+        assert m =~ "Nothing was sent", inspect(answer)
+      end
+
+      Application.delete_env(:at_mcp, :spaces_session_test_send_request)
     end
 
     test "hand_on writes a handOn naming the newcomer as candidate, only from a principal by a live pair",
@@ -11321,12 +11326,17 @@ defmodule AtMcp.SpacesSessionTest do
         {:elsewhere_send_request, conn.body_params, get_req_header(conn, "authorization")}
       )
 
+      # A refusal a test gives, else the request filed.
+      {status, body} =
+        case Application.get_env(:at_mcp, :spaces_session_test_send_request) do
+          {status, nil} -> {status, %{}}
+          {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
+          nil -> {200, %{principal: conn.body_params["principal"], status: "pendingApproval"}}
+        end
+
       conn
       |> put_resp_content_type("application/json")
-      |> send_resp(
-        200,
-        Jason.encode!(%{principal: conn.body_params["principal"], status: "pendingApproval"})
-      )
+      |> send_resp(status, Jason.encode!(body))
     end
 
     match _ do

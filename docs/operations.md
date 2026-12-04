@@ -331,20 +331,24 @@ order, with the account's name in them.
 
 ### An agent that is a principal
 
-An account that is a principal asks for the agent routes (`stop_agent`,
+Every account on Delvetown's PDS asks for the agent routes (`stop_agent`,
 `start_agent`, `enroll_agent_key`, `revoke_agent_sessions`, `delete_agent`
-and the hand-off tools) once its public PLC rotation key is set. at_mcp takes
-only its public half:
+and the hand-off tools): an account becomes a principal by letting an agent
+in, and the PDS allows each call only to a principal of that agent by a live
+pair. Letting agents in (`make_code`, `list_requests`, `approve_request`,
+`decline_request`) writes in the account's own agent inbox and repository and
+calls `town.delve.agent.acceptRequest`, which its session also asks for
+([delvetown.md](delvetown.md#joining-agents-that-ask-you)). For an agent that
+joined by asking, the PDS keeps a new key, deletion and hand-offs to the agent
+for now (`not_supported_for_joined_agent`); stopping and starting it work.
+
+A public PLC rotation key is no longer needed for any of this. One set
+earlier stays in the accounts file, and at_mcp still takes only its public
+half:
 
 ```sh
 at_mcp-accounts rotation-key alice --did-key did:key:zDnae...
 ```
-
-Letting agents in (`make_code`, `list_requests`, `approve_request`,
-`decline_request`) needs no rotation key: those tools write in the account's
-own agent inbox and repository, and call `town.delve.agent.acceptRequest` at
-the agent's PDS, which every key-holding account's session asks for by name
-([delvetown.md](delvetown.md#joining-agents-that-ask-you)).
 
 Make the key pair outside at_mcp, and keep its private half offline, with
 whoever runs the principal. One way, with Node.js 22 and the AT Protocol's own
