@@ -160,9 +160,9 @@ defmodule AtMcp.Accounts.Operation do
     claim(ctx, [id])
     :ok = account(ctx, {:starting, id, true})
 
+    # An agent waiting for its principal starts nothing, so it signs
+    # nothing in and writes nothing (`AtMcp.Join.held/3`).
     result =
-      # An agent waiting for its principal starts nothing, so it signs
-      # nothing in and writes nothing (`AtMcp.Join.held/3`).
       with :ok <- join_held(opts),
            {:ok, pid} <- AtMcp.Identities.start_identity_runtime(opts),
            effects when is_pid(effects) <- GenServer.whereis(AtMcp.Identity.effects_name(id)),

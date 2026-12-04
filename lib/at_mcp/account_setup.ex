@@ -688,7 +688,12 @@ defmodule AtMcp.AccountSetup do
 
                signup.(
                  service,
-                 %{handle: handle, principal: principal, code: opts[:code], key_file: pending_key},
+                 %{
+                   handle: handle,
+                   principal: principal,
+                   code: opts[:code],
+                   key_file: pending_key
+                 },
                  deps
                )
              end
@@ -720,6 +725,9 @@ defmodule AtMcp.AccountSetup do
              fn -> save_paired(path(opts), account) end,
              fn -> saved_with(path(opts), joined.did, key_file) end
            ) do
+      # The key is in its place and the account saved: the copy kept for a
+      # retry goes.
+      File.rm(pending_key)
       line = AtMcp.Join.pending_line(entry, joined.expires_at)
 
       %{
@@ -735,10 +743,21 @@ defmodule AtMcp.AccountSetup do
             line
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
-      |> Map.put(
-        :next,
-        "Waiting for #{principal}. Give the agent's MCP client its entry now (mcp_file holds it whole, grant included): until they approve, every call answers that it is waiting. Once they have, run at_mcp-accounts setup #{id} --resume."
-      )
+      |> then(fn result ->
+        # What finish_setup says is left stays; otherwise what comes next is
+        # the principal's approval.
+        Map.put(
+          result,
+          :next,
+          "Waiting for #{principal}. " <>
+            if(Map.has_key?(result, :left),
+              do: result.next <> " ",
+              else:
+                "Give the agent's MCP client its entry now (mcp_file holds it whole, grant included): until they approve, every call answers that it is waiting. "
+            ) <>
+            "Once they have approved it, run at_mcp-accounts setup #{id} --resume."
+        )
+      end)
       |> then(&{:ok, &1})
     else
       {:error, reason} -> {:error, reason}
@@ -761,7 +780,9 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp join_recorded(:ok, _pending_key), do: :ok
-  defp join_recorded({:error, reason}, pending_key), do: {:error, {:join_not_recorded, reason, pending_key}}
+
+  defp join_recorded({:error, reason}, pending_key),
+    do: {:error, {:join_not_recorded, reason, pending_key}}
 
   defp resume_join(id, opts, dependencies) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
@@ -770,7 +791,16 @@ defmodule AtMcp.AccountSetup do
          entry when is_map(entry) <- AtMcp.Join.Pending.get(did) || {:error, {:not_joining, id}},
          status = Keyword.get(dependencies, :join_status, &AtMcp.Join.status/3),
          {:ok, state} <-
-           pairing(dependencies, &status.(current["service"], did, &1)) do
+           pairing(dependencies, fn deps ->
+             # The PDS's refusal names itself (AccountNotFound) in its body,
+             # which the pairing's plain GET drops.
+             deps =
+               if Keyword.has_key?(dependencies, :pairing),
+                 do: deps,
+                 else: %{deps | get_json: &AtMcp.Join.get_json/1}
+
+             status.(current["service"], did, deps)
+           end) do
       case state.status do
         "active" ->
           with :ok <- node_ready(dependencies, :always),
@@ -827,7 +857,7 @@ defmodule AtMcp.AccountSetup do
          {:ok, _} <- AccountConfig.remove(path(opts), id),
          :ok <- AtMcp.Join.Pending.delete(did) do
       if is_binary(current["key_file"]), do: File.rm(current["key_file"])
-      AtMcp.Grants.revoke_account(id, grants_path(opts))
+      AtMcp.Grants.revoke_account(id, path: grants_path(opts))
 
       {:ok,
        %{
@@ -1155,9 +1185,11 @@ defmodule AtMcp.AccountSetup do
         match?({:error, _}, wake) && wake_command(id, opts),
         match?({:error, {:other_file, _}}, applied) &&
           "restart the service with AT_MCP_ACCOUNTS_FILE=#{path(opts)}",
-        # Not when at_mcp is trying the account again by itself.
+        # Not when at_mcp is trying the account again by itself, nor for an
+        # agent waiting for its principal: a reload changes nothing for it.
         (match?({:error, _}, applied) and
-           not match?({:error, {:not_started, %{"retried" => true}}}, applied)) &&
+           not match?({:error, {:not_started, %{"retried" => true}}}, applied) and
+           not match?({:error, {:not_started, %{"reason" => "pending_approval"}}}, applied)) &&
           "at_mcp-accounts reload",
         match?({:error, _}, connection) && connection_command(id, opts)
       ]

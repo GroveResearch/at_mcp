@@ -219,7 +219,7 @@ defmodule AtMcp.Join do
   and writes nothing. An unreachable PDS is indeterminate, and the start is
   tried again as for any sign-in.
   """
-  def held(did, service, get_json \\ &AtMcp.Pairing.get_json/1) do
+  def held(did, service, get_json \\ &get_json/1) do
     case AtMcp.Join.Pending.get(did) do
       nil ->
         :ok
@@ -245,7 +245,7 @@ defmodule AtMcp.Join do
              )}
 
           {:error, %Failure{kind: :refused} = f} ->
-            {:error, %{f | detail: "join_unknown"}}
+            {:error, %{f | detail: if(f.detail, do: to_string(f.detail), else: "join_unknown")}}
 
           {:error, f} ->
             {:error, f}
@@ -425,6 +425,27 @@ defmodule AtMcp.Join do
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
+  @doc """
+  A plain JSON GET, for `status/3` and `held/3`: unlike
+  `AtMcp.Pairing.get_json/1`, a refusal keeps the service's body, whose
+  `error` names it (`AccountNotFound`).
+  """
+  def get_json(url) do
+    case Req.get(url, retry: false, decode_body: false, receive_timeout: 10_000) do
+      {:ok, %{status: 200, body: body}} ->
+        Jason.decode(body)
+
+      {:ok, %{status: status, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, %{} = m} -> {:error, {:http, status, m}}
+          _ -> {:error, {:http, status}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @doc false
   # An unauthenticated JSON POST; a refusal keeps the service's body, whose
   # `error` names it.
@@ -506,7 +527,8 @@ defmodule AtMcp.Join do
        "the PDS found no account for the principal #{opts.principal}. Check the handle with them."}
 
   defp said("HandleNotAvailable", _, _),
-    do: {:handle_not_available, "the handle is taken. Choose another (--handle, or another NAME)."}
+    do:
+      {:handle_not_available, "the handle is taken. Choose another (--handle, or another NAME)."}
 
   defp said("InvalidHandle", _, _),
     do:
@@ -545,8 +567,7 @@ defmodule AtMcp.Join do
 
   defp said("AgentSignupDisabled", _, _),
     do:
-      {:agent_signup_disabled,
-       "the PDS has agent signup switched off for now. Try again later."}
+      {:agent_signup_disabled, "the PDS has agent signup switched off for now. Try again later."}
 
   defp said(name, 429, _) when name in [nil, "RateLimitExceeded"],
     do:
