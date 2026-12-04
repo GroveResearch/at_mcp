@@ -1133,7 +1133,12 @@ networks' published DID documents.
 ## Upgrade
 
 1. Read the [CHANGELOG](../CHANGELOG.md) entries for every release between
-   yours and the new one, and follow any upgrade steps listed there.
+   yours and the new one, and follow any upgrade steps listed there. A
+   release that asks for a new permission needs that permission's lexicon
+   published where the PDS resolves it first: otherwise the PDS refuses every
+   key sign-in, and at_mcp says `scope_lexicon_missing` with the lexicon's
+   name. The release that brings joining in the app asks for
+   `town.delve.agent.inbox`.
 2. Run the install block again: the Linux block above, or the README's
    [Fetch a release](../README.md#fetch-a-release) on a Mac. It unpacks the new
    release next to the old one and points `current` at the new one.

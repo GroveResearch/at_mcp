@@ -57,12 +57,41 @@ defmodule AtMcp.Spaces.Login do
              do: Helper.call("oauth.credentials", %{did: did})
       end
 
-    with {:ok, creds} <- result do
+    with {:ok, creds} <- lexicon_missing(result) do
       # A session established anew: the town AppView hears of its inbox again.
       AtMcp.Spaces.InboxTokens.renewed(creds["did"])
       {:ok, session(creds, opts[:handle])}
     end
   end
+
+  @doc """
+  A sign-in the PDS refused because it couldn't resolve the lexicon of a
+  permission at_mcp asks for (its OAuth provider answers 400
+  `invalid_request`, "Unable to resolve Lexicon schema <nsid>"): said as
+  that, with what fixes it, since no retry or other key helps. On the town
+  network this is the agent inbox's (`town.delve.agent.inbox`), which the
+  town's lexicon authority publishes before a release that asks for it.
+  """
+  def lexicon_missing({:error, %Failure{} = f} = error) do
+    text = (f.message || "") <> " " <> to_string(f.detail || "")
+
+    case Regex.run(~r/Unable to resolve Lexicon schema ([A-Za-z0-9.-]+)/, text) do
+      [_, nsid] ->
+        {:error,
+         %{
+           f
+           | kind: :refused,
+             detail: :scope_lexicon_missing,
+             message:
+               "The PDS refused this sign-in: it can't resolve the lexicon for #{nsid}, a permission at_mcp #{AtMcp.MCP.Server.server_info().version} asks for. Its operator publishes that lexicon (the town's lexicons) to the PDS's lexicon authority; until then key sign-ins fail. Nothing is wrong with the key."
+         }}
+
+      _ ->
+        error
+    end
+  end
+
+  def lexicon_missing(result), do: result
 
   @doc "A fresh session for `stale`'s account: the helper refreshes first."
   def refresh(%Session{did: did, handle: handle}) do

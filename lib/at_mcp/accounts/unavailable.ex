@@ -64,7 +64,13 @@ defmodule AtMcp.Accounts.Unavailable do
 
     # A join waiting or lapsed says its own line (`AtMcp.Join.held/3`).
     message =
-      if f.detail in ["pending_approval", "join_lapsed", "join_account_gone", "join_not_served"] and
+      if f.detail in [
+           "pending_approval",
+           "join_lapsed",
+           "join_account_gone",
+           "join_not_served",
+           :scope_lexicon_missing
+         ] and
            is_binary(f.message),
          do: f.message,
          else: sentence(name, f.status, retry_after, daily?(f)) <> next(retried?)

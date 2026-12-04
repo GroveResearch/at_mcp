@@ -1505,6 +1505,14 @@ defmodule AtMcp.AccountSetup do
       {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} ->
         {:error, :spaces_unavailable}
 
+      # The PDS can't resolve a permission's lexicon: its own words, which
+      # say what fixes it (`AtMcp.Spaces.Login.lexicon_missing/1`).
+      {:error, %AtMcp.Effects.Failure{}} = refused ->
+        case AtMcp.Spaces.Login.lexicon_missing(refused) do
+          {:error, %{detail: :scope_lexicon_missing}} = said -> said
+          _ -> {:error, :key_login_failed}
+        end
+
       _ ->
         {:error, :key_login_failed}
     end

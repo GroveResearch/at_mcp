@@ -24,6 +24,7 @@ itself.
   - `create_agent` and `adopt_agent` refuse with `tool_retired`, naming what replaced them, and are removed after 2027-03-04.
   - `at_mcp-accounts repair NAME --request` / `--resume` (first-key requests) are gone; `repair` itself stays.
 - **Upgrade.**
+  - **Before this release reaches anyone,** the PDS's lexicon authority must publish the town lexicons that include `town.delve.agent.inbox`. Every key sign-in now asks for the agent inbox's permission, and a PDS that can't resolve its lexicon refuses the sign-in: the `key` command, `setup --resume` and the start of every key account fail until it's published. at_mcp says so plainly (`scope_lexicon_missing`), naming the lexicon.
   - An account with a login key signs in anew once, the first time it needs the agent inbox's permissions. An account that signs in in a browser runs `at_mcp-accounts login NAME` again for the new tools.
   - Rolling back to an earlier release leaves `joins.json` unread: a waiting agent's sign-in is then refused by the PDS (`AccountPendingApproval`) until it's approved, and `setup NAME --resume` on this release finishes it.
 
