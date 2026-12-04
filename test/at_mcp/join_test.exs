@@ -448,7 +448,8 @@ defmodule AtMcp.JoinTest do
              )
 
     assert drain() == []
-    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*")) == []
+    # Only the signup's lock: no key.
+    assert Path.wildcard(Path.join(AtMcp.Spaces.keys_dir(), "*.json")) == []
   end
 
   # The running service, as `at_mcp-accounts reload` reaches it.
@@ -651,6 +652,14 @@ defmodule AtMcp.JoinTest do
 
     assert :ok = Join.held(@agent, @service, get_json.({:ok, %{"status" => "active"}}))
 
+    # Active drops the record (another test): put back for the rest.
+    :ok =
+      AtMcp.Join.Pending.put(@agent, %{
+        "id" => "scout",
+        "principal" => @principal,
+        "principal_handle" => "boss.example"
+      })
+
     assert {:error, %Failure{kind: :refused, detail: "join_lapsed", message: lapsed}} =
              Join.held(@agent, @service, get_json.({:ok, %{"status" => "lapsed"}}))
 
@@ -667,5 +676,132 @@ defmodule AtMcp.JoinTest do
              )
 
     assert gone =~ "lapses after 7 days"
+  end
+
+  # --- review fixes ---
+
+  test "held: active drops the waiting record; a 429 or 408 from getJoinStatus is tried again" do
+    entry = %{"id" => "scout", "principal" => @principal, "principal_handle" => "boss.example"}
+    :ok = AtMcp.Join.Pending.put(@agent, entry)
+
+    for status <- [429, 408] do
+      assert {:error, %Failure{kind: :indeterminate}} =
+               Join.held(@agent, @service, fn _ ->
+                 {:error, {:http, status, %{"error" => "RateLimitExceeded"}}}
+               end),
+             "#{status}"
+
+      assert {:error, %Failure{kind: :indeterminate}} =
+               Join.held(@agent, @service, fn _ -> {:error, {:http, status}} end),
+             "#{status}"
+
+      assert AtMcp.Join.Pending.get(@agent) == entry
+    end
+
+    assert :ok = Join.held(@agent, @service, fn _ -> {:ok, %{"status" => "active"}} end)
+    assert AtMcp.Join.Pending.get(@agent) == nil
+  end
+
+  test "--cancel never takes an approved agent's key; it still cancels one waiting or gone", %{
+    path: path
+  } do
+    signed_up(path)
+    key_file = AtMcp.Spaces.key_path(@agent)
+    cancel = ["--file", path, "setup", "scout", "--cancel"]
+    status = fn answer -> fn _service, _did, _deps -> answer end end
+
+    assert {:error, {:join_already_active, "scout"} = reason} =
+             AtMcp.AccountSetup.execute(cancel,
+               pairing: fakes(),
+               join_status: status.({:ok, %{status: "active", principal: @principal}})
+             )
+
+    assert is_binary(AtMcp.AccountSetup.said(reason))
+    assert {:ok, [%{"id" => "scout"}]} = AtMcp.AccountConfig.load(path)
+    assert File.exists?(key_file)
+    assert {:ok, [_]} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
+    # It joined: nothing waits any more.
+    assert AtMcp.Join.Pending.get(@agent) == nil
+
+    # Waiting: cancelled.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    File.rm(key_file)
+    signed_up(path)
+
+    assert {:ok, %{status: "cancelled"}} =
+             AtMcp.AccountSetup.execute(cancel,
+               pairing: fakes(),
+               join_status: status.({:ok, %{status: "pendingApproval"}})
+             )
+
+    refute File.exists?(key_file)
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+    # Gone at the PDS (lapsed and deleted): cancelled too.
+    signed_up(path)
+
+    assert {:ok, %{status: "cancelled"}} =
+             AtMcp.AccountSetup.execute(cancel,
+               pairing: fakes(),
+               join_status: status.({:error, Failure.new(:refused, detail: :join_account_gone)})
+             )
+
+    assert AtMcp.Join.Pending.get(@agent) == nil
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+    # Unknown now: nothing is taken.
+    signed_up(path)
+
+    assert {:error, %Failure{kind: :indeterminate}} =
+             AtMcp.AccountSetup.execute(cancel,
+               pairing: fakes(),
+               join_status: status.({:error, Failure.new(:indeterminate, message: "down")})
+             )
+
+    assert File.exists?(key_file)
+    assert AtMcp.Join.Pending.get(@agent)
+  end
+
+  test "--cancel of a signup whose outcome wasn't known discards its kept key", %{path: path} do
+    assert {:error, %Failure{kind: :indeterminate}} =
+             AtMcp.AccountSetup.execute(setup_args(path, []),
+               pairing: fakes(answer: {:error, :timeout})
+             )
+
+    pending_key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    assert File.exists?(pending_key)
+
+    assert {:ok, %{status: "discarded", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert is_binary(m)
+    refute File.exists?(pending_key)
+
+    # The next setup makes a new key.
+    drain()
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
+
+    assert {:generated, ^pending_key} = Enum.find(drain(), &match?({:generated, _}, &1))
+  end
+
+  test "two setups of one name at once: the second is refused as busy", %{path: path} do
+    lock = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json.lock")
+    {:ok, held} = AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false)
+
+    try do
+      assert {:error, :pairing_busy} =
+               AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes())
+
+      refute Enum.any?(drain(), &match?({:generated, _}, &1))
+    after
+      AtMcp.NativeLock.unflock(held)
+    end
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
   end
 end
