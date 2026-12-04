@@ -512,7 +512,6 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, [agent | _])
        when op in [
-              :adopt_agent,
               :enroll_agent_key,
               :revoke_agent_sessions,
               :set_agent_status,
@@ -521,14 +520,6 @@ defmodule AtMcp.Test.MockBackend do
               :start_agent
             ],
        do: %{did: agent}
-
-  defp spaces_summary(:create_agent, [handle | _]),
-    do: %{
-      did: "did:plc:newagent",
-      handle: handle,
-      login_key: "did:key:zDn",
-      rotation_key: "did:key:zDn"
-    }
 
   defp spaces_summary(:get_my_agents, []),
     do: %{
@@ -592,6 +583,75 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:set_group_notifications, [group, level]),
     do: %{group: %{did: group}, level: level}
+
+  defp spaces_summary(:request_principal, [who | _]),
+    do: %{
+      to: who,
+      kind: "join",
+      uri:
+        "at:space/#{who}/town.delve.agent.inbox/self/did:plc:mock/town.delve.agent.request/did:plc:mock",
+      invited: false,
+      next: "Waiting."
+    }
+
+  defp spaces_summary(:list_notices, _),
+    do: %{
+      notices: [
+        %{
+          uri:
+            "at:space/did:plc:mock/town.delve.agent.inbox/self/did:plc:mock/town.delve.agent.notice/3l",
+          action: "principalAdded",
+          agent: "did:plc:mock",
+          actor: "did:plc:principal",
+          actor_handle: "mira.test",
+          subject: "did:plc:principal",
+          created_at: "2026-12-04T00:00:00Z"
+        }
+      ]
+    }
+
+  defp spaces_summary(:make_code, _),
+    do: %{
+      code: "ABCD-EFGH-JKMN",
+      expires_at: "2026-12-05T00:00:00Z",
+      uri: "at:space/x",
+      next: "Give it."
+    }
+
+  defp spaces_summary(:list_requests, _),
+    do: %{
+      requests: [
+        %{
+          agent: "did:plc:newagent",
+          agent_handle: "helper.test",
+          kind: "join",
+          writer: "did:plc:newagent",
+          invited: true,
+          hosted_at: "https://pds.test",
+          created_at: "2026-12-04T00:00:00Z",
+          uri: "at:space/x",
+          approve: "approve_request(agent: did:plc:newagent)"
+        }
+      ],
+      declined: [],
+      codes_live: 1
+    }
+
+  defp spaces_summary(:approve_request, [agent | _]),
+    do: %{
+      agent: agent,
+      status: "accepted",
+      kind: "join",
+      endorsement: "written",
+      code_spent: true,
+      next: "Let in."
+    }
+
+  defp spaces_summary(:decline_request, [agent, undo]),
+    do: %{agent: agent, declined: not undo, next: "Declined."}
+
+  defp spaces_summary(:prepare_agent_inbox, _),
+    do: %{space: "at:space/did:plc:mock/town.delve.agent.inbox/self", notifications: "registered"}
 
   defp spaces_summary(:get_principals, [account]),
     do: %{did: account, principals: [%{did: "did:plc:principal", confirmed: true}]}

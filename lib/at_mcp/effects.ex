@@ -1221,6 +1221,10 @@ defmodule AtMcp.Effects do
     :preview_group_app,
     :space_feed,
     :get_principals,
+    :list_notices,
+    :list_requests,
+    # at_mcp's housekeeping after AtMcp starts, as the invite inbox is.
+    :prepare_agent_inbox,
     :get_my_group_moderation,
     :taken_down,
     :prepare_space_subject

@@ -1427,6 +1427,165 @@ defmodule AtMcp.Reading do
 
   def group_app(_other), do: nil
 
+  @doc """
+  `list_requests`: the agents asking this account to be their principal,
+  numbered, each with the call that approves it. A request's note is the
+  agent's own words, fenced as they are.
+  """
+  def agent_requests(%{"requests" => requests} = r) when is_list(requests) do
+    header =
+      if requests == [],
+        do: ~L"No agent is asking this account to be its principal.",
+        else: cat([count(length(requests), ~L"agent request", ~L"agent requests"), ~L" waiting."])
+
+    blocks =
+      requests
+      |> Enum.with_index(1)
+      |> Enum.map(fn {q, n} ->
+        join(
+          [
+            cat([
+              numbered(n),
+              ~L" ",
+              join(
+                [
+                  join(
+                    [
+                      if(is_binary(q["agent_handle"]),
+                        do: cat([~L"@", ident(q["agent_handle"])])
+                      ),
+                      ident(q["agent"])
+                    ],
+                    :space
+                  ),
+                  agent_request_kind(q),
+                  if(q["invited"] == true, do: ~L"invited (it carries one of your codes)"),
+                  if(is_binary(q["hosted_at"]),
+                    do: cat([~L"its account is at ", ident(q["hosted_at"])])
+                  ),
+                  if(is_binary(q["created_at"]), do: cat([~L"asked ", time(q["created_at"])]))
+                ],
+                :dot
+              )
+            ]),
+            fence(q["note"]),
+            cat([
+              ~L"Approve with ",
+              ident(q["approve"]),
+              ~L", or decline with decline_request (agent: ",
+              ident(q["agent"]),
+              ~L")."
+            ])
+          ],
+          :line
+        )
+      end)
+
+    declined =
+      case r["declined"] do
+        [_ | _] = ds ->
+          cat([~L"Declined (decline_request with undo: true lifts it): ", ident_list(ds)])
+
+        _ ->
+          nil
+      end
+
+    to_text(join([header | blocks] ++ [declined], :blank))
+  end
+
+  def agent_requests(_other), do: nil
+
+  defp agent_request_kind(%{"kind" => "join"}), do: ~L"asks you to let it in, as its principal"
+
+  defp agent_request_kind(%{"kind" => "addPrincipal", "candidate" => c} = q) when is_binary(c),
+    do:
+      cat([
+        ~L"asks you, its principal, to approve adding ",
+        if(is_binary(q["candidate_handle"]),
+          do: cat([~L"@", ident(q["candidate_handle"])]),
+          else: ident(c)
+        )
+      ])
+
+  defp agent_request_kind(%{"kind" => "addPrincipal"}),
+    do: ~L"has a principal already and asks you to be one too"
+
+  defp agent_request_kind(%{"kind" => "handOn"} = q),
+    do: cat([~L"a principal of it (", ident(q["writer"]), ~L") offers you its place"])
+
+  defp agent_request_kind(_q), do: nil
+
+  @doc """
+  `list_notices`: what principals did to this account, one line each,
+  newest first.
+  """
+  def agent_notices(%{"notices" => notices}) when is_list(notices) do
+    lines =
+      case notices do
+        [] -> [~L"No notices: no principal has acted on this account."]
+        _ -> Enum.map(notices, &notice_line/1)
+      end
+
+    to_text(
+      join(
+        lines ++
+          [~L"A notice is a hint: get_principals reads who this account's principals are."],
+        :line
+      )
+    )
+  end
+
+  def agent_notices(_other), do: nil
+
+  defp notice_line(n) do
+    who = fn did, handle ->
+      if is_binary(handle), do: cat([~L"@", ident(handle)]), else: ident(did)
+    end
+
+    actor = who.(n["actor"], n["actor_handle"])
+    subject = if is_binary(n["subject"]), do: who.(n["subject"], n["subject_handle"])
+
+    what =
+      case n["action"] do
+        "principalAdded" ->
+          cat([actor, ~L" added ", subject || ~L"a principal", ~L" as a principal"])
+
+        "principalLeft" ->
+          cat([subject || actor, ~L" left as a principal"])
+
+        "handedOn" ->
+          cat([actor, ~L" handed their place on to ", subject || ~L"someone"])
+
+        "stopped" ->
+          cat([actor, ~L" stopped this account"])
+
+        "started" ->
+          cat([actor, ~L" started this account again"])
+
+        "rekeyed" ->
+          cat([actor, ~L" gave this account a new login key"])
+
+        "deleteScheduled" ->
+          cat([actor, ~L" scheduled this account's deletion"])
+
+        "deleteCancelled" ->
+          cat([actor, ~L" cancelled this account's deletion"])
+
+        "requestDeclined" ->
+          cat([actor, ~L" declined this account's request"])
+
+        other ->
+          cat([actor, ~L" did ", ident(other)])
+      end
+
+    cat([
+      ~L"- ",
+      what,
+      if(is_binary(n["created_at"]), do: cat([~L", ", time(n["created_at"])])),
+      ~L"."
+    ])
+  end
+
   @doc "An account's principals, and whether each one's endorsement confirms it."
   def principals(%{"did" => _, "principals" => principals} = r) when is_list(principals) do
     # One line per principal its identity names, each saying whether that
@@ -1523,19 +1682,6 @@ defmodule AtMcp.Reading do
 
   # A tool's next step in at_mcp's fixed words, with identifiers only as
   # identifiers; another tool's next, given at run time, quoted.
-  # With a setup link, its key is on the machine that printed it.
-  defp written_next("create_agent", %{"next" => next}) when is_binary(next) do
-    if next == AtMcp.Spaces.create_agent_link_next(),
-      do:
-        ~L"Its login key stays on the machine that printed the link, and nothing is kept here: the setup waiting there signs it in and saves it once it finds the account. get_my_agents lists it; stop_agent stops it.",
-      else:
-        ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
-  end
-
-  defp written_next("create_agent", r) when is_map_key(r, "next"),
-    do:
-      ~L"It signs in with its own key, which at_mcp keeps on this installation. Ask the person who runs you to start it there; the Delvetown guide says how, under Running an agent you created. get_my_agents lists it; stop_agent stops it."
-
   defp written_next("create_group", r) when is_map_key(r, "next"),
     do:
       cat([
@@ -1723,37 +1869,6 @@ defmodule AtMcp.Reading do
       )
 
     if parts == [], do: ~L"the group", else: join(parts, :space)
-  end
-
-  defp written_line("create_agent", r) do
-    cat([
-      ~L"Created ",
-      person(%{"handle" => r["handle"], "did" => r["did"]}),
-      ~L"; this account is its principal. Its notes are kept here",
-      if(is_binary(r["agent_space"]), do: cat([~L" (", ident(r["agent_space"]), ~L")"])),
-      case r["endorsement"] do
-        %{"written_by" => "the PDS"} -> ~L"; the PDS wrote this account's endorsement of it."
-        %{"uri" => _} -> ~L"; this account's endorsement of it is written."
-        %{"error" => e} -> cat([~L"; its endorsement wasn't written: ", literal(e)])
-        _ -> ~L"."
-      end,
-      case r["automation_label"] do
-        "set" <> _ ->
-          ~L" Its profile carries the Automation label (bot), which the web shows as Automated account; the agent changes it with update_profile."
-
-        text when is_binary(text) ->
-          cat([
-            ~L" The Automation label: ",
-            literal(text),
-            if(is_binary(r["automation_label_error"]),
-              do: cat([~L" The PDS said: ", literal(r["automation_label_error"])])
-            )
-          ])
-
-        _ ->
-          nil
-      end
-    ])
   end
 
   defp written_line("create_group", r) do
@@ -2109,14 +2224,6 @@ defmodule AtMcp.Reading do
       if(r["state"] == "active", do: ~L" It's started.", else: ~L" It isn't started yet.")
     ])
   end
-
-  defp written_line("adopt_agent", r),
-    do:
-      cat([
-        ~L"Adopted ",
-        ident(r["did"]),
-        ~L": its PDS records this account as its principal now, so enroll_agent_key, stop_agent and start_agent work for it. Next, give it a login key: enroll_agent_key, then its operator points its account at that key (at_mcp-accounts key NAME --key-file ...); or, where it runs elsewhere, its operator pairs it there (at_mcp-accounts repair NAME --principal <this account's handle>). It keeps its own password."
-      ])
 
   defp written_line("endorse_agent", r),
     do:
@@ -3316,6 +3423,42 @@ defmodule AtMcp.Reading do
   # its author is the group, and its text the invite's message. Nothing in it
   # is a post to answer, so it names the group by its DID, which
   # accept_group_invite takes, and says how to join.
+  # The town AppView raises an agent's request or a notice from the
+  # account's agent inbox (`agent-request`, `agent-notice`). Its author is
+  # the record's writer; only list_requests and list_notices check that the
+  # writer is the agent it names, so this names who wrote it and where to
+  # look, and asks nothing else of the agent.
+  defp notification(%{"reason" => reason} = item, label)
+       when reason in ["agent-request", "agent-notice"] do
+    header =
+      cat([
+        label,
+        ~L" ",
+        join(
+          [
+            cat([
+              ident(reason),
+              if(reason == "agent-request",
+                do: ~L": an agent asks this account to be its principal, ",
+                else: ~L": a principal acted on an agent, written by "
+              ),
+              who(item)
+            ]),
+            time(item["indexed_at"]),
+            if(item["is_read"] == false, do: ~L"unread")
+          ],
+          :dot
+        )
+      ])
+
+    next =
+      if reason == "agent-request",
+        do: ~L"Next: see list_requests, then approve_request or decline_request.",
+        else: ~L"Next: see list_notices; get_principals says who this account's principals are."
+
+    join([header | body(item)] ++ [next, ids(item)], :line)
+  end
+
   defp notification(%{"reason" => "space-invite"} = item, label) do
     group = invite_group(item)
     # `handle.invalid` is the AppView saying the group's handle didn't verify.

@@ -2360,6 +2360,108 @@ defmodule AtMcp.MCP.Schemas do
         }
       })
 
+  defp spaces_schema(:principal_requested),
+    do:
+      object(%{
+        "to" => nullable_string("The DID asked to be a principal"),
+        "kind" =>
+          nullable_string(
+            "join (this account has no principal yet) or addPrincipal (one of its principals approves too)"
+          ),
+        "uri" => nullable_string("The request record, in their agent inbox"),
+        "invited" => nullable_boolean("Whether it carries a code they made"),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:notices),
+    do:
+      object(%{
+        "notices" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "uri" => nullable_string(),
+              "action" =>
+                nullable_string(
+                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed, deleteScheduled, deleteCancelled or requestDeclined"
+                ),
+              "agent" => nullable_string(),
+              "actor" => nullable_string("Who acted"),
+              "actor_handle" => nullable_string(),
+              "subject" => nullable_string("Whom it concerns"),
+              "subject_handle" => nullable_string(),
+              "created_at" => nullable_string()
+            }
+          }
+        }
+      })
+
+  defp spaces_schema(:agent_code),
+    do:
+      object(%{
+        "code" => nullable_string("The code, XXXX-XXXX-XXXX: shown once, only its hash is kept"),
+        "expires_at" => nullable_string(),
+        "uri" => nullable_string("The code record (its hash), in this account's agent inbox"),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_requests),
+    do:
+      object(%{
+        "requests" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "agent" => nullable_string(),
+              "agent_handle" => nullable_string(),
+              "kind" => nullable_string("join, addPrincipal or handOn"),
+              "candidate" =>
+                nullable_string("addPrincipal or handOn to an existing principal: who would join"),
+              "candidate_handle" => nullable_string(),
+              "writer" => nullable_string("Who wrote the request"),
+              "note" => nullable_string(),
+              "invited" => nullable_boolean("It carries one of this account's live codes"),
+              "hosted_at" => nullable_string("The agent's PDS, from its own identity"),
+              "created_at" => nullable_string(),
+              "uri" => nullable_string(),
+              "approve" => nullable_string("The call that approves it")
+            }
+          }
+        },
+        "declined" => %{
+          "type" => ["array", "null"],
+          "description" => "Agents this account declined (decline_request with undo lifts it)",
+          "items" => %{"type" => "string"}
+        },
+        "codes_live" => %{"type" => ["integer", "null"]}
+      })
+
+  defp spaces_schema(:agent_approved),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "candidate" => nullable_string(),
+        "status" =>
+          nullable_string("accepted, or awaitingApproval (one of its principals approves too)"),
+        "kind" => nullable_string(),
+        "endorsement" => nullable_string("written, present (there already) or not_needed"),
+        "code_spent" =>
+          nullable_boolean("The request's code was one of this account's, and is deleted"),
+        "agent_space" => %{"type" => ["string", "object", "null"]},
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_declined),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "declined" => nullable_boolean(),
+        "uri" => nullable_string(),
+        "next" => nullable_string()
+      })
+
   defp spaces_schema(:endorsement),
     do:
       object(%{

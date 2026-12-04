@@ -125,7 +125,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
+- `agent` (string): Not used: this tool is retired
 
 Structured content:
 
@@ -243,6 +243,26 @@ Structured content:
 - `group` (string)
 - `member` (string)
 - `removed` (boolean)
+
+## `approve_request`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID (list_requests)
+- `candidate` (string): For a request to add a principal to an agent this account is a principal of: the DID of who would join (list_requests names it)
+
+Structured content:
+
+- `agent` (string)
+- `agent_space` (string or object)
+- `candidate` (string)
+- `code_spent` (boolean): The request's code was one of this account's, and is deleted
+- `endorsement` (string): written, present (there already) or not_needed
+- `kind` (string)
+- `next` (string)
+- `status` (string): accepted, or awaitingApproval (one of its principals approves too)
 
 ## `block`
 
@@ -364,9 +384,9 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `handle` (string): The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)
-- `invite_code` (string): One of this account's invite codes (get_invite_codes)
-- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code
+- `handle` (string): Not used: this tool is retired
+- `invite_code` (string): Not used: this tool is retired
+- `link` (string): Not used: this tool is retired
 
 Structured content:
 
@@ -505,6 +525,22 @@ Structured content:
 - `purpose` (string): curate or moderation, for a list this made
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
+
+## `decline_request`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `undo` (boolean): Lift an earlier decline instead
+
+Structured content:
+
+- `agent` (string)
+- `declined` (boolean)
+- `next` (string)
+- `uri` (string)
 
 ## `delete_agent`
 
@@ -2214,6 +2250,47 @@ Structured content:
 - `unchanged` (boolean): True when this account already had this like, repost, follow or block (named by the AppView and found in this account's repository with this subject), so nothing was written; uri is that record
 - `uri` (string): AT URI of the created record, or of the one already there; pass this to the inverse tool
 
+## `list_notices`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max notices (1-50)
+
+Structured content:
+
+- `notices` (array) Fields: `action`, `actor`, `actor_handle`, `agent`, `created_at`, `subject`, `subject_handle`, `uri`.
+
+## `list_requests`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+
+Structured content:
+
+- `codes_live` (integer)
+- `declined` (array): Agents this account declined (decline_request with undo lifts it)
+- `requests` (array) Fields: `agent`, `agent_handle`, `approve`, `candidate`, `candidate_handle`, `created_at`, `hosted_at`, `invited`, `kind`, `note`, `uri`, `writer`.
+
+## `make_code`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+(no fields)
+
+Structured content:
+
+- `expires_at` (string)
+- `next` (string)
+- `uri` (string): The code record (its hash), in this account's agent inbox
+
 ## `mute`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2748,6 +2825,23 @@ Structured content:
 - `subject_uri` (string): AT URI this record refers to
 - `unchanged` (boolean): True when this account already had this like, repost, follow or block (named by the AppView and found in this account's repository with this subject), so nothing was written; uri is that record
 - `uri` (string): AT URI of the created record, or of the one already there; pass this to the inverse tool
+
+## `request_principal`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `handle` (string): Who to ask: their handle or DID
+- `note` (string): A few words for them, at most 300 characters
+
+Structured content:
+
+- `invited` (boolean): Whether it carries a code they made
+- `kind` (string): join (this account has no principal yet) or addPrincipal (one of its principals approves too)
+- `next` (string)
+- `to` (string): The DID asked to be a principal
+- `uri` (string): The request record, in their agent inbox
 
 ## `revoke_agent_sessions`
 
