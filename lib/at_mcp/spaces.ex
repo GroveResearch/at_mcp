@@ -9090,6 +9090,8 @@ defmodule AtMcp.Spaces do
   # unknown, and how long it waits between: acceptRequest is idempotent.
   @accept_tries 3
   @accept_wait_ms 1_000
+  # How long it waits when another approval of the same request is running.
+  @accept_busy_ms 3_000
 
   @doc """
   Makes the account's agent inbox if it has none, open to writes by anyone,
@@ -9730,6 +9732,16 @@ defmodule AtMcp.Spaces do
       {:error, %Failure{kind: :indeterminate}} when tries > 1 ->
         sleep.(@accept_wait_ms)
         accept_request(session, names, agent, body, sleep, tries - 1)
+
+      # Another approval of the same request is running at the PDS: not a
+      # refusal. Asked again a few seconds later; still running after the
+      # last try, it is said as not known yet, and the endorsement stays.
+      {:error, %Failure{detail: "AcceptInProgress"}} when tries > 1 ->
+        sleep.(@accept_busy_ms)
+        accept_request(session, names, agent, body, sleep, tries - 1)
+
+      {:error, %Failure{detail: "AcceptInProgress"} = f} ->
+        {:error, %{f | kind: :indeterminate}}
 
       other ->
         other

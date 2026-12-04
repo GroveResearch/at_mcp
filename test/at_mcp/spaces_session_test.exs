@@ -10225,6 +10225,28 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
 
       assert length(for {:agent_route, :accept, _} <- receive_all(), do: 1) == 3
+
+      # Another approval of the same request running: asked again, and
+      # never a refusal that takes the endorsement back.
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [
+        {400, "AcceptInProgress"},
+        %{status: "accepted"}
+      ])
+
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "AcceptInProgress"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
     end
 
     test "an existing principal approving a candidate endorses nothing new and names the candidate",
