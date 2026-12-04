@@ -767,6 +767,9 @@ defmodule AtMcp.AccountSetup do
             line
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
+      # The reload's own word for the account ("unavailable", waiting) stays
+      # in applied_note and reason; `status` is the signup's: pendingApproval.
+      |> Map.put(:status, joined.status)
       |> then(fn result ->
         # What finish_setup says is left stays; otherwise what comes next is
         # the principal's approval.

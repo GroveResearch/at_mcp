@@ -522,6 +522,9 @@ defmodule AtMcp.JoinTest do
     {:ok, [saved]} = AtMcp.AccountConfig.load(path)
     assert saved["wake"] == %{"command" => "run-agent --inbox scout"}
     assert result.reason == "pending_approval"
+    # The signup's own status, not the reload row's "unavailable" (staging
+    # rd-20261204-0734-l7, check 1a).
+    assert result.status == "pendingApproval"
     # Reloading changes nothing for an agent waiting: it isn't left to do.
     refute Map.has_key?(result, :left)
     assert result.next =~ "Waiting for boss.example"
