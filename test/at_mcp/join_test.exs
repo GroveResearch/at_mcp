@@ -762,6 +762,23 @@ defmodule AtMcp.JoinTest do
     assert AtMcp.Join.Pending.get(@agent)
   end
 
+  test "--cancel of an account the PDS deleted reads its AccountNotFound and forgets it", %{
+    path: path
+  } do
+    signed_up(path)
+
+    # As the PDS answers getJoinStatus for an account it no longer hosts:
+    # the refusal names itself in its body, through the real status read.
+    assert {:ok, %{status: "cancelled"}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing:
+                 fakes(status: {:error, {:http, 400, %{"error" => "AccountNotFound"}}})
+             )
+
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+    assert AtMcp.Join.Pending.get(@agent) == nil
+  end
+
   test "--cancel of a signup whose outcome wasn't known discards its kept key", %{path: path} do
     assert {:error, %Failure{kind: :indeterminate}} =
              AtMcp.AccountSetup.execute(setup_args(path, []),

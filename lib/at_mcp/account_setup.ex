@@ -811,18 +811,7 @@ defmodule AtMcp.AccountSetup do
          {:ok, current} <- find(accounts, id),
          did = current["did"],
          entry when is_map(entry) <- AtMcp.Join.Pending.get(did) || {:error, {:not_joining, id}},
-         status = Keyword.get(dependencies, :join_status, &AtMcp.Join.status/3),
-         {:ok, state} <-
-           pairing(dependencies, fn deps ->
-             # The PDS's refusal names itself (AccountNotFound) in its body,
-             # which the pairing's plain GET drops.
-             deps =
-               if Keyword.has_key?(dependencies, :pairing),
-                 do: deps,
-                 else: %{deps | get_json: &AtMcp.Join.get_json/1}
-
-             status.(current["service"], did, deps)
-           end) do
+         {:ok, state} <- join_status(dependencies, current) do
       case state.status do
         "active" ->
           with :ok <- node_ready(dependencies, :always),
@@ -905,6 +894,23 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Where the account's join stands at its PDS (`AtMcp.Join.status/3`),
+  # for --resume and --cancel alike. The PDS's refusal names itself
+  # (AccountNotFound) in its body, which the pairing's plain GET drops, so
+  # the GET that keeps it is used.
+  defp join_status(dependencies, current) do
+    status = Keyword.get(dependencies, :join_status, &AtMcp.Join.status/3)
+
+    pairing(dependencies, fn deps ->
+      deps =
+        if Keyword.has_key?(dependencies, :pairing),
+          do: deps,
+          else: %{deps | get_json: &AtMcp.Join.get_json/1}
+
+      status.(current["service"], current["did"], deps)
+    end)
+  end
+
   # A signup whose outcome wasn't known leaves only its kept key
   # (`join-NAME.json`) and no account: --cancel discards that key, so the
   # next setup starts with a new one (another principal or handle).
@@ -914,21 +920,38 @@ defmodule AtMcp.AccountSetup do
         found
 
       error ->
-        if File.exists?(join_key_file(id)) do
+        if File.exists?(join_key_file(id)),
+          do: discard_kept_key(id),
+          else: error
+    end
+  end
+
+  # Under the signup's lock, so a cancel never takes the key of a signup
+  # running now.
+  defp discard_kept_key(id) do
+    lock = join_key_file(id) <> ".lock"
+
+    case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
+      {:ok, held} ->
+        try do
           File.rm(join_key_file(id))
           {:error, {:join_key_discarded, id}}
-        else
-          error
+        after
+          AtMcp.NativeLock.unflock(held)
         end
+
+      {:error, :eagain} ->
+        {:error, :pairing_busy}
+
+      _ ->
+        {:error, :pairing_state_unreadable}
     end
   end
 
   # The PDS's own word: an agent already let in is never cancelled here, and
   # one whose state can't be read now isn't either.
   defp not_approved(id, current, dependencies) do
-    status = Keyword.get(dependencies, :join_status, &AtMcp.Join.status/3)
-
-    case pairing(dependencies, &status.(current["service"], current["did"], &1)) do
+    case join_status(dependencies, current) do
       {:ok, %{status: "active"}} ->
         _ = AtMcp.Join.Pending.delete(current["did"])
         {:error, {:join_already_active, id}}

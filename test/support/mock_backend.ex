@@ -584,6 +584,26 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:set_group_notifications, [group, level]),
     do: %{group: %{did: group}, level: level}
 
+  # The checks before request_principal's and approve_request's writes, as
+  # endorse_check's: what the write step takes.
+  defp spaces_summary(:request_check, [who, code, note]),
+    do: %{who: who, candidate: who, code: code, note: note}
+
+  defp spaces_summary(:request_write, [%{candidate: who}]),
+    do: spaces_summary(:request_principal, [who])
+
+  defp spaces_summary(:approve_check, [agent, candidate, invite_code]),
+    do: %{
+      agent: agent,
+      candidate: candidate,
+      invite_code: invite_code,
+      request: %{kind: "join"},
+      codes: []
+    }
+
+  defp spaces_summary(:approve_write, [%{agent: agent}]),
+    do: spaces_summary(:approve_request, [agent])
+
   defp spaces_summary(:request_principal, [who | _]),
     do: %{
       to: who,
