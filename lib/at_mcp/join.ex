@@ -130,6 +130,16 @@ defmodule AtMcp.Join do
         |> put_present("code", opts[:code] && normalize_code(opts[:code]))
 
       case post.(base <> "/xrpc/" <> method, body) do
+        # The same key, handle and principal again, for an account whose
+        # request lapsed: the PDS is deleting it. A new key starts over.
+        {:ok, %{"did" => "did:" <> _, "status" => "lapsed"}} ->
+          {:error,
+           Failure.new(:refused,
+             detail: :join_lapsed,
+             message:
+               "Nothing was made: this key's earlier signup lapsed (nobody approved it within 7 days), and the PDS is deleting that account. Delete #{opts.key_file} and run setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
+           )}
+
         {:ok, %{"did" => "did:" <> _ = did} = answer} ->
           {:ok,
            %{

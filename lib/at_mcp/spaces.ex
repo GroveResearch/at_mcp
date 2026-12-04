@@ -732,7 +732,7 @@ defmodule AtMcp.Spaces do
        %{
          f
          | message:
-             "The place for this agent's notes (#{space}) doesn't exist yet: its principal's at_mcp makes it when it creates the agent, or the principal can make it."
+             "The place for this agent's notes (#{space}) doesn't exist yet: its principal's at_mcp makes it when it lets the agent in (approve_request); a principal who approved it in the app hasn't one made yet, and notes wait until it is."
        }}
 
   defp missing_state_space(result, _space), do: result
@@ -9110,8 +9110,16 @@ defmodule AtMcp.Spaces do
   end
 
   defp ensure_agent_inbox(session) do
-    space = agent_inbox_uri(Session.did(session))
-    readers = for r <- inbox_readers(), do: %{did: r, read: true, write: false}
+    did = Session.did(session)
+    space = agent_inbox_uri(did)
+
+    # The town AppView is listed as a reader as on the invite inbox, and
+    # never once the account took the reader off (`reader_veto/1`, which
+    # `at_mcp-accounts inbox NAME --remove-reader` records).
+    readers =
+      if reader_veto(did) == :none,
+        do: for(r <- inbox_readers(), do: %{did: r, read: true, write: false}),
+        else: []
 
     case helper(session, "space.get", %{space: space}) do
       {:ok, _} ->
@@ -9181,6 +9189,7 @@ defmodule AtMcp.Spaces do
          :ok <- if(candidate == me, do: invalid("who", "is this account itself"), else: :ok),
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
+         :ok <- no_principal_yet(claimed),
          {:ok, session} <- agent_inbox_session(session) do
       kind = if claimed == [], do: "join", else: "addPrincipal"
 
@@ -9263,6 +9272,21 @@ defmodule AtMcp.Spaces do
          )}
     end
   end
+
+  # Step 1 of the agent model lets an agent ask for its first principal
+  # only: adding a principal to an agent that has one waits until it is
+  # decided how such an agent proves its request (#pds-agent-keys,
+  # 2026-12-04 02:46), and the PDS refuses it meanwhile.
+  defp no_principal_yet([]), do: :ok
+
+  defp no_principal_yet(claimed),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :add_principal_not_open,
+         message:
+           "Nothing was sent: this account has a principal already (#{Enum.join(claimed, ", ")}), and adding another isn't open on Delvetown yet. Its principals can hand their place on instead, once that is open."
+       )}
 
   defp not_already_principal(candidate, claimed, who) do
     if candidate in claimed,
@@ -9412,6 +9436,7 @@ defmodule AtMcp.Spaces do
       shown =
         requests
         |> Enum.reject(&MapSet.member?(declined, &1.agent))
+        |> Enum.filter(&hand_on_from_principal?(session, &1))
         |> Enum.sort_by(& &1.created_at, :desc)
         |> Enum.take(@requests_listed)
 
@@ -9491,6 +9516,19 @@ defmodule AtMcp.Spaces do
       end
   end
 
+  # A handOn is offered by one of the agent's principals: anyone may write
+  # into an inbox, so one whose writer the agent's identity doesn't name
+  # (agent-of) isn't listed. The PDS checks the live pair when it is
+  # accepted; an identity that can't be read now leaves it out until it can.
+  defp hand_on_from_principal?(session, %{kind: "handOn", agent: agent, writer: writer}) do
+    case resolve_did_doc(session, agent) do
+      {:ok, doc} -> "https://ident.link/agent-of/" <> writer in (doc["alsoKnownAs"] || [])
+      _ -> false
+    end
+  end
+
+  defp hand_on_from_principal?(_session, _request), do: true
+
   defp live_code?(%{"expiresAt" => at}, now) when is_binary(at) do
     case DateTime.from_iso8601(at) do
       {:ok, t, _} -> DateTime.compare(t, now) == :gt
@@ -9527,7 +9565,7 @@ defmodule AtMcp.Spaces do
   it is one of this account's, is deleted once it is accepted: it works
   once.
   """
-  def approve_request(session, agent, candidate \\ nil, deps \\ %{}) do
+  def approve_request(session, agent, candidate \\ nil, invite_code \\ nil, deps \\ %{}) do
     me = Session.did(session)
     sleep = Map.get(deps, :sleep, &Process.sleep/1)
 
@@ -9541,7 +9579,12 @@ defmodule AtMcp.Spaces do
          {:ok, request} <- request_for(requests, agent, candidate),
          :ok <- not_declined(declined, agent),
          {:ok, endorsed} <- approver_endorsement(session, me, agent, candidate) do
-      body = %{"agent" => agent} |> put_present("candidate", candidate)
+      # Letting a new agent in spends one of this account's Town invites: its
+      # own PDS picks one; an approver hosted elsewhere names it.
+      body =
+        %{"agent" => agent}
+        |> put_present("candidate", candidate)
+        |> put_present("inviteCode", invite_code)
 
       case accept_request(session, names, agent, body, sleep) do
         {:ok, answer} ->
@@ -9574,7 +9617,7 @@ defmodule AtMcp.Spaces do
              | kind: :refused,
                detail: :no_invite_available,
                message:
-                 "This account has no Town invite left, and letting a new agent in spends one, so the request is still waiting. Your endorsement is kept; once you have an invite (get_invite_codes), approve_request again."
+                 "This account has no Town invite left, and letting a new agent in spends one, so the request is still waiting. Your endorsement is kept; once you have an invite (get_invite_codes), approve_request again (an account hosted elsewhere names it: invite_code)."
            }}
 
         {:error, %Failure{kind: :refused} = f} ->
@@ -9794,6 +9837,14 @@ defmodule AtMcp.Spaces do
         "AgentDeclined" ->
           {:agent_declined,
            "you have declined #{agent}. Lift that first (decline_request with undo: true), then approve_request."}
+
+        "NotYetSupported" ->
+          {:add_principal_not_open,
+           "adding a principal to an agent that has one isn't open on Delvetown yet. A new agent's join, and a hand-off, still work."}
+
+        "RemoteHandOnUnsupported" ->
+          {:remote_hand_on_unsupported,
+           "the principal handing on its place is hosted on another PDS, and the agent's PDS doesn't take a hand-off from there yet. They hand it on from an account on the agent's own PDS, or ask the agent to send you an addPrincipal request (its request_principal)."}
 
         "AccountNotFound" ->
           {:agent_not_found,

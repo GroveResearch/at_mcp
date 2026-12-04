@@ -89,7 +89,8 @@
     "approve_request": {
       "arguments": {
         "agent": "string",
-        "candidate": "string"
+        "candidate": "string",
+        "invite_code": "string"
       },
       "required": [
         "agent"

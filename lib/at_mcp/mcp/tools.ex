@@ -948,6 +948,8 @@ defmodule AtMcp.MCP.Tools do
     no_agent_inbox:
       ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
     already_principal: ~L"Don't ask again: they are on this account's identity already.",
+    add_principal_not_open:
+      ~L"Trying again will not help until Delvetown opens adding a principal to an agent that has one.",
     request_not_found:
       ~L"Trying again will not help: list_requests shows the requests that are waiting.",
     agent_declined:
@@ -963,6 +965,7 @@ defmodule AtMcp.MCP.Tools do
     agent_host_unknown: ~L"Trying again will not help until the agent's identity names its PDS.",
     no_invite_available:
       ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
+    remote_hand_on_unsupported: ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
     tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 
