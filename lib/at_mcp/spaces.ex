@@ -10254,6 +10254,11 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
           final_refusal(session, f, agent, candidate, endorsed)
 
+        # Its own host refused the service auth: nothing was decided, and the
+        # endorsement stays.
+        {:error, %Failure{detail: :remote_auth_refused} = f} ->
+          {:error, f}
+
         {:error, %Failure{kind: :auth_refused} = f} ->
           {:error,
            %{
@@ -10401,15 +10406,28 @@ defmodule AtMcp.Spaces do
         url = target.origin <> "/xrpc/" <> method
 
         call = fn ->
-          with {:ok, token} <-
-                 AtMcp.ATProto.ServiceAuth.issue_for(
-                   minting,
-                   target.did <> "#atproto_pds",
-                   method
-                 ) do
-            if target.ours,
-              do: http(:post, url, token, body),
-              else: host_http(:post, url, token, body, false)
+          case AtMcp.ATProto.ServiceAuth.issue_for(minting, target.did <> "#atproto_pds", method) do
+            {:ok, token} ->
+              if target.ours,
+                do: http(:post, url, token, body),
+                else: host_http(:post, url, token, body, false)
+
+            # This account's own host wouldn't give it service auth for the
+            # agent's PDS: nothing reached that PDS, and approving again won't
+            # help until its host does (as `request_write/2` says it).
+            {:error, reason} ->
+              f = to_failure(reason)
+
+              if f.kind == :indeterminate,
+                do: {:error, f},
+                else:
+                  {:error,
+                   Failure.new(:refused,
+                     status: f.status,
+                     detail: :remote_auth_refused,
+                     message:
+                       "Not approved: this account's own host didn't give it service auth for the agent's PDS (#{failure_text(f)}), so nothing reached it. Your endorsement is kept. Its host decides that: sign the account in again so its session asks for it (at_mcp-accounts login NAME), or approve from an account on the agent's PDS."
+                   )}
           end
         end
 

@@ -10533,6 +10533,24 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:elsewhere_accept, %{"agent" => @newcomer}}
       refute_received {:agent_route, :accept, _}
+
+      # This account's own host refusing it that service auth: said as that,
+      # with its own code, nothing sent to the agent's PDS, and the
+      # endorsement kept (code review of #480).
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_auth_refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "endorsement is kept"
+      refute_received {:elsewhere_accept, _}
+      refute withdrawn?(receive_requests())
     end
 
     test "an endorsement that couldn't be read is written again, and never withdrawn after a refusal",
