@@ -334,7 +334,7 @@ defmodule AtMcp.AccountSetup do
   defp dispatch(["setup", id], opts, dependencies) do
     cond do
       opts[:resume] -> resume_join(id, opts, dependencies)
-      opts[:cancel] -> cancel_join(id, opts)
+      opts[:cancel] -> cancel_join(id, opts, dependencies)
       true -> sign_up(id, opts, dependencies)
     end
   end
@@ -651,7 +651,29 @@ defmodule AtMcp.AccountSetup do
   # the PDS answers the same account (same key and handle).
   defp join_key_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "join-#{id}.json")
 
+  # One signup per NAME at a time: two at once would each make a key at
+  # `join-NAME.json`, and the account saved for one could hold the other's.
   defp sign_up(id, opts, dependencies) do
+    lock = join_key_file(id) <> ".lock"
+
+    case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
+      {:ok, held} ->
+        try do
+          File.chmod(lock, 0o600)
+          sign_up_locked(id, opts, dependencies)
+        after
+          AtMcp.NativeLock.unflock(held)
+        end
+
+      {:error, :eagain} ->
+        {:error, :pairing_busy}
+
+      _ ->
+        {:error, :pairing_state_unreadable}
+    end
+  end
+
+  defp sign_up_locked(id, opts, dependencies) do
     pending_key = join_key_file(id)
 
     with :ok <- node_ready(dependencies, :always),
@@ -849,15 +871,19 @@ defmodule AtMcp.AccountSetup do
   # the waiting record. The PDS's account stays switched off and lapses on
   # its own after 7 days; if the principal approves it meanwhile, it has no
   # key anywhere, and they delete it.
-  defp cancel_join(id, opts) do
+  defp cancel_join(id, opts, dependencies) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
-         {:ok, current} <- find(accounts, id),
+         {:ok, current} <- find_or_unsaved(accounts, id),
          did = current["did"],
          %{} <- AtMcp.Join.Pending.get(did) || {:error, {:not_joining, id}},
+         # An agent its principal approved runs on this key: never taken.
+         :ok <- not_approved(id, current, dependencies),
          {:ok, _} <- AccountConfig.remove(path(opts), id),
          :ok <- AtMcp.Join.Pending.delete(did) do
       if is_binary(current["key_file"]), do: File.rm(current["key_file"])
       AtMcp.Grants.revoke_account(id, path: grants_path(opts))
+
+      _ = File.rm(join_key_file(id))
 
       {:ok,
        %{
@@ -868,8 +894,54 @@ defmodule AtMcp.AccountSetup do
          next: reload_message()
        }}
     else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :usage}
+      {:error, {:join_key_discarded, _} = discarded} ->
+        {:ok, %{status: "discarded", message: message(discarded)}}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _ ->
+        {:error, :usage}
+    end
+  end
+
+  # A signup whose outcome wasn't known leaves only its kept key
+  # (`join-NAME.json`) and no account: --cancel discards that key, so the
+  # next setup starts with a new one (another principal or handle).
+  defp find_or_unsaved(accounts, id) do
+    case find(accounts, id) do
+      {:ok, _} = found ->
+        found
+
+      error ->
+        if File.exists?(join_key_file(id)) do
+          File.rm(join_key_file(id))
+          {:error, {:join_key_discarded, id}}
+        else
+          error
+        end
+    end
+  end
+
+  # The PDS's own word: an agent already let in is never cancelled here, and
+  # one whose state can't be read now isn't either.
+  defp not_approved(id, current, dependencies) do
+    status = Keyword.get(dependencies, :join_status, &AtMcp.Join.status/3)
+
+    case pairing(dependencies, &status.(current["service"], current["did"], &1)) do
+      {:ok, %{status: "active"}} ->
+        _ = AtMcp.Join.Pending.delete(current["did"])
+        {:error, {:join_already_active, id}}
+
+      {:ok, _} ->
+        :ok
+
+      # Gone at the PDS (lapsed and deleted): nothing there to keep.
+      {:error, %AtMcp.Effects.Failure{detail: :join_account_gone}} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -2692,6 +2764,14 @@ defmodule AtMcp.AccountSetup do
   defp message({:join_waiting, id}),
     do:
       "#{id} has signed up already and is waiting for its principal. See where it stands: at_mcp-accounts setup #{id} --resume (or forget it: setup #{id} --cancel)."
+
+  defp message({:join_already_active, id}),
+    do:
+      "#{id}'s principal has approved it, so it isn't cancelled: it runs on this key. Run at_mcp-accounts setup #{id} --resume (or reload) to start it; remove it with at_mcp-accounts remove #{id} if you mean to."
+
+  defp message({:join_key_discarded, id}),
+    do:
+      "#{id} was never saved here (its signup's outcome wasn't known), so only its kept key was there; it is discarded. The next setup #{id} makes a new key. If an account was made with the old one, it stays switched off and lapses after 7 days."
 
   defp message({:not_joining, id}),
     do:

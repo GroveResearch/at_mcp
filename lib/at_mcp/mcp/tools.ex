@@ -953,6 +953,7 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
     remote_hand_on_unsupported:
       ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
+    accept_auth_refused: ~L"Trying again may help once; if it is refused again, it won't.",
     tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 
@@ -973,6 +974,20 @@ defmodule AtMcp.MCP.Tools do
         ~L"). stop_agent and start_agent still work for it."
       ]),
       stop(~L"Trying again will not help."),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
+  # An approval the agent's PDS didn't settle: approving again is safe.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :accept_not_done} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "accept_not_done",
+      cat([~L"error: ", own_words(refusal)]),
+      wait(30),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
     )
   end

@@ -1249,6 +1249,8 @@ defmodule AtMcp.Effects do
   # said as retryable with nothing sent, never as an unknown outcome.
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
+    request_principal: {:request_check, :request_write},
+    approve_request: {:approve_check, :approve_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join}
   }

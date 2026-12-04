@@ -9182,6 +9182,16 @@ defmodule AtMcp.Spaces do
   `who` made for it, if any; `note` a few words for them (300 at most).
   """
   def request_principal(session, who, code \\ nil, note \\ nil) do
+    with {:ok, checked} <- request_check(session, who, code, note),
+         do: request_write(session, checked)
+  end
+
+  @doc """
+  The reads `request_principal/4` makes before it writes, on their own:
+  `AtMcp.Effects` runs them first, so what can't be read now is said as
+  retryable with nothing sent, never as a write whose outcome is unknown.
+  """
+  def request_check(session, who, code \\ nil, note \\ nil) do
     me = Session.did(session)
 
     with {:ok, _} <- names(),
@@ -9192,47 +9202,47 @@ defmodule AtMcp.Spaces do
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
          :ok <- no_principal_yet(claimed),
-         {:ok, session} <- agent_inbox_session(session) do
-      kind = if claimed == [], do: "join", else: "addPrincipal"
+         {:ok, _session} <- agent_inbox_session(session) do
+      {:ok, %{who: who, candidate: candidate, code: code, note: note}}
+    end
+  end
 
-      record =
-        %{"kind" => kind, "agent" => me, "createdAt" => now_ms_iso()}
-        |> put_present("code", code && AtMcp.Join.normalize_code(code))
-        |> put_present("note", note)
+  @doc "The request itself, for one `request_check/4` passed."
+  def request_write(session, %{who: who, candidate: candidate, code: code, note: note}) do
+    me = Session.did(session)
 
-      case helper(session, "space.records.put", %{
-             space: agent_inbox_uri(candidate),
-             collection: agent_collection("request"),
-             rkey: me,
-             record: record
-           }) do
-        {:ok, written} ->
-          {:ok,
-           %{
-             to: candidate,
-             kind: kind,
-             uri: written["uri"],
-             invited: is_binary(code),
-             next:
-               if(kind == "join",
-                 do:
-                   "#{who} sees it on their Agents page and in their notifications. Once they approve it, their DID is on this account's identity as its principal, and a principalAdded notice arrives (list_notices). Asking again replaces this request.",
-                 else:
-                   "#{who} accepts it first; then one of this account's principals (#{Enum.join(claimed, ", ")}) approves it too. A principalAdded notice says when it is done (list_notices)."
-               )
-           }}
+    record =
+      %{"kind" => "join", "agent" => me, "createdAt" => now_ms_iso()}
+      |> put_present("code", code && AtMcp.Join.normalize_code(code))
+      |> put_present("note", note)
 
-        {:error, %Failure{detail: "SpaceNotFound"}} ->
-          {:error,
-           Failure.new(:refused,
-             detail: :no_agent_inbox,
-             message:
-               "Nothing was sent: #{who} has no agent inbox yet, so no request can reach them. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
-           )}
+    case helper(session, "space.records.put", %{
+           space: agent_inbox_uri(candidate),
+           collection: agent_collection("request"),
+           rkey: me,
+           record: record
+         }) do
+      {:ok, written} ->
+        {:ok,
+         %{
+           to: candidate,
+           kind: "join",
+           uri: written["uri"],
+           invited: is_binary(code),
+           next:
+             "#{who} sees it on their Agents page and in their notifications. Once they approve it, their DID is on this account's identity as its principal, and a principalAdded notice arrives (list_notices). Asking again replaces this request."
+         }}
 
-        {:error, f} ->
-          {:error, to_failure(f)}
-      end
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :no_agent_inbox,
+           message:
+             "Nothing was sent: #{who} has no agent inbox yet, so no request can reach them. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
+         )}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
     end
   end
 
@@ -9568,51 +9578,69 @@ defmodule AtMcp.Spaces do
   once.
   """
   def approve_request(session, agent, candidate \\ nil, invite_code \\ nil, deps \\ %{}) do
-    me = Session.did(session)
-    sleep = Map.get(deps, :sleep, &Process.sleep/1)
+    with {:ok, checked} <- approve_check(session, agent, candidate, invite_code),
+         do: approve_write(session, Map.put(checked, :deps, deps))
+  end
 
-    with {:ok, names} <- names(),
+  @doc """
+  The reads `approve_request/5` makes before it writes, on their own (as
+  `request_check/4`): the request in this account's inbox, from the agent
+  itself, and not declined.
+  """
+  def approve_check(session, agent, candidate \\ nil, invite_code \\ nil) do
+    me = Session.did(session)
+
+    with {:ok, _} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :approve_request),
          :ok <- if(is_nil(candidate), do: :ok, else: did_arg(candidate, "candidate") |> ok_only()),
          {:ok, session} <- agent_inbox_session(session),
          {:ok, records} <- inbox_records(session, me),
          {requests, declined, codes} = inbox_parts(records, me),
+         requests = Enum.filter(requests, &hand_on_from_principal?(session, &1)),
          {:ok, request} <- request_for(requests, agent, candidate),
-         :ok <- not_declined(declined, agent),
+         :ok <- not_declined(declined, agent) do
+      {:ok,
+       %{
+         agent: agent,
+         candidate: candidate,
+         invite_code: invite_code,
+         request: request,
+         codes: codes
+       }}
+    end
+  end
+
+  # The PDS's refusals that settle the request: the endorsement this call
+  # wrote is withdrawn, since a pair only one side states counts as nothing.
+  # Any other answer (NotEndorsed, AcceptInProgress, NoInviteAvailable, a
+  # rate limit, a refused token, an answer that can't be read) leaves the
+  # request where it was, and the endorsement with it.
+  @final_refusals ~w(RequestNotFound RequestLapsed AgentDeclined AlreadyHasPrincipal NotAPrincipal CandidateNotEndorsed NotYetSupported RemoteHandOnUnsupported AccountNotFound)
+
+  @doc "The approval itself, for a request `approve_check/4` found."
+  def approve_write(session, %{agent: agent, candidate: candidate} = checked) do
+    me = Session.did(session)
+    deps = Map.get(checked, :deps, %{})
+    sleep = Map.get(deps, :sleep, &Process.sleep/1)
+
+    with {:ok, names} <- names(),
          {:ok, endorsed} <- approver_endorsement(session, me, agent, candidate) do
       # Letting a new agent in spends one of this account's Town invites: its
       # own PDS picks one; an approver hosted elsewhere names it.
       body =
         %{"agent" => agent}
         |> put_present("candidate", candidate)
-        |> put_present("inviteCode", invite_code)
+        |> put_present("inviteCode", checked[:invite_code])
 
       case accept_request(session, names, agent, body, sleep) do
-        {:ok, answer} ->
-          spent = spend_code(session, me, request, codes)
-          status = answer["status"] || "accepted"
+        {:ok, %{"status" => status}} when status in ["accepted", "awaitingApproval"] ->
+          approved(session, me, checked, status, endorsed)
 
-          # Its notes' home, as the retired create_agent made it:
-          # the space under this account, with the agent a member.
-          notes =
-            if status == "accepted" and is_nil(candidate) and request.kind == "join",
-              do: make_agent_space(session, agent)
-
-          {:ok,
-           %{
-             agent: agent,
-             status: status,
-             kind: request.kind,
-             endorsement: endorsed,
-             code_spent: spent
-           }
-           |> put_present(:candidate, candidate)
-           |> put_present(:agent_space, notes)
-           |> Map.put(:next, approved_next(status, request, candidate))}
+        {:ok, _unreadable} ->
+          {:error, not_done(agent, "its answer didn't say whether it accepted")}
 
         {:error, %Failure{detail: "NoInviteAvailable"} = f} ->
-          # Not final: the request stays, and so does the endorsement.
           {:error,
            %{
              f
@@ -9622,18 +9650,85 @@ defmodule AtMcp.Spaces do
                  "This account has no Town invite left, and letting a new agent in spends one, so the request is still waiting. Your endorsement is kept; once you have an invite (get_invite_codes), approve_request again (an account hosted elsewhere names it: invite_code)."
            }}
 
-        {:error, %Failure{kind: :refused} = f} ->
-          undone = if endorsed == "written", do: withdraw_endorsement(session, agent)
-          {:error, accept_refusal(f, agent, candidate, undone)}
+        {:error, %Failure{detail: "NotEndorsed"} = f} ->
+          {:error, accept_refusal(f, agent, candidate, nil)}
 
-        {:error, f} ->
+        {:error, %Failure{detail: "RequestNotFound"} = f} ->
+          # Another approval may have used the request up just now: an
+          # agent whose identity names who was to join is let in, and the
+          # endorsement it needs stays.
+          if names_principal?(session, agent, candidate || me),
+            do: approved(session, me, checked, "accepted", endorsed),
+            else: final_refusal(session, f, agent, candidate, endorsed)
+
+        {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
+          final_refusal(session, f, agent, candidate, endorsed)
+
+        {:error, %Failure{kind: :auth_refused} = f} ->
           {:error,
            %{
-             to_failure(f)
-             | message:
-                 "It isn't known whether the agent was let in: the agent's PDS didn't answer (#{failure_text(to_failure(f))}). Your endorsement is kept. approve_request again is safe: it answers accepted if it was."
+             f
+             | kind: :refused,
+               detail: :accept_auth_refused,
+               message:
+                 "Not approved: the agent's PDS didn't take this account's service auth (#{failure_text(f)}). Nothing changed there, and your endorsement is kept. Try again; if it is refused again, the agent's PDS may not accept this account's PDS."
            }}
+
+        {:error, f} ->
+          {:error, not_done(agent, failure_text(to_failure(f)))}
       end
+    end
+  end
+
+  defp approved(
+         session,
+         me,
+         %{agent: agent, candidate: candidate, request: request} = checked,
+         status,
+         endorsed
+       ) do
+    spent = spend_code(session, me, request, checked.codes)
+
+    # Its notes' home, as the retired create_agent made it: the space
+    # under this account, with the agent a member.
+    notes =
+      if status == "accepted" and is_nil(candidate) and request.kind == "join",
+        do: make_agent_space(session, agent)
+
+    {:ok,
+     %{
+       agent: agent,
+       status: status,
+       kind: request.kind,
+       endorsement: endorsed,
+       code_spent: spent
+     }
+     |> put_present(:candidate, candidate)
+     |> put_present(:agent_space, notes)
+     |> Map.put(:next, approved_next(status, request, candidate))}
+  end
+
+  defp final_refusal(session, f, agent, candidate, endorsed) do
+    undone = if endorsed == "written", do: withdraw_endorsement(session, agent)
+    {:error, accept_refusal(f, agent, candidate, undone)}
+  end
+
+  # Not settled either way: acceptRequest is idempotent, so approving again
+  # is safe, and the endorsement stays. Said as a refusal to try again, not
+  # as a write whose outcome is unknown: nothing about the request is lost.
+  defp not_done(agent, why),
+    do:
+      Failure.new(:refused,
+        detail: :accept_not_done,
+        message:
+          "Not approved yet: the agent's PDS didn't settle it (#{why}). Your endorsement is kept, and approve_request again is safe: it answers accepted if #{agent} was let in meanwhile."
+      )
+
+  # Whether the agent's identity names `who` as its principal (agent-of).
+  defp names_principal?(session, agent, who) do
+    case resolve_did_doc(session, agent) do
+      {:ok, doc} -> ("https://ident.link/agent-of/" <> who) in (doc["alsoKnownAs"] || [])
+      _ -> false
     end
   end
 
@@ -9673,14 +9768,17 @@ defmodule AtMcp.Spaces do
   defp approver_endorsement(_session, _me, _agent, candidate) when is_binary(candidate),
     do: {:ok, "not_needed"}
 
+  # Marked "written" only where the endorsement was read as missing: one
+  # that couldn't be read now is written again (a put, the same record) but
+  # never withdrawn after, since it may be one this account wrote before.
   defp approver_endorsement(session, me, agent, nil) do
     case endorsement(session, me, agent) do
       "confirmed" ->
         {:ok, "present"}
 
-      _ ->
+      read ->
         case write_endorsement(session, agent) do
-          {:ok, _} -> {:ok, "written"}
+          {:ok, _} -> {:ok, if(read == "not_endorsed", do: "written", else: "rewritten")}
           {:error, f} -> {:error, to_failure(f)}
         end
     end
@@ -9714,7 +9812,11 @@ defmodule AtMcp.Spaces do
 
         call = fn ->
           with {:ok, token} <-
-                 AtMcp.ATProto.ServiceAuth.issue_for(minting, target.did <> "#atproto_pds", method) do
+                 AtMcp.ATProto.ServiceAuth.issue_for(
+                   minting,
+                   target.did <> "#atproto_pds",
+                   method
+                 ) do
             if target.ours,
               do: http(:post, url, token, body),
               else: host_http(:post, url, token, body, false)
@@ -9746,6 +9848,12 @@ defmodule AtMcp.Spaces do
       {:error, %Failure{detail: "AcceptInProgress"} = f} ->
         {:error, %{f | kind: :indeterminate}}
 
+      # The PDS hasn't seen the endorsement just written yet: asked again
+      # once it may have.
+      {:error, %Failure{detail: "NotEndorsed"}} when tries > 1 ->
+        sleep.(@accept_busy_ms)
+        accept_request(session, names, agent, body, sleep, 1)
+
       other ->
         other
     end
@@ -9761,7 +9869,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :agent_host_unknown,
          message:
-           "Nothing was accepted: #{agent}'s identity names no PDS, so there is nowhere to accept it. Your endorsement is kept; check the DID."
+           "Nothing was accepted: #{agent}'s identity names no PDS, so there is nowhere to accept it. Check the DID."
        )}
 
   # Where acceptRequest goes, and the audience its service auth names. The
@@ -9853,7 +9961,7 @@ defmodule AtMcp.Spaces do
 
         "NotEndorsed" ->
           {:not_endorsed,
-           "the agent's PDS doesn't see your endorsement of #{agent} yet. Wait a moment for it to be seen, then approve_request again."}
+           "the agent's PDS doesn't see your endorsement of #{agent} yet. Your endorsement is kept: wait a moment for it to be seen, then approve_request again."}
 
         "AlreadyHasPrincipal" ->
           {:already_has_principal,

@@ -236,7 +236,12 @@ defmodule AtMcp.Join do
 
       entry ->
         case status(service, did, %{get_json: get_json}) do
+          # Approved: the waiting record goes, so a later start asks
+          # nothing and `setup NAME --cancel` can't take an approved
+          # agent's key. One that can't be dropped now is dropped at the
+          # next start.
           {:ok, %{status: "active"}} ->
+            _ = AtMcp.Join.Pending.delete(did)
             :ok
 
           {:ok, %{status: "pendingApproval"} = s} ->
@@ -292,9 +297,10 @@ defmodule AtMcp.Join do
           "This PDS doesn't say where a join stands (no getJoinStatus): it doesn't offer joining in the app yet."
       )
 
+  # A rate limit or a timeout says nothing about the join: asked again.
   defp status_failure(s, _e),
     do:
-      Failure.new(if(s in 400..499, do: :refused, else: :indeterminate),
+      Failure.new(if(s in 400..499 and s not in [408, 429], do: :refused, else: :indeterminate),
         status: s,
         message: "The PDS answered #{s} when asked about the join."
       )

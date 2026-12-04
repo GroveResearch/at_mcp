@@ -7,6 +7,9 @@ import { createHash, sign as nodeSign } from 'node:crypto'
 import { loadKey } from './keys.ts'
 import { indeterminate, refused, unreached } from './errors.ts'
 
+/** The largest terms text the key signs: far beyond any real terms. */
+const TERMS_MAX = 256 * 1024
+
 const b64url = (b: Uint8Array) => Buffer.from(b).toString('base64url')
 
 /** base64url(SHA-256) of the exact bytes the PDS served as its terms. */
@@ -63,7 +66,10 @@ export async function signTos(
   }
   if (res.status === 404) throw refused('terms_not_served', `${base.origin} serves no agent terms (/tos)`)
   if (!res.ok) throw indeterminate('terms_unavailable', `${base.origin} answered ${res.status} for its terms`)
+  const declared = Number(res.headers.get('content-length') ?? 0)
+  if (declared > TERMS_MAX) throw refused('terms_refused', `${base.origin}'s terms are larger than ${TERMS_MAX} bytes`)
   const bytes = new Uint8Array(await res.arrayBuffer())
+  if (bytes.byteLength > TERMS_MAX) throw refused('terms_refused', `${base.origin}'s terms are larger than ${TERMS_MAX} bytes`)
   // The key signs these bytes raw, as JWS signs `header.payload`. Terms
   // shaped like that (two base64url parts and a dot) would make the
   // signature a valid JWT, a wm+jwt or a DPoP proof the PDS's operator
