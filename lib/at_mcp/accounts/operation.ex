@@ -161,7 +161,10 @@ defmodule AtMcp.Accounts.Operation do
     :ok = account(ctx, {:starting, id, true})
 
     result =
-      with {:ok, pid} <- AtMcp.Identities.start_identity_runtime(opts),
+      # An agent waiting for its principal starts nothing, so it signs
+      # nothing in and writes nothing (`AtMcp.Join.held/3`).
+      with :ok <- join_held(opts),
+           {:ok, pid} <- AtMcp.Identities.start_identity_runtime(opts),
            effects when is_pid(effects) <- GenServer.whereis(AtMcp.Identity.effects_name(id)),
            :ok <- authenticate(effects, reconnect?, priority?),
            :ok <- bind(ctx, id, AtMcp.Effects.session_did(effects), reconnect?) do
@@ -191,6 +194,16 @@ defmodule AtMcp.Accounts.Operation do
     end
 
     result
+  end
+
+  # Said as a sign-in that didn't happen: a refusal (waiting, lapsed) isn't
+  # tried again until reload or --resume, so nothing polls the PDS; an
+  # unreachable PDS is tried again with backoff (`AtMcp.Accounts.retry?/1`).
+  defp join_held(opts) do
+    case AtMcp.Join.held(opts[:expected_did], opts[:service]) do
+      :ok -> :ok
+      {:error, failure} -> {:error, {:authentication_failed, failure}}
+    end
   end
 
   defp authenticate(effects, required?, priority?) do

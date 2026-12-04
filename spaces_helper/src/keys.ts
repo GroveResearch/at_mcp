@@ -127,9 +127,23 @@ export const tosHashOf = (text: string) => b64urlSha256(text)
  */
 export async function keyProof(
   key: LoginKey,
-  { iss, sub, aud, lxm, now = Date.now() }: { iss: string; sub: string; aud: string; lxm: string; now?: number },
+  {
+    iss,
+    sub,
+    aud,
+    lxm,
+    principal,
+    codeHash,
+    now = Date.now(),
+  }: { iss: string; sub: string; aud: string; lxm: string; principal?: string; codeHash?: string; now?: number },
 ): Promise<string> {
-  return new SignJWT({ iss, sub, aud, lxm, jti: randomUUID(), iat: Math.floor(now / 1000) })
+  // A join request (`requestAgent`) binds the proof to the principal asked
+  // for and, when the person made one, to their code's hash, so a proof seen
+  // elsewhere can't be spent toward another person or with another code.
+  const bound: Record<string, string> = {}
+  if (principal) bound.principal = principal
+  if (codeHash) bound.codeHash = codeHash
+  return new SignJWT({ iss, sub, aud, lxm, ...bound, jti: randomUUID(), iat: Math.floor(now / 1000) })
     .setProtectedHeader({ typ: 'agent-key-proof+jwt', alg: 'ES256' })
     .sign(key.privateKey)
 }

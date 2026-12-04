@@ -31,7 +31,6 @@ defmodule AtMcp.Pairing do
 
   alias AtMcp.Effects.Failure
 
-  @create "town.delve.agent.createAgent"
   @enroll "town.delve.agent.enrollKey"
   # The PDS takes a proof at most 5 minutes old; a new link comes a minute
   # before that, so the one on screen always has time left.
@@ -67,57 +66,21 @@ defmodule AtMcp.Pairing do
         }
 
   @doc """
-  Makes a key, prints links to `<web>/agents/new` until the principal has
-  created the account, and answers the account it signed in to.
-
-  `opts`: `:principal` (handle or DID), `:name` (a bare name, completed with
-  the PDS's first handle domain) or `:handle` (a full handle), `:service`
-  (the PDS URL), `:key_file` (where the new key goes; it must not exist),
-  `:scope`, `:web_origin`, and `:wait_ms`.
+  The handle an agent signing up at `opts.service` asks for (`AtMcp.Join`):
+  `:handle` as given, or `:name` under the PDS's first handle domain,
+  checked against the PDS's rules and, unless `:resume` (a retry, whose own
+  account may hold it now), against the accounts that have it already.
   """
-  def setup(opts, deps) do
+  def signup_handle(opts, deps) do
     deps = defaults(deps)
-    deps.say.("Contacting #{opts.service}, the server the agent's account is made on.")
 
-    # Anything refused before the key is made, on a new pairing, is
-    # `before_link`: nothing was made or shown, and the caller removes the
-    # record it just wrote. A resumed one keeps its record and key.
-    with {:ok, server} <- describe(opts.service, deps) |> pre_key(opts),
-         {:ok, handle} <- agent_handle(opts, server) |> pre_key(opts),
-         :ok <- handle_allowed(handle, server, opts, deps),
-         {:ok, principal} <- resolve(opts.principal, opts.service, deps) |> pre_key(opts),
-         {:ok, key} <- key(opts, deps) |> pre_key(opts) do
-      proof = %{iss: principal, sub: handle, aud: server["did"], lxm: @create}
-
-      link = fn proof_jwt ->
-        opts.web_origin <>
-          "/agents/new#" <>
-          URI.encode_query(
-            v: 1,
-            key: key["didKey"],
-            proof: proof_jwt,
-            handle: handle,
-            principal: principal
-          )
-      end
-
-      # Said just before the first link, so a resumed run that finds the
-      # agent at its first look asks for no code.
-      opts = Map.put(opts, :announce, fn -> announce(opts, key, deps) end)
-      intro = "Open this link signed in as #{opts.principal}, and create the agent @#{handle}:"
-      opts = Map.put(opts, :ready?, fn -> handle_made(handle, opts.service, deps) end)
-
-      with {:ok, did} <- await(Map.put(opts, :intro, intro), proof, link, opts.service, deps) do
-        {:ok,
-         %{
-           did: did,
-           handle: handle,
-           principal: principal,
-           login_key: key["didKey"],
-           fingerprint: fingerprint(key["didKey"]),
-           confirmed: confirmed?(did, principal, deps)
-         }}
-      end
+    with {:ok, server} <- describe(opts.service, deps),
+         {:ok, handle} <- agent_handle(opts, server),
+         :ok <- handle_allowed(handle, server, opts, deps) do
+      {:ok, handle}
+    else
+      {:error, {:before_link, reason}} -> {:error, reason}
+      {:error, _} = error -> error
     end
   end
 
@@ -465,23 +428,6 @@ defmodule AtMcp.Pairing do
     end
   end
 
-  # Whether the agent's account exists yet, from the PDS's public
-  # resolveHandle: no credential, so no sign-in is spent on it. `:yes` once
-  # it names a DID, `:no` while the PDS says it has no such handle (400),
-  # `:unknown` otherwise. A 400 isn't only "no such handle", so `not_yet?/2`
-  # still signs in every `@fallback_ms`.
-  defp handle_made(handle, service, deps) do
-    url =
-      String.trim_trailing(service, "/") <>
-        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
-
-    case deps.get_json.(url) do
-      {:ok, %{"did" => "did:" <> _}} -> :yes
-      {:error, {:http, 400}} -> :no
-      _ -> :unknown
-    end
-  end
-
   # A pause between looks. Given a way to see a cancel, it looks every
   # 250 ms, so a cancel from another terminal stops the wait within a
   # second rather than at the next sign-in; the loop then says so.
@@ -734,22 +680,6 @@ defmodule AtMcp.Pairing do
           do: p
     else
       _ -> []
-    end
-  end
-
-  # The PDS writes the endorsement for a principal it hosts; another
-  # principal's client writes it just after createAgent. So a few looks.
-  defp confirmed?(did, principal, deps, tries \\ 3) do
-    cond do
-      principal in principals(did, deps) ->
-        true
-
-      tries > 1 ->
-        deps.sleep.(2_000)
-        confirmed?(did, principal, deps, tries - 1)
-
-      true ->
-        false
     end
   end
 
