@@ -771,8 +771,7 @@ defmodule AtMcp.JoinTest do
     # the refusal names itself in its body, through the real status read.
     assert {:ok, %{status: "cancelled"}} =
              AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
-               pairing:
-                 fakes(status: {:error, {:http, 400, %{"error" => "AccountNotFound"}}})
+               pairing: fakes(status: {:error, {:http, 400, %{"error" => "AccountNotFound"}}})
              )
 
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
