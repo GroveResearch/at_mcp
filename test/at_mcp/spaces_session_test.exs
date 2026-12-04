@@ -8500,16 +8500,16 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       ctx.write_accounts.(nil)
 
-      # Any account may ask a person on its own PDS to let it in
-      # (sendRequest, there alone) and let an agent in (acceptRequest); only a
-      # principal asks for the routes that act on its agents.
+      # Any account may ask a person to let it in (sendRequest, at the
+      # person's PDS wherever it is, as an agent hosted elsewhere does) and
+      # let an agent in (acceptRequest); only a principal asks for the routes
+      # that act on its agents.
       plain = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
-      own = URI.encode_www_form("did:web:pds.test#atproto_pds")
 
       assert plain |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
                  "rpc:town.delve.agent.acceptRequest?aud=*",
-                 "rpc:town.delve.agent.sendRequest?aud=#{own}"
+                 "rpc:town.delve.agent.sendRequest?aud=*"
                ]
 
       refute plain =~ "include:"
@@ -8526,7 +8526,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
                  "rpc:town.delve.agent.acceptRequest?aud=*",
-                 "rpc:town.delve.agent.sendRequest?aud=#{aud}"
+                 "rpc:town.delve.agent.sendRequest?aud=*"
                ]
 
       # The agent inbox: its own (read, made, its reader set), its codes and

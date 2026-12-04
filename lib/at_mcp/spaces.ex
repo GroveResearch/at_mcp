@@ -137,17 +137,11 @@ defmodule AtMcp.Spaces do
           "rpc:#{agent}.acceptRequest?aud=*"
         ]
 
-        # Its own PDS writing its join request for it (`sendRequest`), by
-        # name, for its own PDS's service, where it can be said
-        # (`request_principal/4`).
-        send_request =
-          case is_binary(did) && service_did(service, did) do
-            {:ok, pds} ->
-              ["rpc:#{agent}.sendRequest?aud=#{URI.encode_www_form(pds <> "#atproto_pds")}"]
-
-            _ ->
-              []
-          end
+        # The person's PDS writing this account's join request for it
+        # (`sendRequest`, `request_principal/4`), by name: its own PDS, or
+        # the person's elsewhere, through service auth bound to the host
+        # called, as for acceptRequest. No other agent route rides on it.
+        send_request = ["rpc:#{agent}.sendRequest?aud=*"]
 
         rpc =
           with true <- is_binary(did) and principal?(did),
