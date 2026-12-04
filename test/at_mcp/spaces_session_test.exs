@@ -8506,11 +8506,18 @@ defmodule AtMcp.SpacesSessionTest do
       # that act on its agents.
       plain = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
 
+      own = URI.encode_www_form("did:web:pds.test#atproto_pds")
+
+      # Each by name for this account's own PDS, never aud=*: the town PDS
+      # mints service auth for its agent routes only for an explicit
+      # audience (staging rd-20261204-1428-l7).
       assert plain |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
-                 "rpc:town.delve.agent.acceptRequest?aud=*",
-                 "rpc:town.delve.agent.sendRequest?aud=*"
+                 "rpc:town.delve.agent.acceptRequest?aud=#{own}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{own}"
                ]
+
+      refute plain =~ "aud=*"
 
       refute plain =~ "include:"
 
@@ -8525,8 +8532,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
                [
-                 "rpc:town.delve.agent.acceptRequest?aud=*",
-                 "rpc:town.delve.agent.sendRequest?aud=*"
+                 "rpc:town.delve.agent.acceptRequest?aud=#{aud}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{aud}"
                ]
 
       # The agent inbox: its own (read, made, its reader set), its codes and
@@ -10091,6 +10098,21 @@ defmodule AtMcp.SpacesSessionTest do
           else: Application.delete_env(:at_mcp, :network)
       end)
 
+      # This account's entry, so the scope it signs in with names its own
+      # PDS's DID as the agent routes' explicit audience (`scope_for/2`).
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "inbox",
+          "handle" => "agent.test",
+          "did" => @me,
+          "service" => ctx.fake_service,
+          "key_file" => "/keys/agent.json"
+        })
+
+      on_exit(fn -> File.rm(AtMcp.AccountConfig.path()) end)
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       # This account's repository proves no endorsement of anyone yet: an
       # endorsement approve_request writes is its own to withdraw.
@@ -10770,6 +10792,7 @@ defmodule AtMcp.SpacesSessionTest do
             {{429, "RateLimitExceeded"}, :join_rate_limited},
             {{400, "AgentSignupDisabled"}, :agent_signup_disabled},
             {{400, "RemoteRequestsUnsupported"}, :remote_requests_unsupported},
+            {{400, "RootCredentialRequired"}, :root_credential_required},
             {{404, nil}, :join_request_not_supported},
             {{501, "MethodNotImplemented"}, :join_request_not_supported}
           ] do

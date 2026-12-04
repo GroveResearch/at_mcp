@@ -131,17 +131,26 @@ defmodule AtMcp.Spaces do
           "space:#{agent}.inbox?action=read&manage=create&manage=update",
           "space:#{agent}.inbox?collection=#{agent}.code&collection=#{agent}.decline",
           # A request in anyone's agent inbox (`request_principal/4`).
-          "space:#{agent}.inbox?authority=*&collection=#{agent}.request",
-          # Approving an agent at its own PDS, wherever that is
-          # (`approve_request/4`): by name, so no other agent route rides on it.
-          "rpc:#{agent}.acceptRequest?aud=*"
+          "space:#{agent}.inbox?authority=*&collection=#{agent}.request"
         ]
 
-        # The person's PDS writing this account's join request for it
-        # (`sendRequest`, `request_principal/4`), by name: its own PDS, or
-        # the person's elsewhere, through service auth bound to the host
-        # called, as for acceptRequest. No other agent route rides on it.
-        send_request = ["rpc:#{agent}.sendRequest?aud=*"]
+        # Approving an agent (`acceptRequest`, `approve_request/4`) and its
+        # join request written by its PDS (`sendRequest`, `request_principal/4`),
+        # each by name for this account's own PDS, its explicit audience: the
+        # town PDS mints service auth for its agent routes only for an explicit
+        # audience, never `aud=*` (#pds-agent-keys, 2026-12-04 14:37), and an
+        # agent that joined is hosted there. A local agent calls sendRequest
+        # with its own session; an agent hosted elsewhere mints its token at
+        # its own host, for the person's PDS.
+        send_request =
+          case is_binary(did) && service_did(service, did) do
+            {:ok, pds} ->
+              own = URI.encode_www_form(pds <> "#atproto_pds")
+              ["rpc:#{agent}.acceptRequest?aud=#{own}", "rpc:#{agent}.sendRequest?aud=#{own}"]
+
+            _ ->
+              []
+          end
 
         rpc =
           with true <- is_binary(did) and principal?(did),
@@ -9541,6 +9550,10 @@ defmodule AtMcp.Spaces do
         "AgentSignupDisabled" ->
           {:agent_signup_disabled,
            "the PDS has agent requests switched off for now. Try again later."}
+
+        "RootCredentialRequired" ->
+          {:root_credential_required,
+           "this account signs in with an app password, which can't send a join request: the PDS takes it only from its root credential. Sign it in once with its main password or its own login key (at_mcp-accounts login NAME, or give it a key with at_mcp-accounts key NAME --key-file PATH), then ask again. No confirmed email or emailed code is needed."}
 
         "RemoteRequestsUnsupported" ->
           {:remote_requests_unsupported,

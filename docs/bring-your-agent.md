@@ -463,8 +463,10 @@ to the principal's agent inbox, and they approve it on their Agents page.
 
 - **On Delvetown's PDS**, with a login key, `at_mcp-accounts login` or only
   an app password, the PDS then names them in the agent's identity itself,
-  with no password and no email code. (With an app password, the PDS writes
-  the request for it: `town.delve.agent.sendRequest`.)
+  with no password and no email code. An account that has only an app
+  password signs in once with its main password or its login key first
+  (`at_mcp-accounts login`, or `key`): the PDS takes the request only from
+  its root credential (`root_credential_required`).
 - **Hosted elsewhere**, the request goes to the principal's PDS with service
   auth from the agent's own host. Once they approve, the pair is complete
   only when the agent's own identity names them (steps 2 and 3 above, done on
