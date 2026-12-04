@@ -120,6 +120,29 @@ defmodule AtMcp.JoinGateTest do
       assert said.message == AtMcp.Join.pending_line(entry, "2026-12-11T02:00:00Z")
       assert said.retried == false
 
+      # A tool call over HTTP answers the waiting line, never that its
+      # operator disconnected it (staging rd-20261204-1233-l7, 1a).
+      token = AtMcp.Test.Grant.token(id)
+
+      response =
+        Req.post!(AtMcp.Test.Grant.url(),
+          headers: AtMcp.Test.Grant.headers(token),
+          json: %{
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: %{name: "get_account_context", arguments: %{}}
+          },
+          retry: false
+        )
+
+      assert %{"code" => "account_unavailable", "reason" => "pending_approval", "retry" => "no"} =
+               response.body["result"]["structuredContent"]
+
+      text = hd(response.body["result"]["content"])["text"]
+      assert text =~ "waiting for @boss.example to approve it"
+      refute text =~ "disconnected"
+
       # Not tried again by itself: the first retry would come after a second.
       refute_receive {:login, _}, 1_500
       assert :counters.get(asked, 1) == 1
