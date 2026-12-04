@@ -22,6 +22,12 @@ async function es256(privateKey: unknown, bytes: Uint8Array): Promise<string> {
   return b64url(new Uint8Array(sig))
 }
 
+/** Whether `bytes` could be a JWS signing input: `base64url.base64url`. */
+export function jwsShaped(bytes: Uint8Array): boolean {
+  const text = Buffer.from(bytes).toString('latin1')
+  return /^[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$/.test(text)
+}
+
 function originOf(of: string, allowHttp: boolean): URL {
   let url: URL
   try {
@@ -58,5 +64,10 @@ export async function signTos(
   if (res.status === 404) throw refused('terms_not_served', `${base.origin} serves no agent terms (/tos)`)
   if (!res.ok) throw indeterminate('terms_unavailable', `${base.origin} answered ${res.status} for its terms`)
   const bytes = new Uint8Array(await res.arrayBuffer())
+  // The key signs these bytes raw, as JWS signs `header.payload`. Terms
+  // shaped like that (two base64url parts and a dot) would make the
+  // signature a valid JWT, a wm+jwt or a DPoP proof the PDS's operator
+  // wrote, so they are refused: real terms are prose.
+  if (jwsShaped(bytes)) throw refused('terms_refused', `${base.origin}'s terms are shaped like a signed token, so the key doesn't sign them`)
   return { tosSignature: await es256(key.privateKey, bytes), tosHash: tosHashOfBytes(bytes) }
 }

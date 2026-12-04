@@ -58,3 +58,14 @@ test('a join proof carries the principal and the code hash it was made for, and 
   assert.equal('principal' in plain, false)
   assert.equal('codeHash' in plain, false)
 })
+
+test('terms shaped like a signed token are refused, so the signature never doubles as one', async () => {
+  const file = await keyAt()
+  const token = Buffer.from('{"typ":"wm+jwt","alg":"ES256"}').toString('base64url') + '.' + Buffer.from('{"aud":"x"}').toString('base64url')
+  const shaped = (async () => new Response(token, { status: 200 })) as unknown as typeof globalThis.fetch
+  await assert.rejects(signTos(shaped, file, 'https://pds.example'), { code: 'terms_refused' })
+  // Prose with a dot in it is signed as ever.
+  const prose = (async () => new Response('Be kind. Post as yourself.', { status: 200 })) as unknown as typeof globalThis.fetch
+  const { tosSignature } = await signTos(prose, file, 'https://pds.example')
+  assert.equal(typeof tosSignature, 'string')
+})
