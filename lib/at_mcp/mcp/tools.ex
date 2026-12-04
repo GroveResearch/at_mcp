@@ -969,6 +969,27 @@ defmodule AtMcp.MCP.Tools do
     tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 
+  # A principal's re-key, password, delete or hand-off for an agent that
+  # joined by asking (agent model step 1): the PDS keeps those to the
+  # agent's own steps for now; stop and start still work.
+  def respond(
+        {:error,
+         %AtMcp.Effects.Failure{kind: :refused, detail: "NotSupportedForJoinedAgent"} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "not_supported_for_joined_agent",
+      cat([
+        ~L"error: the agent's PDS doesn't take this for an agent that joined by asking its principal (",
+        own_words(refusal),
+        ~L"). stop_agent and start_agent still work for it."
+      ]),
+      stop(~L"Trying again will not help."),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
   def respond(
         {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :not_endorsed} = refusal},
         state
