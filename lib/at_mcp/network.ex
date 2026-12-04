@@ -95,6 +95,10 @@ defmodule AtMcp.Network do
       appview_url: "https://api.delve.town/xrpc",
       web_origin: "https://delve.town",
       default_service: "https://pds.delve.town",
+      # The town PDS's own DID, where every Delvetown person is: the audience
+      # an agent hosted elsewhere names for sendRequest (its describeServer,
+      # checked 2026-12-04). AT_MCP_TOWN_PDS_DID sets a lane's.
+      town_pds_did: "did:web:pds.delve.town",
       lexicon_dir: "town/delve",
       label: "delve.town",
       # The town's moderation service (handle moderation.delve.town): its PLC
@@ -650,6 +654,16 @@ defmodule AtMcp.Network do
   @doc "Maximum language tags on a post, read from this network's lexicon."
   @spec post_language_limit() :: non_neg_integer()
   def post_language_limit, do: Map.fetch!(@language_limits, name())
+
+  @doc """
+  The DID of the town PDS every person on this network is on, or nil on a
+  network without one: `AT_MCP_TOWN_PDS_DID` where set (a staging lane's),
+  else the network's own.
+  """
+  def town_pds_did do
+    Application.get_env(:at_mcp, :town_pds_did) ||
+      Map.get(Map.fetch!(@networks, name()), :town_pds_did)
+  end
 
   @doc """
   The service a newly configured account defaults to.

@@ -142,15 +142,29 @@ defmodule AtMcp.Spaces do
         # agent that joined is hosted there. A local agent calls sendRequest
         # with its own session; an agent hosted elsewhere mints its token at
         # its own host, for the person's PDS.
-        send_request =
+        own_pds =
           case is_binary(did) && service_did(service, did) do
-            {:ok, pds} ->
-              own = URI.encode_www_form(pds <> "#atproto_pds")
-              ["rpc:#{agent}.acceptRequest?aud=#{own}", "rpc:#{agent}.sendRequest?aud=#{own}"]
-
-            _ ->
-              []
+            {:ok, pds} -> pds
+            _ -> nil
           end
+
+        town = AtMcp.Network.town_pds_did()
+
+        send_request =
+          if own_pds do
+            own = URI.encode_www_form(own_pds <> "#atproto_pds")
+            ["rpc:#{agent}.acceptRequest?aud=#{own}", "rpc:#{agent}.sendRequest?aud=#{own}"]
+          else
+            []
+          end ++
+            if(is_binary(town) and is_binary(own_pds) and own_pds != town,
+              # An agent hosted elsewhere asks a Delvetown person through the
+              # town PDS: service auth from its own host, for that audience.
+              # Whether its host grants it is the host's; a refusal is said
+              # (`send_request_refusal/2`).
+              do: ["rpc:#{agent}.sendRequest?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"],
+              else: []
+            )
 
         rpc =
           with true <- is_binary(did) and principal?(did),
@@ -9332,13 +9346,19 @@ defmodule AtMcp.Spaces do
         else
           # From elsewhere: service auth from this account's own host, for the
           # person's PDS (bound to the host called), sent through the guard.
-          with {:ok, token} <-
-                 AtMcp.ATProto.ServiceAuth.issue_for(
-                   session,
-                   target.did <> "#atproto_pds",
-                   method
-                 ),
-               do: host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
+          case AtMcp.ATProto.ServiceAuth.issue_for(session, target.did <> "#atproto_pds", method) do
+            {:ok, token} ->
+              host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
+
+            # Its own host wouldn't give it service auth for the person's
+            # PDS: said as that, nothing having been sent there.
+            {:error, reason} ->
+              f = to_failure(reason)
+
+              if f.kind == :indeterminate,
+                do: {:error, f},
+                else: {:error, remote_auth_refused(f, who)}
+          end
         end
 
       case sent do
@@ -9392,6 +9412,15 @@ defmodule AtMcp.Spaces do
         {:error, to_failure(f)}
     end
   end
+
+  defp remote_auth_refused(%Failure{} = f, who),
+    do:
+      Failure.new(:refused,
+        status: f.status,
+        detail: :remote_auth_refused,
+        message:
+          "Nothing was sent: this account's own host didn't give it service auth to ask #{who}'s PDS (#{failure_text(f)}). Its host decides that: sign the account in again so its session asks for it (at_mcp-accounts login NAME), or use a host that lets an OAuth session call other services."
+      )
 
   # An agent hosted elsewhere: Delvetown's PDS can't add agent-of to an
   # identity it doesn't host, and at_mcp has no tool that changes one.

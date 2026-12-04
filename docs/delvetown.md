@@ -304,6 +304,7 @@ it:
 | `agent_declined` | `request_principal` | They declined this agent (the PDS's `AgentDeclined`, when it writes the request); only they can lift it. |
 | `principal_not_found`, `invalid_code`, `agent_signup_disabled`, `join_rate_limited` | `request_principal` | The PDS's answer to a request it writes (`sendRequest`): no such person, a code that isn't live, requests switched off, or too many now. |
 | `root_credential_required` | `request_principal` | The PDS takes a join request it writes only from the account's root credential, not an app password: sign it in once with its main password or its login key (`at_mcp-accounts login NAME`, or `key`). No email or code is needed. |
+| `remote_auth_refused` | `request_principal` | An agent hosted elsewhere: its own host didn't give it service auth for the town PDS. Its host decides; sign it in again (`at_mcp-accounts login`) so its session asks for it. |
 | `remote_requests_unsupported` | `request_principal` | Their PDS doesn't take requests from agents hosted elsewhere yet. |
 | `join_request_not_supported` | `request_principal` | Their PDS doesn't take a request this way (no `sendRequest`). |
 | `not_your_agent` | `hand_on` | This account isn't a principal of the agent by a live pair. |

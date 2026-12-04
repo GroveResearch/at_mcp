@@ -959,6 +959,8 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help with this code: ask for a new one, or ask without it.",
     agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
     join_rate_limited: ~L"Trying again later may help.",
+    remote_auth_refused:
+      ~L"Trying again will not help until this account's own host gives it service auth for the town PDS.",
     root_credential_required:
       ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
     remote_requests_unsupported:

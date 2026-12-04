@@ -28,6 +28,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       refused = Application.get_env(:at_mcp, :spaces_session_test_refuse)
 
+      service_auth_refused? =
+        String.contains?(url, "com.atproto.server.getServiceAuth") and
+          Application.get_env(:at_mcp, :spaces_session_test_service_auth_refused) == true
+
       # A profile that isn't there, as the PDS says it of a new account.
       missing_profile? =
         String.contains?(url, "com.atproto.repo.getRecord") and
@@ -175,6 +179,15 @@ defmodule AtMcp.SpacesSessionTest do
              status: 401,
              headers: [{"www-authenticate", "DPoP error=\"invalid_token\""}],
              body: Jason.encode!(%{error: "invalid_token", message: "token rotated"})
+           }}
+
+        # This account's own host refusing it service auth, where a test says so.
+        _ when service_auth_refused? ->
+          {:ok,
+           %{
+             status: 400,
+             headers: [],
+             body: Jason.encode!(%{error: "InvalidToken", message: "Bad token scope"})
            }}
 
         _sent ->
@@ -8498,6 +8511,9 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "asks for the agent routes by name for its PDS's service, and an account that isn't one doesn't",
          ctx do
+      # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      on_exit(fn -> Application.delete_env(:at_mcp, :town_pds_did) end)
       ctx.write_accounts.(nil)
 
       # Any account may ask a person to let it in (sendRequest, at the
@@ -8518,6 +8534,19 @@ defmodule AtMcp.SpacesSessionTest do
                ]
 
       refute plain =~ "aud=*"
+
+      # Hosted elsewhere than the town PDS (AT_MCP_TOWN_PDS_DID names
+      # another): sendRequest for the town PDS too, so an agent there can ask
+      # a Delvetown person; on the town PDS itself, nothing more.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      on_exit(fn -> Application.delete_env(:at_mcp, :town_pds_did) end)
+      elsewhere = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      town = URI.encode_www_form("did:web:town.example#atproto_pds")
+      assert elsewhere =~ "rpc:town.delve.agent.sendRequest?aud=#{town}"
+      refute elsewhere =~ "rpc:town.delve.agent.acceptRequest?aud=#{town}"
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      at_town = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      assert at_town |> String.split() |> Enum.count(&String.contains?(&1, "sendRequest")) == 1
 
       refute plain =~ "include:"
 
@@ -10843,6 +10872,20 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert auds == ["did:web:localhost%3A#{port}#atproto_pds"]
       assert request_puts(ctx.log) == []
+
+      # Its own host refusing it that service auth: said as that, with its
+      # own code, and nothing sent to the person's PDS.
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_auth_refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      assert m =~ "own host didn't give it service auth"
+      refute_received {:elsewhere_send_request, _, _}
     end
 
     test "hand_on writes a handOn naming the newcomer as candidate, only from a principal by a live pair",
