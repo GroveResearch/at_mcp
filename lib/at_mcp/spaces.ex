@@ -9708,14 +9708,17 @@ defmodule AtMcp.Spaces do
     result =
       with {:ok, doc} <- resolve_did_doc(session, agent),
            {:ok, pds, _key} <- repo_service(doc) |> host_of(agent),
-           {:ok, pds_did} <- service_did(pds, nil) |> pds_said(pds),
+           {:ok, target} <- accept_target(session, pds),
            {:ok, minting} <- privileged_session(session, method) do
-        url = String.trim_trailing(pds, "/") <> "/xrpc/" <> method
+        url = target.origin <> "/xrpc/" <> method
 
         call = fn ->
           with {:ok, token} <-
-                 AtMcp.ATProto.ServiceAuth.issue_for(minting, pds_did <> "#atproto_pds", method),
-               do: http(:post, url, token, body)
+                 AtMcp.ATProto.ServiceAuth.issue_for(minting, target.did <> "#atproto_pds", method) do
+            if target.ours,
+              do: http(:post, url, token, body),
+              else: host_http(:post, url, token, body, false)
+          end
         end
 
         case call.() do
@@ -9761,15 +9764,37 @@ defmodule AtMcp.Spaces do
            "Nothing was accepted: #{agent}'s identity names no PDS, so there is nowhere to accept it. Your endorsement is kept; check the DID."
        )}
 
-  defp pds_said({:ok, did}, _pds), do: {:ok, did}
+  # Where acceptRequest goes, and the audience its service auth names. The
+  # agent's PDS comes from the agent's own DID document, which the agent
+  # controls, so the audience is bound to the host called, never taken from
+  # what that host claims: this account's own PDS keeps its own DID; any
+  # other host gets the DID it claims only where that DID is its own name
+  # (`did:web:<host>`) or a document naming this origin as its
+  # `#atproto_pds`, else `did:web:<host>` (`AtMcp.Spaces.GroupHosts.service_did/1`,
+  # as for group hosts). A host claiming another PDS's DID would otherwise be
+  # handed a token it could replay there as this account. Another host is
+  # called only over https at a public address, with no redirects
+  # (`AtMcp.Spaces.Guard`), as a group host is.
+  defp accept_target(session, pds) do
+    origin = AtMcp.Spaces.GroupHosts.origin(pds)
+    own = AtMcp.Spaces.GroupHosts.origin(AtMcp.ATProto.base_url(session))
 
-  defp pds_said(_error, pds),
-    do:
-      {:error,
-       Failure.new(:indeterminate,
-         detail: :unreadable_server,
-         message: "The agent's PDS (#{pds}) didn't say its DID."
-       )}
+    cond do
+      is_nil(origin) ->
+        {:error,
+         Failure.new(:refused,
+           detail: :agent_host_unknown,
+           message:
+             "Nothing was accepted: the agent's identity names #{inspect(pds)} as its PDS, which isn't an address."
+         )}
+
+      origin == own ->
+        with {:ok, did} <- pds_did(session), do: {:ok, %{origin: origin, did: did, ours: true}}
+
+      true ->
+        {:ok, %{origin: origin, did: AtMcp.Spaces.GroupHosts.service_did(origin), ours: false}}
+    end
+  end
 
   # The code a request carried, deleted once it was accepted: it works once.
   defp spend_code(_session, _me, %{code: nil}, _codes), do: false
