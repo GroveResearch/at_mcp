@@ -10639,17 +10639,19 @@ defmodule AtMcp.SpacesSessionTest do
           do: p
         )
 
-    test "request_principal to someone who declined this agent is refused, writing nothing, until they act again",
+    test "request_principal to someone who declined this agent still asks, with a warning saying so",
          ctx do
       declined = notice_from(@mira, "requestDeclined", "2026-12-04T02:00:00.000Z")
-
       write_fixture(ctx, %{all: %{@my_inbox => [declined]}})
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :agent_declined, message: m}} =
+      # Sent anyway: a lifted decline is never seen by the agent, so it must
+      # not block for good. The result says it may be dropped unseen.
+      assert {:ok, asked} =
                AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
 
-      assert m =~ "Nothing was sent"
-      assert request_puts(ctx.log) == []
+      assert asked.warning =~ "declined this agent"
+      assert asked.warning =~ "2026-12-04T02:00:00.000Z"
+      assert length(request_puts(ctx.log)) == 1
 
       # A stranger's "decline" in this account's inbox counts for nothing.
       write_fixture(ctx, %{
@@ -10665,10 +10667,12 @@ defmodule AtMcp.SpacesSessionTest do
         }
       })
 
-      assert {:ok, %{kind: "join"}} =
+      assert {:ok, asked} =
                AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
 
-      # A later notice from them (they let it in, or acted otherwise) lifts it.
+      refute Map.has_key?(asked, :warning)
+
+      # A later notice from them (they let it in, or acted otherwise): no warning.
       write_fixture(ctx, %{
         all: %{
           @my_inbox => [
@@ -10678,10 +10682,58 @@ defmodule AtMcp.SpacesSessionTest do
         }
       })
 
-      assert {:ok, %{kind: "join"}} =
+      assert {:ok, asked} =
                AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
 
-      assert length(request_puts(ctx.log)) == 2
+      refute Map.has_key?(asked, :warning)
+      assert length(request_puts(ctx.log)) == 3
+    end
+
+    test "a handOn naming this account as candidate is its own to accept: endorse, then acceptRequest {agent}",
+         ctx do
+      agent = @newcomer
+      leaving = "did:plc:leavingxxxxxxxxxxxxxxxxx"
+      other = "did:plc:otherprincipalxxxxxxxxxx"
+      # The agent's identity names the one stepping out, so its offer counts.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [leaving]})
+
+      offer = fn candidate ->
+        inbox_record(leaving, "request", agent, %{
+          "kind" => "handOn",
+          "agent" => agent,
+          "candidate" => candidate,
+          "createdAt" => "2026-12-04T05:00:00.000Z"
+        })
+      end
+
+      write_fixture(ctx, %{all: %{@my_inbox => [offer.(@me)]}})
+
+      assert {:ok, %{requests: [listed]}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+
+      assert listed.kind == "handOn" and listed.agent == agent
+      refute Map.has_key?(listed, :candidate)
+      assert listed.approve == "approve_request(agent: #{agent})"
+
+      receive_all()
+
+      assert {:ok, done} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
+
+      assert done.endorsement == "written"
+      assert Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.putRecord"))
+      assert_received {:agent_route, :accept, body}
+      assert body == %{"agent" => agent}
+
+      # An existing principal's copy names someone else: approved with it.
+      write_fixture(ctx, %{all: %{@my_inbox => [offer.(other)]}})
+
+      assert {:ok, %{requests: [copy]}} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert copy.candidate == other
+      assert copy.approve == "approve_request(agent: #{agent}, candidate: #{other})"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
     end
 
     test "with no Spaces session, request_principal asks the person's PDS to write it (sendRequest), each refusal its own code",
@@ -10913,6 +10965,54 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert [%{status: "waiting", declined: true}] =
                Enum.filter(outgoing_items(ctx), &(&1.to == erin))
+
+      # Bob's hand-off is gone from his inbox, though he endorses this
+      # account: a hand-off is dropped, never "approved_identity_pending".
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.delete", %{
+          did: @me,
+          space: "at:space/#{bob}/town.delve.agent.inbox/self",
+          collection: "town.delve.agent.request",
+          rkey: agent
+        })
+
+      write_fixture(ctx, %{
+        verify: %{
+          @me => %{found: true, record: %{agent: agent}},
+          bob => %{found: true, record: %{agent: @me}}
+        }
+      })
+
+      refute Enum.any?(outgoing_items(ctx), &(&1.to == bob))
+    end
+
+    test "a request this account sent over 8 days ago drops off, even one that can't be read back",
+         ctx do
+      path = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
+      old = DateTime.utc_now() |> DateTime.add(-9 * 86_400) |> DateTime.to_iso8601()
+
+      write_outgoing = fn at ->
+        File.mkdir_p!(Path.dirname(path))
+
+        File.write!(
+          path,
+          Jason.encode!(%{
+            "version" => 1,
+            "requests" => %{@me => [%{"to" => @mira, "kind" => "join", "at" => at}]}
+          })
+        )
+
+        File.chmod!(path, 0o600)
+      end
+
+      # Unreadable where it is (the space refuses this account): kept while
+      # recent, and dropped once older than a request lives.
+      write_fixture(ctx, %{unreachable: [@mira_inbox]})
+      write_outgoing.(DateTime.utc_now() |> DateTime.to_iso8601())
+      assert [%{to: @mira}] = outgoing_items(ctx)
+
+      write_outgoing.(old)
+      assert outgoing_items(ctx) == []
     end
 
     test "list_notices keeps only notices this account's own repo wrote about it", ctx do
