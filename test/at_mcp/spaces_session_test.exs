@@ -10321,6 +10321,143 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
     end
 
+    defp withdrawn?(urls), do: Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+    test "NotEndorsed is asked again once the endorsement may be seen; still NotEndorsed, it stays and isn't withdrawn",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [
+        {400, "NotEndorsed"},
+        %{status: "accepted"}
+      ])
+
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert length(for({:agent_route, :accept, _} <- receive_all(), do: 1)) == 2
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "NotEndorsed"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_endorsed}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute withdrawn?(receive_requests())
+    end
+
+    test "a rate limit, or an answer that doesn't say, is not done: the endorsement stays", ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      for answer <- [{429, "RateLimitExceeded"}, %{}] do
+        Application.put_env(:at_mcp, :spaces_session_test_accept, answer)
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :accept_not_done}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil]),
+               inspect(answer)
+
+        refute withdrawn?(receive_requests()), inspect(answer)
+      end
+    end
+
+    test "service auth the agent's PDS refuses is said once, as a refusal: asked once, the endorsement kept",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {401, "BadJwtAudience"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :accept_auth_refused}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      messages = receive_all()
+      assert length(for({:agent_route, :accept, _} <- messages, do: 1)) == 1
+
+      refute Enum.any?(messages, fn
+               {:request, _, url, _, _} -> url =~ "com.atproto.repo.deleteRecord"
+               _ -> false
+             end)
+    end
+
+    test "RequestNotFound for an agent whose identity names this account already is accepted; otherwise final",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestNotFound"})
+
+      # Another approval used the request up just now: the pair is there.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@newcomer => [@me]})
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute withdrawn?(receive_requests())
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert withdrawn?(receive_requests())
+    end
+
+    test "what can't be read before the write is said as retryable with nothing sent, never as an unknown write",
+         ctx do
+      # This account's own identity can't be read: whether it has a
+      # principal isn't known, so no request is written.
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [@me])
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_plc_down) end)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.put"))
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+
+      # The inbox can't be read: nothing is endorsed, nothing accepted.
+      write_fixture(ctx, %{deny: [@my_inbox]})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      messages = receive_all()
+
+      refute Enum.any?(messages, fn
+               {:request, _, url, _, _} -> url =~ "com.atproto.repo.putRecord"
+               {:agent_route, :accept, _} -> true
+               _ -> false
+             end)
+    end
+
+    test "a stranger's handOn under the agent's DID doesn't stand in for the agent's own join",
+         ctx do
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer),
+            # Last, so it is the first request found (requests are gathered in
+            # reverse): a check that took the first one found would take it.
+            inbox_record("did:plc:strangerxxxxxxxxxxxxxxxx", "request", @newcomer, %{
+              "kind" => "handOn",
+              "agent" => @newcomer,
+              "createdAt" => "2026-12-04T01:30:00.000Z"
+            })
+          ]
+        }
+      })
+
+      assert {:ok, %{kind: "join", status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+    end
+
     test "an existing principal approving a candidate endorses nothing new and names the candidate",
          ctx do
       candidate = "did:plc:candidatexxxxxxxxxxxxxxx"
