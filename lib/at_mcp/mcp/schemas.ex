@@ -2368,6 +2368,8 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "uri" => nullable_string("The request record, in their agent inbox"),
         "invited" => nullable_boolean("Whether it carries a code they made"),
+        "warning" =>
+          nullable_string("They declined this agent earlier: the request may be dropped unseen"),
         "next" => nullable_string()
       })
 

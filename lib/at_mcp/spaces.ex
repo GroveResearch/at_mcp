@@ -9224,8 +9224,17 @@ defmodule AtMcp.Spaces do
          :ok <- no_principal_yet(claimed),
          {:ok, target} <- person_pds(session, candidate),
          via = request_via(session, target),
-         :ok <- if(via == :space, do: not_declined_by(session, candidate, who), else: :ok) do
-      {:ok, %{who: who, candidate: candidate, code: code, note: note, via: via, target: target}}
+         declined = if(via == :space, do: declined_by(session, candidate, who)) do
+      {:ok,
+       %{
+         who: who,
+         candidate: candidate,
+         code: code,
+         note: note,
+         via: via,
+         target: target,
+         declined: declined
+       }}
     end
   end
 
@@ -9268,10 +9277,11 @@ defmodule AtMcp.Spaces do
 
   # A person who declined this agent drops its requests unseen, and the
   # agent can't read their decline (each writer reads only its own records
-  # in their inbox). Its own PDS tells it, in its own inbox
-  # (`requestDeclined`): a request to someone who did is refused before
-  # anything is written, unless they have let it in since.
-  defp not_declined_by(session, candidate, who) do
+  # in their inbox), nor see it lifted (no notice says so). Its own PDS
+  # tells it of the decline, in its own inbox (`requestDeclined`): the
+  # request is still sent, with a warning, since a lifted decline would
+  # otherwise block it for good. nil when there is nothing to say.
+  defp declined_by(session, candidate, who) do
     me = Session.did(session)
 
     case inbox_records(session, me) do
@@ -9287,17 +9297,10 @@ defmodule AtMcp.Spaces do
 
         if last && last["action"] == "requestDeclined",
           do:
-            {:error,
-             Failure.new(:refused,
-               detail: :agent_declined,
-               message:
-                 "Nothing was sent: #{who} declined this agent#{if last["createdAt"], do: " (#{last["createdAt"]})", else: ""}, and their inbox drops its requests while that stands. Only they can lift it, in the app's Declined agents (or their decline_request with undo); ask them by another channel."
-             )},
-          else: :ok
+            "#{who} declined this agent#{if last["createdAt"], do: " (#{last["createdAt"]})", else: ""}. If that still stands, their inbox drops this request unseen; only they can lift it (the app's Declined agents, or their decline_request with undo)."
 
-      # Unread now: the PDS drops a declined request anyway.
       _ ->
-        :ok
+        nil
     end
   end
 
@@ -9346,8 +9349,9 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  def request_write(session, %{who: who, candidate: candidate, code: code, note: note}) do
+  def request_write(session, %{who: who, candidate: candidate, code: code, note: note} = checked) do
     me = Session.did(session)
+    checked_declined = checked[:declined]
 
     record =
       %{"kind" => "join", "agent" => me, "createdAt" => now_ms_iso()}
@@ -9362,7 +9366,10 @@ defmodule AtMcp.Spaces do
          }) do
       {:ok, written} ->
         remember_outgoing(me, candidate, "join")
-        {:ok, requested(who, candidate, code, written["uri"])}
+
+        {:ok,
+         requested(who, candidate, code, written["uri"])
+         |> put_present(:warning, checked_declined)}
 
       {:error, %Failure{detail: "SpaceNotFound"}} ->
         {:error,
@@ -9656,13 +9663,19 @@ defmodule AtMcp.Spaces do
           r["kind"] != "join" or r["to"] not in claimed
         end)
 
+      # A request lapses after 7 days: one older than that is gone, also
+      # where it can't be read back (an agent hosted elsewhere).
+      {waiting, stale} = Enum.split_with(waiting, &recent?/1)
       {waiting, gone} = Enum.split_with(waiting, &still_there?(session, me, &1))
+      gone = gone ++ stale
 
       # Gone from their inbox and endorsed by them, but not yet on this
       # account's identity: approved, and the pair waits for its own host to
       # add agent-of (an account hosted elsewhere).
       {approved, gone} =
-        Enum.split_with(gone, &(endorsement(session, &1["to"], me) == "confirmed"))
+        Enum.split_with(gone, fn r ->
+          r["kind"] == "join" and endorsement(session, r["to"], me) == "confirmed"
+        end)
 
       if settled != [] or gone != [] do
         dropped = settled ++ gone
@@ -9687,6 +9700,17 @@ defmodule AtMcp.Spaces do
          end}
     end
   end
+
+  @outgoing_max_age_s 8 * 24 * 3600
+
+  defp recent?(%{"at" => at}) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, t, _} -> DateTime.diff(DateTime.utc_now(), t) < @outgoing_max_age_s
+      _ -> false
+    end
+  end
+
+  defp recent?(_), do: false
 
   # Whether the request is still in their inbox: read back as its writer.
   # One that can't be read now (no Spaces session, a host down) is kept.
@@ -9946,6 +9970,10 @@ defmodule AtMcp.Spaces do
       cond do
         r["collection"] == request and trusted_request?(r, value, me) ->
           {[
+             # A handOn names its newcomer as `candidate`: in the newcomer's
+             # own inbox that is this account, and the request is its own to
+             # accept, as a join (endorse, then acceptRequest {agent}); only
+             # one naming someone else is an existing principal's approval.
              %{
                agent: value["agent"],
                kind: value["kind"],
@@ -9955,7 +9983,7 @@ defmodule AtMcp.Spaces do
                created_at: value["createdAt"],
                uri: r["uri"]
              }
-             |> put_present(:candidate, value["candidate"])
+             |> put_present(:candidate, if(value["candidate"] != me, do: value["candidate"]))
              |> Map.reject(fn {k, v} -> k == :note and is_nil(v) end)
              | reqs
            ], declined, codes}
