@@ -10053,6 +10053,9 @@ defmodule AtMcp.SpacesSessionTest do
       end)
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # This account's repository proves no endorsement of anyone yet: an
+      # endorsement approve_request writes is its own to withdraw.
+      write_fixture(ctx, %{verify: %{@me => %{found: false}}})
       receive_all()
       :ok
     end
@@ -10089,6 +10092,16 @@ defmodule AtMcp.SpacesSessionTest do
           "expiresAt" => expires_at,
           "createdAt" => "2026-12-04T00:00:00.000Z"
         })
+
+    # The audiences approve_request asked service auth for acceptRequest
+    # with, from the getServiceAuth requests the HTTP stub saw.
+    defp accept_audiences(urls) do
+      for url <- urls,
+          url =~ "com.atproto.server.getServiceAuth",
+          q = URI.decode_query(URI.parse(url).query || ""),
+          q["lxm"] == "town.delve.agent.acceptRequest",
+          do: q["aud"]
+    end
 
     defp future, do: DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
     defp past, do: DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
@@ -10183,6 +10196,9 @@ defmodule AtMcp.SpacesSessionTest do
       urls = receive_requests() |> Enum.reverse()
       put = Enum.find_index(urls, &(&1 =~ "com.atproto.repo.putRecord"))
       assert put, "the endorsement was written"
+
+      # Its own PDS: the service auth names that PDS's own DID.
+      assert accept_audiences(urls) == ["did:web:pds.test#atproto_pds"]
       assert_received {:agent_route, :accept, %{"agent" => @newcomer} = body}
       refute Map.has_key?(body, "candidate")
 
@@ -10243,10 +10259,66 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "AcceptInProgress"})
       receive_all()
 
-      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate}} =
+      # Still running after every try: not done, never a final refusal, and
+      # the endorsement stays.
+      assert {:error, %AtMcp.Effects.Failure{detail: :accept_not_done, message: m}} =
                AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
 
+      assert m =~ "endorsement is kept"
+
       refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+    end
+
+    test "acceptRequest at another host names that host, never the DID it claims, and goes through the guard",
+         ctx do
+      ref = :agent_elsewhere_pds
+      {:ok, _} = Plug.Cowboy.http(__MODULE__.ElsewherePDS, [], port: 0, ref: ref)
+      on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+      port = :ranch.get_port(ref)
+      Application.put_env(:at_mcp, :spaces_session_test_elsewhere_owner, self())
+      # The agent lives at that host, a stand-in on this machine: the lane's
+      # override lets the guard reach it.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, "http://localhost:#{port}")
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+      AtMcp.Spaces.GroupHosts.forget_all()
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_elsewhere_owner)
+        Application.delete_env(:at_mcp, :spaces_allow_http)
+        AtMcp.Spaces.GroupHosts.forget_all()
+      end)
+
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      # It claims this installation's own PDS's DID; a token for that DID
+      # would be good at the town PDS, so the audience is the host's own
+      # name instead.
+      assert accept_audiences(receive_requests()) == [
+               "did:web:localhost%3A#{port}#atproto_pds"
+             ]
+
+      assert_received {:elsewhere_accept, %{"agent" => @newcomer}}
+      refute_received {:agent_route, :accept, _}
+    end
+
+    test "an endorsement that couldn't be read is written again, and never withdrawn after a refusal",
+         ctx do
+      # The repository's proof can't be checked now: it may hold an
+      # endorsement this account wrote before.
+      write_fixture(ctx, %{verify: %{}, all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_lapsed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute m =~ "deleted again"
+      urls = receive_requests()
+      assert Enum.any?(urls, &(&1 =~ "com.atproto.repo.putRecord"))
+      refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
     end
 
     test "an existing principal approving a candidate endorses nothing new and names the candidate",
@@ -10576,6 +10648,37 @@ defmodule AtMcp.SpacesSessionTest do
 
       creates = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert creates == 1
+    end
+  end
+
+  defmodule ElsewherePDS do
+    # A PDS that isn't this installation's own, hosting an agent: it claims
+    # the town PDS's DID in describeServer, which approve_request must not
+    # believe, and answers acceptRequest.
+    use Plug.Router
+    plug(:match)
+    plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
+    plug(:dispatch)
+
+    get "/xrpc/com.atproto.server.describeServer" do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Jason.encode!(%{did: "did:web:pds.test"}))
+    end
+
+    post "/xrpc/town.delve.agent.acceptRequest" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_elsewhere_owner),
+        {:elsewhere_accept, conn.body_params}
+      )
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Jason.encode!(%{status: "accepted"}))
+    end
+
+    match _ do
+      send_resp(conn, 404, "")
     end
   end
 
