@@ -399,7 +399,11 @@ defmodule AtMcp.Accounts do
             do: id
 
       previously_disconnected = Map.new(changed, &{&1, already_disconnected?(&1)})
-      affected = Enum.uniq(removed ++ changed)
+      # A refused account isn't running: nothing of it is stopped, and it is
+      # never marked disconnected, so it is started as a fresh start (and,
+      # refused again, still says its own reason, not an operator's
+      # disconnect).
+      affected = Enum.uniq(removed ++ (changed -- refused))
 
       stop_ids =
         Enum.flat_map(affected, fn id ->

@@ -174,6 +174,17 @@ defmodule AtMcp.AccountsReloadTest do
     assert id == c["id"]
     refute Identity.whereis(c["id"])
 
+    # A reload while it is still refused (an agent still waiting) starts it
+    # again, refused again: it stays unavailable for its own reason, never
+    # disconnected as by its operator (staging rd-20261204-1329-l7). Twice.
+    for _ <- 1..2 do
+      assert {:ok, %{accounts: [%{id: ^id, status: "unavailable", retried: false}]}} =
+               Accounts.reload()
+
+      refute Identity.whereis(c["id"])
+      assert Store.accounts()[c["id"]].disabled == false
+    end
+
     # Let in now; the file is the same.
     :persistent_term.put({__MODULE__, :refuse_later}, false)
     a_pid = Identity.whereis(a["id"])
