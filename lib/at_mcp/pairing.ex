@@ -1,29 +1,26 @@
 defmodule AtMcp.Pairing do
   @moduledoc """
-  Pairs an agent this installation runs with a principal on the web, so the
-  principal's own client creates the agent's account (`setup`) or gives a
-  stopped agent a new key (`repair`).
+  Pairs a stopped agent this installation runs with its principal on the
+  web, so the principal's own client gives it a new key (`repair`). (An
+  agent joins by asking instead: `AtMcp.Join`.)
 
   The agent's login key is made here and never leaves this machine. What
   goes to the web is a pairing link carrying the key's public half and a
   `loginKeyProof` the key signed: bound to the principal (`iss`), the name
-  (`sub`: the handle for `createAgent`, the agent's DID for `enrollKey`),
+  (`sub`: the agent's DID, for `enrollKey`),
   the PDS (`aud`) and the method (`lxm`), at most 5 minutes old and good
-  once. So a link that leaks creates nothing for anyone but that principal,
+  once. So a link that leaks enrolls nothing for anyone but that principal,
   and only for a few minutes. While it waits, a new link is printed every
   4 minutes.
 
-  How at_mcp learns the new account: it signs in with the key alone at the
-  PDS (no `login_hint`). The PDS finds the account from the key's
+  How at_mcp learns the key is enrolled: it signs in with the key alone at
+  the PDS (no `login_hint`). The PDS finds the account from the key's
   thumbprint, and the token's `sub` is its DID. Until the principal has
   acted, the key is unknown and each try is refused (`key_refused`).
 
   The PDS counts every signed sign-in against the address it comes from, a
-  refused one too (30 per 5 minutes, 300 a day). So `setup` doesn't wait by
-  signing in: it asks the PDS, with no credential, whether the agent's
-  handle exists yet, and signs in once it does. A `repair` has nothing
-  public to look at (enrolling a key changes no public record), so it signs
-  in about once a minute.
+  refused one too (30 per 5 minutes, 300 a day). Enrolling a key changes no
+  public record, so a `repair` signs in about once a minute.
 
   Everything outside (the helper, HTTP, time, output) comes in through
   `deps`, so the flow is tested without a network.

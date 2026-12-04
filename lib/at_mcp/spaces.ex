@@ -7566,7 +7566,7 @@ defmodule AtMcp.Spaces do
 
       # at_mcp can't sign in as the agent, for whatever reason (its key
       # refused when stopped or revoked; its key not on this installation,
-      # as for an agent made from a setup link; paused): its groups can't be
+      # as for an agent that runs elsewhere; paused): its groups can't be
       # read as it, so the PDS's own check decides. deleteAgent refuses an
       # agent that is a group's only admin (SoleGroupAdmin), fails closed
       # when it can't tell, and `deleted_agent/2` says it.
@@ -9522,7 +9522,7 @@ defmodule AtMcp.Spaces do
   # accepted; an identity that can't be read now leaves it out until it can.
   defp hand_on_from_principal?(session, %{kind: "handOn", agent: agent, writer: writer}) do
     case resolve_did_doc(session, agent) do
-      {:ok, doc} -> "https://ident.link/agent-of/" <> writer in (doc["alsoKnownAs"] || [])
+      {:ok, doc} -> ("https://ident.link/agent-of/" <> writer) in (doc["alsoKnownAs"] || [])
       _ -> false
     end
   end

@@ -257,8 +257,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   # An account with a login key and no app password: an agent this
-  # installation created (`create_agent` keeps its key in the key folder,
-  # under its DID), or one whose key file the operator gives.
+  # installation keeps a key for in the key folder, under its DID, or one
+  # whose key file the operator gives.
   defp dispatch(["add-agent", id], opts, dependencies) do
     with :ok <- node_ready(dependencies, :always),
          "did:" <> _ = did <- opts[:did] || :usage,

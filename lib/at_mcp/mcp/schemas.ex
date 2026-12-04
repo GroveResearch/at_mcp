@@ -2211,8 +2211,6 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
-        "adopted" =>
-          nullable_boolean("adopt_agent: the PDS records this account as the agent's principal"),
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
@@ -2344,7 +2342,7 @@ defmodule AtMcp.MCP.Schemas do
               "sessions" => %{"type" => ["integer", "null"]},
               "credentials_here" =>
                 nullable_boolean(
-                  "True when at_mcp on this installation keeps a sign-in for the agent: create_agent's, or the agent's own where it runs here. Whether it is among the open sessions the PDS counts isn't known"
+                  "True when at_mcp on this installation keeps a sign-in for the agent: the agent's own, where it runs here. Whether it is among the open sessions the PDS counts isn't known"
                 ),
               "last_active_at" =>
                 nullable_string(

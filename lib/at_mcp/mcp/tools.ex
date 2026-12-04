@@ -843,20 +843,6 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
-  # A setup link the PDS took as spent or expired (`AtMcp.Spaces`): at_mcp's
-  # words for it, since the same link is refused again however the request
-  # changes; only a newer link helps.
-  def respond({:error, %AtMcp.Effects.Failure{detail: :setup_link_spent} = refusal}, state) do
-    error(
-      state,
-      "setup_link_spent",
-      cat([~L"error: ", own_words(refusal)]),
-      stop(
-        ~L"This link will be refused again: ask whoever ran at_mcp setup for the newest link it printed, with its code."
-      )
-    )
-  end
-
   # AtMcp's own refusals, made before anything was sent: said in its own
   # words, never as the account's service answering, each with what to do.
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = own}, state)
@@ -965,7 +951,8 @@ defmodule AtMcp.MCP.Tools do
     agent_host_unknown: ~L"Trying again will not help until the agent's identity names its PDS.",
     no_invite_available:
       ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
-    remote_hand_on_unsupported: ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
+    remote_hand_on_unsupported:
+      ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
     tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 

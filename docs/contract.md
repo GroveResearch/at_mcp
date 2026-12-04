@@ -25,7 +25,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -130,7 +129,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -392,7 +390,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -556,7 +553,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -823,7 +819,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -2855,7 +2850,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -3059,7 +3053,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -3394,7 +3387,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -3439,7 +3431,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
