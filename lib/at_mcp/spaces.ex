@@ -137,6 +137,18 @@ defmodule AtMcp.Spaces do
           "rpc:#{agent}.acceptRequest?aud=*"
         ]
 
+        # Its own PDS writing its join request for it (`sendRequest`), by
+        # name, for its own PDS's service, where it can be said
+        # (`request_principal/4`).
+        send_request =
+          case is_binary(did) && service_did(service, did) do
+            {:ok, pds} ->
+              ["rpc:#{agent}.sendRequest?aud=#{URI.encode_www_form(pds <> "#atproto_pds")}"]
+
+            _ ->
+              []
+          end
+
         rpc =
           with true <- is_binary(did) and principal?(did),
                {:ok, pds} <- service_did(service, did) do
@@ -153,7 +165,7 @@ defmodule AtMcp.Spaces do
             _ -> []
           end
 
-        Enum.join(base ++ rpc, " ")
+        Enum.join(base ++ send_request ++ rpc, " ")
 
       nil ->
         "atproto transition:generic"
@@ -9233,7 +9245,7 @@ defmodule AtMcp.Spaces do
   #     session, which an app password isn't), or with service auth from
   #     this account's own host when it is hosted elsewhere.
   defp request_via(session, %{ours: true}) do
-    with {:ok, _} <- helper_ready(),
+    with :ok <- helper_ready(),
          {:ok, _} <- oauth_session(session),
          {:ok, _} <- agent_inbox_session(session) do
       :space
@@ -9503,8 +9515,12 @@ defmodule AtMcp.Spaces do
   # sendRequest's refusals, each with what would change it. Nothing was
   # written on any of them.
   defp send_request_refusal(%Failure{detail: detail, status: status} = f, who) do
+    # Through proto_rune (its own PDS) the error comes snake_cased
+    # (`already_has_principal`); from another host as the PDS names it.
+    name = if detail, do: detail |> to_string() |> Macro.camelize()
+
     said =
-      case detail do
+      case name do
         "AlreadyHasPrincipal" ->
           {:already_has_principal,
            "this account has a principal already, and adding another isn't open on Delvetown yet."}
@@ -9594,10 +9610,13 @@ defmodule AtMcp.Spaces do
       |> put_present("agent", agent)
 
     change_outgoing(fn all ->
+      # One open join request per agent: a new one to someone else withdraws
+      # the old (the PDS replaces it), so only the newest is kept.
       mine =
         Enum.reject(
           all[me] || [],
-          &(&1["to"] == to and &1["kind"] == kind and &1["agent"] == agent)
+          &((&1["to"] == to and &1["kind"] == kind and &1["agent"] == agent) or
+              (kind == "join" and &1["kind"] == "join"))
         )
 
       Map.put(all, me, mine ++ [entry])
