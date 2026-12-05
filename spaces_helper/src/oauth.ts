@@ -358,6 +358,11 @@ export class OAuthSessions {
     expected: {
       clientId: string
       scope: string
+      /**
+       * Other scopes the request may ask instead of `scope`, each compared
+       * as a set (`sameScopes`): exactly one of them, never a superset.
+       */
+      orScopes?: string[]
       account: string
       /** The exact redirect, for this helper's own client. */
       redirectUri?: string
@@ -405,7 +410,8 @@ export class OAuthSessions {
       } catch {}
       if (origin !== expected.redirectOrigin) mismatches.push('redirect_uri')
     }
-    if (typeof req.scope !== 'string' || !sameScopes(req.scope, expected.scope)) mismatches.push('scope')
+    const allowed = [expected.scope, ...(expected.orScopes ?? [])]
+    if (typeof req.scope !== 'string' || !allowed.some((s) => sameScopes(req.scope as string, s))) mismatches.push('scope')
     // Signing in by key alone (`account` is the PDS's URL, as pairing does
     // before the account's DID is known): the PDS finds the account from the
     // key, so the request must name no account at all.
@@ -481,7 +487,15 @@ export class OAuthSessions {
     authorizationUrl,
     clientId,
     scope,
-  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope: string }) {
+    scopes,
+  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope?: string; scopes?: string[] }) {
+    // The scopes at_mcp approves for this app: `scope`, or any one of
+    // `scopes`, each exactly (as a set, in any order). An empty one would
+    // match an empty preview: never taken.
+    const allowed = [scope, ...(Array.isArray(scopes) ? scopes : [])].filter(
+      (s): s is string => typeof s === 'string' && s.trim() !== '',
+    )
+    if (allowed.length === 0) throw refused('preview_mismatch', 'no scope to approve was given; nothing was signed', { mismatches: ['scope'] })
     const url = new URL(authorizationUrl)
     if (url.searchParams.get('client_id') !== clientId) {
       throw refused('preview_mismatch', 'the request is not from the app at_mcp approves; nothing was signed', {
@@ -491,7 +505,8 @@ export class OAuthSessions {
     const key = await loadKey(keyFile)
     const location = await this.approve(url, key, {
       clientId,
-      scope,
+      scope: allowed[0],
+      orScopes: allowed.slice(1),
       account,
       redirectOrigin: new URL(clientId).origin,
     })
