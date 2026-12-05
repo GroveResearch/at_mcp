@@ -53,6 +53,8 @@ export type Credentials = {
   issuer: string
   scope: string
   expiresAt: string | null
+  /** Set when signing in again for a new scope was refused: why. */
+  widenRefused?: string
 }
 
 export type Relogin = { account: string; keyFile: string; scope: string; priority?: boolean }
@@ -63,6 +65,9 @@ const sameScopes = (a: string, b: string) => {
   const y = scopeSet(b)
   return x.size === y.size && [...x].every((s) => y.has(s))
 }
+
+/** How long a refused sign-in for a new scope waits before it is tried again. */
+const WIDEN_RETRY_MS = 60 * 60 * 1000
 
 export class OAuthSessions {
   readonly sessions: FileStore<NodeSavedSession>
@@ -574,6 +579,32 @@ export class OAuthSessions {
     // 10 min), not a refresh nor a sign-in at every call and sweep.
     const off = this.#off.get(did)
     if (off && Date.now() < off.until && !relogin?.priority) throw this.#suspended(off)
+    // A session asked for another scope than at_mcp asks for now (an
+    // upgrade that needs more, say): signed in again with the key, once, so
+    // the account holds what this release asks for. A refusal (the PDS
+    // can't resolve a permission's lexicon, say) is said; a sign-in that
+    // can't happen now keeps the session it has, and is tried at the next
+    // call.
+    if (relogin) {
+      const asked = await this.asked.get(did)
+      // The session holds what is asked for now: nothing left to say.
+      if (asked && sameScopes(asked.scope, relogin.scope)) this.#widenFailed.delete(did)
+      const held = this.#widenFailed.get(did)
+      if (asked && !sameScopes(asked.scope, relogin.scope) && !(held && Date.now() < held.until)) {
+        try {
+          const again = await this.login(relogin)
+          if (again.did !== did) throw refused('wrong_account', `the login key logged in as ${again.did}, not ${did}`)
+          this.#widenFailed.delete(did)
+          this.config.log('info', 'oauth session widened: signed in again for the scope this release asks for', { did })
+        } catch (err) {
+          // Kept working with the session it has, and said (`widenRefused`
+          // below): tried again after an hour, not at every call.
+          const message = (err as Error).message
+          this.#widenFailed.set(did, { until: Date.now() + WIDEN_RETRY_MS, message })
+          this.config.log('info', 'oauth session not widened for this release: keeping the session it has', { did, cause: message })
+        }
+      }
+    }
     try {
       const session = await this.#restore(did, refresh ? true : 'auto')
       await session.getTokenInfo(refresh ? true : 'auto')
@@ -613,8 +644,13 @@ export class OAuthSessions {
       issuer: tokenSet.iss,
       scope: tokenSet.scope,
       expiresAt: tokenSet.expires_at ?? null,
+      ...(this.#widenFailed.has(did) ? { widenRefused: this.#widenFailed.get(did)!.message } : {}),
     }
   }
+
+  // Accounts whose sign-in for a new scope didn't happen: why, and when to
+  // try again.
+  #widenFailed = new Map<string, { until: number; message: string }>()
 
   // Accounts held while agent authorization is off on their server.
   #off = new Map<string, { until: number; hold: number }>()

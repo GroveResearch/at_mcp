@@ -38,6 +38,8 @@ export type MockPds = {
   /** The headers a signedLimit 429 carries (default: retry-after 300). */
   signedLimitHeaders?: Record<string, string>
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
+  /** Refuse every new sign-in at PAR, as a PDS that can't resolve a permission's lexicon does. */
+  refuseLogins?: boolean
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
   refuseRevoke?: boolean
@@ -107,6 +109,7 @@ export async function startMockPds(): Promise<MockPds> {
           return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
         }
         if (switchedOff) return send(401, { error: 'AgentAuthorizationOff', error_description: 'Agent authorization is off on this server: agent sessions are suspended' })
+        if (state.refuseLogins) return send(400, { error: 'invalid_request', error_description: 'Unable to resolve Lexicon schema town.delve.agent.inbox' })
         const params = new URLSearchParams(await read(req))
         const requestUri = `urn:ietf:params:oauth:request_uri:req-${randomBytes(8).toString('hex')}`
         requests.set(requestUri, { params, used: false })

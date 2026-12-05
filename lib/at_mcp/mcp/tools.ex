@@ -2781,6 +2781,9 @@ defmodule AtMcp.MCP.Tools do
         is_binary(AtMcp.Spaces.SignIns.notice(identity[:did])) ->
           AtMcp.Spaces.SignIns.notice(identity[:did])
 
+        is_binary(AtMcp.Spaces.Login.widen_refused(identity[:did])) ->
+          "The sign-in for the permissions this at_mcp release asks for was refused (#{AtMcp.Spaces.Login.widen_refused(identity[:did])}). This account keeps working with the session it had: what needs the new permissions (the agent inbox, approving requests, codes, starting agents) is refused until a sign-in works. at_mcp tries the sign-in again after an hour, or when it is restarted."
+
         AtMcp.Spaces.Login.key?(identity[:did]) ->
           nil
 

@@ -10258,6 +10258,38 @@ defmodule AtMcp.SpacesSessionTest do
       }
     end
 
+    # An upgrade that asks for more (the agent inbox, acceptRequest, the
+    # agent routes): the helper signs the key account in again; a refusal of
+    # that keeps the session it had, and get_account_context says so.
+    test "a refused sign-in for this release's permissions is said in get_account_context, and the account keeps working",
+         ctx do
+      state = %{effects: ctx.effects, tools: "full"}
+
+      write_fixture(ctx, %{
+        widen_refused: "Unable to resolve Lexicon schema town.delve.agent.inbox"
+      })
+
+      assert {:ok, %{"accessToken" => "tok-" <> _}} = AtMcp.Spaces.Login.credentials(@me)
+
+      assert {:ok, %{content: _} = said, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      text = said.content |> Enum.map_join("\n", & &1.text)
+      assert text =~ "The sign-in for the permissions this at_mcp release asks for was refused"
+      assert text =~ "Unable to resolve Lexicon schema town.delve.agent.inbox"
+      assert text =~ "keeps working with the session it had"
+
+      # A sign-in that works again: nothing left to say.
+      write_fixture(ctx, %{widen_refused: nil})
+      assert {:ok, _} = AtMcp.Spaces.Login.credentials(@me)
+      assert AtMcp.Spaces.Login.widen_refused(@me) == nil
+
+      assert {:ok, %{content: _} = again, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      refute again.content |> Enum.map_join("\n", & &1.text) =~ "was refused"
+    end
+
     defp join_request(agent, more \\ %{}, writer \\ nil),
       do:
         inbox_record(

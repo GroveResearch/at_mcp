@@ -57,7 +57,7 @@ defmodule AtMcp.Spaces.Login do
              do: Helper.call("oauth.credentials", %{did: did})
       end
 
-    with {:ok, creds} <- lexicon_missing(result) do
+    with {:ok, creds} <- lexicon_missing(result) |> note_widen(did) do
       # A session established anew: the town AppView hears of its inbox again.
       AtMcp.Spaces.InboxTokens.renewed(creds["did"])
       {:ok, session(creds, opts[:handle])}
@@ -111,8 +111,40 @@ defmodule AtMcp.Spaces.Login do
         relogin -> Map.put(params, :relogin, relogin)
       end
 
-    Helper.call("oauth.credentials", params)
+    Helper.call("oauth.credentials", params) |> note_widen(did)
   end
+
+  @doc """
+  Why the sign-in for the permissions this release asks for was refused for
+  `did`, or nil. The helper signs a key account in again at start and reload
+  when its session was asked for less (an upgrade that needs more); when the
+  PDS refuses that, the account keeps the session it has and works with what
+  it holds, and the helper says why (`widenRefused`), until a sign-in works.
+  """
+  def widen_refused(did) when is_binary(did),
+    do: :persistent_term.get({__MODULE__, :widen_refused, did}, nil)
+
+  def widen_refused(_), do: nil
+
+  # Kept per DID, written only when it changes (rarely: an upgrade).
+  defp note_widen({:ok, %{} = creds} = result, did) do
+    did = creds["did"] || did
+
+    if is_binary(did) do
+      key = {__MODULE__, :widen_refused, did}
+      now = creds["widenRefused"]
+
+      cond do
+        :persistent_term.get(key, nil) == now -> :ok
+        is_nil(now) -> :persistent_term.erase(key)
+        true -> :persistent_term.put(key, now)
+      end
+    end
+
+    result
+  end
+
+  defp note_widen(result, _did), do: result
 
   defp relogin_for(did) do
     case AtMcp.AccountConfig.with_key(did) do
