@@ -2669,7 +2669,10 @@ defmodule AtMcp.SpacesSessionTest do
       assert %{
                "account" => "did:plc:oauthagentxxxxxxxxxxxxxx",
                "clientId" => ^appview,
-               "scope" => "atproto space:org.atgrp.inbox?authority=self&action=read",
+               "scopes" => [
+                 "atproto space:org.atgrp.inbox?authority=self&action=read",
+                 "atproto space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read"
+               ],
                "authorizationUrl" =>
                  "https://pds.invalid/oauth/authorize?client_id=x&request_uri=urn:req:inbox"
              } = approve["params"]

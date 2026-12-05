@@ -908,6 +908,25 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
+  # A refresh of the account's OAuth session that got no answer (the Spaces
+  # helper, #476): the session is kept, and the request that needed it
+  # wasn't sent. Not the account's service's answer, and not "trying again
+  # now is safe": the helper holds the account's refreshes a few seconds,
+  # and the next try after that shows whether the session goes on.
+  def respond({:error, %AtMcp.Effects.Failure{detail: :refresh_unknown} = f}, state),
+    do:
+      error(
+        state,
+        "refresh_unknown",
+        cat([
+          ~L"error: ",
+          own_words(f),
+          ~L" This request wasn't sent: it needed the refreshed session."
+        ]),
+        wait(30),
+        %{sent: false}
+      )
+
   # The PDS refused to delete an agent that is a group's only admin
   # (deleteAgent's SoleGroupAdmin): the request reached it, so it is said as
   # the PDS's answer, never as a refusal before sending.
