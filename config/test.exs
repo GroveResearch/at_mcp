@@ -37,6 +37,11 @@ config :at_mcp,
   # A raw string reaching a reading's text fails the test that reaches it
   # (`AtMcp.Reading.Text`); elsewhere it is quoted.
   strict_reading: true,
+  # The stand-in PDS the Spaces tests sign in at (describeServer answers
+  # did:web:pds.test) is the town PDS, as Delvetown's is in production, so
+  # its accounts ask for the town's own scopes; a test of an account hosted
+  # elsewhere names another town PDS.
+  town_pds_did: "did:web:pds.test",
   # No link card is looked up from Bluesky's card service, which is past this
   # machine. The tests of `AtMcp.LinkCards` name one on localhost.
   card_service: nil,

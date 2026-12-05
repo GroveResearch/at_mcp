@@ -150,8 +150,18 @@ defmodule AtMcp.Spaces do
 
         town = AtMcp.Network.town_pds_did()
 
+        # The town's own scopes (its agent routes by name and its permission
+        # set) only for an account the town PDS hosts. Another PDS can't
+        # resolve the town's lexicons, and a stock PDS refuses the whole
+        # sign-in for a permission set it can't resolve (staging
+        # rd-20261205-0834-l7: "Unable to resolve Lexicon schema
+        # town.delve.authManageAgents" on an upstream PDS). An account hosted
+        # elsewhere asks only for the plain rpc scope it mints service auth
+        # with, for the town PDS.
+        at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
+
         send_request =
-          if own_pds do
+          if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
             # And startAgent, by name: the permission set may not carry it,
             # and a principal starts its agent with it (`start_agent/2`).
@@ -177,7 +187,7 @@ defmodule AtMcp.Spaces do
         # rd-20261204-1444-l7: a principal that joined by asking couldn't stop
         # its agent).
         rpc =
-          with true <- is_binary(did),
+          with true <- at_town,
                {:ok, pds} <- service_did(service, did) do
             aud = URI.encode_www_form(pds <> "#atproto_pds")
 

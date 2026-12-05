@@ -8541,7 +8541,7 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
-      on_exit(fn -> Application.delete_env(:at_mcp, :town_pds_did) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
       ctx.write_accounts.(nil)
 
       # Any account may ask a person to let it in (sendRequest) and let an
@@ -8567,14 +8567,20 @@ defmodule AtMcp.SpacesSessionTest do
       refute plain =~ "aud=*"
 
       # Hosted elsewhere than the town PDS (AT_MCP_TOWN_PDS_DID names
-      # another): sendRequest for the town PDS too, so an agent there can ask
-      # a Delvetown person; on the town PDS itself, nothing more.
+      # another): sendRequest for the town PDS, so an agent there can ask a
+      # Delvetown person; and nothing of the town's for its own PDS, which
+      # can't resolve the town's permission set and would refuse the whole
+      # sign-in (staging rd-20261205-0834-l7, an upstream PDS).
       Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
-      on_exit(fn -> Application.delete_env(:at_mcp, :town_pds_did) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
       elsewhere = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
       town = URI.encode_www_form("did:web:town.example#atproto_pds")
-      assert elsewhere =~ "rpc:town.delve.agent.sendRequest?aud=#{town}"
-      refute elsewhere =~ "rpc:town.delve.agent.acceptRequest?aud=#{town}"
+
+      assert elsewhere |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
+               ["rpc:town.delve.agent.sendRequest?aud=#{town}"]
+
+      refute elsewhere =~ "include:"
+      refute elsewhere =~ own
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
       at_town = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
       assert at_town |> String.split() |> Enum.count(&String.contains?(&1, "sendRequest")) == 1
