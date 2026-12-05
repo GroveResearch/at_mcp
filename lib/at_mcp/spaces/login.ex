@@ -126,13 +126,30 @@ defmodule AtMcp.Spaces.Login do
 
   def widen_refused(_), do: nil
 
+  @doc """
+  `widen_refused/1` as get_account_context says it: what was refused, why
+  (the PDS's text, one line of at most 400 characters), and that the account
+  keeps working with what it had.
+  """
+  def widen_notice(did) do
+    case widen_refused(did) do
+      nil ->
+        nil
+
+      why ->
+        "The sign-in for the permissions this at_mcp release asks for was refused (" <>
+          why <>
+          "). This account keeps working with the session it had: what needs the new permissions (the agent inbox, approving requests, codes, starting agents) is refused until a sign-in works. at_mcp tries the sign-in again after an hour, or when it is restarted."
+    end
+  end
+
   # Kept per DID, written only when it changes (rarely: an upgrade).
   defp note_widen({:ok, %{} = creds} = result, did) do
     did = creds["did"] || did
 
     if is_binary(did) do
       key = {__MODULE__, :widen_refused, did}
-      now = creds["widenRefused"]
+      now = said(creds["widenRefused"])
 
       cond do
         :persistent_term.get(key, nil) == now -> :ok
@@ -145,6 +162,22 @@ defmodule AtMcp.Spaces.Login do
   end
 
   defp note_widen(result, _did), do: result
+
+  # Server-written text for the model's context: one line, no control
+  # characters, at most 400 characters (as the helper keeps it too).
+  defp said(text) when is_binary(text) do
+    flat =
+      text
+      |> String.replace(~r/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}]+/u, " ")
+      |> String.trim()
+
+    case flat do
+      "" -> nil
+      flat -> if String.length(flat) > 400, do: String.slice(flat, 0, 399) <> "…", else: flat
+    end
+  end
+
+  defp said(_), do: nil
 
   defp relogin_for(did) do
     case AtMcp.AccountConfig.with_key(did) do

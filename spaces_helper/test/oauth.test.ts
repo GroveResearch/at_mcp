@@ -98,9 +98,16 @@ test('a session asked for another scope than at_mcp asks for now signs in again 
   const consents = pds.consents
   const asked = async () => JSON.parse(await readFile(join(dir, 'oauth-session-scopes.json'), 'utf8'))
 
-  const out = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })
+  const revoked = pds.revoked
+  // A start asks for several things at once: one sign-in for them all.
+  const [out, other] = await Promise.all([
+    call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } }),
+    call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } }),
+  ])
   assert.ifError(out.error)
-  assert.equal(pds.consents, consents + 1, 'signed in again for the wider scope')
+  assert.ifError(other.error)
+  assert.equal(pds.consents, consents + 1, 'signed in again for the wider scope, once')
+  assert.equal(pds.revoked, revoked + 1, 'and the session it replaced is revoked')
   assert.ok(logs.some((l) => l.startsWith('info oauth session widened: signed in again for the scope this release asks for')))
   assert.ok(JSON.stringify(await asked()).includes('transition:chat.bsky'))
 
@@ -126,6 +133,10 @@ test('a sign-in for a new scope that is refused keeps the session it has, says w
     assert.ifError(out.error)
     assert.ok(out.result.accessToken, 'still answered with the session it has')
     assert.ok(out.result.widenRefused, 'and says the new sign-in was refused')
+    // The PDS's text, as one line of at most 400 characters.
+    assert.match(out.result.widenRefused, /Unable to resolve Lexicon schema town\.delve\.agent\.inbox/)
+    assert.ok(out.result.widenRefused.length <= 400)
+    assert.doesNotMatch(out.result.widenRefused, /[\u0000-\u001f]/)
     assert.ok(logs.some((l) => l.startsWith('info oauth session not widened for this release')))
 
     // Not tried again at the next call: an hour first.
@@ -144,6 +155,25 @@ test('a sign-in for a new scope that is refused keeps the session it has, says w
   const same = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: SCOPE } })
   assert.ifError(same.error)
   assert.equal(same.result.widenRefused, undefined)
+})
+
+test('a sign-in for a new scope that fails for now (the PDS down a moment) is not said to be refused, and is tried again soon', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} transition:chat.bsky`
+  pds.loginsDown = true
+  const consents = pds.consents
+  try {
+    const out = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })
+    assert.ifError(out.error)
+    assert.ok(out.result.accessToken, 'still answered with the session it has')
+    assert.equal(out.result.widenRefused, undefined, 'nothing refused it')
+    assert.ok(logs.some((l) => l.startsWith('info oauth session not widened yet')))
+  } finally {
+    pds.loginsDown = false
+  }
+  assert.equal(pds.consents, consents)
+  // Back to what it holds, for the tests after this one.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: SCOPE } })).error)
 })
 
 test('a preview that is not the request this helper made is never signed', async () => {

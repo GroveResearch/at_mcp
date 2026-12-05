@@ -10266,7 +10266,9 @@ defmodule AtMcp.SpacesSessionTest do
       state = %{effects: ctx.effects, tools: "full"}
 
       write_fixture(ctx, %{
-        widen_refused: "Unable to resolve Lexicon schema town.delve.agent.inbox"
+        widen_refused:
+          "Unable to resolve Lexicon schema town.delve.agent.inbox\n\u0007" <>
+            String.duplicate("x", 600)
       })
 
       assert {:ok, %{"accessToken" => "tok-" <> _}} = AtMcp.Spaces.Login.credentials(@me)
@@ -10278,6 +10280,9 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "The sign-in for the permissions this at_mcp release asks for was refused"
       assert text =~ "Unable to resolve Lexicon schema town.delve.agent.inbox"
       assert text =~ "keeps working with the session it had"
+      # The PDS's text as one line, capped.
+      assert String.length(AtMcp.Spaces.Login.widen_refused(@me)) <= 400
+      refute AtMcp.Spaces.Login.widen_refused(@me) =~ ~r/[\x{0}-\x{1f}]/u
 
       # A sign-in that works again: nothing left to say.
       write_fixture(ctx, %{widen_refused: nil})
