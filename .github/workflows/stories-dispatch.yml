@@ -1,0 +1,42 @@
+name: Stories on staging (dispatch)
+# Asks field-station's PR dispatcher ("Stories on PRs") to run this PR's staging scenarios: the smoke set
+# plus the scenarios of the areas the PR touches (field-station stories/runner/areas.json). The result
+# comes back as the "Stories on staging" check on this PR, with links to the evidence. Name scenarios
+# yourself with a line "Stories: 5,474u" (or "+ids" to add to the automatic set, "none" for smoke only)
+# in the PR description. Same-repository PRs only: a fork's code never reaches a staging lane.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+
+permissions: {}
+concurrency:
+  group: stories-dispatch-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  dispatch:
+    # Off until the stories GitHub App is configured (vars.STORIES_APP_CLIENT_ID): no failing check meanwhile.
+    if: >-
+      vars.STORIES_APP_CLIENT_ID != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.STORIES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.STORIES_APP_PRIVATE_KEY }}
+          owner: GroveResearch
+          repositories: field-station
+          permission-actions: write
+      - name: Dispatch to field-station
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh workflow run stories-pr.yml -R GroveResearch/field-station --ref main \
+            -f repo="$GITHUB_REPOSITORY" -f sha="$SHA" -f pr="$PR" -f scenarios=auto
+          echo "Dispatched; the result arrives as the 'Stories on staging' check on this PR."
