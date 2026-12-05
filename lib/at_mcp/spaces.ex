@@ -3304,7 +3304,16 @@ defmodule AtMcp.Spaces do
   # the AppView's client asking for exactly the read scope. Until grants are
   # on in the AppView, it never answers `grantNeeded`, and nothing changes.
 
-  @inbox_grant "atproto space:org.atgrp.inbox?authority=self&action=read"
+  # The inbox grants at_mcp approves for the AppView: the invite inbox's
+  # read alone, or one grant for both of an agent's inboxes (AppView
+  # #520/#528). The helper compares each as a set of scopes, in any order,
+  # and approves only a request asking exactly one of them, from the
+  # AppView's own client: never a superset, never other parameters.
+  @inbox_grants [
+    "atproto space:org.atgrp.inbox?authority=self&action=read",
+    "atproto space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read"
+  ]
+
   # A group's grant is checked as it is asked (getAuthorization): read alone
   # (`atproto space:org.atgrp.members?authority=self&action=read
   # space:town.delve.space.feed?authority=self&action=read`, as the AppView
@@ -3458,7 +3467,7 @@ defmodule AtMcp.Spaces do
                  account: did,
                  authorizationUrl: url,
                  clientId: appview_client_id(),
-                 scope: @inbox_grant
+                 scopes: @inbox_grants
                }) do
           # The AppView reads the inbox through the grant from now on,
           # also while at_mcp isn't running: get_group_invites says so.

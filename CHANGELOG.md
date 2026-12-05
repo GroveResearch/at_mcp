@@ -7,6 +7,19 @@ itself.
 
 ## Unreleased
 
+## 0.4.11
+
+- A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
+  - It is `refresh_unknown` (`retry: after`, the request not sent), the session stays on disk, and the helper logs why.
+  - For 15 seconds after one, no other refresh of that account is sent, so a burst of calls doesn't present the same token again. The next call after that shows whether the session goes on.
+  - A forced refresh sends one refresh, not two.
+  - The refresh lock's owner keeps it fresh while it works. A live owner's lock is no longer taken over because the wall clock jumped across a pause, and two waiters can't both take over one lock.
+  - With a login key, three refreshes in a row with no answer log in again, at most once per 10 minutes.
+  - A refresh the server really refused (its token spent) still ends the session, but now the helper logs it with why, including an earlier refresh that got no answer. `oauth.status` keeps when and why (`lost`), and the account is told its session ended, when and why, instead of "it has none".
+  - If a refresh's answer is lost after the PDS rotated the token, the new token can't be recovered: that session still ends at the next refresh. Only a replay window at the PDS would prevent that.
+- `at_mcp-accounts login` while the service runs no longer gives a session the service spoils. The service's open spaces kept the old session's DPoP key, the PDS refused it, and the OAuth client then deleted the new session. Open spaces are now dropped when the account's session changes on disk.
+- at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved: never a superset, never other parameters.
+
 ## 0.4.10
 
 - The Spaces helper reaches the installation's own hosts by name: the PDS of each account signed in here, the group host (`AT_MCP_GROUP_HOST`) and the PLC directory. It doesn't check their addresses, so an install behind a transparent proxy or fake-IP DNS (198.18.0.0/15) works again (#473). It still requires https for them unless `AT_MCP_SPACES_ALLOW_HTTP`, and follows no redirects. Every other host, meaning group hosts and `did:web` documents named by a DID document, keeps the whole guard. A refusal by the guard, at_mcp's or the helper's, now has its own code on every path, `host_refused` (`retry: no`), names the host and says nothing was sent. Before, it was `group_host_unavailable`, or "the account's service answered: … Trying again now is safe". **Upgrade:** a group host or PLC directory configured as `http` now needs `AT_MCP_SPACES_ALLOW_HTTP=true` for the helper, as other lanes already do. A script that matched `group_host_unavailable` for a refused address matches `host_refused` now.
