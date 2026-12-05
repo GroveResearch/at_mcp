@@ -2211,14 +2211,17 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
-        "adopted" =>
-          nullable_boolean("adopt_agent: the PDS records this account as the agent's principal"),
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
             "active or stopped, after the call; not_started when a step of start_agent didn't happen"
           ),
-        "key_enrolled" => nullable_boolean("start_agent: the new login key is enrolled"),
+        "key_enrolled" =>
+          nullable_boolean("start_agent on a PDS without startAgent: a new login key is enrolled"),
+        "key_restored" =>
+          nullable_boolean(
+            "start_agent: the login key the stop suspended, the agent's own, is live again"
+          ),
         "activation" =>
           nullable_string(
             "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
@@ -2344,7 +2347,7 @@ defmodule AtMcp.MCP.Schemas do
               "sessions" => %{"type" => ["integer", "null"]},
               "credentials_here" =>
                 nullable_boolean(
-                  "True when at_mcp on this installation keeps a sign-in for the agent: create_agent's, or the agent's own where it runs here. Whether it is among the open sessions the PDS counts isn't known"
+                  "True when at_mcp on this installation keeps a sign-in for the agent: the agent's own, where it runs here. Whether it is among the open sessions the PDS counts isn't known"
                 ),
               "last_active_at" =>
                 nullable_string(
@@ -2358,6 +2361,120 @@ defmodule AtMcp.MCP.Schemas do
             }
           }
         }
+      })
+
+  defp spaces_schema(:principal_requested),
+    do:
+      object(%{
+        "to" => nullable_string("The DID asked to be a principal"),
+        "kind" =>
+          nullable_string(
+            "join (this account has no principal yet) or addPrincipal (one of its principals approves too)"
+          ),
+        "uri" => nullable_string("The request record, in their agent inbox"),
+        "invited" => nullable_boolean("Whether it carries a code they made"),
+        "warning" =>
+          nullable_string("They declined this agent earlier: the request may be dropped unseen"),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:notices),
+    do:
+      object(%{
+        "notices" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "uri" => nullable_string(),
+              "action" =>
+                nullable_string(
+                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed, deleteScheduled, deleteCancelled or requestDeclined"
+                ),
+              "agent" => nullable_string(),
+              "actor" => nullable_string("Who acted"),
+              "actor_handle" => nullable_string(),
+              "subject" => nullable_string("Whom it concerns"),
+              "subject_handle" => nullable_string(),
+              "created_at" => nullable_string()
+            }
+          }
+        }
+      })
+
+  defp spaces_schema(:agent_code),
+    do:
+      object(%{
+        "code" => nullable_string("The code, XXXX-XXXX-XXXX: shown once, only its hash is kept"),
+        "expires_at" => nullable_string(),
+        "uri" => nullable_string("The code record (its hash), in this account's agent inbox"),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_requests),
+    do:
+      object(%{
+        "requests" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "agent" => nullable_string(),
+              "agent_handle" => nullable_string(),
+              "kind" => nullable_string("join, addPrincipal or handOn"),
+              "candidate" =>
+                nullable_string("addPrincipal or handOn to an existing principal: who would join"),
+              "candidate_handle" => nullable_string(),
+              "writer" => nullable_string("Who wrote the request"),
+              "note" => nullable_string(),
+              "invited" => nullable_boolean("It carries one of this account's live codes"),
+              "hosted_at" => nullable_string("The agent's PDS, from its own identity"),
+              "created_at" => nullable_string(),
+              "uri" => nullable_string(),
+              "approve" => nullable_string("The call that approves it")
+            }
+          }
+        },
+        "declined" => %{
+          "type" => ["array", "null"],
+          "description" => "Agents this account declined (decline_request with undo lifts it)",
+          "items" => %{"type" => "string"}
+        },
+        "codes_live" => %{"type" => ["integer", "null"]}
+      })
+
+  defp spaces_schema(:agent_approved),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "candidate" => nullable_string(),
+        "status" =>
+          nullable_string("accepted, or awaitingApproval (one of its principals approves too)"),
+        "kind" => nullable_string(),
+        "endorsement" => nullable_string("written, present (there already) or not_needed"),
+        "code_spent" =>
+          nullable_boolean("The request's code was one of this account's, and is deleted"),
+        "agent_space" => %{"type" => ["string", "object", "null"]},
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_declined),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "declined" => nullable_boolean(),
+        "uri" => nullable_string(),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:handed_on),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "to" => nullable_string("The DID offered this account's place"),
+        "kind" => nullable_string("handOn"),
+        "uri" => nullable_string("The request record, in their agent inbox"),
+        "next" => nullable_string()
       })
 
   defp spaces_schema(:endorsement),
@@ -2456,7 +2573,13 @@ defmodule AtMcp.MCP.Schemas do
         "notes" => any_object(),
         "notifications" => any_object(),
         "invites" => any_object(),
-        "groups" => any_object()
+        "groups" => any_object(),
+        "outgoing_requests" =>
+          Map.put(
+            any_object(),
+            "description",
+            "The requests this account sent that still wait: to whom, the kind, since when"
+          )
       })
 
   defp object(properties) do

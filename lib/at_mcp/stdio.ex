@@ -128,6 +128,18 @@ defmodule AtMcp.Stdio do
       {:ok, _} ->
         :ok
 
+      # Waiting for its principal, lapsed, or a permission's lexicon the PDS
+      # can't resolve: the account's own line says what changes it.
+      {:error, {:authentication_failed, %AtMcp.Effects.Failure{detail: detail, message: m}}}
+      when detail in [
+             "pending_approval",
+             "join_lapsed",
+             "join_account_gone",
+             :scope_lexicon_missing
+           ] and
+             is_binary(m) ->
+        fail(m)
+
       {:error, {:authentication_failed, _}} ->
         fail(
           "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client."

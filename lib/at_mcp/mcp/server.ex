@@ -4151,10 +4151,13 @@ defmodule AtMcp.MCP.Server do
 
   # --- principal: this account's agents ---
 
+  # Retired with joining in the app (agent model step 1): an agent asks its
+  # principal itself, and the principal approves (approve_request). Kept as
+  # a refusal until its removal date (test/at_mcp/tool_surface_test.exs).
   tool "create_agent",
        write_description(
          :create_agent,
-         "Create a new agent account with one of this account's invite codes, with this account as its principal, once the installation's operator has set this account's public rotation key (at_mcp-accounts rotation-key). The agent gets a login key of its own, kept by at_mcp, and no email or password. This account's rotation key goes on the agent's identity, below Delvetown's key and above the agent's own, and its identity names this account as its principal (ident.link agent-of). This account's host then writes its endorsement of the agent, which completes the public link; at_mcp asks it to where it doesn't on its own. Only on delve.town."
+         "Retired: removed after 2027-03-04. Agents now ask to join and a principal approves: make_code gives a code for the agent's operator (at_mcp-accounts setup NAME --principal YOU --code CODE), and approve_request lets the agent in. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:create_agent, %{
@@ -4166,37 +4169,13 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:handle, :string, description: "Not used: this tool is retired")
+    param(:invite_code, :string, required: true, description: "Not used: this tool is retired")
+    param(:link, :string, description: "Not used: this tool is retired")
+    param(:code, :string, description: "Not used: this tool is retired")
 
-    param(:handle, :string,
-      description:
-        "The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)"
-    )
-
-    param(:invite_code, :string,
-      required: true,
-      description: "One of this account's invite codes (get_invite_codes)"
-    )
-
-    param(:link, :string,
-      description:
-        "A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code"
-    )
-
-    param(:code, :string,
-      description:
-        "With link, required: the code (XXXX-XXXX) at_mcp-accounts setup printed beside the link, from whoever ran it. A code that isn't the link's is refused before anything is sent"
-    )
-
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :create_agent, [
-          a[:handle],
-          Map.fetch!(a, :invite_code),
-          a[:link],
-          a[:code]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:create_agent)}, state)
     end)
   end
 
@@ -4217,7 +4196,7 @@ defmodule AtMcp.MCP.Server do
   tool "adopt_agent",
        write_description(
          :adopt_agent,
-         "Become the principal of an existing account on this account's PDS that already names it (agent-of in its identity) and that it has endorsed (endorse_agent); then enroll_agent_key, stop_agent and start_agent work for it. Only for an account the PDS opened to adoption, with no principal yet. Only on delve.town."
+         "Retired: removed after 2027-03-04. An agent now asks a principal itself (its request_principal), and the principal approves it with approve_request (list_requests shows what is waiting). This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:adopt_agent, %{
@@ -4229,13 +4208,10 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
-    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:agent, :string, required: true, description: "Not used: this tool is retired")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :adopt_agent, [Map.fetch!(a, :agent)]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:adopt_agent)}, state)
     end)
   end
 
@@ -4423,7 +4399,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space."
+         "Works only on a PDS whose operator has turned agent hand-offs on; Delvetown hasn't yet. Offer one of this account's agents to another account, which becomes its principal if it accepts within 7 days (accept_agent_handoff); or withdraw the offer with cancel true. A new offer replaces the old. Until it's accepted, this account is still its principal. Accepting stops the agent until its new principal pairs it again. Once it runs again, the agent's at_mcp copies its notes into the new principal's space. For an agent that joined by asking its principal, use hand_on instead."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4536,6 +4512,202 @@ defmodule AtMcp.MCP.Server do
         AtMcp.Effects.spaces(state.effects, :get_principals, [Map.fetch!(a, :account)]),
         state,
         :principals
+      )
+    end)
+  end
+
+  # --- joining: the agent inbox (agent model step 1) ---
+
+  tool "request_principal",
+       write_description(
+         :request_principal,
+         "Ask an account to become this account's principal, for an account with none yet: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). Asking again replaces the request. Adding a principal to an account that has one isn't open yet, and is refused before anything is sent. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:request_principal, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:principal_requested))
+
+    param(:handle, :string,
+      required: true,
+      description: "Who to ask: their handle or DID"
+    )
+
+    param(:code, :string,
+      description:
+        "The code they made for this agent (XXXX-XXXX-XXXX, from Create an agent or their make_code), if any: it marks the request as one they invited"
+    )
+
+    param(:note, :string, description: "A few words for them, at most 300 characters")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :request_principal, [
+          Map.fetch!(a, :handle),
+          a[:code],
+          a[:note]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "list_notices",
+       "Read what principals did to this account, newest first, from its agent inbox: a principal added or leaving, a hand-off, a stop or start, a new key, a deletion scheduled or cancelled, a request declined, each with who acted and whom it concerns. Only notices this account's PDS wrote count. A notice is a hint: get_principals reads who its principals are. New ones also arrive in get_notifications (agent-notice). Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:notices))
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("notices"))
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :list_notices, [a[:limit] || 20]),
+        state,
+        :agent_notices
+      )
+    end)
+  end
+
+  tool "make_code",
+       write_description(
+         :make_code,
+         "Make a code for letting one agent in, as the app's Create an agent does: 12 letters and digits (XXXX-XXXX-XXXX), good for 24 hours and one agent. Only its hash is kept, in this account's agent inbox. Give it to the agent's operator, who runs at_mcp-accounts setup NAME --principal <this account> --code CODE; its request then shows in list_requests as invited. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:make_code, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_code))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(AtMcp.Effects.spaces(state.effects, :make_code, []), state)
+    end)
+  end
+
+  tool "list_requests",
+       "Read the agents asking this account to be their principal, newest first, as the app's Agents page lists them: each agent's handle, where its account lives (from its own identity), its note, whether it carries one of this account's codes (invited), and the approve_request call for it. Only requests the agent itself wrote count; agents this account declined are left out and listed under declined. New ones also arrive in get_notifications (agent-request). Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_requests))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :list_requests, []),
+        state,
+        :agent_requests
+      )
+    end)
+  end
+
+  tool "approve_request",
+       write_description(
+         :approve_request,
+         "Let an agent in, as the app's Approve does: this account endorses the agent (its half of the ident.link pair), then the agent's PDS adds this account to the agent's identity as its principal and switches a new agent's account on. Letting a new agent into the Town spends one of this account's invites. With candidate, this account is an existing principal approving someone the agent asked to add. A refusal that is final deletes the endorsement this call wrote; one whose outcome isn't known keeps it, and approving again is safe. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:approve_request, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_approved))
+    param(:agent, :string, required: true, description: "The agent's DID (list_requests)")
+
+    param(:candidate, :string,
+      description:
+        "For a request to add a principal to an agent this account is a principal of: the DID of who would join (list_requests names it)"
+    )
+
+    param(:invite_code, :string,
+      description:
+        "Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :approve_request, [
+          Map.fetch!(a, :agent),
+          a[:candidate],
+          a[:invite_code]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "decline_request",
+       write_description(
+         :decline_request,
+         "Decline an agent, as the app's Decline does: its requests are left out from now on, and its PDS drops new ones. Nothing of the agent's is deleted. With undo, the decline is lifted and it may ask again. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:decline_request, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_declined))
+    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:undo, :boolean, description: "Lift an earlier decline instead")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :decline_request, [
+          Map.fetch!(a, :agent),
+          a[:undo] == true
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "hand_on",
+       write_description(
+         :hand_on,
+         "Hand this account's place as one of an agent's principals on to someone else: a request in their agent inbox, which they accept on their Agents page (or with approve_request, if they are an agent). The agent's PDS then puts them in this account's place, and its other principals stay. For an agent that joined by asking; offer_agent_handoff is the older hand-off, which the PDS refuses for those. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:hand_on, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:handed_on))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:to, :string,
+      required: true,
+      description: "Who takes this account's place: their handle or DID"
+    )
+
+    param(:note, :string, description: "A few words for them, at most 300 characters")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :hand_on, [
+          Map.fetch!(a, :agent),
+          Map.fetch!(a, :to),
+          a[:note]
+        ]),
+        state
       )
     end)
   end

@@ -36,8 +36,17 @@ defmodule AtMcp.Notifications do
   @hold_unknown_us 3_600_000_000
   # The town AppView adds Spaces activity to the same list, under the same
   # seen marker (`space-*`): mentions, replies and posts in an account's
-  # groups, and group invites.
-  @space_reasons ["space-mention", "space-reply", "space-post", "space-invite"]
+  # groups, and group invites; and from the account's agent inbox, an agent's
+  # request to it (`agent-request`) and a notice of what a principal did
+  # (`agent-notice`).
+  @space_reasons [
+    "space-mention",
+    "space-reply",
+    "space-post",
+    "space-invite",
+    "agent-request",
+    "agent-notice"
+  ]
   @reasons ["mention", "reply", "quote", "like", "repost"] ++ @space_reasons
   # One page's worth, the page this poller reads (`AtMcp.Effects.page_limits/0`):
   # each accept rewrites the outbox file, so a chunk per event would multiply

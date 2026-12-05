@@ -464,6 +464,13 @@ defmodule AtMcp.MCP.ToolsTest do
      %{"request_uri" => "urn:ietf:params:oauth:request_uri:x", "group" => "did:plc:group"}},
     {"create_agent", %{"handle" => "helper.test", "invite_code" => "town-abc"}},
     {"adopt_agent", %{"agent" => "did:plc:agent"}},
+    {"request_principal", %{"handle" => "mira.test", "code" => "ABCD-EFGH-JKMN"}},
+    {"list_notices", %{}},
+    {"make_code", %{}},
+    {"list_requests", %{}},
+    {"approve_request", %{"agent" => "did:plc:agent"}},
+    {"decline_request", %{"agent" => "did:plc:agent"}},
+    {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
     {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
@@ -659,6 +666,8 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_my_groups" => :groups,
     "preview_group_app" => :group_app,
     "get_principals" => :principals,
+    "list_notices" => :agent_notices,
+    "list_requests" => :agent_requests,
     "get_my_agents" => :my_agents,
     "get_account_context" => :account_context,
     "get_agent_handoff_offers" => :agent_handoff_offers
@@ -801,39 +810,6 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
-    plain =
-      AtMcp.Reading.written("create_agent", %{
-        "did" => "did:plc:b",
-        "handle" => "b.test",
-        "next" => "It signs in with its own key, which at_mcp keeps on this installation."
-      })
-
-    assert plain =~ "\nIt signs in with its own key, which at_mcp keeps on this installation."
-
-    # With a setup link, the key is on the machine that ran setup, and
-    # nothing is kept here: the text says so, as next does.
-    linked =
-      AtMcp.Reading.written("create_agent", %{
-        "did" => "did:plc:b",
-        "handle" => "b.test",
-        "next" => AtMcp.Spaces.create_agent_link_next()
-      })
-
-    assert linked =~ "Its login key stays on the machine that printed the link"
-    assert linked =~ "nothing is kept here"
-    refute linked =~ "keeps on this installation"
-    refute linked =~ "Ask the person who runs you to start it there"
-
-    labelled =
-      AtMcp.Reading.written("create_agent", %{
-        "did" => "did:plc:b",
-        "handle" => "b.test",
-        "automation_label" => "set: its profile carries the Automation label (bot)."
-      })
-
-    assert labelled =~ "Its profile carries the Automation label (bot)"
-    refute plain =~ ~s("It signs in)
-
     stop =
       AtMcp.Reading.written("stop_agent", %{
         "did" => "did:plc:b",
@@ -853,6 +829,8 @@ defmodule AtMcp.MCP.ToolsTest do
     assert spoof =~ ~s("ok\\")
   end
 
+  @retired ~w(create_agent adopt_agent)
+
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
@@ -866,7 +844,16 @@ defmodule AtMcp.MCP.ToolsTest do
     assert Enum.map(tools, & &1.name) |> Enum.sort() ==
              @calls |> Enum.map(&elem(&1, 0)) |> Enum.sort()
 
-    for {name, arguments} <- @calls do
+    # A retired tool refuses, saying what replaced it (`AtMcp.MCP.Tools.retired/1`).
+    for {name, arguments} <- @calls, name in @retired do
+      assert {:ok, %{isError: true} = result, ^state} =
+               AtMcp.MCP.Server.handle_call_tool(name, arguments, state)
+
+      assert result.structuredContent.code == "tool_retired", name
+      assert result.structuredContent.message =~ "removed after 2027-03-04", name
+    end
+
+    for {name, arguments} <- @calls, name not in @retired do
       tool = Enum.find(tools, &(&1.name == name))
       read? = tool.annotations[:readOnlyHint] == true and name not in AtMcp.MCP.DSL.status()
       refute Map.has_key?(tool, :outputSchema), "#{name} declares an output schema"

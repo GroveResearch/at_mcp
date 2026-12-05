@@ -380,13 +380,30 @@ defmodule AtMcp.Accounts do
 
       removed = Enum.uniq(Map.keys(state.configs) ++ disconnected_running) -- Map.keys(configs)
 
+      # An account whose last start was refused, and that isn't running or
+      # disconnected, is started again by a reload, as the refusal said it
+      # would be ("not tried again until … reloaded"): an agent its principal
+      # has just let in starts this way (`setup NAME --resume`).
+      refused =
+        for {id, _} <- configs,
+            Map.has_key?(Store.accounts(), id),
+            not disconnected?(id),
+            is_nil(AtMcp.Identity.whereis(id)),
+            AtMcp.Accounts.Unavailable.get(id) != nil,
+            do: id
+
       changed =
         for {id, opts} <- configs,
-            not same_options?(state.configs[id], opts) or id in disconnected_running,
+            not same_options?(state.configs[id], opts) or id in disconnected_running or
+              id in refused,
             do: id
 
       previously_disconnected = Map.new(changed, &{&1, already_disconnected?(&1)})
-      affected = Enum.uniq(removed ++ changed)
+      # A refused account isn't running: nothing of it is stopped, and it is
+      # never marked disconnected, so it is started as a fresh start (and,
+      # refused again, still says its own reason, not an operator's
+      # disconnect).
+      affected = Enum.uniq(removed ++ (changed -- refused))
 
       stop_ids =
         Enum.flat_map(affected, fn id ->

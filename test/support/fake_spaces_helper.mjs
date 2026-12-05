@@ -62,7 +62,10 @@ const methods = {
       n++
       issuedTtl = 3600
     }
-    return creds(p.did)
+    // A sign-in for a wider scope the PDS refused, where a test says so: the
+    // session it has is answered, with why.
+    const widen = fixture().widen_refused
+    return widen ? { ...creds(p.did), widenRefused: widen } : creds(p.did)
   },
   'oauth.login': async (p) => {
     // A login that takes a while, or one the PDS limits, where a test says so.
