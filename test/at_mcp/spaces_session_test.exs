@@ -8577,7 +8577,10 @@ defmodule AtMcp.SpacesSessionTest do
       town = URI.encode_www_form("did:web:town.example#atproto_pds")
 
       assert elsewhere |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
-               ["rpc:town.delve.agent.sendRequest?aud=#{town}"]
+               [
+                 "rpc:town.delve.agent.acceptRequest?aud=#{town}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{town}"
+               ]
 
       refute elsewhere =~ "include:"
       refute elsewhere =~ own
@@ -10530,6 +10533,24 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:elsewhere_accept, %{"agent" => @newcomer}}
       refute_received {:agent_route, :accept, _}
+
+      # This account's own host refusing it that service auth: said as that,
+      # with its own code, nothing sent to the agent's PDS, and the
+      # endorsement kept (code review of #480).
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_auth_refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "endorsement is kept"
+      refute_received {:elsewhere_accept, _}
+      refute withdrawn?(receive_requests())
     end
 
     test "an endorsement that couldn't be read is written again, and never withdrawn after a refusal",
@@ -10929,8 +10950,16 @@ defmodule AtMcp.SpacesSessionTest do
     # approval makes it someone's agent (#agents-and-spaces, 14:40).
     test "a local account with only an app password is refused before anything is sent, saying how to ask",
          ctx do
-      # No Spaces session here: what an account with an app password alone has.
-      :sys.replace_state(AtMcp.Spaces.Helper, &%{&1 | status: {:error, :disabled}})
+      # An app-password session, and no session of its key in the helper.
+      write_fixture(ctx, %{no_session_dids: [@me]})
+
+      password = %ProtoRune.Atproto.Session{
+        access_jwt: "access",
+        refresh_jwt: "refresh",
+        did: @me,
+        handle: "agent.test",
+        service_url: ctx.fake_service <> "/xrpc"
+      }
 
       assert {:error,
               %AtMcp.Effects.Failure{
@@ -10938,18 +10967,25 @@ defmodule AtMcp.SpacesSessionTest do
                 detail: :root_credential_required,
                 message: m
               }} =
-               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
-                 @mira,
-                 "abcd-efgh-jkmn",
-                 "hello"
-               ])
+               AtMcp.Spaces.request_check(password, @mira, "abcd-efgh-jkmn", "hello")
 
       assert m =~ "Nothing was sent"
       assert m =~ "main password"
+      assert m =~ "at_mcp-accounts login"
       assert m =~ "own-key"
       assert m =~ "no email code"
-      refute_received {:send_request, _}
       refute Enum.any?(receive_requests(), &(&1 =~ "town.delve.agent.sendRequest"))
+      assert request_puts(ctx.log) == []
+
+      # The helper not answering now (restarting, say) is said as that, never
+      # as a missing root credential (code review, 32b4046).
+      write_fixture(ctx, %{no_session_dids: []})
+      :sys.replace_state(AtMcp.Spaces.Helper, &%{&1 | status: {:error, :disabled}})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: detail}} =
+               AtMcp.Spaces.request_check(password, @mira, nil, nil)
+
+      refute detail == :root_credential_required
       assert request_puts(ctx.log) == []
     end
 

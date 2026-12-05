@@ -212,6 +212,100 @@ defmodule AtMcp.JoinTest do
     refute Map.has_key?(body, "tosSignature")
   end
 
+  test "what a person gives is read leniently: code and handle, or a bare code" do
+    for given <- [
+          "ABCD-EFGH-JKMN for @mira.delve.town",
+          "  abcd-efgh-jkmn   FOR   mira.delve.town  ",
+          "ABCD EFGH JKMN for @Mira.Delve.Town.",
+          "abcdefghjkmn for @mira.delve.town\n"
+        ] do
+      assert {code, "mira.delve.town"} = Join.read_given(given), given
+      assert Join.normalize_code(code) == "ABCDEFGHJKMN"
+    end
+
+    assert Join.read_given("ABCD-EFGH-JKMN") == {"ABCD-EFGH-JKMN", nil}
+    assert Join.read_given(nil) == {nil, nil}
+    assert Join.same_principal?("@Mira.delve.town", "mira.delve.town")
+    refute Join.same_principal?("mira.delve.town", "boss.example")
+  end
+
+  test "setup --code with the person's string needs no --principal; the code goes with it",
+       %{path: path} do
+    args = [
+      "--file",
+      path,
+      "setup",
+      "scout",
+      "--service",
+      @service,
+      "--code",
+      "abcd-efgh-jkmn for @Boss.example"
+    ]
+
+    assert {:ok, result} = AtMcp.AccountSetup.execute(args, pairing: fakes(), release_root: nil)
+    assert result.message =~ "Asked boss.example to let @scout.example in, with their code"
+
+    assert_received {:posted, _url, %{"principal" => @principal, "code" => "ABCDEFGHJKMN"}}
+  end
+
+  test "a bare code still goes with --principal; a string naming someone else is refused locally",
+       %{path: path} do
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, ["--code", "ABCD-EFGH-JKMN"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert_received {:posted, _url, %{"principal" => @principal, "code" => "ABCDEFGHJKMN"}}
+
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    AtMcp.Join.Pending.delete(@agent)
+    File.rm(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    # The same handle as --principal (case and @ aside) is fine.
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(
+               setup_args(path, ["--code", "ABCD-EFGH-JKMN for @BOSS.example"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    AtMcp.Join.Pending.delete(@agent)
+    File.rm(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    assert {:error, {:code_principal_mismatch, "mira.delve.town", "boss.example"} = reason} =
+             AtMcp.AccountSetup.execute(
+               setup_args(path, ["--code", "ABCD-EFGH-JKMN for @mira.delve.town"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert AtMcp.AccountSetup.said(reason) =~
+             "The code is for @mira.delve.town, but --principal names boss.example"
+
+    seen = drain()
+    refute Enum.any?(seen, &match?({:posted, _, _}, &1))
+    refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
+  test "bare setup NAME says the exact command, and makes nothing", %{path: path} do
+    assert {:error, {:principal_missing, "scout"} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--service", @service],
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    said = AtMcp.AccountSetup.said(reason)
+    assert said =~ ~s(at_mcp-accounts setup scout --code "<what your person gave you>")
+    assert said =~ "at_mcp-accounts setup scout --principal HANDLE"
+    seen = drain()
+    refute Enum.any?(seen, &match?({:posted, _, _}, &1))
+    refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
   test "a code that isn't one is refused before anything is made or sent" do
     assert {:error, %Failure{kind: :refused, detail: :invalid_code}} =
              signup(%{code: "not-a-code"}, fakes())
@@ -481,7 +575,7 @@ defmodule AtMcp.JoinTest do
       assert {:error, _} = AtMcp.AccountSetup.execute(setup_args(path, extra), pairing: fakes())
     end
 
-    assert {:error, :usage} =
+    assert {:error, {:principal_missing, "scout"}} =
              AtMcp.AccountSetup.execute(
                ["--file", path, "setup", "scout", "--service", @service],
                pairing: fakes()

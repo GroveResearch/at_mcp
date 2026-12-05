@@ -70,6 +70,30 @@ defmodule AtMcp.Join do
   def normalize_code(code) when is_binary(code),
     do: code |> String.upcase() |> String.replace(["-", " "], "")
 
+  @doc """
+  What a person gave their agent to join with, as Create shows it: a code
+  and their handle, `"ABCD-EFGH-JKLM for @mira.delve.town"`; or a bare code.
+  Lenient about case, extra spaces and a missing `@`. Answers `{code,
+  handle}` (the handle lowercased, without `@`), `{code, nil}` for a bare
+  code, or `{nil, nil}` for none. The code is checked where it is sent.
+  """
+  def read_given(nil), do: {nil, nil}
+
+  def read_given(text) when is_binary(text) do
+    flat = text |> String.split() |> Enum.join(" ")
+
+    case Regex.run(~r/^(.+?) for @?([^\s@]+?)\.?$/iu, flat) do
+      [_, code, handle] -> {code, String.downcase(handle)}
+      nil -> {flat, nil}
+    end
+  end
+
+  @doc "Whether two principal names are the same handle: case and `@` aside."
+  def same_principal?(a, b) when is_binary(a) and is_binary(b),
+    do: plain(a) == plain(b)
+
+  defp plain(name), do: name |> String.trim() |> String.trim_leading("@") |> String.downcase()
+
   @doc "Whether `code` is 12 Crockford base32 characters once normalized."
   def code?(code) when is_binary(code) do
     n = normalize_code(code)
