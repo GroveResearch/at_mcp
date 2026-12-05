@@ -11271,13 +11271,21 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error,
               %AtMcp.Effects.Failure{
                 kind: :refused,
-                detail: :group_host_unreachable,
+                detail: :host_refused,
                 message: message
-              }} =
-               AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
+              }} = refused = AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
 
       assert message =~ "https from public addresses only"
       assert spec_calls() == []
+
+      # Said with the guard's own code, never as the account's service's
+      # answer, and not to be retried (#473).
+      {:ok, %{structuredContent: said, content: [%{text: text} | _]}, _} =
+        AtMcp.MCP.Tools.respond(refused, %{})
+
+      assert said.code == "host_refused"
+      assert said.retry == "no"
+      refute text =~ "the account's service answered"
 
       # Its invite is still listed, as a request whose host couldn't be used.
       assert {:ok, %{invites: [invite]}} =
