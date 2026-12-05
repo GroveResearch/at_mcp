@@ -29,4 +29,28 @@ defmodule AtMcp.SpacesHelperFailureTest do
       assert %Failure{retry_after: nil} = Helper.failure(error)
     end
   end
+
+  # #473: the helper's guard refusing a host (a did:web group host that
+  # resolves to a private address, say), as get_space_feed meets it: said
+  # with its own code, as at_mcp's refusal before sending, never as "the
+  # account's service answered", and not to be retried.
+  test "the helper's guard refusal is host_refused on the tool's answer, not the service's" do
+    error = %{
+      "message" =>
+        "at_mcp didn't connect to group.example.org: Hostname resolved to non-unicast address. A host named by a DID document is reached only over https at a public address; nothing was sent.",
+      "data" => %{"class" => "refused", "code" => "host_refused", "host" => "group.example.org"}
+    }
+
+    failure = Helper.failure(error)
+    assert %Failure{kind: :refused, detail: :host_refused} = failure
+
+    {:ok, %{isError: true, structuredContent: said, content: [%{text: text} | _]}, :state} =
+      AtMcp.MCP.Tools.respond({:error, failure}, :state)
+
+    assert said.code == "host_refused"
+    assert said.retry == "no"
+    assert text =~ "group.example.org"
+    assert text =~ "nothing was sent"
+    refute text =~ "the account's service answered"
+  end
 end

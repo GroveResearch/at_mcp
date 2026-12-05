@@ -737,6 +737,20 @@ export class OAuthSessions {
     }
   }
 
+  /**
+   * Whether `origin` is the PDS of an account this helper holds a session
+   * for: its own PDS, resolved from its DID when it signed in (the session's
+   * `aud`), so the operator's, not one a stranger's DID document named.
+   */
+  async isOwnService(origin: string): Promise<boolean> {
+    for (const saved of await this.sessions.values()) {
+      try {
+        if (new URL(saved.tokenSet.aud).origin === origin) return true
+      } catch {}
+    }
+    return false
+  }
+
   /** The session itself, for the Spaces calls. */
   session(did: string): Promise<OAuthSession> {
     return this.#restore(did, 'auto')

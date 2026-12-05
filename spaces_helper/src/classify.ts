@@ -35,6 +35,10 @@ export function classify(err: unknown) {
   if (err instanceof HelperError) {
     return { code: -32000, message: err.message, data: { class: err.failureClass, code: err.code, ...(err.details ?? {}) } }
   }
+  // The guard's refusal (guard.ts, `host_refused`), from inside a library's
+  // fetch that wrapped it: nothing was sent, so it is the refusal it was.
+  const guarded = refusalIn(err)
+  if (guarded) return classify(guarded)
   const e = err as { name?: string; message?: string; error?: string; status?: number; code?: string }
   const name = errorName(err)
   if (SESSION_ERRORS.includes(name)) {
@@ -83,3 +87,12 @@ export function classify(err: unknown) {
   return { code: -32000, message: e?.message ?? String(err), data: { class: 'indeterminate', code: name || 'error' } }
 }
 
+
+function refusalIn(err: unknown): HelperError | null {
+  let e = (err as { cause?: unknown })?.cause
+  for (let i = 0; e && i < 6; i++) {
+    if (e instanceof HelperError && e.code === 'host_refused') return e
+    e = (e as { cause?: unknown }).cause
+  }
+  return null
+}

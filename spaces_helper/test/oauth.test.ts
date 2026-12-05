@@ -848,3 +848,9 @@ test('reloading 40 accounts that hold sessions sends no signed authorize: each s
   helper.oauth!.budget = new SignInBudget(100_000)
 })
 
+
+test("#473: the PDS of an account signed in here is the operator's own, trusted by name; any other PDS is not", async () => {
+  assert.equal((await call('oauth.status', { did: pds.did })).result.held, true)
+  assert.equal(await helper.oauth!.isOwnService(new URL(pds.url).origin), true)
+  assert.equal(await helper.oauth!.isOwnService('https://someone-elses-pds.example.net'), false)
+})
