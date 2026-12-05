@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readdir, readFile, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fork } from 'node:child_process'
-import { lockFileName, withFileLock } from '../src/lock.ts'
+import { lockFileName, takeOver, withFileLock } from '../src/lock.ts'
 import { townPost } from '../src/types.ts'
 import { generateKey, keyProof, loadKey } from '../src/keys.ts'
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from 'jose'
@@ -95,4 +95,81 @@ test("a space post's text is held to town.delve.feed.post's limits, not app.bsky
   assert.equal(townPost.safeParse(post('a'.repeat(301))).success, true)
   assert.equal(townPost.safeParse(post('a'.repeat(100000))).success, true)
   assert.equal(townPost.safeParse(post('a'.repeat(100001))).success, false)
+})
+
+// #476: a machine paused between runs jumps its wall clock forward by the
+// whole pause on resume, so every lock held across the pause looks old.
+test("a live owner's lock that looks old by the wall clock (a paused machine) is not taken while its owner keeps it fresh", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lock-'))
+  const name = 'oauth:@atproto-oauth-client-did:plc:x'
+  const file = join(dir, lockFileName(name))
+  // Held by this live process, last touched ten minutes ago by the clock.
+  await writeFile(file, JSON.stringify({ pid: process.pid, token: 'owner', at: Date.now() - 600_000 }))
+  const old = new Date(Date.now() - 600_000)
+  await utimes(file, old, old)
+  // Its owner wakes and touches it, as its heartbeat does.
+  const beat = setInterval(() => {
+    const now = new Date()
+    void utimes(file, now, now).catch(() => {})
+  }, 20)
+  try {
+    await assert.rejects(
+      withFileLock(dir, name, async () => 'taken', { staleMs: 1_000, heartbeatMs: 20, quietMs: 100, waitMs: 600 }),
+      (err: Error) => err.name === 'LockTimeout',
+    )
+  } finally {
+    clearInterval(beat)
+  }
+  // Nothing removed the owner's lock.
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).token, 'owner')
+})
+
+test("a live pid's lock nobody touches (a pid reused after its owner died) is taken over once it has stayed quiet", async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lock-'))
+  const name = 'oauth:z'
+  const file = join(dir, lockFileName(name))
+  await writeFile(file, JSON.stringify({ pid: process.pid, token: 'gone', at: Date.now() - 600_000 }))
+  const old = new Date(Date.now() - 600_000)
+  await utimes(file, old, old)
+  const started = performance.now()
+  const got = await withFileLock(dir, name, async () => 'taken', { staleMs: 1_000, heartbeatMs: 20, quietMs: 200, waitMs: 5_000 })
+  assert.equal(got, 'taken')
+  // Not at once on the wall clock's say-so: only after watching it quiet.
+  assert.ok(performance.now() - started >= 200)
+})
+
+test('a holder keeps its lock fresh while it works, and removes only its own', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lock-'))
+  const name = 'oauth:w'
+  const file = join(dir, lockFileName(name))
+  const { stat } = await import('node:fs/promises')
+  await withFileLock(
+    dir,
+    name,
+    async () => {
+      const first = (await stat(file)).mtimeMs
+      await new Promise((r) => setTimeout(r, 150))
+      assert.ok((await stat(file)).mtimeMs > first, 'touched while held')
+      // Taken over from under it (judged gone): the new owner's file stays.
+      await writeFile(file, JSON.stringify({ pid: process.pid, token: 'thief', at: Date.now() }))
+    },
+    { heartbeatMs: 20 },
+  )
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).token, 'thief')
+})
+
+test('a takeover removes only the lock it judged stale, never one a new holder linked since', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lock-'))
+  const file = join(dir, lockFileName('oauth:r'))
+  const stale = JSON.stringify({ pid: 2 ** 22 + 1, token: 'dead', at: 0 })
+  // Another waiter took it over first, and its new holder linked its lock.
+  const fresh = JSON.stringify({ pid: process.pid, token: 'new-holder', at: Date.now() })
+  await writeFile(file, fresh)
+  await takeOver(file, stale)
+  assert.equal(await readFile(file, 'utf8'), fresh)
+  assert.deepEqual((await readdir(dir)).sort(), [lockFileName('oauth:r')])
+  // The lock it judged is removed.
+  await writeFile(file, stale)
+  await takeOver(file, stale)
+  assert.deepEqual(await readdir(dir), [])
 })
