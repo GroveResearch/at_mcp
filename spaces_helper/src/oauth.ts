@@ -185,7 +185,7 @@ export class OAuthSessions {
         // answer is said, kept and held here, once, for all of them.
         requestLock: (name: string, fn: () => unknown) => {
           const locked = () => withFileLock(join(this.config.stateDir, 'locks'), `oauth:${name}`, async () => fn())
-          return shared ? this.#guardRefresh(name.replace(/^@atproto-oauth-client-/, ''), locked) : locked()
+          return shared ? this.#guardRefresh(name.replace(REFRESH_LOCK_PREFIX, ''), locked) : locked()
         },
         // Every session's DPoP key is P-256 (ES256): at_mcp signs its own
         // requests with it (proto_rune's DPoP signs ES256 only), and atproto
@@ -524,7 +524,10 @@ export class OAuthSessions {
   }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope?: string; scopes?: string[] }) {
     // The scopes at_mcp approves for this app: `scope`, or any one of
     // `scopes`, each exactly (as a set, in any order).
-    const allowed = [...(scope ? [scope] : []), ...(Array.isArray(scopes) ? scopes.filter((s) => typeof s === 'string') : [])]
+    // An empty one would match an empty preview: never taken.
+    const allowed = [scope, ...(Array.isArray(scopes) ? scopes : [])].filter(
+      (s): s is string => typeof s === 'string' && s.trim() !== '',
+    )
     if (allowed.length === 0) throw refused('preview_mismatch', 'no scope to approve was given; nothing was signed', { mismatches: ['scope'] })
     const url = new URL(authorizationUrl)
     if (url.searchParams.get('client_id') !== clientId) {
@@ -925,6 +928,10 @@ const UNKNOWN_RELOGIN_EVERY_MS = 10 * 60_000
 // How long after a refresh with no answer no other refresh of that account
 // is sent (`#guardRefresh`).
 const UNKNOWN_HOLD_MS = 15_000
+// The name the OAuth client gives each account's refresh lock
+// (`@atproto-oauth-client-<did>`, session-getter.js): the hold is kept by
+// DID, read from it. A test pins it against the library.
+export const REFRESH_LOCK_PREFIX = /^@atproto-oauth-client-/
 const OFF_CAP_MS = 10 * 60_000
 
 // The server's agent kill switch (AgentAuthorizationOff), as a refresh, the
