@@ -32,10 +32,15 @@ defmodule AtMcp.Network.AppView do
        - A PDS no Delvetown web describes (no links, no settings.json, or
          one of another shape, a describeServer it doesn't serve) is a
          member's own host elsewhere: Delvetown's AppView, as before.
-       - A PDS that can't be reached, or a Delvetown web that doesn't pair
-         with it, stops the process naming `AT_MCP_APPVIEW`: it never falls
-         back to production's AppView for a copy. With
-         `AT_MCP_WEB_ORIGIN` set, that web must describe the PDS.
+       - A Delvetown web that doesn't pair with it stops the process
+         naming `AT_MCP_APPVIEW`: it never falls back to production's
+         AppView for a copy. With `AT_MCP_WEB_ORIGIN` set, that web must
+         describe the PDS.
+       - Something down (no answer, a 5xx) never decides: the PDS is what
+         it was the last time it answered (`appview-hosts.json` in the
+         state folder). Never seen, it is taken for a member's host beside
+         town accounts (so one member's outage doesn't stop the town's),
+         and stops the process otherwise.
        - A test copy's accounts run alone: beside an account on
          Delvetown's own PDS, on a host elsewhere, or on another copy, they
          are refused. With no account yet and `AT_MCP_WEB_ORIGIN` set, the
@@ -121,8 +126,16 @@ defmodule AtMcp.Network.AppView do
       nil ->
         copies = for {pds, {:ok, {service, url}}} <- results, do: {pds, service, url}
         elsewhere = for {pds, {:ok, :external}} <- results, do: pds
+        unknown = for {pds, {:unknown, message}} <- results, do: {pds, message}
 
         cond do
+          # A PDS that didn't answer and was never seen: beside a town
+          # account it is taken for a member's host (a copy's accounts are
+          # refused beside town accounts once it answers); alone, the start
+          # stops, as a copy must never run on production's AppView.
+          unknown != [] and (copies != [] or not Enum.any?(accounts, &on_own_pds?/1)) ->
+            {:error, unknown |> hd() |> elem(1)}
+
           copies == [] ->
             {:ok, :default}
 
@@ -223,6 +236,30 @@ defmodule AtMcp.Network.AppView do
   # unreachable, or a Delvetown web that doesn't pair with it.
   # AT_MCP_WEB_ORIGIN, when set, must describe the PDS.
   defp classify(pds, fetch) do
+    case classify_fresh(pds, fetch) do
+      {:ok, found} = ok ->
+        remember(pds, found)
+        ok
+
+      # The PDS or its web didn't answer: what was found the last time it
+      # did, kept in the state folder, else unknown (`combine/2`).
+      {:unknown, message} ->
+        case remembered(pds) do
+          nil -> {:unknown, message}
+          found -> {:ok, found}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # What the PDS and its web say now. Only a clear answer decides: a
+  # describeServer refused (4xx), no web, a settings.json the web doesn't
+  # have (404, 410) or of another shape: a host elsewhere; a Delvetown
+  # settings.json: a copy. No answer, or a 5xx, is unknown. With
+  # AT_MCP_WEB_ORIGIN set, that web must describe the PDS.
+  defp classify_fresh(pds, fetch) do
     explicit = explicit_web()
     url = pds <> "/xrpc/com.atproto.server.describeServer"
 
@@ -233,14 +270,20 @@ defmodule AtMcp.Network.AppView do
       {:status, status} when status in 400..499 and is_nil(explicit) ->
         {:ok, :external}
 
-      {:status, status} ->
+      {:status, status} when status in 400..499 ->
         {:error, unknown(pds, "#{url} answered HTTP #{status}")}
+
+      {:status, status} ->
+        {:unknown, unknown(pds, "#{url} answered HTTP #{status}")}
+
+      {:ok, _} when is_nil(explicit) ->
+        {:ok, :external}
 
       {:ok, _} ->
         {:error, unknown(pds, "#{url} didn't answer a JSON object")}
 
       {:error, why} ->
-        {:error, unknown(pds, "#{url} #{why}")}
+        {:unknown, unknown(pds, "#{url} #{why}")}
     end
   end
 
@@ -250,25 +293,69 @@ defmodule AtMcp.Network.AppView do
         {:ok, :external}
 
       web ->
-        case fetch.(web <> "/settings.json") do
-          {:ok, %{} = settings} ->
+        case {fetch.(web <> "/settings.json"), explicit} do
+          {{:ok, %{} = settings}, _} ->
             if explicit || delvetown_shaped?(settings),
               do: copy_appview(pds, described, web, settings),
               else: {:ok, :external}
 
-          _ when is_nil(explicit) ->
+          {{:status, status}, nil} when status in [404, 410] ->
             {:ok, :external}
 
-          {:status, status} ->
-            {:error, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
+          {{:ok, _}, nil} ->
+            {:ok, :external}
 
-          {:ok, _} ->
+          {{:ok, _}, _} ->
             {:error, unknown(pds, "#{web}/settings.json didn't answer a JSON object")}
 
-          {:error, why} ->
-            {:error, unknown(pds, "#{web}/settings.json #{why}")}
+          {{:status, status}, _} when status in 400..499 ->
+            {:error, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
+
+          {{:status, status}, _} ->
+            {:unknown, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
+
+          {{:error, why}, _} ->
+            {:unknown, unknown(pds, "#{web}/settings.json #{why}")}
         end
     end
+  end
+
+  # Each PDS's last clear answer, in the state folder, so a PDS or web that
+  # is down at a start doesn't decide it: `"external"`, or the copy's
+  # AppView. Best effort: a folder that can't be written only loses the
+  # memory.
+  defp memory_path, do: Path.join(AtMcp.Inbound.Store.default_dir(), "appview-hosts.json")
+
+  defp memory do
+    with {:ok, body} <- File.read(memory_path()),
+         {:ok, %{} = map} <- Jason.decode(body) do
+      map
+    else
+      _ -> %{}
+    end
+  end
+
+  defp remembered(pds) do
+    case memory()[pds] do
+      "external" -> :external
+      %{"service" => s, "url" => u} when is_binary(s) and is_binary(u) -> {s, u}
+      _ -> nil
+    end
+  end
+
+  defp remember(pds, found) do
+    value =
+      if found == :external,
+        do: "external",
+        else: %{"service" => elem(found, 0), "url" => elem(found, 1)}
+
+    if memory()[pds] != value do
+      path = memory_path()
+      _ = File.mkdir_p(Path.dirname(path))
+      _ = File.write(path, Jason.encode!(Map.put(memory(), pds, value)))
+    end
+
+    :ok
   end
 
   defp delvetown_shaped?(settings),
@@ -307,7 +394,7 @@ defmodule AtMcp.Network.AppView do
           case classify(pds, fetch) do
             {:ok, {service, url}} -> {:ok, {service, url, {:derived, [pds]}}}
             {:ok, :external} -> {:error, unknown(where, "#{pds} isn't described by it")}
-            {:error, _} = error -> error
+            {_, message} -> {:error, message}
           end
       end
     end
@@ -487,8 +574,9 @@ defmodule AtMcp.Network.AppView do
 
   @doc false
   # A JSON GET for the derivation: https (http only for a loopback host),
-  # no redirects, 10 s. `{:ok, map}`, `{:status, code}` for an answer other
-  # than 200, or `{:error, why}` when there was no answer to read.
+  # no redirects, 10 s. `{:ok, map}` (`{:ok, :not_json}` for a 200 that
+  # isn't a JSON object), `{:status, code}` for an answer other than 200,
+  # or `{:error, why}` when there was no answer to read.
   def fetch_json(url) do
     with :ok <- check_url(url), do: fetch_checked(url)
   end
@@ -508,7 +596,7 @@ defmodule AtMcp.Network.AppView do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
         case Jason.decode(body) do
           {:ok, %{} = map} -> {:ok, map}
-          _ -> {:error, "didn't answer JSON"}
+          _ -> {:ok, :not_json}
         end
 
       {:ok, %{status: status}} ->

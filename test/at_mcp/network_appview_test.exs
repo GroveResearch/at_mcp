@@ -39,12 +39,18 @@ defmodule AtMcp.NetworkAppViewTest do
       :appview_setting,
       :appview_resolved,
       :web_origin,
-      :appview_client_id
+      :appview_client_id,
+      :inbound_state_dir
     ]
 
     saved = for k <- keys, do: {k, Application.fetch_env(:at_mcp, k)}
     Application.put_env(:at_mcp, :network, :delve)
     for k <- tl(keys), do: Application.delete_env(:at_mcp, k)
+
+    # Its own state folder: what each PDS was found to be is kept there.
+    state = Path.join(System.tmp_dir!(), "appview-state-#{System.unique_integer([:positive])}")
+    Application.put_env(:at_mcp, :inbound_state_dir, state)
+    on_exit(fn -> File.rm_rf!(state) end)
 
     on_exit(fn ->
       for {k, v} <- saved do
@@ -114,8 +120,16 @@ defmodule AtMcp.NetworkAppViewTest do
 
   describe "fails closed, never production's AppView" do
     for {name, answers} <- [
-          {"the PDS can't be reached", %{@describe => {:error, "couldn't be reached (timeout)"}}},
-          {"the PDS answers 5xx", %{@describe => {:status, 503}}},
+          {"the PDS can't be reached, never seen before",
+           %{@describe => {:error, "couldn't be reached (timeout)"}}},
+          {"the PDS answers 5xx, never seen before", %{@describe => {:status, 503}}},
+          {"its web answers 5xx, never seen before",
+           %{@describe => {:ok, @described}, @settings => {:status, 503}}},
+          {"its web can't be reached, never seen before",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:error, "couldn't be reached (econnrefused)"}
+           }},
           {"settings.json is another PDS's (production's web)",
            %{
              @describe => {:ok, @described},
@@ -305,6 +319,38 @@ defmodule AtMcp.NetworkAppViewTest do
     assert :ok = AppView.ensure([@test_pds], copy)
     assert :ok = AppView.still([@test_pds], copy)
     assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds], copy)
+  end
+
+  # Something down at a start never decides: the last clear answer does.
+  describe "a PDS or its web down at a start" do
+    test "a copy seen before stays a copy" do
+      copy = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+      assert :ok = AppView.ensure([@test_pds], copy)
+
+      for down <- [
+            %{@describe => {:error, "couldn't be reached (timeout)"}},
+            %{@describe => {:status, 502}},
+            %{@describe => {:ok, @described}, @settings => {:status, 503}}
+          ] do
+        assert :ok = AppView.ensure([@test_pds], web(down))
+        assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
+      end
+    end
+
+    test "a member's host elsewhere, down, beside town accounts: the town's AppView, so the town starts" do
+      elsewhere = %{"id" => "wren", "service" => "https://pds.elsewhere.example"}
+
+      down =
+        web(%{
+          "https://pds.elsewhere.example/xrpc/com.atproto.server.describeServer" =>
+            {:error, "couldn't be reached (timeout)"}
+        })
+
+      assert :ok = AppView.ensure([@prod_pds, elsewhere], down)
+      assert Network.appview_service() == "did:web:api.delve.town#bsky_appview"
+      # Alone, never seen, it can't be told from a copy: the start stops.
+      assert {:error, _} = AppView.ensure([elsewhere], down)
+    end
   end
 
   # Delvetown members hosted elsewhere (AT_MCP_NETWORK=delve, docs/delvetown.md)
