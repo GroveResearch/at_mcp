@@ -337,6 +337,33 @@ defmodule AtMcp.NetworkAppViewTest do
       end
     end
 
+    # The review's sequence: a rate limit, a deploy's 404 or an HTML page
+    # never turns a copy at_mcp knows into a host elsewhere, nor rewrites
+    # what it remembers.
+    test "a copy seen before stays a copy through answers that only look clear" do
+      copy = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+      assert :ok = AppView.ensure([@test_pds], copy)
+
+      for odd <- [
+            %{@describe => {:status, 429}},
+            %{@describe => {:status, 408}},
+            %{@describe => {:ok, :not_json}},
+            %{@describe => {:ok, @described}, @settings => {:status, 404}},
+            %{@describe => {:ok, @described}, @settings => {:ok, :not_json}},
+            %{@describe => {:status, 302}},
+            %{@describe => {:ok, @described}, @settings => {:status, 503}}
+          ] do
+        assert :ok = AppView.ensure([@test_pds], web(odd)), inspect(odd)
+        assert Network.appview_service() == "did:web:api.test.example#bsky_appview", inspect(odd)
+      end
+    end
+
+    test "a rate limit or a non-JSON page from a PDS never seen says nothing: alone, the start stops" do
+      for odd <- [%{@describe => {:status, 429}}, %{@describe => {:ok, :not_json}}] do
+        assert {:error, _} = AppView.ensure([@test_pds], web(odd)), inspect(odd)
+      end
+    end
+
     test "a member's host elsewhere, down, beside town accounts: the town's AppView, so the town starts" do
       elsewhere = %{"id" => "wren", "service" => "https://pds.elsewhere.example"}
 

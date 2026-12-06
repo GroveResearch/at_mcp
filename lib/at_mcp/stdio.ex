@@ -26,10 +26,7 @@ defmodule AtMcp.Stdio do
     # else reads it (AtMcp.Network.Detect).
     account = %{"handle" => opts[:handle], "service" => opts[:service]}
 
-    case with(
-           :ok <- AtMcp.Network.Detect.ensure([account]),
-           do: AtMcp.Network.AppView.ensure([account])
-         ) do
+    case AtMcp.Network.Detect.ensure([account]) do
       :ok -> :ok
       {:error, message} -> fail(message <> " Nothing was started.")
     end
@@ -44,6 +41,13 @@ defmodule AtMcp.Stdio do
     Application.put_env(:at_mcp, :jetstream_enabled, false)
     Application.put_env(:at_mcp, :notifications_enabled, false)
     Application.put_env(:at_mcp, :inbound_state_dir, state_dir(opts))
+
+    # Its AppView (AtMcp.Network.AppView), once its own state folder, where
+    # what its PDS was found to be is kept, is set.
+    case AtMcp.Network.AppView.ensure([account]) do
+      :ok -> :ok
+      {:error, message} -> fail(message <> " Nothing was started.")
+    end
 
     start_runtime!()
     start_account!(opts)

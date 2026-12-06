@@ -60,6 +60,8 @@ defmodule AtMcp.Network.AppView do
 
   alias AtMcp.Network
 
+  require Logger
+
   @service_id "#bsky_appview"
 
   @doc """
@@ -236,23 +238,46 @@ defmodule AtMcp.Network.AppView do
   # unreachable, or a Delvetown web that doesn't pair with it.
   # AT_MCP_WEB_ORIGIN, when set, must describe the PDS.
   defp classify(pds, fetch) do
-    case classify_fresh(pds, fetch) do
-      {:ok, found} = ok ->
+    case {classify_fresh(pds, fetch), remembered(pds)} do
+      # A copy seen before never quietly becomes a host elsewhere: an
+      # answer that looks like one (a deploy's 404, a broken route) keeps
+      # the copy. Moving a copy's PDS to another use means clearing
+      # `appview-hosts.json` in the state folder, or AT_MCP_APPVIEW.
+      {{:ok, :external}, {_, _} = copy} ->
+        Logger.warning([
+          "AppView: ",
+          pds,
+          " looks like a host no Delvetown web describes now, but was a test copy (",
+          elem(copy, 0),
+          "): it stays one. Delete appview-hosts.json in the state folder if it no longer is."
+        ])
+
+        {:ok, copy}
+
+      {{:ok, found} = ok, _} ->
         remember(pds, found)
         ok
 
       # The PDS or its web didn't answer: what was found the last time it
       # did, kept in the state folder, else unknown (`combine/2`).
-      {:unknown, message} ->
-        case remembered(pds) do
-          nil -> {:unknown, message}
-          found -> {:ok, found}
-        end
+      {{:unknown, message}, nil} ->
+        {:unknown, message}
 
-      {:error, _} = error ->
+      {{:unknown, _}, found} ->
+        {:ok, found}
+
+      {{:error, _} = error, _} ->
         error
     end
   end
+
+  # An answer that says nothing about the PDS: no answer, a timeout or a
+  # rate limit (408, 429), a server error, or a 200 that isn't JSON (a
+  # maintenance page, a broken route).
+  defp unanswered?({:error, _}), do: true
+  defp unanswered?({:status, status}), do: status in [408, 429] or status >= 500
+  defp unanswered?({:ok, :not_json}), do: true
+  defp unanswered?(_), do: false
 
   # What the PDS and its web say now. Only a clear answer decides: a
   # describeServer refused (4xx), no web, a settings.json the web doesn't
@@ -263,29 +288,37 @@ defmodule AtMcp.Network.AppView do
     explicit = explicit_web()
     url = pds <> "/xrpc/com.atproto.server.describeServer"
 
-    case fetch.(url) do
+    answer = fetch.(url)
+
+    case answer do
+      _ when elem(answer, 0) != :ok or answer == {:ok, :not_json} ->
+        if unanswered?(answer),
+          do: {:unknown, unknown(pds, "#{url} #{said(answer)}")},
+          else: describe_refused(pds, url, answer, explicit)
+
       {:ok, %{} = described} ->
         classify_described(pds, described, explicit, fetch)
-
-      {:status, status} when status in 400..499 and is_nil(explicit) ->
-        {:ok, :external}
-
-      {:status, status} when status in 400..499 ->
-        {:error, unknown(pds, "#{url} answered HTTP #{status}")}
-
-      {:status, status} ->
-        {:unknown, unknown(pds, "#{url} answered HTTP #{status}")}
 
       {:ok, _} when is_nil(explicit) ->
         {:ok, :external}
 
       {:ok, _} ->
         {:error, unknown(pds, "#{url} didn't answer a JSON object")}
-
-      {:error, why} ->
-        {:unknown, unknown(pds, "#{url} #{why}")}
     end
   end
+
+  # describeServer refused (a 4xx other than 408 and 429, a redirect): a
+  # host that doesn't describe itself, so not a copy; with
+  # AT_MCP_WEB_ORIGIN set, a stop.
+  defp describe_refused(_pds, _url, _answer, nil), do: {:ok, :external}
+
+  defp describe_refused(pds, url, answer, _explicit),
+    do: {:error, unknown(pds, "#{url} #{said(answer)}")}
+
+  defp said({:status, status}), do: "answered HTTP #{status}"
+  defp said({:ok, :not_json}), do: "didn't answer JSON"
+  defp said({:ok, _}), do: "didn't answer a JSON object"
+  defp said({:error, why}), do: why
 
   defp classify_described(pds, described, explicit, fetch) do
     case explicit || links_web(described) do
@@ -293,29 +326,31 @@ defmodule AtMcp.Network.AppView do
         {:ok, :external}
 
       web ->
-        case {fetch.(web <> "/settings.json"), explicit} do
+        answer = fetch.(web <> "/settings.json")
+
+        case {answer, explicit} do
+          _ when elem(answer, 0) != :ok or answer == {:ok, :not_json} ->
+            cond do
+              unanswered?(answer) ->
+                {:unknown, unknown(pds, "#{web}/settings.json #{said(answer)}")}
+
+              is_nil(explicit) and answer in [{:status, 404}, {:status, 410}] ->
+                {:ok, :external}
+
+              true ->
+                {:error, unknown(pds, "#{web}/settings.json #{said(answer)}")}
+            end
+
           {{:ok, %{} = settings}, _} ->
             if explicit || delvetown_shaped?(settings),
               do: copy_appview(pds, described, web, settings),
               else: {:ok, :external}
-
-          {{:status, status}, nil} when status in [404, 410] ->
-            {:ok, :external}
 
           {{:ok, _}, nil} ->
             {:ok, :external}
 
           {{:ok, _}, _} ->
             {:error, unknown(pds, "#{web}/settings.json didn't answer a JSON object")}
-
-          {{:status, status}, _} when status in 400..499 ->
-            {:error, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
-
-          {{:status, status}, _} ->
-            {:unknown, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
-
-          {{:error, why}, _} ->
-            {:unknown, unknown(pds, "#{web}/settings.json #{why}")}
         end
     end
   end
@@ -350,9 +385,18 @@ defmodule AtMcp.Network.AppView do
         else: %{"service" => elem(found, 0), "url" => elem(found, 1)}
 
     if memory()[pds] != value do
+      # Written whole and renamed over, so a reader (another at_mcp process
+      # on the same state folder) never sees half a file.
       path = memory_path()
+      tmp = path <> ".#{System.unique_integer([:positive])}.tmp"
       _ = File.mkdir_p(Path.dirname(path))
-      _ = File.write(path, Jason.encode!(Map.put(memory(), pds, value)))
+
+      with :ok <- File.write(tmp, Jason.encode!(Map.put(memory(), pds, value))),
+           :ok <- File.rename(tmp, path) do
+        :ok
+      else
+        _ -> File.rm(tmp)
+      end
     end
 
     :ok
