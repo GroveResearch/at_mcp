@@ -283,7 +283,7 @@ defmodule AtMcp.AccountSetup do
          {:ok, saved} <- AccountConfig.add(path(opts), account) do
       {:ok,
        %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}
-       |> Map.merge(key_code(key_file))}
+       |> Map.merge(join_key_code(did, key_file))}
     else
       true -> {:error, :duplicate_id}
       {:error, reason} -> {:error, reason}
@@ -1422,21 +1422,21 @@ defmodule AtMcp.AccountSetup do
   # A key is saved only once it has logged its account in. The check runs on
   # a helper of its own, with a state folder of its own, so it never touches
   # the running service's sessions, and it signs its session out after.
-  # The key's code, as the web shows and asks for it (`AtMcp.Pairing.fingerprint/1`
-  # of its did:key): a key made outside at_mcp, for a join its person
-  # approves by typing the code, says it here too. Nothing when the file
-  # isn't a P-256 JWK at_mcp can read.
-  defp key_code(key_file) do
+  # A key made outside at_mcp for a join request (`requestAgent` naming a
+  # principal): the key code its person types to approve it, in the join
+  # form (`AtMcp.Pairing.join_fingerprint/2`, over the DID and the key), as
+  # the web computes it. Nothing when the file isn't a P-256 JWK.
+  defp join_key_code(did, key_file) do
     with {:ok, body} <- File.read(key_file),
          {:ok, jwk} <- Jason.decode(body),
          {:ok, did_key} <- AtMcp.Spaces.jwk_did_key(jwk) do
-      code = AtMcp.Pairing.fingerprint(did_key)
+      code = AtMcp.Pairing.join_fingerprint(did, did_key)
 
       %{
         login_key: did_key,
-        fingerprint: code,
+        join_key_code: code,
         key_code:
-          "Key code: #{code}. It is the code your person types to approve this key, as the web shows it."
+          "Key code for a join request: #{code}. If your person hasn't approved this agent's join request yet, give them this code by another channel: they type it to approve."
       }
     else
       _ -> %{}

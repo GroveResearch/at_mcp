@@ -87,6 +87,9 @@ defmodule AtMcp.Network.AppView do
       Network.name() != :delve ->
         {:ok, :default}
 
+      mixed?(accounts) ->
+        {:error, mixed_error()}
+
       true ->
         case {test_pdses(accounts), accounts, own_web?()} do
           # Every account on Delvetown's own PDS: its AppView, whatever web
@@ -113,6 +116,7 @@ defmodule AtMcp.Network.AppView do
       Application.fetch_env(:at_mcp, :appview) != :error -> :ok
       match?({_, _, :setting}, running) -> :ok
       Network.name() != :delve -> :ok
+      mixed?(accounts) -> {:error, {:appview_mismatch, mixed_error() <> " Nothing was reloaded."}}
       true -> same(accounts, running)
     end
   end
@@ -160,6 +164,24 @@ defmodule AtMcp.Network.AppView do
   # The PDS origins of the accounts that aren't on the network's own PDS.
   # An account with no saved service signs in at the network's own PDS
   # (AT_MCP_SERVICE unset), so it counts as on it.
+  # Whether some account is on the network's own PDS (one with no saved
+  # service signs in there) beside one that isn't: one process has one
+  # AppView, and a production account must never run on a test copy's.
+  defp mixed?(accounts) do
+    own = host(Network.default_service())
+
+    test_pdses(accounts) != [] and
+      Enum.any?(accounts, fn a ->
+        s = service(a)
+        not (is_binary(s) and s != "") or host(s) == own
+      end)
+  end
+
+  defp mixed_error do
+    "These accounts are on Delvetown's own PDS and on another PDS too, and one at_mcp runs with one AppView: " <>
+      "a production account must never run on a test copy's AppView. Keep each PDS's accounts in their own installation (accounts file, state folder)."
+  end
+
   defp test_pdses(accounts) do
     own = host(Network.default_service())
 
@@ -300,7 +322,7 @@ defmodule AtMcp.Network.AppView do
         end
 
       cond do
-        did == own ->
+        service |> String.split("#") |> hd() |> String.downcase() == own ->
           {:error,
            unknown(pds, "#{web}/settings.json names Delvetown's production AppView (#{own})")}
 
@@ -390,7 +412,13 @@ defmodule AtMcp.Network.AppView do
 
   defp service(account), do: Map.get(account, "service") || Map.get(account, :service)
 
-  defp host(url) when is_binary(url), do: URI.parse(url).host
+  defp host(url) when is_binary(url) do
+    case URI.parse(String.trim(url)).host do
+      h when is_binary(h) -> String.downcase(h)
+      _ -> nil
+    end
+  end
+
   defp host(_), do: nil
 
   defp origin(url) when is_binary(url) do

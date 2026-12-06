@@ -387,7 +387,7 @@ defmodule AtMcp.AccountSetupTest do
       path: path,
       key: key
     } do
-      assert {:ok, %{account: account, key_file: ^key} = result} =
+      assert {:ok, %{account: account, key_file: ^key}} =
                AtMcp.AccountSetup.execute(
                  [
                    "--file",
@@ -403,9 +403,6 @@ defmodule AtMcp.AccountSetupTest do
                )
 
       assert_received {:key_login, "did:plc:agent", ^key}
-
-      # A key file of nothing readable gives no code.
-      refute Map.has_key?(result, :fingerprint)
 
       assert account == %{
                "id" => "helper",
@@ -436,9 +433,9 @@ defmodule AtMcp.AccountSetupTest do
                )
     end
 
-    # agents.md's worked example: a key made outside at_mcp (for a join
-    # by request) gives the key code the web asks its person for.
-    test "add-agent with a key made elsewhere prints its key code, as the web computes it", %{
+    # agents.md's worked example key, used for a join request: the code its
+    # person types, over the agent's DID and the key.
+    test "add-agent with a key made elsewhere prints the join request's key code", %{
       path: path,
       key: key
     } do
@@ -447,24 +444,21 @@ defmodule AtMcp.AccountSetupTest do
         ~s({"kty":"EC","crv":"P-256","x":"p4T4w86vS8i6-tYjZPp71HZLMWupWnFSnMEB9Rv6mnQ","y":"J5Ik8bsz8mkglRlaOprfRPqLG53ZXSvoqXNfw69GVUo","d":"R4zwPoTpjhT1Y1lqjDydlqdwjzwdw47TVtkp0OaGPvU"})
       )
 
+      # The worked example of agents.md J5 (delvetown-web#734) and the web's tests.
+      did = "did:plc:agentexampleaaaaaaaaaaaa"
+
       assert {:ok, result} =
                AtMcp.AccountSetup.execute(
-                 [
-                   "--file",
-                   path,
-                   "add-agent",
-                   "helper",
-                   "--did",
-                   "did:plc:agent",
-                   "--key-file",
-                   key
-                 ],
-                 key_login: key_login("did:plc:agent")
+                 ["--file", path, "add-agent", "helper", "--did", did, "--key-file", key],
+                 key_login: key_login(did)
                )
 
-      assert result.login_key == "did:key:zDnaebhtjSgCXgN3uPg8pNTv5CCrxKvR3sZPYpYH3PyTqrgcb"
-      assert result.fingerprint == "N25I-C3SN"
-      assert result.key_code =~ "Key code: N25I-C3SN"
+      did_key = "did:key:zDnaebhtjSgCXgN3uPg8pNTv5CCrxKvR3sZPYpYH3PyTqrgcb"
+      assert result.login_key == did_key
+      assert result.join_key_code == "DWPJ-X65Z"
+      assert result.key_code =~ "Key code for a join request: DWPJ-X65Z"
+      # The key-only form of the same key, for the link and code-first routes.
+      assert AtMcp.Pairing.fingerprint(did_key) == "N25I-C3SN"
     end
 
     test "nothing is saved when the key logs in as another account, or is refused, or is missing",

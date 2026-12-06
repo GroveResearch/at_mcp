@@ -223,10 +223,10 @@ folder (`AT_MCP_KEYS_DIR`) under its DID, so `--key-file` can be left out.
 an agent made to ask its person to approve it with `town.delve.agent.requestAgent`
 (the web's agent guide, "By asking your person"). Once the request is
 approved, `add-agent NAME --did DID --key-file PATH` signs in with that key
-and saves it; nothing is converted or copied. It prints the key's
-`login_key` (its did:key) and its key code (`fingerprint`, `XXXX-XXXX`), the
-code a person types on the web to approve the key: give your person that
-code by another channel.
+and saves it; nothing is converted or copied. It prints the key's `login_key` (its did:key) and
+`join_key_code`, the join request's key code (`XXXX-XXXX`, over the agent's
+DID and its key, as the web computes it): the code the person types to
+approve the request.
 `key` gives an existing account a key beside its app password, for Spaces
 and the agent tools. Once the key works, the stored app password can go:
 

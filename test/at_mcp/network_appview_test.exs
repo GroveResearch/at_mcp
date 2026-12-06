@@ -159,21 +159,36 @@ defmodule AtMcp.NetworkAppViewTest do
       assert message =~ "more than one PDS"
     end
 
-    test "a test PDS whose web names Delvetown's production AppView" do
-      fetch =
-        web(%{
-          @describe => {:ok, @described},
-          @settings =>
-            {:ok,
-             %{
-               @web_settings
-               | "appviewDid" => "did:web:api.delve.town",
-                 "appviewUrl" => "https://api.delve.town"
-             }}
-        })
+    test "a test PDS whose web names Delvetown's production AppView, however it is written" do
+      for did <- [
+            "did:web:api.delve.town",
+            "did:web:api.delve.town#bsky_appview",
+            " did:web:api.delve.town",
+            "did:web:API.delve.town"
+          ] do
+        fetch =
+          web(%{
+            @describe => {:ok, @described},
+            @settings =>
+              {:ok,
+               %{@web_settings | "appviewDid" => did, "appviewUrl" => "https://api.delve.town"}}
+          })
 
-      assert {:error, message} = AppView.ensure([@test_pds], fetch)
-      assert message =~ "production AppView"
+        assert {:error, message} = AppView.ensure([@test_pds], fetch), did
+        assert message =~ "production AppView", did
+      end
+    end
+
+    test "production accounts beside a test PDS's, at start and at a reload" do
+      assert {:error, message} = AppView.ensure([@prod_pds, @test_pds], never())
+      assert message =~ "a production account must never run on a test copy's AppView"
+
+      # An account with no saved service signs in at Delvetown's own PDS.
+      assert {:error, _} = AppView.ensure([%{"id" => "x"}, @test_pds], never())
+
+      fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+      assert :ok = AppView.ensure([@test_pds], fetch)
+      assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds, @test_pds])
     end
 
     test "an appviewUrl on another host than its appviewDid" do
@@ -340,6 +355,33 @@ defmodule AtMcp.NetworkAppViewTest do
                        "https://pds.test.example/xrpc/com.atproto.server.describeServer"}
 
       assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+      # Beside a production account already in the file: refused without a fetch.
+      {:ok, _} =
+        AtMcp.AccountConfig.add(path, %{
+          "id" => "scout",
+          "handle" => "scout.delve.town",
+          "did" => "did:plc:scout",
+          "password" => "pw",
+          "service" => "https://pds.delve.town"
+        })
+
+      assert {:error, {:network, mixed}} =
+               AtMcp.AccountSetup.execute(
+                 [
+                   "--file",
+                   path,
+                   "add",
+                   "moss",
+                   "--handle",
+                   "moss.test.example",
+                   "--service",
+                   "https://pds.test.example"
+                 ],
+                 fetch_json: fn url -> flunk("fetched #{url}") end
+               )
+
+      assert mixed =~ "own installation"
 
       # A grant for the running service doesn't depend on the web.
       refute match?(
