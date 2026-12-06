@@ -172,7 +172,7 @@ defmodule AtMcp.JoinTest do
              handle: "scout.example",
              principal: @principal,
              login_key: @did_key,
-             fingerprint: AtMcp.Pairing.fingerprint(@did_key),
+             fingerprint: AtMcp.Pairing.join_code(@agent, @did_key),
              status: "pendingApproval",
              expires_at: "2026-12-11T02:00:00Z",
              tos_hash: "tos-hash"
@@ -211,6 +211,15 @@ defmodule AtMcp.JoinTest do
     assert {:posted, _, body} = Enum.find(msgs, &match?({:posted, _, _}, &1))
     assert body["code"] == "ABCD1234WXYZ"
     refute Map.has_key?(body, "tosSignature")
+  end
+
+  test "a join's key code is over the agent's DID and its key, as the spec's worked example" do
+    did = "did:plc:agentexampleaaaaaaaaaaaa"
+    key = "did:key:zDnaebhtjSgCXgN3uPg8pNTv5CCrxKvR3sZPYpYH3PyTqrgcb"
+    assert AtMcp.Pairing.join_code(did, key) == "DWPJ-X65Z"
+    # Not the key's own fingerprint, which repair and key requests keep.
+    refute AtMcp.Pairing.join_code(did, key) == AtMcp.Pairing.fingerprint(key)
+    refute AtMcp.Pairing.join_code("did:plc:otherexampleaaaaaaaaaaa", key) == "DWPJ-X65Z"
   end
 
   test "what a person gives is read leniently: code and handle, or a bare code" do
@@ -435,7 +444,8 @@ defmodule AtMcp.JoinTest do
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
     # The key code of the key it signed up with, in the words and field
     # repair uses: the principal types it on their approval card.
-    code = AtMcp.Pairing.fingerprint(@did_key)
+    code = AtMcp.Pairing.join_code(@agent, @did_key)
+    refute code == AtMcp.Pairing.fingerprint(@did_key)
     assert code =~ ~r/^[A-Z2-7]{4}-[A-Z2-7]{4}$/
     assert result.fingerprint == code
 
@@ -502,7 +512,7 @@ defmodule AtMcp.JoinTest do
     refute Enum.any?(msgs, &match?({:generated, _}, &1))
     refute Enum.any?(msgs, &match?({:looked, _}, &1))
     refute File.exists?(pending_key)
-    assert code == AtMcp.Pairing.fingerprint(@did_key)
+    assert code == AtMcp.Pairing.join_code(@agent, @did_key)
     assert AtMcp.Join.Pending.get(@agent)["fingerprint"] == code
   end
 
@@ -682,7 +692,7 @@ defmodule AtMcp.JoinTest do
 
     assert m =~ "@boss.example"
     assert m =~ "2026-12-11T02:00:00Z"
-    assert waiting.fingerprint == AtMcp.Pairing.fingerprint(@did_key)
+    assert waiting.fingerprint == AtMcp.Pairing.join_code(@agent, @did_key)
     assert m =~ "Key code: #{waiting.fingerprint}. Tell @boss.example this code"
 
     # A record with no key code (from before they were kept) says none.

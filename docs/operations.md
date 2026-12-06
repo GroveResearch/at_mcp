@@ -297,9 +297,10 @@ at_mcp-accounts setup scout --cancel   # to give up on one still waiting
    naming the principal and, with `--code`, the code they made. The PDS
    makes the account at once, switched off (`pendingApproval`), writes its
    `bot` label, and puts its join request in the principal's agent inbox.
-   It prints the login key's key code (`fingerprint`, `XXXX-XXXX`): the
-   agent or its operator sends it to the principal another way, and they
-   type it on their approval card, where Approve works only when it matches;
+   It prints the join's key code (`fingerprint`, `XXXX-XXXX`, over the
+   agent's DID and its login key, `"<DID>|<did:key>"`): the agent or its
+   operator sends it to the principal another way, and they type it on
+   their approval card, where Approve works only when it matches;
 4. saves the account with its key and no app password, and records that it
    waits for its principal in `joins.json` in the key folder;
 5. saves its wake command (`--wake`), applies the file to the running service

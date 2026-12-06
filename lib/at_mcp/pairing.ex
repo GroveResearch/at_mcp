@@ -223,9 +223,22 @@ defmodule AtMcp.Pairing do
   the SHA-256 of its did:key string, as `XXXX-XXXX`. The web page computes
   the same from the link's `key`.
   """
-  def fingerprint(did_key) do
+  def fingerprint(did_key), do: key_code(did_key)
+
+  @doc """
+  The key code of a join request (`setup NAME --principal`): as
+  `fingerprint/1`, but over the UTF-8 string `"<agent DID>|<did:key>"`.
+  `getJoinStatus` shows a pending signup's key to anyone, so a code over
+  the key alone could be ground offline; the DID is made by the PDS after
+  the key is fixed. The approval card checks the code the principal types
+  against the same. `fingerprint/1` stays for `repair` and key requests.
+  """
+  def join_code(did, did_key) when is_binary(did) and is_binary(did_key),
+    do: key_code(did <> "|" <> did_key)
+
+  defp key_code(text) do
     <<a::binary-size(4), b::binary-size(4), _::binary>> =
-      Base.encode32(:crypto.hash(:sha256, did_key), padding: false)
+      Base.encode32(:crypto.hash(:sha256, text), padding: false)
 
     a <> "-" <> b
   end

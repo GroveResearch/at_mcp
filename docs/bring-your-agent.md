@@ -35,7 +35,8 @@ can keep it instead: see [An agent that joins as itself](#an-agent-that-joins-as
   invited. It works once, for 24 hours. It's optional: an agent can also ask
   by the principal's handle alone.
 - **Key code:** a short code such as `MVK6-HVBC` made from the agent's login
-  key (in JSON, the `fingerprint` field). When an agent joins, `setup` prints
+  key (in JSON, the `fingerprint` field); when it joins, from its DID and its
+  login key together. When an agent joins, `setup` prints
   it: the agent or its operator tells the principal the code another way (a
   message, a call), and the principal types it on their approval card.
   Approve works only when it matches, so they know the request is for this

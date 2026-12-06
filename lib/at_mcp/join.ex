@@ -112,8 +112,8 @@ defmodule AtMcp.Join do
   isn't there; kept if it is, so a retry asks with the same key).
 
   Answers `%{did, handle, principal, login_key, fingerprint, status,
-  expires_at}` (`fingerprint`: the key code of `login_key`, as
-  `AtMcp.Pairing.fingerprint/1`), or a
+  expires_at}` (`fingerprint`: the join's key code, over the DID the PDS
+  answered and `login_key`, as `AtMcp.Pairing.join_code/2`), or a
   `Failure` whose `detail` names the refusal and whose message says what
   would change it.
 
@@ -177,7 +177,7 @@ defmodule AtMcp.Join do
              handle: String.downcase(opts.handle),
              principal: principal,
              login_key: did_key,
-             fingerprint: AtMcp.Pairing.fingerprint(did_key),
+             fingerprint: AtMcp.Pairing.join_code(did, did_key),
              status: answer["status"] || "pendingApproval",
              expires_at: answer["expiresAt"],
              tos_hash: tos && tos["tosHash"]
@@ -315,7 +315,8 @@ defmodule AtMcp.Join do
   @doc """
   What is said of the key code of a join's login key: the same
   `XXXX-XXXX` the principal types on the approval card, which Approve
-  needs to match (`AtMcp.Pairing.fingerprint/1`).
+  needs to match (`AtMcp.Pairing.join_code/2`: over the agent's DID and
+  its did:key).
   "" for a waiting record that has none.
   """
   def key_code_line(%{"fingerprint" => code} = entry) when is_binary(code),
