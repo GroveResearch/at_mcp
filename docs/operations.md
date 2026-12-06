@@ -1061,7 +1061,12 @@ and in its environment file:
    it takes the PDS from the same file's `pdsUrl`, so a fresh installation
    can add its first account. Or set `AT_MCP_APPVIEW=did:web:APPVIEW-HOST`.
    If neither works it doesn't start, rather than send the copy's AppView
-   calls to Delvetown's, and a derived AppView is never Delvetown's own. The
+   calls to Delvetown's, and a derived AppView is never Delvetown's own.
+   (A PDS no Delvetown web describes is taken for a member's own host
+   elsewhere, which uses Delvetown's AppView: for a copy, make sure its web
+   serves `settings.json`, or set `AT_MCP_APPVIEW`.) Keep the copy's
+   accounts in their own installation: beside other accounts they're
+   refused. The
    service's log says `AppView did:web:...` at start: check it is the copy's.
 5. `AT_MCP_GROUP_HOST=https://GROUPS` and `AT_MCP_PLC_URL=https://PLC`: the
    copy's group host and PLC directory (both default to production's).

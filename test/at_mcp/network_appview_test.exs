@@ -59,7 +59,7 @@ defmodule AtMcp.NetworkAppViewTest do
   defp web(answers) do
     fn url ->
       send(self(), {:fetched, url})
-      Map.get(answers, url, {:error, "answered HTTP 404"})
+      Map.get(answers, url, {:status, 404})
     end
   end
 
@@ -114,9 +114,8 @@ defmodule AtMcp.NetworkAppViewTest do
 
   describe "fails closed, never production's AppView" do
     for {name, answers} <- [
-          {"the PDS can't be reached", %{}},
-          {"describeServer links no web", %{@describe => {:ok, Map.delete(@described, "links")}}},
-          {"the web has no settings.json", %{@describe => {:ok, @described}}},
+          {"the PDS can't be reached", %{@describe => {:error, "couldn't be reached (timeout)"}}},
+          {"the PDS answers 5xx", %{@describe => {:status, 503}}},
           {"settings.json is another PDS's (production's web)",
            %{
              @describe => {:ok, @described},
@@ -153,10 +152,29 @@ defmodule AtMcp.NetworkAppViewTest do
       end
     end
 
-    test "accounts on two test PDSes" do
+    test "accounts on two test copies with different AppViews" do
       other = %{"id" => "fern", "service" => "https://pds2.test.example"}
-      assert {:error, message} = AppView.ensure([@test_pds, other], never())
-      assert message =~ "more than one PDS"
+
+      fetch =
+        web(%{
+          @describe => {:ok, @described},
+          @settings => {:ok, @web_settings},
+          "https://pds2.test.example/xrpc/com.atproto.server.describeServer" =>
+            {:ok,
+             %{
+               "did" => "did:web:pds2.test.example",
+               "links" => %{"termsOfService" => "https://web2.test.example/tos"}
+             }},
+          "https://web2.test.example/settings.json" =>
+            {:ok,
+             %{
+               "pdsDid" => "did:web:pds2.test.example",
+               "appviewDid" => "did:web:api2.test.example"
+             }}
+        })
+
+      assert {:error, message} = AppView.ensure([@test_pds, other], fetch)
+      assert message =~ "different AppViews"
     end
 
     test "a test PDS whose web names Delvetown's production AppView, however it is written" do
@@ -182,16 +200,20 @@ defmodule AtMcp.NetworkAppViewTest do
       end
     end
 
-    test "production accounts beside a test PDS's, at start and at a reload" do
-      assert {:error, message} = AppView.ensure([@prod_pds, @test_pds], never())
-      assert message =~ "a production account must never run on a test copy's AppView"
+    test "a test copy's accounts beside production's, or a member's host elsewhere, at start and at a reload" do
+      copy = %{@describe => {:ok, @described}, @settings => {:ok, @web_settings}}
+      elsewhere = %{"id" => "wren", "service" => "https://pds.elsewhere.example"}
+
+      assert {:error, message} = AppView.ensure([@prod_pds, @test_pds], web(copy))
+      assert message =~ "must never run on the copy's AppView"
 
       # An account with no saved service signs in at Delvetown's own PDS.
-      assert {:error, _} = AppView.ensure([%{"id" => "x"}, @test_pds], never())
+      assert {:error, _} = AppView.ensure([%{"id" => "x"}, @test_pds], web(copy))
+      # A member hosted elsewhere beside the copy's accounts.
+      assert {:error, _} = AppView.ensure([elsewhere, @test_pds], web(copy))
 
-      fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
-      assert :ok = AppView.ensure([@test_pds], fetch)
-      assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds, @test_pds])
+      assert :ok = AppView.ensure([@test_pds], web(copy))
+      assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds, @test_pds], web(copy))
     end
 
     test "an appviewUrl on another host than its appviewDid" do
@@ -221,7 +243,7 @@ defmodule AtMcp.NetworkAppViewTest do
     assert :ok = AppView.ensure([], fetch)
     assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
     # The first account on that PDS fits it.
-    assert :ok = AppView.still([@test_pds])
+    assert :ok = AppView.still([@test_pds], fetch)
 
     # A web for Delvetown's own PDS leaves Delvetown's AppView.
     fetch = web(%{@settings => {:ok, %{settings | "pdsUrl" => "https://pds.delve.town"}}})
@@ -274,15 +296,58 @@ defmodule AtMcp.NetworkAppViewTest do
   end
 
   test "a reload keeps the AppView chosen at start, refusing accounts that need another" do
+    copy = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
     assert :ok = AppView.ensure([@prod_pds], never())
-    assert :ok = AppView.still([@prod_pds])
-    assert {:error, {:appview_mismatch, m}} = AppView.still([@prod_pds, @test_pds])
+    assert :ok = AppView.still([@prod_pds], never())
+    assert {:error, {:appview_mismatch, m}} = AppView.still([@test_pds], copy)
     assert m =~ "Nothing was reloaded"
 
-    fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
-    assert :ok = AppView.ensure([@test_pds], fetch)
-    assert :ok = AppView.still([@test_pds])
-    assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds])
+    assert :ok = AppView.ensure([@test_pds], copy)
+    assert :ok = AppView.still([@test_pds], copy)
+    assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds], copy)
+  end
+
+  # Delvetown members hosted elsewhere (AT_MCP_NETWORK=delve, docs/delvetown.md)
+  # run on Delvetown's AppView, beside town accounts, as before: no Delvetown
+  # web describes their PDS.
+  describe "a member's own host elsewhere keeps Delvetown's AppView" do
+    @elsewhere %{"id" => "wren", "service" => "https://pds.elsewhere.example"}
+    @elsewhere_describe "https://pds.elsewhere.example/xrpc/com.atproto.server.describeServer"
+    @elsewhere_links %{
+      "did" => "did:web:pds.elsewhere.example",
+      "links" => %{"termsOfService" => "https://elsewhere.example/tos"}
+    }
+
+    for {name, answers} <- [
+          {"its PDS serves no describeServer", %{}},
+          {"its describeServer links no web",
+           %{@elsewhere_describe => {:ok, %{"did" => "did:web:pds.elsewhere.example"}}}},
+          {"its web has no settings.json", %{@elsewhere_describe => {:ok, @elsewhere_links}}},
+          {"its web's settings.json isn't Delvetown's",
+           %{
+             @elsewhere_describe => {:ok, @elsewhere_links},
+             "https://elsewhere.example/settings.json" => {:ok, %{"theme" => "dark"}}
+           }}
+        ] do
+      test name do
+        assert :ok = AppView.ensure([@prod_pds, @elsewhere], web(unquote(Macro.escape(answers))))
+        assert Network.appview_service() == "did:web:api.delve.town#bsky_appview"
+
+        assert AtMcp.Spaces.appview_client_id() ==
+                 "https://api.delve.town/oauth/client-metadata.json"
+
+        assert :ok = AppView.still([@elsewhere], web(unquote(Macro.escape(answers))))
+      end
+    end
+
+    test "with AT_MCP_WEB_ORIGIN set, that web must describe the PDS" do
+      Application.put_env(:at_mcp, :web_origin, "https://web.test.example")
+
+      assert {:error, message} =
+               AppView.ensure([@test_pds], web(%{@describe => {:ok, @described}}))
+
+      assert message =~ "settings.json answered HTTP 404"
+    end
   end
 
   describe "where it is decided" do
@@ -359,7 +424,8 @@ defmodule AtMcp.NetworkAppViewTest do
 
       assert {:ok, []} = AtMcp.AccountConfig.load(path)
 
-      # Beside a production account already in the file: refused without a fetch.
+      # Beside a production account already in the file: a test copy's
+      # account is refused.
       {:ok, _} =
         AtMcp.AccountConfig.add(path, %{
           "id" => "scout",
@@ -381,7 +447,8 @@ defmodule AtMcp.NetworkAppViewTest do
                    "--service",
                    "https://pds.test.example"
                  ],
-                 fetch_json: fn url -> flunk("fetched #{url}") end
+                 fetch_json:
+                   web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
                )
 
       assert mixed =~ "own installation"

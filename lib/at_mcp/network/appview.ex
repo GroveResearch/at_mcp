@@ -20,19 +20,26 @@ defmodule AtMcp.Network.AppView do
        setting never moves the client production login keys approve
        grants for). Nothing is fetched, so these boots stay offline. With
        no account and no other web origin, the same.
-    4. Otherwise it is derived, once, at start: the web app's origin is
-       `AT_MCP_WEB_ORIGIN`, or else the origin of the links the PDS's
-       `com.atproto.server.describeServer` gives (its terms of service and
-       privacy policy pages, which the web serves). The web's
-       `/settings.json` names the AppView (`appviewDid`, with `appviewUrl`
-       on the same host) and the PDS it pairs with (`pdsDid`), which must be
-       the PDS's own DID from `describeServer`: a guard against a web for
-       another PDS, not authentication (the PDS chooses its web, and it
-       already acts as the account). With no account yet and
-       `AT_MCP_WEB_ORIGIN` set, the PDS is that file's `pdsUrl`. A derived
-       AppView is never Delvetown's own. Anything missing, unreachable or
-       not matching stops the process, naming `AT_MCP_APPVIEW`: it never
-       falls back to production's AppView.
+    4. Otherwise each other PDS is read once, at start: its
+       `com.atproto.server.describeServer`, then the web app's
+       `/settings.json` (the web is `AT_MCP_WEB_ORIGIN`, or else the one
+       site the PDS's terms and privacy pages are on).
+       - A Delvetown-shaped `settings.json` (it names `pdsDid` or
+         `appviewDid`) makes the PDS a test copy: its `pdsDid` must be the
+         PDS's own DID (a guard against a web for another PDS, not
+         authentication), `appviewUrl` on `appviewDid`'s host, and the
+         AppView never Delvetown's own. That AppView is used.
+       - A PDS no Delvetown web describes (no links, no settings.json, or
+         one of another shape, a describeServer it doesn't serve) is a
+         member's own host elsewhere: Delvetown's AppView, as before.
+       - A PDS that can't be reached, or a Delvetown web that doesn't pair
+         with it, stops the process naming `AT_MCP_APPVIEW`: it never falls
+         back to production's AppView for a copy. With
+         `AT_MCP_WEB_ORIGIN` set, that web must describe the PDS.
+       - A test copy's accounts run alone: beside an account on
+         Delvetown's own PDS, on a host elsewhere, or on another copy, they
+         are refused. With no account yet and `AT_MCP_WEB_ORIGIN` set, the
+         PDS is that web's `pdsUrl`.
 
   Bluesky's accounts are on many PDSes, all served by Bluesky's AppView, so
   on bluesky nothing here changes the network's own.
@@ -41,8 +48,9 @@ defmodule AtMcp.Network.AppView do
   approves follows the AppView at_mcp runs with, however it was named:
   `<AppView origin>/oauth/client-metadata.json`, as Delvetown's own is.
 
-  A reload (`still/1`) keeps the AppView decided at start, and refuses an
-  accounts file that would need another one: a restart decides again.
+  A reload (`still/2`) decides again for the file and keeps the AppView
+  decided at start, refusing a file that would need another one: a
+  restart decides again.
   """
 
   alias AtMcp.Network
@@ -55,7 +63,7 @@ defmodule AtMcp.Network.AppView do
   nothing set. Runs after the network is decided. `fetch` takes a URL to
   `{:ok, decoded_json_map}` or `{:error, why}`.
   """
-  def ensure(accounts, fetch \\ &fetch_json/1) do
+  def ensure(accounts, fetch \\ default_fetch()) do
     Application.delete_env(:at_mcp, :appview_resolved)
 
     case decide(accounts, fetch) do
@@ -72,7 +80,7 @@ defmodule AtMcp.Network.AppView do
   end
 
   @doc "What `ensure/2` would set: `{:ok, :default}`, `{:ok, {service, url, how}}`, or `{:error, message}`."
-  def decide(accounts, fetch \\ &fetch_json/1) do
+  def decide(accounts, fetch \\ default_fetch()) do
     cond do
       Application.fetch_env(:at_mcp, :appview) != :error ->
         {:ok, :default}
@@ -87,11 +95,8 @@ defmodule AtMcp.Network.AppView do
       Network.name() != :delve ->
         {:ok, :default}
 
-      mixed?(accounts) ->
-        {:error, mixed_error()}
-
       true ->
-        case {test_pdses(accounts), accounts, own_web?()} do
+        case {other_pdses(accounts), accounts, own_web?()} do
           # Every account on Delvetown's own PDS: its AppView, whatever web
           # the links go to. A link setting alone never moves the client
           # production login keys approve grants for.
@@ -100,95 +105,98 @@ defmodule AtMcp.Network.AppView do
           # No account yet, and a test copy's web: the AppView that web
           # names for its own PDS.
           {[], [], false} -> derive_from_web(fetch)
-          {pdses, _, _} -> derive(pdses, fetch)
+          {pdses, _, _} -> combine(accounts, Enum.map(pdses, &{&1, classify(&1, fetch)}))
+        end
+    end
+  end
+
+  # Each PDS that isn't Delvetown's own is a test copy (its web names its
+  # AppView) or a member's own host elsewhere (Delvetown's AppView). One
+  # process runs one AppView, so a test copy's accounts run alone.
+  defp combine(accounts, results) do
+    case Enum.find(results, &match?({_, {:error, _}}, &1)) do
+      {_, error} ->
+        error
+
+      nil ->
+        copies = for {pds, {:ok, {service, url}}} <- results, do: {pds, service, url}
+        elsewhere = for {pds, {:ok, :external}} <- results, do: pds
+
+        cond do
+          copies == [] ->
+            {:ok, :default}
+
+          elsewhere != [] or Enum.any?(accounts, &on_own_pds?/1) ->
+            {:error, mixed_error(Enum.map(copies, &elem(&1, 0)))}
+
+          length(Enum.uniq_by(copies, &elem(&1, 1))) > 1 ->
+            {:error,
+             "These accounts are on test copies with different AppViews (#{Enum.map_join(copies, ", ", fn {p, s, _} -> "#{p}: #{s}" end)}), and one at_mcp runs with one AppView. Keep each copy's accounts in their own installation."}
+
+          true ->
+            [{_, service, url} | _] = copies
+            {:ok, {service, url, {:derived, Enum.map(copies, &elem(&1, 0))}}}
         end
     end
   end
 
   @doc """
   Whether a reloaded accounts file fits the AppView decided at start:
-  `:ok`, or `{:error, {:appview_mismatch, message}}`.
+  `:ok`, or `{:error, {:appview_mismatch, message}}`. It decides again
+  for the file (reading the PDSes' and webs' descriptions as at start) and
+  takes it only if that gives the AppView already running.
   """
-  def still(accounts) do
+  def still(accounts, fetch \\ default_fetch()) do
     running = Application.get_env(:at_mcp, :appview_resolved)
 
     cond do
-      Application.fetch_env(:at_mcp, :appview) != :error -> :ok
-      match?({_, _, :setting}, running) -> :ok
-      Network.name() != :delve -> :ok
-      mixed?(accounts) -> {:error, {:appview_mismatch, mixed_error() <> " Nothing was reloaded."}}
-      true -> same(accounts, running)
+      Application.fetch_env(:at_mcp, :appview) != :error ->
+        :ok
+
+      match?({_, _, :setting}, running) ->
+        :ok
+
+      Network.name() != :delve ->
+        :ok
+
+      true ->
+        case {decide(accounts, fetch), running} do
+          {{:ok, :default}, nil} ->
+            :ok
+
+          {{:ok, {service, _, _}}, {service, _, _}} ->
+            :ok
+
+          {{:error, message}, _} ->
+            {:error, {:appview_mismatch, message <> " Nothing was reloaded."}}
+
+          {{:ok, other}, _} ->
+            wanted = if other == :default, do: Network.own_appview_service(), else: elem(other, 0)
+
+            {:error,
+             {:appview_mismatch,
+              "The accounts file's accounts need the AppView #{wanted}, but this service chose #{Network.appview_service()} at its start. Restart it to decide again, or set AT_MCP_APPVIEW. Nothing was reloaded."}}
+        end
     end
   end
 
-  # Started on the network's own AppView, every account must still be on
-  # the network's own PDS; started on one derived for a PDS, every account
-  # must be on that PDS (or the network's own, when it was derived for the
-  # web origin alone).
-  defp same(accounts, running) do
-    now =
-      case test_pdses(accounts) do
-        [] -> nil
-        [pds] -> pds
-        _ -> :many
-      end
-
-    ok? =
-      case running do
-        nil ->
-          now == nil
-
-        {_, _, {:derived, pds}} ->
-          now == pds or (now == nil and pds == origin(Network.default_service()))
-
-        _ ->
-          false
-      end
-
-    if ok?, do: :ok, else: mismatch(accounts)
+  defp on_own_pds?(account) do
+    s = service(account)
+    not (is_binary(s) and s != "") or host(s) == host(Network.default_service())
   end
 
-  defp mismatch(accounts) do
-    pdses = test_pdses(accounts)
-
-    on =
-      if pdses == [],
-        do: "Delvetown's own PDS",
-        else: Enum.join(pdses, ", ")
-
-    {:error,
-     {:appview_mismatch,
-      "The accounts file's accounts are on #{on}, which needs another AppView than the one this service chose at its start (#{Network.appview_service()}). Restart it to decide again, or set AT_MCP_APPVIEW. Nothing was reloaded."}}
+  defp mixed_error(copies) do
+    "These accounts are on a test copy of Delvetown (#{Enum.join(copies, ", ")}) and on Delvetown's own PDS or another host too, and one at_mcp runs with one AppView: " <>
+      "an account that isn't the copy's must never run on the copy's AppView. Keep the copy's accounts in their own installation (accounts file, state folder)."
   end
 
   # The PDS origins of the accounts that aren't on the network's own PDS.
   # An account with no saved service signs in at the network's own PDS
   # (AT_MCP_SERVICE unset), so it counts as on it.
-  # Whether some account is on the network's own PDS (one with no saved
-  # service signs in there) beside one that isn't: one process has one
-  # AppView, and a production account must never run on a test copy's.
-  defp mixed?(accounts) do
-    own = host(Network.default_service())
-
-    test_pdses(accounts) != [] and
-      Enum.any?(accounts, fn a ->
-        s = service(a)
-        not (is_binary(s) and s != "") or host(s) == own
-      end)
-  end
-
-  defp mixed_error do
-    "These accounts are on Delvetown's own PDS and on another PDS too, and one at_mcp runs with one AppView: " <>
-      "a production account must never run on a test copy's AppView. Keep each PDS's accounts in their own installation (accounts file, state folder)."
-  end
-
-  defp test_pdses(accounts) do
-    own = host(Network.default_service())
-
+  defp other_pdses(accounts) do
     accounts
-    |> Enum.map(&service/1)
-    |> Enum.filter(&(is_binary(&1) and &1 != "" and host(&1) != own))
-    |> Enum.map(&origin/1)
+    |> Enum.reject(&on_own_pds?/1)
+    |> Enum.map(&(&1 |> service() |> origin()))
     |> Enum.uniq()
   end
 
@@ -202,26 +210,77 @@ defmodule AtMcp.Network.AppView do
     end
   end
 
-  defp derive([_, _ | _] = pdses, _fetch) do
-    {:error,
-     unknown(
-       Enum.join(pdses, " and "),
-       "its accounts are on more than one PDS that isn't Delvetown's own"
-     )}
+  # AT_MCP_WEB_ORIGIN when it names another web than Delvetown's own.
+  defp explicit_web do
+    if own_web?(), do: nil, else: origin(Application.get_env(:at_mcp, :web_origin))
   end
 
-  defp derive(pdses, fetch) do
-    pds = List.first(pdses) || Network.default_service()
+  # A PDS that isn't Delvetown's own: `{:ok, {service, url}}` for a test
+  # copy, whose web's settings.json (Delvetown's shape: `pdsDid`,
+  # `appviewDid`) pairs with it; `{:ok, :external}` for a member's host
+  # elsewhere, which no Delvetown web describes, and keeps Delvetown's
+  # AppView, as before; `{:error, message}` when it can't be told: the PDS
+  # unreachable, or a Delvetown web that doesn't pair with it.
+  # AT_MCP_WEB_ORIGIN, when set, must describe the PDS.
+  defp classify(pds, fetch) do
+    explicit = explicit_web()
+    url = pds <> "/xrpc/com.atproto.server.describeServer"
 
-    with {:ok, described} <- get(fetch, pds <> "/xrpc/com.atproto.server.describeServer", pds),
-         {:ok, pds_did} <- string(described, "did", "its describeServer names no DID", pds),
-         {:ok, web} <- web_origin(described, pds),
-         {:ok, settings} <- get(fetch, web <> "/settings.json", pds),
+    case fetch.(url) do
+      {:ok, %{} = described} ->
+        classify_described(pds, described, explicit, fetch)
+
+      {:status, status} when status in 400..499 and is_nil(explicit) ->
+        {:ok, :external}
+
+      {:status, status} ->
+        {:error, unknown(pds, "#{url} answered HTTP #{status}")}
+
+      {:ok, _} ->
+        {:error, unknown(pds, "#{url} didn't answer a JSON object")}
+
+      {:error, why} ->
+        {:error, unknown(pds, "#{url} #{why}")}
+    end
+  end
+
+  defp classify_described(pds, described, explicit, fetch) do
+    case explicit || links_web(described) do
+      nil ->
+        {:ok, :external}
+
+      web ->
+        case fetch.(web <> "/settings.json") do
+          {:ok, %{} = settings} ->
+            if explicit || delvetown_shaped?(settings),
+              do: copy_appview(pds, described, web, settings),
+              else: {:ok, :external}
+
+          _ when is_nil(explicit) ->
+            {:ok, :external}
+
+          {:status, status} ->
+            {:error, unknown(pds, "#{web}/settings.json answered HTTP #{status}")}
+
+          {:ok, _} ->
+            {:error, unknown(pds, "#{web}/settings.json didn't answer a JSON object")}
+
+          {:error, why} ->
+            {:error, unknown(pds, "#{web}/settings.json #{why}")}
+        end
+    end
+  end
+
+  defp delvetown_shaped?(settings),
+    do: Map.has_key?(settings, "pdsDid") or Map.has_key?(settings, "appviewDid")
+
+  defp copy_appview(pds, described, web, settings) do
+    with {:ok, pds_did} <- string(described, "did", "its describeServer names no DID", pds),
          :ok <- paired(settings, pds_did, web, pds),
          {:ok, did} <-
            string(settings, "appviewDid", "#{web}/settings.json names no appviewDid", pds),
          {:ok, service, url} <- from_settings(did, settings, web, pds) do
-      {:ok, {service, url, {:derived, origin(pds)}}}
+      {:ok, {service, url}}
     end
   end
 
@@ -229,7 +288,7 @@ defmodule AtMcp.Network.AppView do
   # describeServer must give the `pdsDid` they name. A web for Delvetown's
   # own PDS leaves Delvetown's AppView.
   defp derive_from_web(fetch) do
-    web = origin(Application.get_env(:at_mcp, :web_origin))
+    web = explicit_web()
     where = "the web app at #{web}"
 
     with {:ok, settings} <- get(fetch, web <> "/settings.json", where),
@@ -245,50 +304,34 @@ defmodule AtMcp.Network.AppView do
           {:ok, :default}
 
         true ->
-          derive([pds], fetch)
+          case classify(pds, fetch) do
+            {:ok, {service, url}} -> {:ok, {service, url, {:derived, [pds]}}}
+            {:ok, :external} -> {:error, unknown(where, "#{pds} isn't described by it")}
+            {:error, _} = error -> error
+          end
       end
     end
   end
 
-  defp web_origin(described, pds) do
-    case Application.get_env(:at_mcp, :web_origin) do
-      origin when is_binary(origin) and origin != "" ->
-        {:ok, origin(origin)}
+  # The one site the PDS's describeServer links its terms and privacy
+  # policy to, or nil.
+  defp links_web(described) do
+    links = (is_map(described["links"]) && described["links"]) || %{}
 
-      _ ->
-        links = (is_map(described["links"]) && described["links"]) || %{}
-
-        origins =
-          [links["termsOfService"], links["privacyPolicy"]]
-          |> Enum.filter(&is_binary/1)
-          |> Enum.map(&origin/1)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.uniq()
-
-        case origins do
-          [web] ->
-            {:ok, web}
-
-          [] ->
-            {:error,
-             unknown(
-               pds,
-               "its describeServer links no web page to find the web app by; set AT_MCP_WEB_ORIGIN"
-             )}
-
-          _ ->
-            {:error,
-             unknown(
-               pds,
-               "its describeServer links pages on more than one site (#{Enum.join(origins, ", ")}); set AT_MCP_WEB_ORIGIN"
-             )}
-        end
+    case [links["termsOfService"], links["privacyPolicy"]]
+         |> Enum.filter(&is_binary/1)
+         |> Enum.map(&origin/1)
+         |> Enum.reject(&is_nil/1)
+         |> Enum.uniq() do
+      [web] -> web
+      _ -> nil
     end
   end
 
   # The web's settings must be for this PDS: a test PDS whose links point
   # at Delvetown's own web (whose settings name Delvetown's PDS) is refused
-  # rather than given production's AppView.
+  # rather than given production's AppView. A guard against a web for
+  # another PDS, not authentication.
   defp paired(settings, pds_did, web, pds) do
     case settings["pdsDid"] do
       ^pds_did ->
@@ -390,9 +433,14 @@ defmodule AtMcp.Network.AppView do
     case fetch.(url) do
       {:ok, %{} = body} -> {:ok, body}
       {:ok, _} -> {:error, unknown(pds, "#{url} didn't answer a JSON object")}
+      {:status, status} -> {:error, unknown(pds, "#{url} answered HTTP #{status}")}
       {:error, why} -> {:error, unknown(pds, "#{url} #{why}")}
     end
   end
+
+  # The JSON fetch: `fetch_json/1`, or a test's (`config :at_mcp,
+  # appview_fetch:`), for the paths that don't take one (a reload).
+  defp default_fetch, do: Application.get_env(:at_mcp, :appview_fetch, &fetch_json/1)
 
   defp string(map, key, missing, pds) do
     case map[key] do
@@ -439,7 +487,8 @@ defmodule AtMcp.Network.AppView do
 
   @doc false
   # A JSON GET for the derivation: https (http only for a loopback host),
-  # no redirects, 10 s.
+  # no redirects, 10 s. `{:ok, map}`, `{:status, code}` for an answer other
+  # than 200, or `{:error, why}` when there was no answer to read.
   def fetch_json(url) do
     with :ok <- check_url(url), do: fetch_checked(url)
   end
@@ -463,7 +512,7 @@ defmodule AtMcp.Network.AppView do
         end
 
       {:ok, %{status: status}} ->
-        {:error, "answered HTTP #{status}"}
+        {:status, status}
 
       {:error, e} ->
         {:error, "couldn't be reached (#{Exception.message(e)})"}
