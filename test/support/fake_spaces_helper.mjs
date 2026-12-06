@@ -278,6 +278,11 @@ const methods = {
   'space.records.clear': (p) => ({}),
   'space.all': (p) => {
     const f = fixture()
+    // A space whose host the helper's guard refuses (an address that isn't
+    // public), where a test says so: nothing was sent.
+    if ((f.host_refused ?? []).includes(p.space)) {
+      throw { class: 'refused', code: 'host_refused', message: "at_mcp didn't connect to private.example.org: Hostname resolved to non-unicast address. A host named by a DID document is reached only over https at a public address; nothing was sent." }
+    }
     // A space this account may not read (a former member's), or one cut off
     // past the read's limit, where a test says so.
     if ((f.deny ?? []).includes(p.space)) {

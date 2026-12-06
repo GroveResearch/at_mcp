@@ -854,3 +854,74 @@ test("#473: the PDS of an account signed in here is the operator's own, trusted 
   assert.equal(await helper.oauth!.isOwnService(new URL(pds.url).origin), true)
   assert.equal(await helper.oauth!.isOwnService('https://someone-elses-pds.example.net'), false)
 })
+
+// The town AppView asks one grant for both of an agent's inboxes
+// (AppView #520/#528), or the invite inbox's alone: at_mcp approves exactly
+// either set of scopes, in any order, and nothing else.
+test("the AppView's inbox grant is approved for exactly one of the scope sets at_mcp names, in any order; a superset or other parameters are refused", async () => {
+  const { createServer } = await import('node:http')
+  const app = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('done')
+  })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+  const origin = `http://127.0.0.1:${(app.address() as { port: number }).port}`
+  const clientId = `${origin}/oauth/client-metadata.json`
+  const invite = 'space:org.atgrp.inbox?authority=self&action=read'
+  const agent = 'space:town.delve.agent.inbox?authority=self&action=read'
+  const scopes = [`atproto ${invite}`, `atproto ${invite} ${agent}`]
+  const keyFile = join(dir, 'grant-key-2.json')
+  const { result: key } = await call('key.generate', { keyFile })
+  pds.enroll(key.jkt)
+  const push = async (scope: string) => {
+    const params = { client_id: clientId, scope, redirect_uri: `${origin}/oauth/callback`, login_hint: pds.did, state: 's2' }
+    const res = await fetch(`${pds.url}/oauth/par`, { method: 'POST', body: new URLSearchParams(params) })
+    const { request_uri } = (await res.json()) as { request_uri: string }
+    const url = new URL(`${pds.url}/oauth/authorize`)
+    url.searchParams.set('client_id', clientId)
+    url.searchParams.set('request_uri', request_uri)
+    return url.toString()
+  }
+  const approve = async (asked: string, client = clientId) =>
+    call('oauth.approveFor', { keyFile, account: pds.did, clientId: client, scopes, authorizationUrl: await push(asked) })
+  try {
+    const before = pds.consents
+    for (const refusedScope of [
+      `atproto ${invite} ${agent} transition:generic`, // a superset
+      `atproto ${agent}`, // the agent inbox alone
+      `atproto ${invite} space:town.delve.agent.inbox?authority=self&action=read&action=create`, // other parameters
+      `${invite} ${agent}`, // without atproto
+    ]) {
+      const out = await approve(refusedScope)
+      assert.equal(out.error?.data?.code, 'preview_mismatch', refusedScope)
+    }
+    // Another client asking exactly the combined set: refused.
+    const other = await call('oauth.approveFor', {
+      keyFile, account: pds.did, clientId: 'https://other.example/client.json', scopes, authorizationUrl: await push(`atproto ${invite} ${agent}`),
+    })
+    assert.equal(other.error?.data?.code, 'preview_mismatch')
+    assert.equal(pds.consents, before, 'nothing signed for any of them')
+
+    for (const asked of [`atproto ${invite}`, `atproto ${invite} ${agent}`, `${agent} atproto  ${invite}`]) {
+      const out = await approve(asked)
+      assert.ifError(out.error)
+      assert.equal(out.result.approved, true, asked)
+    }
+    assert.equal(pds.consents, before + 3)
+    // An empty preview against only blank scopes to approve: with the blank
+    // entries kept, '' would match '' and the request would be signed.
+    const blank = await call('oauth.approveFor', { keyFile, account: pds.did, clientId, scopes: ['', '  '], authorizationUrl: await push('') })
+    assert.equal(blank.error?.data?.code, 'preview_mismatch')
+    assert.equal(pds.consents, before + 3, 'nothing signed for an empty scope')
+  } finally {
+    app.close()
+  }
+})
+
+test('an empty scope among those to approve is never taken: an empty preview matches nothing', async () => {
+  const out = await call('oauth.approveFor', {
+    keyFile: join(dir, 'agent.json'), account: pds.did, clientId: 'https://app.example/client.json', scopes: ['', '  '],
+    authorizationUrl: 'https://pds.example/oauth/authorize?client_id=https%3A%2F%2Fapp.example%2Fclient.json',
+  })
+  assert.equal(out.error?.data?.code, 'preview_mismatch')
+})

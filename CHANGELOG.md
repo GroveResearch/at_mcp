@@ -7,6 +7,27 @@ itself.
 
 ## Unreleased
 
+## 0.4.12
+
+- **at_mcp pointed at a test or staging copy of Delvetown no longer sends that copy's AppView calls to Delvetown's production AppView.**
+  - `AT_MCP_APPVIEW` names the AppView, as a `did:web` DID.
+  - Unset, on delve, with an account on another PDS than `pds.delve.town` (or with no account yet and `AT_MCP_WEB_ORIGIN` set), at_mcp reads it at start from the web app's `/settings.json` (`appviewDid`). The file's `pdsDid` must be that PDS's DID, its `appviewUrl` must be on the DID's host, and it may not point at Delvetown's own AppView.
+  - The web app is `AT_MCP_WEB_ORIGIN`, else the site the PDS's `describeServer` links its terms to.
+  - If that fails, at_mcp doesn't start and names the setting.
+  - The client whose read grants at_mcp approves follows the AppView unless `AT_MCP_APPVIEW_CLIENT_ID` is set.
+  - Accounts on `pds.delve.town` keep Delvetown's AppView whatever `AT_MCP_WEB_ORIGIN` says, and nothing is fetched for them.
+  - A reload keeps the AppView chosen at start.
+  - **Upgrade:** an installation pointed at a non-production PDS without `AT_MCP_APPVIEW`, whose web's `settings.json` can't be read or names another PDS, stops at start: set `AT_MCP_APPVIEW` (or `AT_MCP_WEB_ORIGIN`). One accounts file holding accounts on `pds.delve.town` and on another PDS now stops at start and at reload: keep each PDS's accounts in their own installation.
+- `at_mcp-accounts add-agent` prints a join request's key code, `join_key_code`, the code a person types to approve an agent that asked to join (`town.delve.agent.requestAgent`). It's computed over the agent's DID and its key, as the web computes it, and works for a key file made outside at_mcp too.
+- `reload` on a service started without `AT_MCP_ACCOUNTS_FILE` says to set it, and with what path, instead of a bare `named_configuration_required`. "Bring your agent to Delvetown" now writes it in its first environment file.
+- Docs: operations.md has a checklist for pointing at_mcp at a test copy, and how to connect to a service that's already running. `add-agent --key-file` takes a key made outside at_mcp. delvetown.md's host lookup no longer asks `bsky.social`.
+
+## 0.4.11
+
+- **Upgrade to 0.4.11 before the town AppView starts requiring inbox grants.** The AppView will soon read inboxes only with their owner's grant, and asks for it again at every start, new session and keep-alive. An older at_mcp refuses the AppView's new combined grant, so the invites of every account it runs, existing ones included, stop reaching the notifications.
+- at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved with the account's login key: never a superset, never other parameters. As before, the inbox is registered (and so the grant asked and approved) at every start, on every new session and at the 30-minute keep-alive.
+- A test now pins what 0.4.10 already does: `get_space_feed`, refused by the Spaces helper's guard, carries `host_refused` (`retry: no`) in its result when asked with `format: "json"`. A read's text result has no structured part, by design; its text names the host and says the same request is refused again. No behavior changed.
+
 ## 0.4.10
 
 - The Spaces helper reaches the installation's own hosts by name: the PDS of each account signed in here, the group host (`AT_MCP_GROUP_HOST`) and the PLC directory. It doesn't check their addresses, so an install behind a transparent proxy or fake-IP DNS (198.18.0.0/15) works again (#473). It still requires https for them unless `AT_MCP_SPACES_ALLOW_HTTP`, and follows no redirects. Every other host, meaning group hosts and `did:web` documents named by a DID document, keeps the whole guard. A refusal by the guard, at_mcp's or the helper's, now has its own code on every path, `host_refused` (`retry: no`), names the host and says nothing was sent. Before, it was `group_host_unavailable`, or "the account's service answered: … Trying again now is safe". **Upgrade:** a group host or PLC directory configured as `http` now needs `AT_MCP_SPACES_ALLOW_HTTP=true` for the helper, as other lanes already do. A script that matched `group_host_unavailable` for a refused address matches `host_refused` now.
