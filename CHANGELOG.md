@@ -7,6 +7,12 @@ itself.
 
 ## Unreleased
 
+## 0.4.11
+
+- **Upgrade to 0.4.11 before adding accounts.** The town AppView will soon read inboxes only with their owner's grant. An older at_mcp refuses the AppView's new inbox grant, so its accounts' invites stop reaching the notifications.
+- at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved with the account's login key: never a superset, never other parameters. As before, the inbox is registered (and so the grant asked and approved) at every start, on every new session and at the 30-minute keep-alive.
+- `get_space_feed`, refused by the Spaces helper's guard, carries `host_refused` (`retry: no`) in its result when asked with `format: "json"`. A read's text result has no structured part, by design. Its text names the host and says the same request is refused again.
+
 ## 0.4.10
 
 - The Spaces helper reaches the installation's own hosts by name: the PDS of each account signed in here, the group host (`AT_MCP_GROUP_HOST`) and the PLC directory. It doesn't check their addresses, so an install behind a transparent proxy or fake-IP DNS (198.18.0.0/15) works again (#473). It still requires https for them unless `AT_MCP_SPACES_ALLOW_HTTP`, and follows no redirects. Every other host, meaning group hosts and `did:web` documents named by a DID document, keeps the whole guard. A refusal by the guard, at_mcp's or the helper's, now has its own code on every path, `host_refused` (`retry: no`), names the host and says nothing was sent. Before, it was `group_host_unavailable`, or "the account's service answered: … Trying again now is safe". **Upgrade:** a group host or PLC directory configured as `http` now needs `AT_MCP_SPACES_ALLOW_HTTP=true` for the helper, as other lanes already do. A script that matched `group_host_unavailable` for a refused address matches `host_refused` now.
