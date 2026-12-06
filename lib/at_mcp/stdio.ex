@@ -24,7 +24,12 @@ defmodule AtMcp.Stdio do
     # Its one account's network, unless AT_MCP_NETWORK sets it, before the
     # state folder below (named with the network's default PDS) or anything
     # else reads it (AtMcp.Network.Detect).
-    case AtMcp.Network.Detect.ensure([%{"handle" => opts[:handle], "service" => opts[:service]}]) do
+    account = %{"handle" => opts[:handle], "service" => opts[:service]}
+
+    case with(
+           :ok <- AtMcp.Network.Detect.ensure([account]),
+           do: AtMcp.Network.AppView.ensure([account])
+         ) do
       :ok -> :ok
       {:error, message} -> fail(message <> " Nothing was started.")
     end

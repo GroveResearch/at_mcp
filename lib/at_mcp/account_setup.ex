@@ -2211,7 +2211,14 @@ defmodule AtMcp.AccountSetup do
         _ -> []
       end
 
-    case AtMcp.Network.Detect.ensure(accounts, resolve) do
+    case with(
+           :ok <- AtMcp.Network.Detect.ensure(accounts, resolve),
+           do:
+             AtMcp.Network.AppView.ensure(
+               accounts,
+               Keyword.get(dependencies, :fetch_json, &AtMcp.Network.AppView.fetch_json/1)
+             )
+         ) do
       :ok ->
         :ok
 

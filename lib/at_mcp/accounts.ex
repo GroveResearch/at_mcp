@@ -362,15 +362,23 @@ defmodule AtMcp.Accounts do
     end
   end
 
-  defp handle_request(:reload, _, %{config_path: nil} = state),
-    do: {:reply, {:error, :named_configuration_required}, state}
+  # A service started without AT_MCP_ACCOUNTS_FILE reads no accounts file
+  # after its start, so a reload has nothing to read: say what to set.
+  defp handle_request(:reload, _, %{config_path: nil} = state) do
+    message =
+      "This service was started without AT_MCP_ACCOUNTS_FILE, so it reads no accounts file and reload has nothing to apply. " <>
+        "Add AT_MCP_ACCOUNTS_FILE=#{AtMcp.AccountConfig.path()} (the file at_mcp-accounts saves to) to its environment file and restart it; from then on, reload applies changes to that file."
+
+    {:reply, {:error, {:named_configuration_required, message}}, state}
+  end
 
   defp handle_request(:reload, from, state) do
     with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
          :ok <- validate_saved_identities(specs),
          # Last of the checks: a reload refused for another reason doesn't
          # switch the network of a service that started with no account.
-         :ok <- AtMcp.Network.Detect.still(accounts) do
+         :ok <- AtMcp.Network.Detect.still(accounts),
+         :ok <- AtMcp.Network.AppView.still(accounts) do
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
 
       disconnected_running =

@@ -1,0 +1,223 @@
+defmodule AtMcp.NetworkAppViewTest do
+  @moduledoc """
+  Which AppView at_mcp proxies to (AtMcp.Network.AppView). Pointed at a test
+  copy of Delvetown's PDS it used to keep proxying AppView reads to
+  production's AppView. Now AT_MCP_APPVIEW names one; unset, it is derived
+  from the PDS's describeServer and the web's /settings.json; anything else
+  stops, never falling back to production.
+  """
+  use ExUnit.Case, async: false
+
+  @moduletag :capture_log
+
+  alias AtMcp.Network
+  alias AtMcp.Network.AppView
+
+  @prod_pds %{"id" => "scout", "service" => "https://pds.delve.town"}
+  @test_pds %{"id" => "moss", "service" => "https://pds.test.example"}
+
+  @describe "https://pds.test.example/xrpc/com.atproto.server.describeServer"
+  @settings "https://web.test.example/settings.json"
+
+  @described %{
+    "did" => "did:web:pds.test.example",
+    "links" => %{
+      "termsOfService" => "https://web.test.example/support/tos",
+      "privacyPolicy" => "https://web.test.example/support/privacy"
+    }
+  }
+  @web_settings %{
+    "pdsDid" => "did:web:pds.test.example",
+    "appviewDid" => "did:web:api.test.example",
+    "appviewUrl" => "https://api.test.example"
+  }
+
+  setup do
+    keys = [
+      :network,
+      :appview,
+      :appview_setting,
+      :appview_resolved,
+      :web_origin,
+      :appview_client_id
+    ]
+
+    saved = for k <- keys, do: {k, Application.fetch_env(:at_mcp, k)}
+    Application.put_env(:at_mcp, :network, :delve)
+    for k <- tl(keys), do: Application.delete_env(:at_mcp, k)
+
+    on_exit(fn ->
+      for {k, v} <- saved do
+        case v do
+          {:ok, v} -> Application.put_env(:at_mcp, k, v)
+          :error -> Application.delete_env(:at_mcp, k)
+        end
+      end
+    end)
+  end
+
+  defp web(answers) do
+    fn url ->
+      send(self(), {:fetched, url})
+      Map.get(answers, url, {:error, "answered HTTP 404"})
+    end
+  end
+
+  defp never, do: fn url -> flunk("fetched #{url}") end
+
+  test "accounts on Delvetown's own PDS keep its AppView, offline" do
+    assert :ok = AppView.ensure([@prod_pds, %{"id" => "no-service"}], never())
+    assert Network.appview_service() == "did:web:api.delve.town#bsky_appview"
+    assert Network.appview_url() == "https://api.delve.town/xrpc"
+    assert AtMcp.Spaces.appview_client_id() == "https://api.delve.town/oauth/client-metadata.json"
+  end
+
+  test "a test copy of the PDS gets the AppView its web names, and its client" do
+    fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+    assert :ok = AppView.ensure([@test_pds], fetch)
+
+    assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
+    assert Network.appview_url() == "https://api.test.example/xrpc"
+
+    assert AtMcp.Spaces.appview_client_id() ==
+             "https://api.test.example/oauth/client-metadata.json"
+
+    assert AtMcp.Spaces.town_reader() == "did:web:api.test.example"
+
+    # What a request to the PDS carries.
+    session = %ProtoRune.Atproto.Session{service_url: "https://pds.test.example/xrpc"}
+
+    assert Network.request_headers(Network.nsid("feed.getTimeline"), session) == %{
+             "atproto-proxy" => "did:web:api.test.example#bsky_appview"
+           }
+  end
+
+  test "AT_MCP_WEB_ORIGIN names the web whose settings are read" do
+    Application.put_env(:at_mcp, :web_origin, "https://other-web.test.example")
+
+    fetch =
+      web(%{
+        @describe => {:ok, Map.delete(@described, "links")},
+        "https://other-web.test.example/settings.json" => {:ok, @web_settings}
+      })
+
+    assert :ok = AppView.ensure([@test_pds], fetch)
+    assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
+  end
+
+  test "an explicit AT_MCP_CLIENT_ID still wins over the derived client" do
+    Application.put_env(:at_mcp, :appview_client_id, "https://x.example/c.json")
+    fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+    assert :ok = AppView.ensure([@test_pds], fetch)
+    assert AtMcp.Spaces.appview_client_id() == "https://x.example/c.json"
+  end
+
+  describe "fails closed, never production's AppView" do
+    for {name, answers} <- [
+          {"the PDS can't be reached", %{}},
+          {"describeServer links no web", %{@describe => {:ok, Map.delete(@described, "links")}}},
+          {"the web has no settings.json", %{@describe => {:ok, @described}}},
+          {"settings.json is another PDS's (production's web)",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:ok, %{@web_settings | "pdsDid" => "did:web:pds.delve.town"}}
+           }},
+          {"settings.json names no pdsDid",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:ok, Map.delete(@web_settings, "pdsDid")}
+           }},
+          {"settings.json names no AppView",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:ok, Map.delete(@web_settings, "appviewDid")}
+           }},
+          {"the AppView isn't a did:web",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:ok, %{@web_settings | "appviewDid" => "did:plc:abc"}}
+           }},
+          {"the AppView's URL is plain http",
+           %{
+             @describe => {:ok, @described},
+             @settings => {:ok, %{@web_settings | "appviewUrl" => "http://api.test.example"}}
+           }}
+        ] do
+      test name do
+        assert {:error, message} =
+                 AppView.ensure([@test_pds], web(unquote(Macro.escape(answers))))
+
+        assert message =~ "AT_MCP_APPVIEW"
+        assert message =~ "doesn't fall back"
+        assert Application.get_env(:at_mcp, :appview_resolved) == nil
+      end
+    end
+
+    test "accounts on two test PDSes" do
+      other = %{"id" => "fern", "service" => "https://pds2.test.example"}
+      assert {:error, message} = AppView.ensure([@test_pds, other], never())
+      assert message =~ "more than one PDS"
+    end
+
+    test "a test web origin with production's PDS still reads its settings, and checks the pairing" do
+      Application.put_env(:at_mcp, :web_origin, "https://web.test.example")
+
+      fetch =
+        web(%{
+          "https://pds.delve.town/xrpc/com.atproto.server.describeServer" =>
+            {:ok, %{"did" => "did:web:pds.delve.town"}},
+          @settings => {:ok, @web_settings}
+        })
+
+      assert {:error, message} = AppView.ensure([@prod_pds], fetch)
+      assert message =~ "is for did:web:pds.test.example"
+    end
+  end
+
+  test "AT_MCP_APPVIEW names it with nothing fetched; a port and a service id" do
+    Application.put_env(:at_mcp, :appview_setting, "did:web:api.test.example")
+    assert :ok = AppView.ensure([@test_pds], never())
+    assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
+    assert Network.appview_url() == "https://api.test.example/xrpc"
+
+    assert AppView.parse("did:web:localhost%3A2584#my_appview") ==
+             {:ok, "did:web:localhost%3A2584#my_appview", "http://localhost:2584/xrpc"}
+
+    for bad <- ["https://api.example", "did:plc:abc", "did:web:", "did:web:a:b"] do
+      assert {:error, _} = AppView.parse(bad), bad
+    end
+  end
+
+  test "the application configuration (the e2e suite, the staging harness) wins over both" do
+    Application.put_env(:at_mcp, :appview,
+      service: "did:plc:e2e#bsky_appview",
+      url: "http://localhost:2584/xrpc"
+    )
+
+    Application.put_env(:at_mcp, :appview_setting, "did:web:api.test.example")
+    assert :ok = AppView.ensure([@test_pds], never())
+    assert Network.appview_service() == "did:plc:e2e#bsky_appview"
+  end
+
+  test "on bluesky, any PDS keeps Bluesky's AppView" do
+    Application.put_env(:at_mcp, :network, :bluesky)
+    assert :ok = AppView.ensure([@test_pds], never())
+    assert Network.appview_service() == "did:web:api.bsky.app#bsky_appview"
+  end
+
+  test "a reload keeps the AppView chosen at start, refusing accounts that need another" do
+    assert :ok = AppView.ensure([@prod_pds], never())
+    assert :ok = AppView.still([@prod_pds])
+    assert {:error, {:appview_mismatch, m}} = AppView.still([@prod_pds, @test_pds])
+    assert m =~ "Nothing was reloaded"
+
+    fetch = web(%{@describe => {:ok, @described}, @settings => {:ok, @web_settings}})
+    assert :ok = AppView.ensure([@test_pds], fetch)
+    assert :ok = AppView.still([@test_pds])
+    assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds])
+  end
+
+  test "the derivation fetches only https" do
+    assert {:error, _} = AppView.fetch_json("http://pds.test.example/xrpc/x")
+  end
+end

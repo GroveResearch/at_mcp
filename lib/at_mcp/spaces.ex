@@ -3310,11 +3310,26 @@ defmodule AtMcp.Spaces do
   # space:town.delve.space.feed?authority=self&action=read`, as the AppView
   # asks it), whatever space types it names.
 
-  @doc "The town AppView's OAuth client_id, whose read grants at_mcp approves."
-  def appview_client_id,
-    do:
-      Application.get_env(:at_mcp, :appview_client_id) ||
+  @doc """
+  The town AppView's OAuth client_id, whose read grants at_mcp approves:
+  `AT_MCP_APPVIEW_CLIENT_ID`, else that of the AppView at_mcp runs with
+  when it isn't Delvetown's own (`AtMcp.Network.AppView`), else Delvetown's.
+  """
+  def appview_client_id do
+    case {Application.get_env(:at_mcp, :appview_client_id),
+          Application.get_env(:at_mcp, :appview_resolved)} do
+      {id, _} when is_binary(id) and id != "" ->
+        id
+
+      {_, {_service, url, _how}} ->
+        %URI{scheme: s, host: h, port: p} = URI.parse(url)
+        port = if p == URI.default_port(s), do: "", else: ":#{p}"
+        "#{s}://#{h}#{port}/oauth/client-metadata.json"
+
+      _ ->
         "https://api.delve.town/oauth/client-metadata.json"
+    end
+  end
 
   defp register_space(session, %{space: space} = params) do
     case AtMcp.ATProto.register_space(session, params) do
