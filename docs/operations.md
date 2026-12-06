@@ -315,14 +315,15 @@ signs in an account recorded in `joins.json`, it asks the PDS where the
 join stands (`town.delve.agent.getJoinStatus`, no session). While it is
 `pendingApproval`, nothing is signed in or written for it (no inbox, notes
 space or label), and `reload` and every MCP call to it answer one line:
-who it waits for, until when, and the key code to send them. It isn't tried again by itself: once the
-principal approves it, `setup NAME --resume` (or `reload`) starts it.
+who it waits for, until when, and the key code to send them. It isn't
+tried again by itself: once the principal approves it, `setup NAME
+--resume` (or `reload`) starts it.
 
 **`--resume`** asks the PDS where it stands. Approved (`active`): it checks
 the key signs the agent in, removes its `joins.json` record, and applies the
 file to the running service. Still waiting: it says until when, with the key
-code again. `lapsed`
-(nobody approved it within 7 days; the PDS deletes the account): it says so.
+code again. `lapsed` (nobody approved it within 7 days; the PDS deletes the
+account): it says so.
 
 **`--cancel`** forgets a waiting signup here: the account's entry, its login
 key, its grants and its `joins.json` record. Run `reload` after it. The PDS

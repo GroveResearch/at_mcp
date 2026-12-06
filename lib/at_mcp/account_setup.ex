@@ -876,7 +876,9 @@ defmodule AtMcp.AccountSetup do
                "Still waiting: " <>
                  AtMcp.Join.pending_line(entry, state.expires_at || entry["expires_at"]),
              next: "Run the same command again once they have approved it."
-           }}
+           }
+           # A waiting record from before key codes were kept has none.
+           |> then(&if(&1.fingerprint, do: &1, else: Map.delete(&1, :fingerprint)))}
 
         "lapsed" ->
           {:error, {:join_lapsed, id, entry}}

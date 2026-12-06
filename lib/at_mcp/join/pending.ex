@@ -1,7 +1,8 @@
 defmodule AtMcp.Join.Pending do
   @moduledoc """
   The agents on this installation that signed up and wait for their principal
-  (`AtMcp.Join`), by DID: who was asked, by which handle, and until when.
+  (`AtMcp.Join`), by DID: who was asked, by which handle, until when, and the
+  key code of its login key (`fingerprint`).
 
   It is its own 0600 file beside the login keys (`joins.json`), not a field in
   the accounts file, so an older at_mcp rolled back to reads the accounts file

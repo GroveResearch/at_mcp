@@ -489,8 +489,9 @@ defmodule AtMcp.JoinTest do
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     assert {:generated, ^pending_key} = Enum.find(drain(), &match?({:generated, _}, &1))
 
-    # The account was made meanwhile: its handle resolves now.
-    assert {:ok, %{account: %{"did" => @agent}}} =
+    # The account was made meanwhile: its handle resolves now. The retry
+    # asks with the kept key, so its key code is that key's.
+    assert {:ok, %{account: %{"did" => @agent}, fingerprint: code}} =
              AtMcp.AccountSetup.execute(setup_args(path, []),
                pairing: fakes(taken: ["scout.example"]),
                release_root: nil
@@ -501,6 +502,8 @@ defmodule AtMcp.JoinTest do
     refute Enum.any?(msgs, &match?({:generated, _}, &1))
     refute Enum.any?(msgs, &match?({:looked, _}, &1))
     refute File.exists?(pending_key)
+    assert code == AtMcp.Pairing.fingerprint(@did_key)
+    assert AtMcp.Join.Pending.get(@agent)["fingerprint"] == code
   end
 
   test "setup refuses a handle the PDS would refuse before any key is made", %{path: path} do
@@ -681,6 +684,17 @@ defmodule AtMcp.JoinTest do
     assert m =~ "2026-12-11T02:00:00Z"
     assert waiting.fingerprint == AtMcp.Pairing.fingerprint(@did_key)
     assert m =~ "Key code: #{waiting.fingerprint}. Tell @boss.example this code"
+
+    # A record with no key code (from before they were kept) says none.
+    kept = AtMcp.Join.Pending.get(@agent)
+    :ok = AtMcp.Join.Pending.put(@agent, Map.delete(kept, "fingerprint"))
+
+    assert {:ok, %{status: "pendingApproval", message: uncoded} = old} =
+             AtMcp.AccountSetup.execute(resume, pairing: fakes())
+
+    refute Map.has_key?(old, :fingerprint)
+    refute uncoded =~ "Key code"
+    :ok = AtMcp.Join.Pending.put(@agent, kept)
     assert_received {:join_status, %{"did" => @agent}}
     assert AtMcp.Join.Pending.get(@agent)
 
