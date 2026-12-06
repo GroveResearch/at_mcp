@@ -322,7 +322,8 @@ defmodule AtMcp.Network.AppView do
         end
 
       cond do
-        service |> String.split("#") |> hd() |> String.downcase() == own ->
+        service |> String.split("#") |> hd() |> String.downcase() == own or
+            bare_host(url) == bare_host(Network.own_appview_url()) ->
           {:error,
            unknown(pds, "#{web}/settings.json names Delvetown's production AppView (#{own})")}
 
@@ -411,6 +412,10 @@ defmodule AtMcp.Network.AppView do
   end
 
   defp service(account), do: Map.get(account, "service") || Map.get(account, :service)
+
+  # Where a URL points, however its host is written: lowercased, without a
+  # trailing dot.
+  defp bare_host(url), do: url |> host() |> then(&(&1 && String.trim_trailing(&1, ".")))
 
   defp host(url) when is_binary(url) do
     case URI.parse(String.trim(url)).host do

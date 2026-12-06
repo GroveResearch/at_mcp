@@ -164,14 +164,17 @@ defmodule AtMcp.NetworkAppViewTest do
             "did:web:api.delve.town",
             "did:web:api.delve.town#bsky_appview",
             " did:web:api.delve.town",
-            "did:web:API.delve.town"
+            "did:web:API.delve.town",
+            "did:web:api%2Edelve.town",
+            "did:web:api.delve.town%3A443",
+            "did:web:api.delve.town.",
+            "did:web:%61pi.delve.town"
           ] do
         fetch =
           web(%{
             @describe => {:ok, @described},
             @settings =>
-              {:ok,
-               %{@web_settings | "appviewDid" => did, "appviewUrl" => "https://api.delve.town"}}
+              {:ok, @web_settings |> Map.delete("appviewUrl") |> Map.put("appviewDid", did)}
           })
 
         assert {:error, message} = AppView.ensure([@test_pds], fetch), did
