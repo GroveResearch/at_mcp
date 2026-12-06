@@ -302,7 +302,7 @@ defmodule AtMcp.Join do
   @doc """
   The one line said for an account waiting for its principal: who, until
   when, and the key code of the login key it signed up with (`fingerprint`
-  in its waiting record), which their approval card shows too.
+  in its waiting record), which they type on their approval card.
   """
   def pending_line(entry, expires_at) do
     "This agent is waiting for #{who(entry)} to approve it in the app" <>
@@ -314,12 +314,13 @@ defmodule AtMcp.Join do
 
   @doc """
   What is said of the key code of a join's login key: the same
-  `XXXX-XXXX` the approval card shows (`AtMcp.Pairing.fingerprint/1`).
+  `XXXX-XXXX` the principal types on the approval card, which Approve
+  needs to match (`AtMcp.Pairing.fingerprint/1`).
   "" for a waiting record that has none.
   """
   def key_code_line(%{"fingerprint" => code} = entry) when is_binary(code),
     do:
-      " Key code: #{code}. Tell #{who(entry)} this code by another channel than the request: their approval card shows the same code, and they approve only if it matches."
+      " Key code: #{code}. Tell #{who(entry)} this code by another channel than the request: they type it on their approval card, and Approve works only when it matches."
 
   def key_code_line(_), do: ""
 

@@ -757,7 +757,7 @@ defmodule AtMcp.AccountSetup do
            "principal" => joined.principal,
            "principal_handle" => principal,
            "expires_at" => joined.expires_at,
-           # The key code the principal's approval card shows, said again
+           # The key code the principal types on their approval card, said again
            # by --resume and by every call while it waits.
            "fingerprint" => joined.fingerprint
          },

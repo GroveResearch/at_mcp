@@ -434,13 +434,13 @@ defmodule AtMcp.JoinTest do
     assert result.message =~ "Asked boss.example to let @scout.example in"
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
     # The key code of the key it signed up with, in the words and field
-    # repair uses: the principal's approval card shows the same.
+    # repair uses: the principal types it on their approval card.
     code = AtMcp.Pairing.fingerprint(@did_key)
     assert code =~ ~r/^[A-Z2-7]{4}-[A-Z2-7]{4}$/
     assert result.fingerprint == code
 
     assert result.message =~
-             "Key code: #{code}. Tell @boss.example this code by another channel than the request: their approval card shows the same code, and they approve only if it matches."
+             "Key code: #{code}. Tell @boss.example this code by another channel than the request: they type it on their approval card, and Approve works only when it matches."
 
     assert result.next =~ "setup scout --resume"
     # Its grant is issued now: until it is approved, calls say it waits.
@@ -828,12 +828,12 @@ defmodule AtMcp.JoinTest do
       })
 
     # One that signed up with this release says its key code on every call,
-    # so the agent can tell its person what their approval card shows.
+    # so the agent can tell its person what to type on their approval card.
     assert {:error, %Failure{detail: "pending_approval", message: coded}} =
              Join.held(@agent, @service, get_json.({:ok, %{"status" => "pendingApproval"}}))
 
     assert coded =~
-             "approve it in the app. Key code: ABCD-EFGH. Tell @boss.example this code by another channel than the request: their approval card shows the same code, and they approve only if it matches. Nothing is signed in"
+             "approve it in the app. Key code: ABCD-EFGH. Tell @boss.example this code by another channel than the request: they type it on their approval card, and Approve works only when it matches. Nothing is signed in"
 
     assert {:error, %Failure{kind: :refused, detail: "join_lapsed", message: lapsed}} =
              Join.held(@agent, @service, get_json.({:ok, %{"status" => "lapsed"}}))

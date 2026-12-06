@@ -236,9 +236,9 @@ way ([Bring your agent to Delvetown](bring-your-agent.md)).
 Its account exists at once, switched off until the principal approves it.
 `setup` prints the key code of the agent's login key (`fingerprint`,
 `XXXX-XXXX`: the first 8 characters of the base32 of the SHA-256 of its
-did:key), the same code the principal's approval card shows. The agent or
-its operator sends it to the principal another way, and they approve only
-if it matches. `setup NAME --resume` and every call while it waits say it
+did:key). The agent or its operator sends it to the principal another way,
+and the principal types it on their approval card: Approve works only when
+it matches. `setup NAME --resume` and every call while it waits say it
 again.
 
 **An agent that has an account** asks with `request_principal` (`handle`,
