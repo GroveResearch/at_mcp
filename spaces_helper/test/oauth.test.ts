@@ -908,7 +908,20 @@ test("the AppView's inbox grant is approved for exactly one of the scope sets at
       assert.equal(out.result.approved, true, asked)
     }
     assert.equal(pds.consents, before + 3)
+    // An empty preview against only blank scopes to approve: with the blank
+    // entries kept, '' would match '' and the request would be signed.
+    const blank = await call('oauth.approveFor', { keyFile, account: pds.did, clientId, scopes: ['', '  '], authorizationUrl: await push('') })
+    assert.equal(blank.error?.data?.code, 'preview_mismatch')
+    assert.equal(pds.consents, before + 3, 'nothing signed for an empty scope')
   } finally {
     app.close()
   }
+})
+
+test('an empty scope among those to approve is never taken: an empty preview matches nothing', async () => {
+  const out = await call('oauth.approveFor', {
+    keyFile: join(dir, 'agent.json'), account: pds.did, clientId: 'https://app.example/client.json', scopes: ['', '  '],
+    authorizationUrl: 'https://pds.example/oauth/authorize?client_id=https%3A%2F%2Fapp.example%2Fclient.json',
+  })
+  assert.equal(out.error?.data?.code, 'preview_mismatch')
 })

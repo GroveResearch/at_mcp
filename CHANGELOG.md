@@ -9,16 +9,9 @@ itself.
 
 ## 0.4.11
 
-- A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
-  - It is `refresh_unknown` (`retry: after`, the request not sent), the session stays on disk, and the helper logs why.
-  - For 15 seconds after one, no other refresh of that account is sent, so a burst of calls doesn't present the same token again. The next call after that shows whether the session goes on.
-  - A forced refresh sends one refresh, not two.
-  - The refresh lock's owner keeps it fresh while it works. A live owner's lock is no longer taken over because the wall clock jumped across a pause, and two waiters can't both take over one lock.
-  - With a login key, three refreshes in a row with no answer log in again, at most once per 10 minutes.
-  - A refresh the server really refused (its token spent) still ends the session, but now the helper logs it with why, including an earlier refresh that got no answer. `oauth.status` keeps when and why (`lost`), and the account is told its session ended, when and why, instead of "it has none".
-  - If a refresh's answer is lost after the PDS rotated the token, the new token can't be recovered: that session still ends at the next refresh. Only a replay window at the PDS would prevent that.
-- `at_mcp-accounts login` while the service runs no longer gives a session the service spoils. The service's open spaces kept the old session's DPoP key, the PDS refused it, and the OAuth client then deleted the new session. Open spaces are now dropped when the account's session changes on disk.
-- at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved: never a superset, never other parameters.
+- **Upgrade to 0.4.11 before the town AppView starts requiring inbox grants.** The AppView will soon read inboxes only with their owner's grant, and asks for it again at every start, new session and keep-alive. An older at_mcp refuses the AppView's new combined grant, so the invites of every account it runs, existing ones included, stop reaching the notifications.
+- at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved with the account's login key: never a superset, never other parameters. As before, the inbox is registered (and so the grant asked and approved) at every start, on every new session and at the 30-minute keep-alive.
+- A test now pins what 0.4.10 already does: `get_space_feed`, refused by the Spaces helper's guard, carries `host_refused` (`retry: no`) in its result when asked with `format: "json"`. A read's text result has no structured part, by design; its text names the host and says the same request is refused again. No behavior changed.
 
 ## 0.4.10
 
