@@ -1,28 +1,27 @@
 defmodule AtMcp.KeyRequest do
   @moduledoc """
-  A new login key an agent asks its principals for (`at_mcp-accounts
-  request-key NAME`, then `--resume`): the town PDS's
-  `town.delve.agent.sendRequest` with `kind: "key"`.
+  A new login key for an agent whose key a principal replaced
+  (`at_mcp-accounts request-key NAME --code LINE`, then `--resume`): the
+  town PDS's `town.delve.agent.sendRequest` with `kind: "key"`.
+
+  **Every key replacement starts with a principal's Replace key**
+  (`town.delve.agent.replaceKey`, delvetown-atproto#545 at `34954a3`): it
+  revokes the agent's key, stops the agent, and gives the principal a code
+  (12 Crockford base32 characters, `XXXX-XXXX-XXXX`, 24 hours, single use).
+  The app's copy button gives it as one line, `Code ABCD-EFGH-JKLM for
+  @agent from @principal` (`read_code/1`). A key request from any session
+  (the agent's key, its password, an app password) or without a code is
+  refused (`ReplaceKeyRequired`), so this files only with the code, and
+  with no session at all.
 
   **The key** is a new P-256 key made on this installation, in the keys
   folder, and never leaves it. The request carries its did:key (`loginKey`)
   and a proof it signed (`loginKeyProof`, typ `agent-key-proof+jwt`): `iss`
   the did:key, `sub` the agent's DID, `aud` the PDS's DID, `lxm`
-  `sendRequest`, at most 5 minutes old and good once. The PDS holds the key
-  (one per agent; asking again replaces it) until a principal's
-  `acceptRequest` installs it, revokes the old one and ends its sessions.
-
-  **Two ways to file it:**
-
-    * `file/4`, from the agent's own **root session**: its current key's
-      OAuth session, or a full password session. An app password is
-      refused (`RootCredentialRequired`). `principal` (optional) names one
-      principal; without it the request goes to all of them.
-    * `file_with_code/5`, with **no session**, for an agent whose key is
-      lost or revoked: a principal's `town.delve.agent.replaceKey` revoked
-      it, stopped the agent and gave the principal a code (12 Crockford
-      base32 characters, 24 hours, single use), which the agent sends with
-      `agent` and `principal`. The request goes to every principal.
+  `sendRequest`, at most 5 minutes old and good once. The PDS holds it (a
+  held key is never replaced by asking again: `KeyRequestPending`) until a
+  principal's `acceptRequest` installs it, revokes the old one, ends its
+  sessions and lifts the Replace-key stop.
 
   **The key code** printed for the principal is
   `AtMcp.Pairing.join_code/2` over the agent's DID and the new did:key:
@@ -45,45 +44,19 @@ defmodule AtMcp.KeyRequest do
 
   @doc """
   Files the request for the key at `key_file` (made first if it isn't
-  there; kept from an earlier try if it is) from `session`, the agent's own
-  root session. `principal`: a handle or DID, or nil for every principal.
+  there; kept from an earlier try if it is) with no session: the agent
+  `did` at `service`, the principal who started the replacement (handle or
+  DID) and the code `replaceKey` gave them.
 
   Answers `%{did, login_key, key_code, principal, principals}`, or a
   `Failure` whose `detail` names the refusal and whose message says what
   would change it.
 
   `deps`: `:helper` (the Spaces helper's call), `:get_json` (a GET answering
-  decoded JSON), and `:post` (the call to the agent's own PDS:
-  `AtMcp.ATProto.agent_route/3` by default).
+  decoded JSON), and `:post_json` (an unauthenticated POST answering
+  decoded JSON or `{:error, {:http, status, body}}`).
   """
-  def file(session, key_file, principal, deps) do
-    did = ProtoRune.Session.did(session)
-    service = AtMcp.ATProto.base_url(session)
-    post = Map.get(deps, :post, &AtMcp.ATProto.agent_route/3)
-
-    with {:ok, names} <- names(),
-         method = names.agent <> ".sendRequest",
-         {:ok, did_key, proof} <- prepared(service, did, key_file, method, deps) do
-      body =
-        %{"kind" => "key", "loginKey" => did_key, "loginKeyProof" => proof}
-        |> put_present("principal", principal && principal_arg(principal))
-
-      case post.(session, method, body) do
-        {:ok, answer} -> {:ok, filed(did, did_key, answer)}
-        {:error, reason} -> {:error, refusal(reason, key_file, :session)}
-      end
-    end
-  end
-
-  @doc """
-  Files the request with no session: the agent `did` at `service`, the
-  principal who started the replacement (handle or DID) and the code
-  `replaceKey` gave them. Answers as `file/4`.
-
-  `deps`: `:helper`, `:get_json`, and `:post_json` (an unauthenticated POST
-  answering decoded JSON or `{:error, {:http, status, body}}`).
-  """
-  def file_with_code(service, did, %{principal: principal, code: code}, key_file, deps) do
+  def file(service, did, %{principal: principal, code: code}, key_file, deps) do
     base = base(service)
     post = Map.get(deps, :post_json, &AtMcp.Join.post_json/2)
 
@@ -102,7 +75,7 @@ defmodule AtMcp.KeyRequest do
 
       case post.(base <> "/xrpc/" <> method, body) do
         {:ok, answer} -> {:ok, filed(did, did_key, answer)}
-        {:error, reason} -> {:error, refusal(reason, key_file, :code)}
+        {:error, reason} -> {:error, refusal(reason, key_file)}
       end
     end
   end
@@ -112,7 +85,10 @@ defmodule AtMcp.KeyRequest do
   `Code ABCD-EFGH-JKLM for @agent.handle from @principal.handle` (the words
   `Code`, `for` and `from` in any case; each name a handle or a DID, its
   `@` optional), or a bare code. In the code, case, spaces and dashes are
-  ignored, as the PDS does.
+  ignored, as the PDS does. A name must be a whole handle (labels of
+  letters, digits and inner dashes, joined by single dots, none trailing)
+  or a whole `did:plc`/`did:web`: a sentence's final period, say, makes the
+  line unreadable rather than part of a handle.
 
   Answers `{:line, code, agent, principal}` (names without `@`, handles
   lowercased), `{:bare, code}`, or `{:error, :code_line_unreadable}` for
@@ -120,7 +96,10 @@ defmodule AtMcp.KeyRequest do
   """
   def read_code(text) when is_binary(text) do
     flat = text |> String.split() |> Enum.join(" ")
-    name = "@?((?:did:[a-z0-9]+:[A-Za-z0-9._:%-]+)|(?:[A-Za-z0-9][A-Za-z0-9.-]*))"
+    label = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+
+    name =
+      "@?((?:did:plc:[a-z2-7]{24})|(?:did:web:#{label}(?:\\.#{label})+)|(?:#{label}(?:\\.#{label})+))"
 
     cond do
       m = Regex.run(~r/\Acode ([0-9A-Za-z -]+?) for #{name} from #{name}\z/i, flat) ->
@@ -324,34 +303,23 @@ defmodule AtMcp.KeyRequest do
     "#{scheme}://#{host}" <> if(port in [nil, 80, 443], do: "", else: ":#{port}")
   end
 
-  defp put_present(map, _key, nil), do: map
-  defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  # proto_rune renames an answer's keys to snake_case atoms; a plain POST
-  # keeps them as the PDS sent them.
-  defp get(map, key) when is_map(map),
-    do: Map.get(map, key) || Map.get(map, String.to_atom(Macro.underscore(key)))
+  defp get(map, key) when is_map(map), do: Map.get(map, key)
 
   defp get(_, _), do: nil
 
   # sendRequest's refusals of a key request, each with what would change
-  # it. Nothing is filed on any of them. `via` is :session or :code.
-  defp refusal(reason, key_file, via) do
+  # it. Nothing is filed on any of them.
+  defp refusal(reason, key_file) do
     f = to_failure(reason)
     name = if f.detail, do: f.detail |> to_string() |> Macro.camelize()
 
-    case said(name, f.status, key_file, via) do
+    case said(name, f.status, key_file) do
       nil when f.kind == :indeterminate ->
         %{
           f
           | detail: f.detail || :key_request_unknown,
             message:
-              "It isn't known whether the request was filed (#{f.message || "no answer"}). Run the same command again: it asks with the same key, and if the PDS then says a key request is already waiting, this one was filed: once a principal approves it, run request-key NAME --resume." <>
-                if(via == :code,
-                  do:
-                    " If it was filed, the code is spent and the PDS answers InvalidCode: then wait for the approval and run request-key NAME --resume. If no principal sees the request, the code may have been spent with nothing filed: ask them to Replace key again for a new code.",
-                  else: ""
-                )
+              "It isn't known whether the request was filed (#{f.message || "no answer"}). If it was, the code is spent: run request-key NAME --resume once a principal has approved it. Running the same command again asks with the same key: the PDS then answers that a key request is already waiting (it was filed), or that the code is used (it was spent; if no principal sees a request, it was spent with nothing filed, and they Replace key again for a new code)."
         }
 
       nil ->
@@ -367,15 +335,6 @@ defmodule AtMcp.KeyRequest do
 
   defp to_failure(%Failure{} = f), do: f
 
-  defp to_failure(%ProtoRune.XRPC.Error{} = e),
-    do:
-      Failure.new(
-        if(e.http_status in 400..499 or e.http_status == 501, do: :refused, else: :indeterminate),
-        status: e.http_status,
-        detail: e.reason,
-        message: e.message
-      )
-
   defp to_failure({:http, status, %{} = body}),
     do:
       Failure.new(
@@ -388,76 +347,71 @@ defmodule AtMcp.KeyRequest do
   defp to_failure({:http, status}), do: to_failure({:http, status, %{}})
   defp to_failure(_), do: Failure.new(:indeterminate, message: nil)
 
-  defp said("RootCredentialRequired", _, _, _),
+  defp said(name, _, _) when name in ["ReplaceKeyRequired", "RootCredentialRequired"],
     do:
-      {:root_credential_required,
-       "the PDS takes a key request only from the agent's root credential: its current key, or its main password, never an app password. Run request-key NAME --password-stdin with the account's main password, or ask a principal to Replace key in the app and run request-key NAME --code CODE --principal THEM."}
+      {:replace_key_required,
+       "the PDS takes a new key only with a principal's Replace key code. Ask a principal to Replace key in the app, then run request-key NAME --code with the line its copy button gives."}
 
-  defp said("InvalidKeyProof", _, _, _),
+  defp said("InvalidKeyProof", _, _),
     do:
       {:invalid_key_proof,
        "the PDS didn't accept the new key's proof. Run the same command again (a new proof is made); if it fails again, check this machine's clock."}
 
-  defp said("ReplayCheckUnavailable", _, _, _),
+  defp said("ReplayCheckUnavailable", _, _),
     do:
       {:indeterminate, :replay_check_unavailable,
        "Nothing was filed: the PDS couldn't check the proof was used only once just now. Run the same command again shortly."}
 
-  defp said("KeyInUse", _, key_file, _),
+  defp said("KeyInUse", _, key_file),
     do:
       {:key_in_use,
        "the new key is enrolled on, or asked for by, another account. Delete the pending key (#{key_file}) and run the same command again: a new one is made."}
 
-  defp said("UnsupportedKeyType", _, key_file, _),
+  defp said("UnsupportedKeyType", _, key_file),
     do:
       {:unsupported_key_type,
        "the PDS takes only a P-256 key, and this isn't one. Delete the pending key (#{key_file}) and run the same command again: a new one is made."}
 
-  defp said("KeyRequestPending", _, _, _),
+  defp said("KeyRequestPending", _, _),
     do:
       {:key_request_pending,
        "a key request is already waiting; if it isn't yours, have a principal replace the key. If this machine asked before (an answer that was lost), it is that one: once a principal approves it, run request-key NAME --resume. A waiting key goes only when a principal approves it, starts a key replacement, or after 7 days."}
 
-  defp said("NoPrincipal", _, _, _),
+  defp said("NoPrincipal", _, _),
     do:
       {:no_principal,
        "this agent has no principal by a live pair, so no one could approve a key. Its operator gives it one first (setup with a principal's code, or request_principal)."}
 
-  defp said("NotAPrincipal", _, _, :session),
-    do:
-      {:not_a_principal,
-       "the principal named isn't one of this agent's principals by a live pair. Leave --principal out to ask all of them, or name one of them."}
-
-  defp said("NotAPrincipal", _, _, :code),
+  defp said("NotAPrincipal", _, _),
     do:
       {:not_a_principal,
        "the principal named is no longer this agent's principal, so their code can't be used. Ask another principal to Replace key."}
 
-  defp said("InvalidCode", _, _, _),
+  defp said("InvalidCode", _, _),
     do:
       {:invalid_code,
        "the PDS didn't take the code: it is unknown, already used, past its 24 hours, for another agent or principal, or that principal's replacement is over (approved, or the agent started again). Check --principal is the one who gave it; otherwise ask them to Replace key again for a new code. If an earlier run's answer was lost, it may have been filed: request-key NAME --resume finishes it once it is approved."}
 
-  defp said("AccountNotFound", _, _, _),
+  defp said("AccountNotFound", _, _),
     do:
       {:account_not_found,
        "this PDS doesn't host the agent. Check the agent's DID (--did) and its PDS (--service)."}
 
-  defp said("AuthRequired", _, _, :code),
+  defp said("AuthRequired", _, _),
     do:
       {:code_request_incomplete,
        "the PDS takes a key request with no session only with the agent, its principal, the code and the key. Give --principal and --code."}
 
-  defp said(name, status, _, _) when name in ["RateLimitExceeded"] or status == 429,
+  defp said(name, status, _) when name in ["RateLimitExceeded"] or status == 429,
     do:
       {:key_request_rate_limited,
        "the PDS is limiting these requests now. Try again later; the same key is used."}
 
-  defp said(name, status, _, _)
+  defp said(name, status, _)
        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],
        do:
          {:key_requests_not_served,
           "this PDS doesn't take key requests yet (no sendRequest kind key). Try again once it does, or have a principal give the agent a key another way."}
 
-  defp said(_, _, _, _), do: nil
+  defp said(_, _, _), do: nil
 end

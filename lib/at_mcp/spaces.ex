@@ -10108,10 +10108,10 @@ defmodule AtMcp.Spaces do
   # own DID; a handOn when it names a candidate (its writer, a principal of
   # the agent, is the PDS's to check at acceptance).
   # A key request (kind key) never counts here: approving a key is the
-  # app's, where the principal types its key code, and the web takes only
-  # one a Replace key started (startedBy, delvetown-web#735). One without
-  # it could come from a thief holding the current key, who could grind the
-  # 8-character code.
+  # app's, where the principal types its key code, and it takes only one a
+  # Replace key started (startedBy, delvetown-web#735). An agent principal
+  # approving key requests would be a decision of its own, with its own
+  # key-code step (#agents-and-spaces).
   defp trusted_request?(r, value, me) do
     agent = value["agent"]
 

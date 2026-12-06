@@ -609,31 +609,28 @@ of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
   Giving a running agent a new key doesn't stop it, for now: the old key
   is refused, but a session it already has keeps going. Stop it first. (A
   change is coming that ends its sessions when it's re-keyed.)
-- **A new key, approved later** (`request-key`, on a PDS with the agent
-  model): the operator asks the agent's principals for a new login key, and
-  nobody needs to be online at the same time. `at_mcp-accounts request-key
-  scout [--principal alice.delve.town]` makes the key here and files the
-  request from the agent's own root credential: its current key, or with
-  `--password-stdin` its main password (never an app password). It prints
-  the key code, `XXXX-XXXX`, which the principal types on the approval
-  card; send it some way other than the request. For an agent whose key is
-  lost, a principal presses **Replace key** in the app: that revokes the
-  key, stops the agent and gives them a code, with a button that copies
-  it as one line. Run
+- **A new key, after Replace key** (`request-key`, on a PDS with the agent
+  model): every key replacement starts with a principal. They press
+  **Replace key** in the app, which revokes the agent's key, stops the
+  agent, and gives them a code (24 hours, single use) with a button that
+  copies it as one line. They send you that line. Run
   `at_mcp-accounts request-key scout --code "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town"`
-  with that line as it is (or a bare code with `--principal alice.delve.town`;
-  add `--did did:plc:…` on a machine that doesn't have the agent); no
-  session is needed. A line for another agent is refused before anything is
-  sent. A key already waiting for approval is never replaced by asking again
-  (`key_request_pending`): it goes when a principal approves it, starts a
-  key replacement, or after 7 days. Once a principal has approved the
-  key, `at_mcp-accounts request-key scout --resume` signs in with it, saves
+  with the line as it is (or a bare code with `--principal alice.delve.town`;
+  add `--did did:plc:…` on a machine that doesn't have the agent). No
+  session is needed, and a line for another agent is refused before
+  anything is sent. It makes the new key here, files it, and prints the key
+  code, `XXXX-XXXX`, which a principal types on the approval card; send it
+  some way other than the request. Once a principal has approved it,
+  `at_mcp-accounts request-key scout --resume` signs in with the key, saves
   it as the account's `key_file` in place of the old one, and you run
   `at_mcp-accounts reload`. Before approval `--resume` says it is still
   waiting: a declined or lapsed request (7 days) looks the same from the
-  agent's side. `--cancel` forgets the requested key here. Approval revokes
-  the old key and ends its sessions; it lifts the Replace-key stop, and no
-  other stop.
+  agent's side. A key already waiting is never replaced by asking again
+  (`key_request_pending`): it goes when a principal approves it, starts
+  another Replace key, or after 7 days. `--cancel` forgets the requested key
+  here. Approval revokes the old key, ends its sessions and lifts the
+  Replace-key stop, and no other stop. at_mcp never approves a key request
+  itself: approving is done in the app, with the key code.
 - **A first key for an agent saved with an app password only:**
   `at_mcp-accounts repair scout` works for it too. It makes the agent's key
   here, prints the link and code for its principal, and once the principal
