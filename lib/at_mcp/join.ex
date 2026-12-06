@@ -111,7 +111,9 @@ defmodule AtMcp.Join do
   `:principal` (handle or DID), `:code` (or nil) and `:key_file` (made if it
   isn't there; kept if it is, so a retry asks with the same key).
 
-  Answers `%{did, handle, principal, login_key, status, expires_at}`, or a
+  Answers `%{did, handle, principal, login_key, fingerprint, status,
+  expires_at}` (`fingerprint`: the key code of `login_key`, as
+  `AtMcp.Pairing.fingerprint/1`), or a
   `Failure` whose `detail` names the refusal and whose message says what
   would change it.
 
@@ -175,6 +177,7 @@ defmodule AtMcp.Join do
              handle: String.downcase(opts.handle),
              principal: principal,
              login_key: did_key,
+             fingerprint: AtMcp.Pairing.fingerprint(did_key),
              status: answer["status"] || "pendingApproval",
              expires_at: answer["expiresAt"],
              tos_hash: tos && tos["tosHash"]
@@ -296,12 +299,29 @@ defmodule AtMcp.Join do
     end
   end
 
-  @doc "The one line said for an account waiting for its principal."
+  @doc """
+  The one line said for an account waiting for its principal: who, until
+  when, and the key code of the login key it signed up with (`fingerprint`
+  in its waiting record), which their approval card shows too.
+  """
   def pending_line(entry, expires_at) do
     "This agent is waiting for #{who(entry)} to approve it in the app" <>
       if(is_binary(expires_at), do: " (the request lapses at #{expires_at})", else: "") <>
-      ". Nothing is signed in or written until then. Once they approve it, its operator runs at_mcp-accounts setup #{entry["id"] || "NAME"} --resume (or reload), and it starts."
+      "." <>
+      key_code_line(entry) <>
+      " Nothing is signed in or written until then. Once they approve it, its operator runs at_mcp-accounts setup #{entry["id"] || "NAME"} --resume (or reload), and it starts."
   end
+
+  @doc """
+  What is said of the key code of a join's login key: the same
+  `XXXX-XXXX` the approval card shows (`AtMcp.Pairing.fingerprint/1`).
+  "" for a waiting record that has none.
+  """
+  def key_code_line(%{"fingerprint" => code} = entry) when is_binary(code),
+    do:
+      " Key code: #{code}. Tell #{who(entry)} this code by another channel than the request: their approval card shows the same code, and they approve only if it matches."
+
+  def key_code_line(_), do: ""
 
   defp who(%{"principal_handle" => "did:" <> _, "principal" => p}), do: p
   defp who(%{"principal_handle" => h}) when is_binary(h), do: "@" <> String.trim_leading(h, "@")

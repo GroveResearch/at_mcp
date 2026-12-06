@@ -756,7 +756,10 @@ defmodule AtMcp.AccountSetup do
            "id" => id,
            "principal" => joined.principal,
            "principal_handle" => principal,
-           "expires_at" => joined.expires_at
+           "expires_at" => joined.expires_at,
+           # The key code the principal's approval card shows, said again
+           # by --resume and by every call while it waits.
+           "fingerprint" => joined.fingerprint
          },
          # Waiting is recorded before the account is saved, so a start never
          # finds the account without it and signs in.
@@ -780,6 +783,7 @@ defmodule AtMcp.AccountSetup do
         status: joined.status,
         principal: joined.principal,
         expires_at: joined.expires_at,
+        fingerprint: joined.fingerprint,
         invited: is_binary(opts[:code]),
         file: path(opts),
         key_file: key_file,
@@ -867,6 +871,7 @@ defmodule AtMcp.AccountSetup do
              account: public(current),
              status: "pendingApproval",
              expires_at: state.expires_at || entry["expires_at"],
+             fingerprint: entry["fingerprint"],
              message:
                "Still waiting: " <>
                  AtMcp.Join.pending_line(entry, state.expires_at || entry["expires_at"]),

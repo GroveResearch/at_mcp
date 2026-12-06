@@ -28,9 +28,19 @@ defmodule AtMcp.Join.Pending do
 
   def get(_), do: nil
 
-  @doc "Records `did` as waiting: `entry` holds `principal`, `principal_handle`, `expires_at`, `id`."
+  @doc """
+  Records `did` as waiting: `entry` holds `principal`, `principal_handle`,
+  `expires_at`, `id`, and `fingerprint` (the key code of its login key).
+  """
   def put(did, %{} = entry) when is_binary(did),
-    do: change(&Map.put(&1, did, Map.take(entry, ~w(id principal principal_handle expires_at))))
+    do:
+      change(
+        &Map.put(
+          &1,
+          did,
+          Map.take(entry, ~w(id principal principal_handle expires_at fingerprint))
+        )
+      )
 
   @doc "Forgets `did`: it joined, or its signup was given up."
   def delete(did) when is_binary(did), do: change(&Map.delete(&1, did))

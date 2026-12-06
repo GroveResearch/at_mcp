@@ -172,6 +172,7 @@ defmodule AtMcp.JoinTest do
              handle: "scout.example",
              principal: @principal,
              login_key: @did_key,
+             fingerprint: AtMcp.Pairing.fingerprint(@did_key),
              status: "pendingApproval",
              expires_at: "2026-12-11T02:00:00Z",
              tos_hash: "tos-hash"
@@ -432,6 +433,15 @@ defmodule AtMcp.JoinTest do
     assert result.principal == @principal
     assert result.message =~ "Asked boss.example to let @scout.example in"
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
+    # The key code of the key it signed up with, in the words and field
+    # repair uses: the principal's approval card shows the same.
+    code = AtMcp.Pairing.fingerprint(@did_key)
+    assert code =~ ~r/^[A-Z2-7]{4}-[A-Z2-7]{4}$/
+    assert result.fingerprint == code
+
+    assert result.message =~
+             "Key code: #{code}. Tell @boss.example this code by another channel than the request: their approval card shows the same code, and they approve only if it matches."
+
     assert result.next =~ "setup scout --resume"
     # Its grant is issued now: until it is approved, calls say it waits.
     assert is_map(result.mcp)
@@ -453,7 +463,8 @@ defmodule AtMcp.JoinTest do
              "id" => "scout",
              "principal" => @principal,
              "principal_handle" => "boss.example",
-             "expires_at" => "2026-12-11T02:00:00Z"
+             "expires_at" => "2026-12-11T02:00:00Z",
+             "fingerprint" => code
            }
 
     # Asked again: it says it is waiting, and asks nothing twice.
@@ -656,7 +667,7 @@ defmodule AtMcp.JoinTest do
     signed_up(path)
     resume = ["--file", path, "setup", "scout", "--resume"]
 
-    assert {:ok, %{status: "pendingApproval", message: "Still waiting: " <> m}} =
+    assert {:ok, %{status: "pendingApproval", message: "Still waiting: " <> m} = waiting} =
              AtMcp.AccountSetup.execute(resume,
                pairing:
                  fakes(
@@ -668,6 +679,8 @@ defmodule AtMcp.JoinTest do
 
     assert m =~ "@boss.example"
     assert m =~ "2026-12-11T02:00:00Z"
+    assert waiting.fingerprint == AtMcp.Pairing.fingerprint(@did_key)
+    assert m =~ "Key code: #{waiting.fingerprint}. Tell @boss.example this code"
     assert_received {:join_status, %{"did" => @agent}}
     assert AtMcp.Join.Pending.get(@agent)
 
@@ -779,6 +792,8 @@ defmodule AtMcp.JoinTest do
     assert line =~ "waiting for @boss.example to approve it"
     assert line =~ "lapses at 2026-12-11T02:00:00Z"
     assert line =~ "setup scout --resume"
+    # A waiting record with no key code says none.
+    refute line =~ "Key code"
 
     # The same line is what reload and every call to it say, and it isn't
     # tried again by itself.
@@ -794,8 +809,17 @@ defmodule AtMcp.JoinTest do
       AtMcp.Join.Pending.put(@agent, %{
         "id" => "scout",
         "principal" => @principal,
-        "principal_handle" => "boss.example"
+        "principal_handle" => "boss.example",
+        "fingerprint" => "ABCD-EFGH"
       })
+
+    # One that signed up with this release says its key code on every call,
+    # so the agent can tell its person what their approval card shows.
+    assert {:error, %Failure{detail: "pending_approval", message: coded}} =
+             Join.held(@agent, @service, get_json.({:ok, %{"status" => "pendingApproval"}}))
+
+    assert coded =~
+             "approve it in the app. Key code: ABCD-EFGH. Tell @boss.example this code by another channel than the request: their approval card shows the same code, and they approve only if it matches. Nothing is signed in"
 
     assert {:error, %Failure{kind: :refused, detail: "join_lapsed", message: lapsed}} =
              Join.held(@agent, @service, get_json.({:ok, %{"status" => "lapsed"}}))
