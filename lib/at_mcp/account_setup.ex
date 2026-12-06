@@ -351,7 +351,14 @@ defmodule AtMcp.AccountSetup do
   # filed from its root session, or with a principal's replacement code;
   # --resume saves it once a principal approved it; --cancel forgets it.
   defp dispatch(["request-key", id], opts, dependencies) do
+    filing = opts[:code] || opts[:principal] || opts[:password_stdin]
+
     cond do
+      # NAME names files in the key folder: checked before any path is made.
+      name_valid(id, "given") != :ok -> {:error, :invalid_account}
+      (opts[:resume] || opts[:cancel]) && filing -> {:error, :key_request_flags}
+      opts[:resume] && opts[:cancel] -> {:error, :key_request_flags}
+      opts[:code] && opts[:password_stdin] -> {:error, :key_request_flags}
       opts[:resume] -> resume_key_request(id, opts, dependencies)
       opts[:cancel] -> cancel_key_request(id)
       true -> with_key_request_lock(id, fn -> request_key(id, opts, dependencies) end)
@@ -1019,6 +1026,41 @@ defmodule AtMcp.AccountSetup do
   # agent, so the same key again replaces itself).
   defp key_request_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "request-key-#{id}.json")
 
+  # The DID the requested key was filed for, beside it: --resume saves the
+  # key only for that agent, since the PDS's AgentStopped and AgentPaused
+  # say the key is enrolled on *some* account, found by the key itself.
+  defp key_request_meta(id), do: key_request_file(id) <> ".did"
+
+  defp key_request_for(id, did) do
+    meta = key_request_meta(id)
+
+    case File.read(meta) do
+      {:ok, ^did} ->
+        :ok
+
+      {:ok, other} ->
+        {:error, {:key_request_other_agent, id, String.trim(other), did}}
+
+      {:error, :enoent} ->
+        if File.exists?(key_request_file(id)),
+          do: {:error, {:key_request_other_agent, id, "an unknown agent", did}},
+          else: write_meta(meta, did)
+
+      {:error, _} ->
+        {:error, {:key_request_not_cancelled, meta}}
+    end
+  end
+
+  defp write_meta(meta, did) do
+    with :ok <- File.mkdir_p(Path.dirname(meta)),
+         :ok <- File.write(meta, did),
+         :ok <- File.chmod(meta, 0o600) do
+      :ok
+    else
+      _ -> {:error, {:key_request_not_cancelled, meta}}
+    end
+  end
+
   # One request-key run per NAME at a time: two at once would each make a
   # key at the same path, and --resume could save one the other just filed.
   defp with_key_request_lock(id, fun) do
@@ -1035,10 +1077,10 @@ defmodule AtMcp.AccountSetup do
         end
 
       {:error, :eagain} ->
-        {:error, :pairing_busy}
+        {:error, {:key_request_busy, id}}
 
       _ ->
-        {:error, :pairing_state_unreadable}
+        {:error, {:key_request_lock_failed, lock}}
     end
   end
 
@@ -1046,9 +1088,19 @@ defmodule AtMcp.AccountSetup do
     pending = key_request_file(id)
 
     with :ok <- node_ready(dependencies, :always),
-         {:ok, code, principal} <- key_request_code(opts),
+         {:ok, code, principal, for_agent} <- key_request_code(opts),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current, _new?} <- repair_target(accounts, id, opts, dependencies),
+         # The line's `for` names this agent, or nothing is made or sent.
+         :ok <-
+           if(for_agent,
+             do:
+               pairing(dependencies, fn deps ->
+                 AtMcp.KeyRequest.same_agent(current["service"], current["did"], for_agent, deps)
+               end),
+             else: :ok
+           ),
+         :ok <- key_request_for(id, current["did"]),
          {:ok, filed} <-
            if(code,
              do: file_key_with_code(current, pending, principal, code, dependencies),
@@ -1099,24 +1151,28 @@ defmodule AtMcp.AccountSetup do
   defp principal_shown("did:" <> _ = did), do: did
   defp principal_shown(handle), do: "@" <> String.trim_leading(handle, "@")
 
-  # A replacement code, pasted as the principal gave it (`"ABCD-EFGH-JKLM
-  # for @mira.delve.town"`, or bare with --principal), or none.
+  # A replacement code, as the web's copy button gives it ("Code
+  # ABCD-EFGH-JKLM for @agent from @principal", `AtMcp.KeyRequest.read_code/1`),
+  # or bare with --principal; or none. `for_agent` is the line's agent.
   defp key_request_code(opts) do
     given = opts[:principal]
 
-    case opts[:code] && AtMcp.Join.read_given(opts[:code]) do
+    case opts[:code] && AtMcp.KeyRequest.read_code(opts[:code]) do
       nil ->
-        {:ok, nil, given}
+        {:ok, nil, given, nil}
 
-      {_code, nil} when is_nil(given) ->
+      {:error, reason} ->
+        {:error, reason}
+
+      {:bare, _code} when is_nil(given) ->
         {:error, :key_request_principal_missing}
 
-      {code, nil} ->
-        {:ok, code, given}
+      {:bare, code} ->
+        {:ok, code, given, nil}
 
-      {code, named} ->
+      {:line, code, agent, named} ->
         if is_nil(given) or AtMcp.Join.same_principal?(named, given),
-          do: {:ok, code, named},
+          do: {:ok, code, named, agent},
           else: {:error, {:code_principal_mismatch, named, given}}
     end
   end
@@ -1197,15 +1253,22 @@ defmodule AtMcp.AccountSetup do
                  keyFile: current["key_file"],
                  scope: AtMcp.Spaces.scope_for(did, current["service"])
                }),
-             {:ok, creds} <- deps.helper.("oauth.credentials", %{did: did}) do
+             {:ok, creds} <- signed_in_credentials(deps, did) do
           {:ok, AtMcp.Spaces.Login.session(creds, current["handle"]),
            fn -> deps.helper.("oauth.logout", %{did: did}) end}
         else
           {:ok, %{"did" => _other}} ->
             {:error, :account_identity_changed}
 
-          {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} ->
-            {:error, {:request_key_old_key_refused, current["id"]}}
+          # Stopped (Replace key stops it): the PDS refuses every sign-in,
+          # its password's included, so only a principal's code helps.
+          {:error, %AtMcp.Effects.Failure{detail: "key_refused", message: m}} ->
+            {:error,
+             {:request_key_old_key_refused, current["id"],
+              is_binary(m) and String.contains?(m, "(AgentStopped)")}}
+
+          {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} ->
+            {:error, {:request_key_paused, current["id"]}}
 
           {:error, _} = error ->
             error
@@ -1213,6 +1276,19 @@ defmodule AtMcp.AccountSetup do
           _ ->
             {:error, :key_login_failed}
         end
+    end
+  end
+
+  # Signed in, but its credentials couldn't be read: signed out again, so
+  # no session is left standing at the PDS.
+  defp signed_in_credentials(deps, did) do
+    case deps.helper.("oauth.credentials", %{did: did}) do
+      {:ok, %{} = creds} ->
+        {:ok, creds}
+
+      other ->
+        _ = deps.helper.("oauth.logout", %{did: did})
+        if match?({:error, _}, other), do: other, else: {:error, :key_login_failed}
     end
   end
 
@@ -1229,6 +1305,7 @@ defmodule AtMcp.AccountSetup do
            :ok <- if(File.exists?(pending), do: :ok, else: {:error, {:no_key_request, id}}),
            {:ok, accounts} <- AccountConfig.load(path(opts)),
            {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
+           :ok <- key_request_for(id, current["did"]),
            {:ok, did_key} <- pairing(dependencies, &AtMcp.KeyRequest.did_key(pending, &1)) do
         did = current["did"]
         key_code = AtMcp.KeyRequest.key_code(did, did_key)
@@ -1254,6 +1331,12 @@ defmodule AtMcp.AccountSetup do
 
           {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} ->
             {:ok, key_request_waiting(id, current, accounts, key_code, pending)}
+
+          # Installed, and the agent paused (its principal's account is
+          # deactivated): said only for a key the PDS holds for an account,
+          # as AgentStopped is. Saved; it runs once the pause lifts.
+          {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} ->
+            finish_key_request(opts, current, new?, pending, key_code, :paused)
 
           {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} ->
             {:error, :spaces_unavailable}
@@ -1300,6 +1383,7 @@ defmodule AtMcp.AccountSetup do
              fn -> saved_with(path(opts), did, key_file) end
            ) do
       File.rm(pending)
+      File.rm(pending <> ".did")
 
       {:ok,
        %{
@@ -1311,6 +1395,9 @@ defmodule AtMcp.AccountSetup do
            case how do
              :signed_in ->
                "Approved: the new key signs @#{current["handle"]} in, and it is saved as its key_file. The old key no longer works."
+
+             :paused ->
+               "Approved and saved as its key_file: the PDS holds this key for @#{current["handle"]} and the old one no longer works. The agent is paused (its principal's account is deactivated), so it signs in only once that account is reactivated; nothing else is needed then."
 
              :stopped ->
                "Approved and saved as its key_file: the PDS holds this key for @#{current["handle"]} and the old one no longer works. The agent is still stopped by another stop, so it signs in only once its principal starts it (Start in the app)."
@@ -1329,6 +1416,8 @@ defmodule AtMcp.AccountSetup do
     with_key_request_lock(id, fn ->
       case File.rm(pending) do
         :ok ->
+          _ = File.rm(key_request_meta(id))
+
           {:ok,
            %{
              status: "cancelled",
@@ -1337,6 +1426,7 @@ defmodule AtMcp.AccountSetup do
            }}
 
         {:error, :enoent} ->
+          _ = File.rm(key_request_meta(id))
           {:error, {:no_key_request, id}}
 
         {:error, _} ->
@@ -2969,9 +3059,10 @@ defmodule AtMcp.AccountSetup do
                   (a new login key asked of the agent's principals, from its
                   current key's session or its main password; prints the key
                   code they type to approve it)
-      request-key NAME --code "<what your principal gave you>" [--principal HANDLE]
-                  [--did DID] (with the code from a principal's Replace key,
-                  for an agent whose key is lost: no session needed)
+      request-key NAME --code "Code XXXX-XXXX-XXXX for @agent from @principal"
+                  [--did DID] (the line the app copies after Replace key, for
+                  an agent whose key is lost: no session needed; a bare code
+                  goes with --principal HANDLE)
       request-key NAME --resume [--did DID]   (saves the key once approved)
       request-key NAME --cancel               (forgets the requested key here)
       rotation-key NAME --did-key did:key:...
@@ -3188,17 +3279,45 @@ defmodule AtMcp.AccountSetup do
     do:
       "The code is for @#{named}, but --principal names #{given}. Paste what your person gave you as it is, without --principal, or ask them for a code of their own."
 
+  defp message(:code_line_unreadable),
+    do:
+      "Nothing was made or sent: --code takes the line the app's copy button gives, exactly \"Code ABCD-EFGH-JKLM for @agent.handle from @principal.handle\", or a bare 12-character code with --principal. Paste it as it is."
+
   defp message(:key_request_principal_missing),
     do:
-      "A replacement code goes with the principal who gave it: paste what they gave you as it is (\"ABCD-EFGH-JKLM for @them\"), or add --principal HANDLE. Nothing was made or sent."
+      "A replacement code goes with the principal who gave it: paste the line the app's copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @them\"), or add --principal HANDLE. Nothing was made or sent."
 
   defp message({:request_key_no_root, id}),
     do:
       "Nothing was made or sent: asking for a key needs the agent's root credential, and this machine has no login key for #{id}. Run request-key #{id} --password-stdin with the account's main password (not an app password), or ask a principal to Replace key in the app and run request-key #{id} --code \"<what they gave you>\"."
 
-  defp message({:request_key_old_key_refused, id}),
+  defp message({:request_key_old_key_refused, id, true}),
     do:
-      "Nothing was sent: the PDS refused #{id}'s current login key (revoked, replaced, or the agent is stopped), so it can't ask from that key's session. Ask a principal to Replace key in the app, then run request-key #{id} --code \"<what they gave you>\"; or, with the account's main password, request-key #{id} --password-stdin."
+      "Nothing was sent: #{id} is stopped, and while it is the PDS refuses every sign-in, its main password's included. Ask a principal to Replace key in the app (or start it), then run request-key #{id} --code \"<what they gave you>\"."
+
+  defp message({:request_key_old_key_refused, id, _}),
+    do:
+      "Nothing was sent: the PDS refused #{id}'s current login key (revoked or replaced), so it can't ask from that key's session. Ask a principal to Replace key in the app, then run request-key #{id} --code \"<what they gave you>\"; or, with the account's main password, request-key #{id} --password-stdin."
+
+  defp message({:request_key_paused, id}),
+    do:
+      "Nothing was sent: #{id} is paused (its principal's account is deactivated), and the PDS signs it in for nothing until that account is reactivated. Ask again then."
+
+  defp message(:key_request_flags),
+    do:
+      "Nothing was made or sent: request-key takes --resume or --cancel alone (with --did if needed), and a code (--code) or the main password (--password-stdin), not both."
+
+  defp message({:key_request_busy, id}),
+    do:
+      "Another request-key #{id} is running on this machine. Wait for it to finish, then run this one again. Nothing was changed."
+
+  defp message({:key_request_lock_failed, lock}),
+    do:
+      "The request-key lock at #{lock} couldn't be taken. Check the key folder's permissions. Nothing was changed."
+
+  defp message({:key_request_other_agent, id, filed_for, did}),
+    do:
+      "Nothing was changed: the key requested under #{id} was filed for #{filed_for}, not #{did}. Finish it under the account it was filed for, or forget it with request-key #{id} --cancel."
 
   defp message({:no_key_request, id}),
     do:

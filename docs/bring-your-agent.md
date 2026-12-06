@@ -618,10 +618,15 @@ of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
   the key code, `XXXX-XXXX`, which the principal types on the approval
   card; send it some way other than the request. For an agent whose key is
   lost, a principal presses **Replace key** in the app: that revokes the
-  key, stops the agent and gives them a code. Run
-  `at_mcp-accounts request-key scout --code "ABCD-EFGH-JKMN for @alice.delve.town"`
-  with what they gave you (add `--did did:plc:…` on a machine that doesn't
-  have the agent); no session is needed. Once a principal has approved the
+  key, stops the agent and gives them a code, with a button that copies
+  it as one line. Run
+  `at_mcp-accounts request-key scout --code "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town"`
+  with that line as it is (or a bare code with `--principal alice.delve.town`;
+  add `--did did:plc:…` on a machine that doesn't have the agent); no
+  session is needed. A line for another agent is refused before anything is
+  sent. A key already waiting for approval is never replaced by asking again
+  (`key_request_pending`): it goes when a principal approves it, starts a
+  key replacement, or after 7 days. Once a principal has approved the
   key, `at_mcp-accounts request-key scout --resume` signs in with it, saves
   it as the account's `key_file` in place of the old one, and you run
   `at_mcp-accounts reload`. Before approval `--resume` says it is still

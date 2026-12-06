@@ -10107,6 +10107,11 @@ defmodule AtMcp.Spaces do
   # A join or addPrincipal request counts when the agent wrote it, under its
   # own DID; a handOn when it names a candidate (its writer, a principal of
   # the agent, is the PDS's to check at acceptance).
+  # A key request (kind key) never counts here: approving a key is the
+  # app's, where the principal types its key code, and the web takes only
+  # one a Replace key started (startedBy, delvetown-web#735). One without
+  # it could come from a thief holding the current key, who could grind the
+  # 8-character code.
   defp trusted_request?(r, value, me) do
     agent = value["agent"]
 

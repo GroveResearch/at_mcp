@@ -10408,6 +10408,35 @@ defmodule AtMcp.SpacesSessionTest do
       assert listed.codes_live == 1
     end
 
+    test "a key request is never listed or approved here, with startedBy or without: approving a key is the app's, which asks for its key code",
+         ctx do
+      # Without startedBy: an agent with its current key asked (a thief
+      # holding the key could grind the 8-character code); with it, a
+      # principal's Replace key started it. Neither is approved by at_mcp.
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"kind" => "key", "loginKey" => "did:key:zDnaeThief"}),
+            join_request("did:plc:replacedxxxxxxxxxxxxxxxx", %{
+              "kind" => "key",
+              "loginKey" => "did:key:zDnaeNew",
+              "startedBy" => @me
+            })
+          ]
+        }
+      })
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert listed.requests == []
+
+      for agent <- [@newcomer, "did:plc:replacedxxxxxxxxxxxxxxxx"] do
+        assert {:error, %AtMcp.Effects.Failure{}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
+      end
+
+      refute_received {:agent_route, :accept, _}
+    end
+
     test "approve_request endorses, then accepts at the agent's PDS, and spends the code it carried",
          ctx do
       write_fixture(ctx, %{

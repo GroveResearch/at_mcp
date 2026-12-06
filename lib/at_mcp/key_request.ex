@@ -108,6 +108,88 @@ defmodule AtMcp.KeyRequest do
   end
 
   @doc """
+  What `--code` was given, read strictly: the web's pasteable line, exactly
+  `Code ABCD-EFGH-JKLM for @agent.handle from @principal.handle` (the words
+  `Code`, `for` and `from` in any case; each name a handle or a DID, its
+  `@` optional), or a bare code. In the code, case, spaces and dashes are
+  ignored, as the PDS does.
+
+  Answers `{:line, code, agent, principal}` (names without `@`, handles
+  lowercased), `{:bare, code}`, or `{:error, :code_line_unreadable}` for
+  anything else, so a line in another shape is never half-read.
+  """
+  def read_code(text) when is_binary(text) do
+    flat = text |> String.split() |> Enum.join(" ")
+    name = "@?((?:did:[a-z0-9]+:[A-Za-z0-9._:%-]+)|(?:[A-Za-z0-9][A-Za-z0-9.-]*))"
+
+    cond do
+      m = Regex.run(~r/\Acode ([0-9A-Za-z -]+?) for #{name} from #{name}\z/i, flat) ->
+        [_, code, agent, principal] = m
+
+        if AtMcp.Join.code?(code),
+          do: {:line, code, name_arg(agent), name_arg(principal)},
+          else: {:error, :code_line_unreadable}
+
+      AtMcp.Join.code?(flat) ->
+        {:bare, flat}
+
+      true ->
+        {:error, :code_line_unreadable}
+    end
+  end
+
+  def read_code(_), do: {:error, :code_line_unreadable}
+
+  defp name_arg("did:" <> _ = did), do: did
+  defp name_arg(handle), do: String.downcase(handle)
+
+  @doc """
+  Whether `named` (the line's `for`: a DID, or a handle) is the agent
+  `did`: the same DID, or a handle that resolves to it at the agent's PDS.
+  Checked before anything is made or sent.
+  """
+  def same_agent(_service, did, did, _deps), do: :ok
+
+  def same_agent(_service, did, "did:" <> _ = other, _deps),
+    do: {:error, other_agent(other, did)}
+
+  def same_agent(service, did, handle, deps) do
+    url =
+      base(service) <>
+        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+
+    case deps.get_json.(url) do
+      {:ok, %{"did" => ^did}} ->
+        :ok
+
+      {:ok, %{"did" => "did:" <> _}} ->
+        {:error, other_agent("@" <> handle, did)}
+
+      {:error, {:http, s}} when s in 400..499 ->
+        {:error, other_agent("@" <> handle, did)}
+
+      {:error, {:http, s, _}} when s in 400..499 ->
+        {:error, other_agent("@" <> handle, did)}
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :unreachable,
+           message:
+             "Nothing was made or sent: @#{handle}, the agent the code is for, couldn't be looked up now. Try again shortly."
+         )}
+    end
+  end
+
+  defp other_agent(named, did),
+    do:
+      Failure.new(:refused,
+        detail: :code_for_other_agent,
+        message:
+          "Nothing was made or sent: the code is for #{named}, not this agent (#{did}). Check NAME, or ask the principal for the code they made for this agent."
+      )
+
+  @doc """
   The key code of a request for `did_key` by `did`: `AtMcp.Pairing.join_code/2`,
   the one form the approval card checks.
   """
@@ -264,10 +346,10 @@ defmodule AtMcp.KeyRequest do
           f
           | detail: f.detail || :key_request_unknown,
             message:
-              "It isn't known whether the request was filed (#{f.message || "no answer"}). Run the same command again: it asks with the same key." <>
+              "It isn't known whether the request was filed (#{f.message || "no answer"}). Run the same command again: it asks with the same key, and if the PDS then says a key request is already waiting, this one was filed: once a principal approves it, run request-key NAME --resume." <>
                 if(via == :code,
                   do:
-                    " If it was filed, the code is spent and the PDS answers InvalidCode: then wait for the approval and run request-key NAME --resume.",
+                    " If it was filed, the code is spent and the PDS answers InvalidCode: then wait for the approval and run request-key NAME --resume. If no principal sees the request, the code may have been spent with nothing filed: ask them to Replace key again for a new code.",
                   else: ""
                 )
         }
@@ -330,6 +412,11 @@ defmodule AtMcp.KeyRequest do
     do:
       {:unsupported_key_type,
        "the PDS takes only a P-256 key, and this isn't one. Delete the pending key (#{key_file}) and run the same command again: a new one is made."}
+
+  defp said("KeyRequestPending", _, _, _),
+    do:
+      {:key_request_pending,
+       "a key request is already waiting; if it isn't yours, have a principal replace the key. If this machine asked before (an answer that was lost), it is that one: once a principal approves it, run request-key NAME --resume. A waiting key goes only when a principal approves it, starts a key replacement, or after 7 days."}
 
   defp said("NoPrincipal", _, _, _),
     do:
