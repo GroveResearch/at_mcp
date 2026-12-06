@@ -96,13 +96,15 @@ defmodule AtMcp.KeyRequest do
   """
   def read_code(text) when is_binary(text) do
     flat = text |> String.split() |> Enum.join(" ")
+    # Only the words ignore case: a DID is matched as it must be written
+    # (lower case), and a handle's last label begins with a letter.
     label = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-
-    name =
-      "@?((?:did:plc:[a-z2-7]{24})|(?:did:web:#{label}(?:\\.#{label})+)|(?:#{label}(?:\\.#{label})+))"
+    tld = "[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    host = "#{label}(?:\\.#{label})*\\.#{tld}"
+    name = "@?((?:did:plc:[a-z2-7]{24})|(?:did:web:#{host})|(?:#{host}))"
 
     cond do
-      m = Regex.run(~r/\Acode ([0-9A-Za-z -]+?) for #{name} from #{name}\z/i, flat) ->
+      m = Regex.run(~r/\A(?i:code) ([0-9A-Za-z -]+?) (?i:for) #{name} (?i:from) #{name}\z/, flat) ->
         [_, code, agent, principal] = m
 
         if AtMcp.Join.code?(code),
@@ -319,7 +321,7 @@ defmodule AtMcp.KeyRequest do
           f
           | detail: f.detail || :key_request_unknown,
             message:
-              "It isn't known whether the request was filed (#{f.message || "no answer"}). If it was, the code is spent: run request-key NAME --resume once a principal has approved it. Running the same command again asks with the same key: the PDS then answers that a key request is already waiting (it was filed), or that the code is used (it was spent; if no principal sees a request, it was spent with nothing filed, and they Replace key again for a new code)."
+              "It isn't known whether the request was filed (#{f.message || "no answer"}). If it was, the code is spent: run request-key NAME --resume once a principal has approved it. Running the same command again asks with the same key: if the PDS then answers that the code is used, it was spent, and the request was filed unless no principal sees it (then it was spent with nothing filed, and they Replace key again for a new code)."
         }
 
       nil ->

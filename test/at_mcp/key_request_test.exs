@@ -230,7 +230,7 @@ defmodule AtMcp.KeyRequestTest do
 
       assert text =~ "isn't known whether the request was filed"
       assert text =~ "--resume"
-      assert text =~ "already waiting"
+      assert text =~ "the code is used"
       assert text =~ "Replace key again"
       assert File.exists?(ctx.pending)
     end
@@ -288,6 +288,11 @@ defmodule AtMcp.KeyRequestTest do
           "Code ABCD-EFGH-JKMN for did:plc:abc:%2F from @alice.delve.town",
           "Code ABCD-EFGH-JKMN for did:plc:short from @alice.delve.town",
           "Code ABCD-EFGH-JKMN for did:key:zDnaeX from @alice.delve.town",
+          # A DID as it must be written: lower case.
+          "Code ABCD-EFGH-JKMN for did:plc:AGENTEXAMPLEAAAAAAAAAAAA from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for DID:PLC:agentexampleaaaaaaaaaaaa from @alice.delve.town",
+          # A handle's last label isn't a number.
+          "Code ABCD-EFGH-JKMN for @1.2 from @alice.delve.town",
           ""
         ] do
       assert KeyRequest.read_code(line) == {:error, :code_line_unreadable}, line
@@ -626,5 +631,24 @@ defmodule AtMcp.KeyRequestTest do
              ])
 
     assert File.read!(ctx.pending <> ".did") == @agent
+  end
+
+  test "a DID record that can't be read stops filing and --resume, with its own words", ctx do
+    File.mkdir_p!(ctx.pending <> ".did")
+    File.write!(ctx.pending, ~s({"new":"key"}))
+
+    assert {:error, {:key_request_meta_unusable, meta} = reason} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{},
+               key_login: fn _, _ -> flunk("signed in") end
+             )
+
+    assert meta == ctx.pending <> ".did"
+    assert AtMcp.AccountSetup.message_for(reason) =~ "couldn't be read or written"
+
+    assert {:error, {:key_request_meta_unusable, _}} =
+             cli(ctx, ["request-key", "scout", "--code", @line])
+
+    refute_received {:posted, _, _}
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
   end
 end
