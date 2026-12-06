@@ -264,7 +264,7 @@ defmodule AtMcp.Pairing do
   key is fixed, so the 40-bit code can't be ground offline from the public
   key alone, as the key-only form can once `getJoinStatus` shows the key.
   """
-  def join_fingerprint(did, did_key), do: fingerprint(did <> "|" <> did_key)
+  def join_code(did, did_key), do: fingerprint(did <> "|" <> did_key)
 
   @doc """
   A short fingerprint of a login key, for a person to compare on two

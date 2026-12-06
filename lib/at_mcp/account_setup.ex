@@ -1424,13 +1424,13 @@ defmodule AtMcp.AccountSetup do
   # the running service's sessions, and it signs its session out after.
   # A key made outside at_mcp for a join request (`requestAgent` naming a
   # principal): the key code its person types to approve it, in the join
-  # form (`AtMcp.Pairing.join_fingerprint/2`, over the DID and the key), as
+  # form (`AtMcp.Pairing.join_code/2`, over the DID and the key), as
   # the web computes it. Nothing when the file isn't a P-256 JWK.
   defp join_key_code(did, key_file) do
     with {:ok, body} <- File.read(key_file),
          {:ok, jwk} <- Jason.decode(body),
          {:ok, did_key} <- AtMcp.Spaces.jwk_did_key(jwk) do
-      code = AtMcp.Pairing.join_fingerprint(did, did_key)
+      code = AtMcp.Pairing.join_code(did, did_key)
 
       %{
         login_key: did_key,
