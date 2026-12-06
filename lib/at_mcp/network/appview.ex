@@ -15,24 +15,30 @@ defmodule AtMcp.Network.AppView do
     2. `AT_MCP_APPVIEW`, a `did:web` DID (`did:web:api.example`, or with its
        service id, `did:web:api.example#bsky_appview`), names it. Its URL is
        the DID's host, over https (http only for a loopback host).
-    3. Unset, on delve, with every account on Delvetown's own PDS and
-       `AT_MCP_WEB_ORIGIN` unset (or Delvetown's own): Delvetown's AppView.
-       Nothing is fetched, so these boots stay offline.
+    3. Unset, on delve, with every account on Delvetown's own PDS:
+       Delvetown's AppView, whatever `AT_MCP_WEB_ORIGIN` says (a link
+       setting never moves the client production login keys approve
+       grants for). Nothing is fetched, so these boots stay offline. With
+       no account and no other web origin, the same.
     4. Otherwise it is derived, once, at start: the web app's origin is
        `AT_MCP_WEB_ORIGIN`, or else the origin of the links the PDS's
        `com.atproto.server.describeServer` gives (its terms of service and
        privacy policy pages, which the web serves). The web's
-       `/settings.json` names the AppView (`appviewDid`, `appviewUrl`) and
-       the PDS it pairs with (`pdsDid`), which must be the PDS's own DID from
-       `describeServer`. Anything missing, unreachable or not matching stops
-       the process, naming `AT_MCP_APPVIEW`: it never falls back to
-       production's AppView.
+       `/settings.json` names the AppView (`appviewDid`, with `appviewUrl`
+       on the same host) and the PDS it pairs with (`pdsDid`), which must be
+       the PDS's own DID from `describeServer`: a guard against a web for
+       another PDS, not authentication (the PDS chooses its web, and it
+       already acts as the account). With no account yet and
+       `AT_MCP_WEB_ORIGIN` set, the PDS is that file's `pdsUrl`. A derived
+       AppView is never Delvetown's own. Anything missing, unreachable or
+       not matching stops the process, naming `AT_MCP_APPVIEW`: it never
+       falls back to production's AppView.
 
   Bluesky's accounts are on many PDSes, all served by Bluesky's AppView, so
   on bluesky nothing here changes the network's own.
 
-  When the AppView isn't Delvetown's and `AT_MCP_APPVIEW_CLIENT_ID` is
-  unset, the client whose grants at_mcp approves follows it:
+  With `AT_MCP_APPVIEW_CLIENT_ID` unset, the client whose grants at_mcp
+  approves follows the AppView at_mcp runs with, however it was named:
   `<AppView origin>/oauth/client-metadata.json`, as Delvetown's own is.
 
   A reload (`still/1`) keeps the AppView decided at start, and refuses an
@@ -82,9 +88,16 @@ defmodule AtMcp.Network.AppView do
         {:ok, :default}
 
       true ->
-        case {test_pdses(accounts), own_web?()} do
-          {[], true} -> {:ok, :default}
-          {pdses, _} -> derive(pdses, fetch)
+        case {test_pdses(accounts), accounts, own_web?()} do
+          # Every account on Delvetown's own PDS: its AppView, whatever web
+          # the links go to. A link setting alone never moves the client
+          # production login keys approve grants for.
+          {[], [_ | _], _} -> {:ok, :default}
+          {[], [], true} -> {:ok, :default}
+          # No account yet, and a test copy's web: the AppView that web
+          # names for its own PDS.
+          {[], [], false} -> derive_from_web(fetch)
+          {pdses, _, _} -> derive(pdses, fetch)
         end
     end
   end
@@ -190,6 +203,31 @@ defmodule AtMcp.Network.AppView do
     end
   end
 
+  # With no account yet: the web's settings name its PDS (`pdsUrl`), whose
+  # describeServer must give the `pdsDid` they name. A web for Delvetown's
+  # own PDS leaves Delvetown's AppView.
+  defp derive_from_web(fetch) do
+    web = origin(Application.get_env(:at_mcp, :web_origin))
+    where = "the web app at #{web}"
+
+    with {:ok, settings} <- get(fetch, web <> "/settings.json", where),
+         {:ok, pds_url} <-
+           string(settings, "pdsUrl", "#{web}/settings.json names no pdsUrl", where) do
+      pds = origin(pds_url)
+
+      cond do
+        is_nil(pds) ->
+          {:error, unknown(where, "#{web}/settings.json's pdsUrl isn't a URL")}
+
+        host(pds) == host(Network.default_service()) ->
+          {:ok, :default}
+
+        true ->
+          derive([pds], fetch)
+      end
+    end
+  end
+
   defp web_origin(described, pds) do
     case Application.get_env(:at_mcp, :web_origin) do
       origin when is_binary(origin) and origin != "" ->
@@ -247,7 +285,13 @@ defmodule AtMcp.Network.AppView do
     end
   end
 
+  # The DID names the AppView, and its URL must be on the DID's host: the
+  # proxy, the inbox reader and the grant client are then one service. A
+  # derived AppView is never Delvetown's own: a test PDS whose web names it
+  # would send the copy's calls to production.
   defp from_settings(did, settings, web, pds) do
+    own = Network.own_appview_service() |> String.split("#") |> hd()
+
     with {:ok, service, from_did} <- parse(did) do
       url =
         case settings["appviewUrl"] do
@@ -255,9 +299,23 @@ defmodule AtMcp.Network.AppView do
           _ -> from_did
         end
 
-      case check_url(url) do
-        :ok -> {:ok, service, url}
-        {:error, why} -> {:error, unknown(pds, "#{web}/settings.json's appviewUrl #{why}")}
+      cond do
+        did == own ->
+          {:error,
+           unknown(pds, "#{web}/settings.json names Delvetown's production AppView (#{own})")}
+
+        (why = check_url(url)) != :ok ->
+          {:error, unknown(pds, "#{web}/settings.json's appviewUrl #{elem(why, 1)}")}
+
+        URI.parse(url).host != URI.parse(from_did).host ->
+          {:error,
+           unknown(
+             pds,
+             "#{web}/settings.json's appviewUrl (#{settings["appviewUrl"]}) isn't on its appviewDid's host (#{did})"
+           )}
+
+        true ->
+          {:ok, service, url}
       end
     else
       {:error, why} -> {:error, unknown(pds, "#{web}/settings.json's appviewDid #{why}")}
@@ -318,6 +376,11 @@ defmodule AtMcp.Network.AppView do
       v when is_binary(v) and v != "" -> {:ok, v}
       _ -> {:error, unknown(pds, missing)}
     end
+  end
+
+  defp unknown("the web app at " <> _ = where, why) do
+    "at_mcp is pointed at #{where}, not Delvetown's own, and couldn't tell which AppView serves it: #{why}. " <>
+      "Set AT_MCP_APPVIEW to that AppView's DID (did:web:...). at_mcp doesn't fall back to Delvetown's production AppView."
   end
 
   defp unknown(pds, why) do

@@ -568,6 +568,9 @@ defmodule AtMcp.Network do
     end
   end
 
+  @doc "The network's own AppView service, whatever is configured."
+  def own_appview_service, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:appview)
+
   @doc "The network's own web app origin, whatever `AT_MCP_WEB_ORIGIN` says."
   def own_web_origin, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
 

@@ -138,6 +138,20 @@ defmodule AtMcp.AccountsReloadTest do
     assert message =~ "restart"
   end
 
+  # The accounts here are on a PDS that isn't Delvetown's. Started with no
+  # AppView of theirs, a reload on delve must not run them on Delvetown's.
+  test "a reload refuses accounts that need another AppView than the one chosen at start",
+       %{config_file: file, rows: rows} do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, previous) end)
+    Application.delete_env(:at_mcp, :appview_resolved)
+
+    write(file, rows)
+    assert {:error, {:appview_mismatch, message}} = Accounts.reload()
+    assert message =~ "Nothing was reloaded"
+  end
+
   # A rotation key is read where it is used, so it takes effect at a reload
   # without a restart: the reload names it, and says "unchanged" only of an
   # account none of whose fields changed.

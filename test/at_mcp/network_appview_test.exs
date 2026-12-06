@@ -159,19 +159,69 @@ defmodule AtMcp.NetworkAppViewTest do
       assert message =~ "more than one PDS"
     end
 
-    test "a test web origin with production's PDS still reads its settings, and checks the pairing" do
-      Application.put_env(:at_mcp, :web_origin, "https://web.test.example")
-
+    test "a test PDS whose web names Delvetown's production AppView" do
       fetch =
         web(%{
-          "https://pds.delve.town/xrpc/com.atproto.server.describeServer" =>
-            {:ok, %{"did" => "did:web:pds.delve.town"}},
-          @settings => {:ok, @web_settings}
+          @describe => {:ok, @described},
+          @settings =>
+            {:ok,
+             %{
+               @web_settings
+               | "appviewDid" => "did:web:api.delve.town",
+                 "appviewUrl" => "https://api.delve.town"
+             }}
         })
 
-      assert {:error, message} = AppView.ensure([@prod_pds], fetch)
-      assert message =~ "is for did:web:pds.test.example"
+      assert {:error, message} = AppView.ensure([@test_pds], fetch)
+      assert message =~ "production AppView"
     end
+
+    test "an appviewUrl on another host than its appviewDid" do
+      fetch =
+        web(%{
+          @describe => {:ok, @described},
+          @settings => {:ok, %{@web_settings | "appviewUrl" => "https://elsewhere.example"}}
+        })
+
+      assert {:error, message} = AppView.ensure([@test_pds], fetch)
+      assert message =~ "isn't on its appviewDid's host"
+    end
+  end
+
+  test "accounts on Delvetown's own PDS keep its AppView whatever web the links go to" do
+    Application.put_env(:at_mcp, :web_origin, "https://web.test.example")
+    assert :ok = AppView.ensure([@prod_pds], never())
+    assert Network.appview_service() == "did:web:api.delve.town#bsky_appview"
+    assert AtMcp.Spaces.appview_client_id() == "https://api.delve.town/oauth/client-metadata.json"
+  end
+
+  test "with no account yet, a test web names its own PDS and AppView" do
+    Application.put_env(:at_mcp, :web_origin, "https://web.test.example")
+
+    settings = Map.put(@web_settings, "pdsUrl", "https://pds.test.example")
+    fetch = web(%{@settings => {:ok, settings}, @describe => {:ok, @described}})
+    assert :ok = AppView.ensure([], fetch)
+    assert Network.appview_service() == "did:web:api.test.example#bsky_appview"
+    # The first account on that PDS fits it.
+    assert :ok = AppView.still([@test_pds])
+
+    # A web for Delvetown's own PDS leaves Delvetown's AppView.
+    fetch = web(%{@settings => {:ok, %{settings | "pdsUrl" => "https://pds.delve.town"}}})
+    assert :ok = AppView.ensure([], fetch)
+    assert Network.appview_service() == "did:web:api.delve.town#bsky_appview"
+
+    assert {:error, message} = AppView.ensure([], web(%{}))
+    assert message =~ "the web app at https://web.test.example"
+  end
+
+  test "the grant client follows an AppView named by application configuration too" do
+    Application.put_env(:at_mcp, :appview,
+      service: "did:web:api.lane.example#bsky_appview",
+      url: "https://api.lane.example/xrpc"
+    )
+
+    assert AtMcp.Spaces.appview_client_id() ==
+             "https://api.lane.example/oauth/client-metadata.json"
   end
 
   test "AT_MCP_APPVIEW names it with nothing fetched; a port and a service id" do
@@ -215,6 +265,90 @@ defmodule AtMcp.NetworkAppViewTest do
     assert :ok = AppView.ensure([@test_pds], fetch)
     assert :ok = AppView.still([@test_pds])
     assert {:error, {:appview_mismatch, _}} = AppView.still([@prod_pds])
+  end
+
+  describe "where it is decided" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "appview-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      path = Path.join(dir, "accounts.json")
+      previous = Application.fetch_env(:at_mcp, :accounts_file)
+      Application.put_env(:at_mcp, :accounts_file, path)
+
+      on_exit(fn ->
+        File.rm_rf!(dir)
+
+        case previous do
+          {:ok, v} -> Application.put_env(:at_mcp, :accounts_file, v)
+          :error -> Application.delete_env(:at_mcp, :accounts_file)
+        end
+      end)
+
+      %{path: path}
+    end
+
+    test "the service's start stops rather than run a test PDS on production's AppView", %{
+      path: path
+    } do
+      {:ok, _} =
+        AtMcp.AccountConfig.add(path, %{
+          "id" => "moss",
+          "handle" => "moss.test.example",
+          "did" => "did:plc:moss",
+          "password" => "pw",
+          "service" => "https://pds.test.example"
+        })
+
+      said =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert {:error, {:network_undetermined, message}} =
+                   AtMcp.Application.network(fn who -> flunk("resolved #{who}") end)
+
+          assert message =~ "AT_MCP_APPVIEW"
+        end)
+
+      assert said =~ "doesn't fall back"
+      assert Application.get_env(:at_mcp, :appview_resolved) == nil
+    end
+
+    test "at_mcp-accounts decides for the account --service names, before anything is saved", %{
+      path: path
+    } do
+      refused = fn url ->
+        send(self(), {:fetched, url})
+        {:error, "answered HTTP 503"}
+      end
+
+      assert {:error, {:network, message}} =
+               AtMcp.AccountSetup.execute(
+                 [
+                   "--file",
+                   path,
+                   "add",
+                   "moss",
+                   "--handle",
+                   "moss.test.example",
+                   "--service",
+                   "https://pds.test.example"
+                 ],
+                 fetch_json: refused
+               )
+
+      assert message =~ "AT_MCP_APPVIEW"
+
+      assert_received {:fetched,
+                       "https://pds.test.example/xrpc/com.atproto.server.describeServer"}
+
+      assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+      # A grant for the running service doesn't depend on the web.
+      refute match?(
+               {:error, {:network, _}},
+               AtMcp.AccountSetup.execute(["--file", path, "connection", "moss"],
+                 fetch_json: refused
+               )
+             )
+    end
   end
 
   test "the derivation fetches only https" do

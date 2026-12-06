@@ -282,7 +282,8 @@ defmodule AtMcp.AccountSetup do
          :ok <- AccountConfig.validate(account),
          {:ok, saved} <- AccountConfig.add(path(opts), account) do
       {:ok,
-       %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}}
+       %{account: public(saved), file: path(opts), key_file: key_file, next: reload_message()}
+       |> Map.merge(key_code(key_file))}
     else
       true -> {:error, :duplicate_id}
       {:error, reason} -> {:error, reason}
@@ -1421,6 +1422,27 @@ defmodule AtMcp.AccountSetup do
   # A key is saved only once it has logged its account in. The check runs on
   # a helper of its own, with a state folder of its own, so it never touches
   # the running service's sessions, and it signs its session out after.
+  # The key's code, as the web shows and asks for it (`AtMcp.Pairing.fingerprint/1`
+  # of its did:key): a key made outside at_mcp, for a join its person
+  # approves by typing the code, says it here too. Nothing when the file
+  # isn't a P-256 JWK at_mcp can read.
+  defp key_code(key_file) do
+    with {:ok, body} <- File.read(key_file),
+         {:ok, jwk} <- Jason.decode(body),
+         {:ok, did_key} <- AtMcp.Spaces.jwk_did_key(jwk) do
+      code = AtMcp.Pairing.fingerprint(did_key)
+
+      %{
+        login_key: did_key,
+        fingerprint: code,
+        key_code:
+          "Key code: #{code}. It is the code your person types to approve this key, as the web shows it."
+      }
+    else
+      _ -> %{}
+    end
+  end
+
   defp key_login(did, key_file, dependencies) do
     check = Keyword.get(dependencies, :key_login, &check_key/2)
 
@@ -2201,6 +2223,7 @@ defmodule AtMcp.AccountSetup do
   # list, fix or remove them.
   @network_free [["list"], ["grants"]]
   @network_free_verbs ["remove", "revoke", "update"]
+  @appview_free_verbs ["remove", "revoke", "update", "connection"]
 
   defp cli_network(command, opts, dependencies) do
     resolve = Keyword.get(dependencies, :resolve_pds, &AtMcp.Network.Detect.resolve_pds/1)
@@ -2211,16 +2234,30 @@ defmodule AtMcp.AccountSetup do
         _ -> []
       end
 
-    case with(
-           :ok <- AtMcp.Network.Detect.ensure(accounts, resolve),
-           do:
-             AtMcp.Network.AppView.ensure(
-               accounts,
-               Keyword.get(dependencies, :fetch_json, &AtMcp.Network.AppView.fetch_json/1)
-             )
-         ) do
+    # The AppView is decided for the accounts the command will run with: the
+    # file's, and the one `add`, `setup` or `add-agent` is about to save on
+    # the PDS `--service` names (AtMcp.Network.AppView).
+    with_new =
+      if is_binary(opts[:service]),
+        do: accounts ++ [%{"service" => opts[:service]}],
+        else: accounts
+
+    fetch = Keyword.get(dependencies, :fetch_json, &AtMcp.Network.AppView.fetch_json/1)
+
+    case AtMcp.Network.Detect.ensure(accounts, resolve) do
       :ok ->
-        :ok
+        case AtMcp.Network.AppView.ensure(with_new, fetch) do
+          :ok ->
+            :ok
+
+          # A command that never calls the AppView (a grant for the running
+          # service, the file's own edits) doesn't depend on the web.
+          {:error, message} ->
+            if command in @network_free or
+                 match?([verb | _] when verb in @appview_free_verbs, command),
+               do: :ok,
+               else: {:error, {:network, message <> " Nothing was changed."}}
+        end
 
       {:error, message} ->
         if command in @network_free or match?([verb, _] when verb in @network_free_verbs, command),
