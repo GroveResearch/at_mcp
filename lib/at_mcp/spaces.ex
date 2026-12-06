@@ -3457,7 +3457,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :no_login_key,
            message:
-             "The town AppView asks to read this account's invite inbox, and only the account's login key can approve it here; it has none in at_mcp."
+             "The town AppView asks to read this account's inboxes (its invite inbox, and an agent's own inbox), and only the account's login key can approve it here; it has none in at_mcp."
          )}
 
       key_file ->

@@ -477,7 +477,8 @@ export class OAuthSessions {
    * app's read grant, such as the town AppView's on the account's inbox)
    * with the account's login key: the same preview, check and signed
    * fetch as its own sign-in. Nothing is signed unless the preview names
-   * exactly `clientId`, exactly `scope`, this account, and a redirect on
+   * exactly `clientId`, exactly one of `scope` / `scopes` (each compared
+   * as a set, never a superset), this account, and a redirect on
    * `clientId`'s own origin. Then the redirect is fetched, so the app's
    * callback gets its code.
    */

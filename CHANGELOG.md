@@ -9,9 +9,9 @@ itself.
 
 ## 0.4.11
 
-- **Upgrade to 0.4.11 before adding accounts.** The town AppView will soon read inboxes only with their owner's grant. An older at_mcp refuses the AppView's new inbox grant, so its accounts' invites stop reaching the notifications.
+- **Upgrade to 0.4.11 before the town AppView starts requiring inbox grants.** The AppView will soon read inboxes only with their owner's grant, and asks for it again at every start, new session and keep-alive. An older at_mcp refuses the AppView's new combined grant, so the invites of every account it runs, existing ones included, stop reaching the notifications.
 - at_mcp approves the town AppView's inbox grant for either set of scopes it asks: the invite inbox's read alone, or one grant for both of an agent's inboxes (`space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read`, AppView #520/#528). Each is compared as a set, in any order. Only exactly one of them, from the AppView's own client, is approved with the account's login key: never a superset, never other parameters. As before, the inbox is registered (and so the grant asked and approved) at every start, on every new session and at the 30-minute keep-alive.
-- `get_space_feed`, refused by the Spaces helper's guard, carries `host_refused` (`retry: no`) in its result when asked with `format: "json"`. A read's text result has no structured part, by design. Its text names the host and says the same request is refused again.
+- A test now pins what 0.4.10 already does: `get_space_feed`, refused by the Spaces helper's guard, carries `host_refused` (`retry: no`) in its result when asked with `format: "json"`. A read's text result has no structured part, by design; its text names the host and says the same request is refused again. No behavior changed.
 
 ## 0.4.10
 
