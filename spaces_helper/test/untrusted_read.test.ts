@@ -192,3 +192,42 @@ test("what a writer's host says is kept to one bounded line before it is logged"
   assert.ok(!/[\n\r\u2028\u202e\u0085]/.test(k.error) && !/[\n\r]/.test(k.host ?? ''))
   assert.ok(k.error.length <= 200)
 })
+
+// Code review of #508: the account's own records in its agent inbox (its
+// declines and codes) are never capped or crowded out by strangers.
+test("the space's owner is read first and whole, whatever writes after it", async () => {
+  const owner = 'did:plc:owner'
+  const strangers = Array.from({ length: 60 }, (_, i) => `did:plc:s${i}`)
+  const ownRecords = Array.from({ length: 8 }, (_, i) => ({ collection: 'org.atgrp.invite', rkey: `own${i}`, cid: 'bafy', record: invite(owner) }))
+  const asked: string[] = []
+  const s: WriterSource = {
+    async *writers() {
+      yield { $type: 'com.atproto.space.defs#repoWrite', repo: owner }
+      for (const repo of strangers) yield { $type: 'com.atproto.space.defs#repoWrite', repo }
+    },
+    async getRepoSnapshot({ repo }) {
+      asked.push(repo)
+      if (repo === owner) return { records: ownRecords }
+      return { records: [{ collection: 'org.atgrp.invite', rkey: 'x', cid: 'bafy', record: invite(repo) }] }
+    },
+    collectionSchema: () => ({ safeValidate: (v: unknown) => ({ success: true, value: v }) }),
+  }
+  const r = await readWriters(s, { owner })
+  assert.equal(asked[0], owner)
+  assert.equal(r.records.filter((x) => x.repo === owner).length, 8, 'every own record, past the per-writer cap')
+  assert.equal(asked.length, 51, 'the owner plus the 50 newest strangers')
+  assert.equal(r.unread, 10)
+  assert.equal(r.capped, 0)
+})
+
+test("a writer's newest records are the ones kept", async () => {
+  const recs = Array.from({ length: 8 }, (_, i) => ({ collection: 'org.atgrp.invite', rkey: `r${i}`, cid: 'bafy', record: { ...invite('did:plc:g'), createdAt: `2026-12-0${i + 1}T00:00:00Z` } }))
+  const s: WriterSource = {
+    async *writers() { yield { $type: 'com.atproto.space.defs#repoWrite', repo: 'did:plc:g' } },
+    async getRepoSnapshot() { return { records: recs } },
+    collectionSchema: () => ({ safeValidate: (v: unknown) => ({ success: true, value: v }) }),
+  }
+  const r = await readWriters(s)
+  assert.deepEqual(r.records.map((x) => x.rkey), ['r7', 'r6', 'r5', 'r4', 'r3'])
+  assert.equal(r.capped, 1)
+})

@@ -317,6 +317,7 @@ export class Spaces {
             maxWriters,
             timeoutMs,
             limit,
+            owner: this.#uri(did, space).uri.split('/')[1],
             hostOf: (repo) => this.#hostOf(repo, false),
           })
         : undefined
@@ -341,7 +342,7 @@ export class Spaces {
         })
       }
       if (!read) return { records, more }
-      return { records, more: more || read.capped > 0, writers: read.writers, skipped: read.skipped, unread: read.unread, capped: read.capped }
+      return { records, more: more || read.capped > 0 || read.truncated, writers: read.writers, skipped: read.skipped, unread: read.unread, capped: read.capped }
     })
   }
 
@@ -510,12 +511,16 @@ export const UNTRUSTED_READ = { maxWriters: 50, perWriter: 5, perWriterMs: 8_000
 // A writer lex-space's allRecords skips too: its repo holds nothing readable.
 const GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated']
 
-// Only valid records are kept, at most `perWriter` of each writer: a writer
-// is anyone, and the newest are read first, so one writer serving hundreds of
-// records must not fill the read's `limit` and push real groups' invites out
-// (security review of #508). A writer with more is counted (`capped`), and
-// the read says so (`more`). Each repo is dropped once its records are taken,
-// so at most `concurrency` repos are held at once.
+// Only valid records are kept, at most `perWriter` of each writer, its newest
+// by `createdAt`: a writer is anyone, and the newest writers are read first,
+// so one writer serving hundreds of records must not fill the read's `limit`
+// and push real groups' invites out (security review of #508). A writer with
+// more is counted (`capped`), and the read says so (`more`). Each repo is
+// dropped once its records are taken, so at most `concurrency` repos are held
+// at once. The space's own authority (`owner`: the account, whose declines
+// and codes live in its agent inbox) is read first and whole, outside both
+// caps (code review of #508): its records are the ones that must never be
+// crowded out.
 
 /**
  * Reads each writer of a space on its own, as lex-space's allRecords does
@@ -537,6 +542,7 @@ export async function readWriters(
     hostLookupMs = UNTRUSTED_READ.hostLookupMs,
     concurrency = UNTRUSTED_READ.concurrency,
     limit = Infinity,
+    owner = undefined,
     hostOf = async () => undefined,
   }: {
     maxWriters?: number
@@ -546,6 +552,7 @@ export async function readWriters(
     hostLookupMs?: number
     concurrency?: number
     limit?: number
+    owner?: string
     hostOf?: (repo: string) => Promise<string | undefined>
   } = {},
 ) {
@@ -557,12 +564,15 @@ export async function readWriters(
     latest.set(entry.repo, entry)
   }
   const all = [...latest.values()].filter((e) => !String(e.$type ?? '').endsWith('#repoRemoved')).map((e) => e.repo)
-  // Listed in ascending spaceRev: the newest writers last, read first.
-  const queue = all.reverse().slice(0, maxWriters)
+  const own = owner !== undefined && all.includes(owner)
+  // Listed in ascending spaceRev: the newest writers last, read first; the
+  // owner first of all, and not counted against maxWriters.
+  const others = all.filter((r) => r !== owner).reverse()
+  const queue = [...(own ? [owner as string] : []), ...others.slice(0, maxWriters)]
   const skipped: { repo: string; host?: string; error: string }[] = []
   const records: ReadRecord[] = []
   let capped = 0
-  let unread = all.length - queue.length
+  let unread = others.length - Math.min(others.length, maxWriters)
   while (queue.length) {
     if (deadline.aborted) {
       unread += queue.length
@@ -573,16 +583,17 @@ export async function readWriters(
       batch.map(async (repo) => {
         try {
           const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
-          let kept = 0
+          const valid: ReadRecord[] = []
           for (const r of snap.records) {
             const c = classifyRecord(s, r.collection, r.record)
-            if (!c.valid) continue
-            if (kept === perWriter) {
-              capped++
-              break
-            }
-            kept++
-            records.push({ ...r, repo, ...c })
+            if (c.valid) valid.push({ ...r, repo, ...c })
+          }
+          if (repo === owner) {
+            records.unshift(...valid)
+          } else {
+            valid.sort((a, b) => createdAt(b).localeCompare(createdAt(a)))
+            if (valid.length > perWriter) capped++
+            records.push(...valid.slice(0, perWriter))
           }
         } catch (err) {
           const code = (err as { error?: unknown }).error
@@ -605,7 +616,12 @@ export async function readWriters(
   }
   // Newest writers first; within the cap of valid records per writer, the
   // read's limit can be reached only by maxWriters × perWriter records.
-  return { records: records.slice(0, limit), writers: all.length, skipped, unread, capped: capped + Math.max(0, records.length - limit) }
+  return { records: records.slice(0, limit), writers: all.length, skipped, unread, capped, truncated: records.length > limit }
+}
+
+const createdAt = (r: ReadRecord) => {
+  const v = (r.record as { createdAt?: unknown } | null)?.createdAt
+  return typeof v === 'string' ? v : ''
 }
 
 function classifyRecord(s: WriterSource, collection: string, value: unknown): { valid: boolean; record: unknown; error?: unknown } {
