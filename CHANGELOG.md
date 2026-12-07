@@ -7,6 +7,11 @@ itself.
 
 ## Unreleased
 
+- An account no longer reads as logged out while its session works. When its session neared expiry and the refresh took longer than a call's 20 seconds, at_mcp gave up and dropped the session, though its Spaces helper finished the refresh at the PDS moments later. The same happened when the refresh got no answer and signing in again couldn't be done. `identity_status` then said "not logged in" and sent nothing, and writes weren't tried until some later call signed it in again. Seen in production's hourly write journey on 0.4.11 and 0.4.13.
+  - Only the PDS refusing the session or the sign-in now logs an account out.
+  - A refresh that times out or gets no answer keeps the session. The call that waited gets that error, and the next call tries again.
+  - A refresh may now run as long as the helper takes to answer, while each call still gives up after its 20 seconds, so a late refresh becomes the account's session.
+
 ## 0.4.13
 
 - A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
