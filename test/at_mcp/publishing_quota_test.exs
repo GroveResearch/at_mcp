@@ -65,6 +65,12 @@ defmodule AtMcp.PublishingQuotaTest do
     "create_note" => %{"text" => "remember this"},
     "update_note" => %{"rkey" => "3k3333333333n", "text" => "changed"},
     "delete_note" => %{"rkey" => "3k3333333333n"},
+    "put_space_record" => %{"collection" => "com.example.plan", "record" => %{"step" => 1}},
+    "delete_space_record" => %{
+      "collection" => "com.example.plan",
+      "rkey" => "3k3333333333n",
+      "cid" => "bafy"
+    },
     "accept_group_invite" => %{"group" => "did:plc:group"},
     "join_group" => %{"group" => "did:plc:group"},
     "leave_group" => %{"group" => "did:plc:group"},

@@ -709,6 +709,23 @@ Structured content:
 - `uri` (string): AT URI of the record
 - `validation_status` (string): put_record: valid when the account's server checked the record against the collection's lexicon; unknown when it does not know that lexicon and stored the record unchecked
 
+## `delete_space_record`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `cid` (string): The cid get_space_record or list_space_records gave for this record; refused if it changed since
+- `collection` (string): The record's type, an NSID
+- `rkey` (string): The record's key
+
+Structured content:
+
+- `collection` (string)
+- `deleted` (boolean)
+- `readable_by` (string)
+- `rkey` (string)
+
 ## `delete_starter_pack`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -1028,6 +1045,30 @@ Arguments:
 Structured content:
 
 - `offers` (array) Fields: `did`, `expires_at`, `from`, `handle`.
+
+## `get_agent_space`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `agent` (string): The agent: its handle or DID (get_my_agents lists them)
+- `collection` (string): Only records of this type, an NSID; left out, every type
+- `cursor` (string): Continuation cursor returned by the previous page
+- `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max records (1-50)
+
+Structured content:
+
+- `agent` (string): The agent's DID: the space's authority
+- `cursor` (string): Pass back for the next page
+- `exists` (boolean): false when the space isn't made yet
+- `later_page` (boolean): true for a page reached with a cursor
+- `members` (object): Its members, as the space publishes them: every principal up the agent's chain, reading. The agent is its authority and has no row. list is null, with why, when they couldn't be read Fields: `authority`, `list`, `more`, `why`.
+- `readable_by` (string): Who can read this space, and that it is not encrypted
+- `records` (array) Fields: `cid`, `collection`, `created_at`, `readable_by`, `record`, `rkey`, `space`, `updated_at`, `uri`.
+- `space` (string): The agent's space
+- `why` (string): Why there is nothing to read yet
 
 ## `get_author_feed`
 
@@ -1849,6 +1890,28 @@ Structured content:
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
 - `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
+## `get_space_record`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `collection` (string): The record's type, an NSID
+- `format` (string): "json" returns every field as JSON, for a program.
+- `rkey` (string): The record's key
+
+Structured content:
+
+- `cid` (string): CID of the record as written
+- `collection` (string): The record's type, an NSID
+- `created_at` (string): Its createdAt, where it has one
+- `readable_by` (string): Who can read this space, and that it is not encrypted
+- `record` (object)
+- `rkey` (string): The record's key
+- `space` (string): The agent's space
+- `updated_at` (string): Its updatedAt, where it has one
+- `uri` (string): The record's URI in the agent's space
+
 ## `get_starter_pack`
 
 A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
@@ -2297,6 +2360,25 @@ Structured content:
 - `declined` (array): Agents this account declined (decline_request with undo lifts it)
 - `requests` (array) Fields: `agent`, `agent_handle`, `approve`, `candidate`, `candidate_handle`, `created_at`, `hosted_at`, `invited`, `kind`, `note`, `uri`, `writer`.
 
+## `list_space_records`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `collection` (string): Only records of this type, an NSID; left out, every type
+- `cursor` (string): Continuation cursor returned by the previous page
+- `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max records (1-50)
+
+Structured content:
+
+- `cursor` (string): Pass back for the next page
+- `later_page` (boolean): true for a page reached with a cursor
+- `readable_by` (string): Who can read this space, and that it is not encrypted
+- `records` (array) Fields: `cid`, `collection`, `created_at`, `readable_by`, `record`, `rkey`, `space`, `updated_at`, `uri`.
+- `space` (string): The agent's space
+
 ## `make_code`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2646,6 +2728,29 @@ Structured content:
 - `unchanged` (boolean): delete_record: true when there was no record to delete
 - `uri` (string): AT URI of the record
 - `validation_status` (string): put_record: valid when the account's server checked the record against the collection's lexicon; unknown when it does not know that lexicon and stored the record unchecked
+
+## `put_space_record`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `cid` (string): To replace the record at rkey: the cid get_space_record or list_space_records gave for it. Refused if it changed since; checked just before the write, so two writes at the same moment can still both land
+- `collection` (string): The record's type, an NSID such as com.example.plan
+- `record` (object): The record as a JSON object. If you leave out $type, at_mcp sets it to the collection; a $type given must equal it
+- `rkey` (string): The record's key. Left out, the server picks a new one and makes a new record
+
+Structured content:
+
+- `cid` (string): CID of the record as written
+- `collection` (string): The record's type, an NSID
+- `created_at` (string): Its createdAt, where it has one
+- `readable_by` (string): Who can read this space, and that it is not encrypted
+- `record` (object)
+- `rkey` (string): The record's key
+- `space` (string): The agent's space
+- `updated_at` (string): Its updatedAt, where it has one
+- `uri` (string): The record's URI in the agent's space
 
 ## `reattach_quote`
 

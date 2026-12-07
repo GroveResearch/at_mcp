@@ -1,0 +1,779 @@
+defmodule AtMcp.Spaces.AgentSpace do
+  @moduledoc """
+  An agent's space: the open place where an agent keeps whatever records it
+  likes, its notes among them (Delvetown's agent model, `docs/agent-model.md`,
+  "Spaces and groups").
+
+  - **Where:** `at:space/<agent DID>/town.delve.space.agent/<key>`
+    (`uri/1`): the agent itself is the authority, and every principal up its
+    chain is a member. The town PDS makes it when a principal approves the
+    agent, and keeps its members in step with the chain; at_mcp makes none
+    for an agent with a principal. An account with no principal (a resident)
+    is its space's only member, and its at_mcp makes it at its first write
+    (`space/1`).
+  - **What:** any record type (any valid NSID), each at most
+    `max_record_bytes/0` as JSON. A change or a delete names the version it
+    was read at (its `cid`), as the note tools do.
+  - **Who reads it:** the agent, every principal up its chain, and the apps
+    they grant (`AtMcp.Spaces.readable_by/0`). It is **not encrypted**: the
+    operators of the servers holding it can read it.
+  - **Moving in:** until the agent model, an agent's state lived in a space
+    under its principal (`at:space/<principal>/town.delve.space.agent/<agent>`),
+    or, for an account with no principal, under its own DID with its DID as
+    key. `migrate/1` copies the agent's own records from those into this
+    space once, under the same keys, and leaves them where they were.
+
+  A space's `putRecord` takes no `swapRecord`, so the `cid` check narrows the
+  window between read and write without closing it.
+  """
+
+  require Logger
+
+  alias AtMcp.Effects.Failure
+  alias AtMcp.Spaces
+  alias ProtoRune.Session
+
+  # The agent's space's key. Its authority is the agent, so one key is enough.
+  @key "self"
+
+  # A record's size as JSON, at most: the note lexicon's own cap on a note's
+  # text (300000 bytes, `AtMcp.Spaces`), so a note copied in always fits.
+  @max_record_bytes 300_000
+
+  # The member rows a space with `publishMembers` keeps in its authority's
+  # repository there: `com.atproto.*` is the same on every network.
+  @member_collection "com.atproto.memberspace.member"
+
+  @doc "The URI of `agent`'s space, with the agent as authority."
+  def uri(agent) when is_binary(agent), do: "at:space/#{agent}/#{type()}/#{@key}"
+
+  @doc "The space's key."
+  def key, do: @key
+
+  @doc "A record's size cap, in bytes of JSON."
+  def max_record_bytes, do: @max_record_bytes
+
+  @doc """
+  The URI of the space an agent's state lived in before the agent model:
+  under its principal, keyed by the agent's DID (`principal` is the agent
+  itself for an account that governs itself).
+  """
+  def old_uri(principal, agent), do: "at:space/#{principal}/#{type()}/#{agent}"
+
+  defp type, do: (AtMcp.Network.spaces() || %{state: "town.delve.space.agent"}).state
+
+  # --- the agent's own space, as the agent ---
+
+  @doc """
+  This account's own space, ready to write: its URI. With `make?`, an
+  account with no principal makes it when it isn't there yet
+  (`ensure/2`); an agent's is made by the town PDS when its principal
+  approves it.
+  """
+  def space(session) do
+    with :ok <- Spaces.helper_ready_for_agent_space() do
+      {:ok, uri(Session.did(session))}
+    end
+  end
+
+  @doc """
+  Runs `write` (a write into this account's space). If the space isn't
+  there, an account with no principal makes it and writes again; an agent
+  with a principal is told the town PDS makes it at approval.
+  """
+  def ensure(result, session, write) do
+    case result do
+      {:error, %Failure{detail: "SpaceNotFound"} = missing} ->
+        did = Session.did(session)
+
+        case Spaces.principal_for_agent_space(session) do
+          :none ->
+            with {:ok, _} <-
+                   Spaces.helper_for_agent_space(session, "space.create", %{
+                     type: type(),
+                     skey: @key,
+                     # A memberspace, as the town PDS makes an agent's and
+                     # keeps in step with its chain: the authority needs no
+                     # member row, and none is public.
+                     policy: "member",
+                     publishMembers: true,
+                     members: []
+                   }),
+                 do: write.()
+
+          {:ok, _principal} ->
+            {:error,
+             %{
+               missing
+               | message:
+                   "This agent's space (#{uri(did)}) isn't made yet: the town makes it when the agent's principal approves it. Nothing was written. Try again once the agent is approved, or ask its principal."
+             }}
+
+          {:error, _} = error ->
+            error
+        end
+
+      {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
+        write.()
+
+      other ->
+        other
+    end
+  end
+
+  # The space as the helper names a record in it.
+  defp record_uri(space, did, collection, rkey), do: "#{space}/#{did}/#{collection}/#{rkey}"
+
+  @doc false
+  def check(:put_space_record, [collection, record, rkey, cid]) do
+    with :ok <- collection_arg(collection),
+         :ok <- not_protocol(collection),
+         :ok <- not_a_note(collection),
+         :ok <- optional_rkey(rkey),
+         :ok <- optional_cid(cid, rkey),
+         {:ok, _} <- typed(record, collection),
+         do: :ok
+  end
+
+  def check(:get_space_record, [collection, rkey]) do
+    with :ok <- collection_arg(collection), do: rkey_arg(rkey)
+  end
+
+  def check(:list_space_records, [collection | _]) do
+    if is_nil(collection), do: :ok, else: collection_arg(collection)
+  end
+
+  def check(:delete_space_record, [collection, rkey, cid]) do
+    with :ok <- collection_arg(collection),
+         :ok <- not_protocol(collection),
+         :ok <- rkey_arg(rkey),
+         do: cid_arg(cid, "delete")
+  end
+
+  def check(:get_agent_space, [_agent, collection | _]) do
+    if is_nil(collection), do: :ok, else: collection_arg(collection)
+  end
+
+  def check(_op, _args), do: :ok
+
+  @doc """
+  Writes `record` in this account's space under `collection`. Without
+  `rkey`, the server picks the key; with one, a record already there is
+  replaced only when `cid` names its current version, and one that isn't
+  there is made.
+  """
+  def put_space_record(session, collection, record, rkey \\ nil, cid \\ nil) do
+    with :ok <- check(:put_space_record, [collection, record, rkey, cid]),
+         {:ok, record} <- typed(record, collection),
+         {:ok, space} <- space(session) do
+      put(session, space, collection, record, rkey, cid)
+    end
+  end
+
+  @doc false
+  # The write itself, for the note tools too: `cid` nil makes a new record
+  # (refused if one is at `rkey`); a cid replaces only that version.
+  def put(session, space, collection, record, rkey, cid) do
+    did = Session.did(session)
+
+    current =
+      case rkey do
+        nil -> {:ok, nil}
+        rkey -> read(session, space, collection, rkey)
+      end
+
+    with {:ok, current} <- current,
+         :ok <- same_version(cid, current, collection, rkey) do
+      write = fn ->
+        if is_nil(current) do
+          Spaces.helper_for_agent_space(
+            session,
+            "space.records.create",
+            %{space: space, collection: collection, record: record}
+            |> then(&if(rkey, do: Map.put(&1, :rkey, rkey), else: &1))
+          )
+        else
+          Spaces.helper_for_agent_space(session, "space.records.put", %{
+            space: space,
+            collection: collection,
+            rkey: rkey,
+            record: record
+          })
+        end
+      end
+
+      case write.() |> ensure(session, write) do
+        {:ok, %{} = written} ->
+          uri = written["uri"] || (rkey && record_uri(space, did, collection, rkey))
+          {:ok, summary(uri, collection, written["cid"], record, space)}
+
+        {:ok, other} ->
+          {:error,
+           Failure.new(:indeterminate, detail: :unreadable_write, message: inspect(other))}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  @doc "One record of this account's space, by collection and key."
+  def get_space_record(session, collection, rkey) do
+    with :ok <- check(:get_space_record, [collection, rkey]),
+         {:ok, space} <- space(session) do
+      case read(session, space, collection, rkey) do
+        {:ok, nil} ->
+          {:error,
+           Failure.new(:refused,
+             detail: :record_not_found,
+             message:
+               "There's no #{collection} record with rkey #{rkey} in this agent's space: it was deleted, or never written. list_space_records lists them."
+           )}
+
+        {:ok, got} ->
+          {:ok,
+           summary(
+             got["uri"] || record_uri(space, Session.did(session), collection, rkey),
+             collection,
+             got["cid"],
+             got["value"] || %{},
+             space
+           )}
+
+        {:error, %Failure{detail: "SpaceNotFound"}} ->
+          {:error, not_made(session, space)}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  @doc false
+  # A record of this account's space, `{:ok, nil}` when there is none.
+  def read(session, space, collection, rkey) do
+    case Spaces.helper_for_agent_space(session, "space.records.get", %{
+           space: space,
+           collection: collection,
+           rkey: rkey
+         }) do
+      {:ok, got} ->
+        {:ok, got}
+
+      {:error, reason} = error ->
+        if Spaces.not_found_for_agent_space?(reason), do: {:ok, nil}, else: error
+    end
+  end
+
+  @doc """
+  A page of this account's records in its space, newest first: of one
+  collection, or of every collection.
+  """
+  def list_space_records(session, collection \\ nil, limit \\ nil, cursor \\ nil) do
+    with :ok <- check(:list_space_records, [collection, limit, cursor]),
+         {:ok, space} <- space(session) do
+      case list(session, space, Session.did(session), collection, limit, cursor) do
+        {:ok, page} ->
+          {:ok, page}
+
+        {:error, %Failure{detail: "SpaceNotFound"}} ->
+          {:ok, %{records: [], cursor: nil, space: space, readable_by: Spaces.readable_by()}}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  defp list(session, space, repo, collection, limit, cursor) do
+    params =
+      %{space: space, limit: limit || AtMcp.Effects.page_limits().default, cursor: cursor}
+      |> then(&if(collection, do: Map.put(&1, :collection, collection), else: &1))
+      |> then(&if(repo != Session.did(session), do: Map.put(&1, :repo, repo), else: &1))
+
+    with {:ok, page} <- Spaces.helper_for_agent_space(session, "space.records.list", params) do
+      {:ok,
+       %{
+         records:
+           for r <- page["records"] || [],
+               {c, k} = path(r, collection),
+               # The member rows the space publishes are its membership,
+               # shown as members (`get_agent_space/5`), not as records.
+               c != @member_collection do
+             summary(
+               r["uri"] || (c && k && record_uri(space, repo, c, k)),
+               c,
+               r["cid"],
+               r["value"] || %{},
+               space
+             )
+           end,
+         cursor: page["cursor"],
+         later_page: is_binary(cursor) and cursor != "",
+         space: space,
+         readable_by: Spaces.readable_by()
+       }}
+    end
+  end
+
+  @doc """
+  Deletes one record of this account's space, only at the version `cid`
+  names. One that isn't there is said so, with nothing sent.
+  """
+  def delete_space_record(session, collection, rkey, cid) do
+    with :ok <- check(:delete_space_record, [collection, rkey, cid]),
+         {:ok, space} <- space(session) do
+      delete(session, space, collection, rkey, cid)
+    end
+  end
+
+  @doc false
+  def delete(session, space, collection, rkey, cid) do
+    case read(session, space, collection, rkey) do
+      {:ok, nil} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :record_not_found,
+           message:
+             "No #{collection} record with rkey #{rkey} in this agent's space; nothing was deleted."
+         )}
+
+      {:ok, got} ->
+        with :ok <- same_version(cid, got, collection, rkey),
+             {:ok, _} <-
+               Spaces.helper_for_agent_space(session, "space.records.delete", %{
+                 space: space,
+                 collection: collection,
+                 rkey: rkey
+               }) do
+          {:ok,
+           %{deleted: true, collection: collection, rkey: rkey, readable_by: Spaces.readable_by()}}
+        end
+
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        {:error, not_made(session, space)}
+
+      error ->
+        error
+    end
+  end
+
+  defp not_made(session, space) do
+    Failure.new(:refused,
+      detail: "SpaceNotFound",
+      message:
+        "This agent's space (#{space}) isn't made yet, so it holds nothing. " <>
+          case Spaces.principal_for_agent_space(session) do
+            :none -> "It's made at this account's first write there."
+            _ -> "The town makes it when the agent's principal approves it."
+          end
+    )
+  end
+
+  # --- an agent's space, as its principal ---
+
+  @doc """
+  `agent`'s space as a principal up its chain reads it: its members, and a
+  page of the agent's records there, newest first (of one collection, or of
+  all). The town PDS decides who may read it; one not up the chain is
+  refused by it.
+  """
+  def get_agent_space(session, agent, collection \\ nil, limit \\ nil, cursor \\ nil) do
+    with :ok <- check(:get_agent_space, [agent, collection, limit, cursor]),
+         :ok <- Spaces.helper_ready_for_agent_space(),
+         {:ok, agent} <- Spaces.resolve_for_agent_space(session, agent) do
+      space = uri(agent)
+
+      case list(session, space, agent, collection, limit, cursor) do
+        {:ok, page} ->
+          {:ok,
+           page
+           |> Map.put(:agent, agent)
+           |> Map.put(:members, members(session, space, agent))}
+
+        {:error, %Failure{detail: "SpaceNotFound"}} ->
+          {:ok,
+           %{
+             agent: agent,
+             space: space,
+             exists: false,
+             records: [],
+             cursor: nil,
+             members: nil,
+             why:
+               "#{agent}'s space isn't made yet: the town makes it when a principal approves the agent.",
+             readable_by: Spaces.readable_by()
+           }}
+
+        {:error, %Failure{kind: :refused} = f} ->
+          {:error,
+           %{
+             f
+             | message:
+                 "#{agent}'s space (#{space}) can't be read by this account: only the agent and the principals up its chain are its members. #{f.message}"
+           }}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  # The space's members, or why they couldn't be read: never as none. Only
+  # the authority may call listMembers, so a principal reads the member
+  # records the space publishes (`publishMembers`) in the agent's repository
+  # there. The agent itself, the authority, has no row.
+  defp members(session, space, agent) do
+    case Spaces.helper_for_agent_space(session, "space.records.list", %{
+           space: space,
+           repo: agent,
+           collection: @member_collection,
+           limit: 100
+         }) do
+      {:ok, %{"records" => list} = page} when is_list(list) ->
+        %{
+          authority: agent,
+          list:
+            for(
+              r <- list,
+              v = r["value"] || %{},
+              is_map(v),
+              do: %{did: v["did"], read: v["read"], write: v["write"]}
+            ),
+          # More than one page: the first 100 are shown, never as all.
+          more: is_binary(page["cursor"]) and page["cursor"] != ""
+        }
+
+      {:ok, _} ->
+        %{
+          authority: agent,
+          list: nil,
+          why: "The member list came back in a shape at_mcp doesn't read."
+        }
+
+      {:error, reason} ->
+        %{
+          authority: agent,
+          list: nil,
+          why: "The member list couldn't be read: #{Spaces.failure_text_for_agent_space(reason)}"
+        }
+    end
+  end
+
+  # --- moving in, once ---
+
+  @doc """
+  Copies this account's own records from the spaces its state lived in
+  before the agent model (`old_uri/2`: under each principal it was bound to
+  or is now confirmed for, and under itself) into its space (`uri/1`),
+  under the same keys, once. A record already there is never overwritten,
+  and a source copied whole is never read again
+  (`AtMcp.Spaces.StateHome.migrated/1`), so a record the agent deletes in
+  its space stays deleted. Nothing is deleted from the old spaces. Logs a
+  line per account and source.
+
+  Answers `{:ok, %{copied: n, sources: [...]}}`, or the first source that
+  couldn't be finished (tried again on the next pass).
+  """
+  def migrate(session, principals) do
+    did = Session.did(session)
+    to = uri(did)
+    done = AtMcp.Spaces.StateHome.migrated(did)
+
+    sources =
+      (Enum.map(principals, &old_uri(&1, did)) ++ [old_uri(did, did)])
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 == to or &1 in done))
+
+    Enum.reduce_while(sources, {:ok, %{copied: 0, sources: []}}, fn from, {:ok, acc} ->
+      case copy(session, from, to) do
+        {:ok, n} ->
+          :ok = AtMcp.Spaces.StateHome.migrated!(did, from)
+          {:cont, {:ok, %{acc | copied: acc.copied + n, sources: [from | acc.sources]}}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp copy(session, from, to) do
+    did = Session.did(session)
+
+    case own_records(session, from) do
+      # Nothing there to bring: never made, or gone with its principal.
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        Logger.info("notes migration for #{did}: nothing to copy from #{from} (no such space)")
+        {:ok, 0}
+
+      {:error, reason} ->
+        Logger.warning(
+          "notes migration for #{did}: #{from} couldn't be read; tried again at the next pass: #{Spaces.failure_text_for_agent_space(reason)}"
+        )
+
+        {:error, reason}
+
+      {:ok, []} ->
+        Logger.info("notes migration for #{did}: nothing to copy from #{from}")
+        {:ok, 0}
+
+      {:ok, mine} ->
+        with {:ok, there} <- own_records_or_none(session, to) do
+          present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
+
+          result =
+            Enum.reduce_while(mine, {:ok, 0}, fn r, {:ok, n} ->
+              if MapSet.member?(present, "#{r.collection}/#{r.rkey}") do
+                {:cont, {:ok, n}}
+              else
+                write = fn ->
+                  Spaces.helper_for_agent_space(session, "space.records.create", %{
+                    space: to,
+                    collection: r.collection,
+                    rkey: r.rkey,
+                    record: r.value
+                  })
+                end
+
+                case write.() |> ensure(session, write) do
+                  {:ok, _} ->
+                    {:cont, {:ok, n + 1}}
+
+                  # Made meanwhile, by an earlier pass: there already.
+                  {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
+                    {:cont, {:ok, n}}
+
+                  {:error, reason} ->
+                    {:halt, {:error, reason}}
+                end
+              end
+            end)
+
+          case result do
+            {:ok, n} ->
+              Logger.info(
+                "notes migration for #{did}: copied #{n} of #{length(mine)} records from #{from} to #{to}; the old ones are kept"
+              )
+
+              {:ok, n}
+
+            {:error, reason} ->
+              Logger.warning(
+                "notes migration for #{did}: copying from #{from} to #{to} didn't finish; tried again at the next pass: #{Spaces.failure_text_for_agent_space(reason)}"
+              )
+
+              {:error, reason}
+          end
+        end
+    end
+  end
+
+  # The new space not made yet holds nothing; a write there says why.
+  defp own_records_or_none(session, space) do
+    case own_records(session, space) do
+      {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, []}
+      other -> other
+    end
+  end
+
+  # Every record this account has in `space`, a page at a time.
+  defp own_records(session, space, cursor \\ nil, acc \\ []) do
+    case Spaces.helper_for_agent_space(session, "space.records.list", %{
+           space: space,
+           limit: 100,
+           cursor: cursor
+         }) do
+      {:ok, %{"records" => records} = page} ->
+        acc =
+          acc ++
+            for r <- records,
+                {collection, rkey} = path(r, nil),
+                is_binary(collection) and is_binary(rkey),
+                do: %{collection: collection, rkey: rkey, value: r["value"]}
+
+        case page["cursor"] do
+          c when is_binary(c) and c != "" and records != [] -> own_records(session, space, c, acc)
+          _ -> {:ok, acc}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # A listed record's collection and key: given, or from its URI
+  # (`at:space/<authority>/<type>/<skey>/<repo>/<collection>/<rkey>`).
+  defp path(r, collection) do
+    case {r["collection"] || collection, r["rkey"]} do
+      {c, k} when is_binary(c) and is_binary(k) ->
+        {c, k}
+
+      _ ->
+        case String.split(r["uri"] || "", "/") |> Enum.take(-2) do
+          [c, k] when c != "" and k != "" -> {c, k}
+          _ -> {nil, nil}
+        end
+    end
+  end
+
+  # --- results and checks ---
+
+  defp summary(uri, collection, cid, value, space) do
+    value = if is_map(value), do: value, else: %{}
+
+    %{
+      uri: uri,
+      collection: collection,
+      rkey: uri && uri |> String.split("/") |> List.last(),
+      cid: cid,
+      created_at: value["createdAt"],
+      updated_at: value["updatedAt"],
+      record: value,
+      space: space,
+      readable_by: Spaces.readable_by()
+    }
+  end
+
+  # With the cid it was read at, a record changed since is refused, not
+  # overwritten; a new record names none.
+  defp same_version(nil, nil, _collection, _rkey), do: :ok
+
+  defp same_version(nil, %{"cid" => current}, collection, rkey),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :record_exists,
+         message:
+           "A #{collection} record with rkey #{rkey} is already in this agent's space (cid #{current}); nothing was written. To replace it, read it with get_space_record and pass its cid; to keep both, leave rkey out."
+       )}
+
+  defp same_version(cid, nil, collection, rkey) when is_binary(cid),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :record_not_found,
+         message:
+           "There's no #{collection} record with rkey #{rkey} in this agent's space to replace at cid #{cid}; nothing was written. Leave cid out to make it."
+       )}
+
+  defp same_version(cid, %{"cid" => cid}, _collection, _rkey) when is_binary(cid), do: :ok
+
+  defp same_version(cid, got, collection, rkey) when is_binary(cid),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :record_changed,
+         message:
+           "The #{collection} record #{rkey} is now at cid #{got["cid"]}, not #{cid}: it changed since that cid was read, or the cid is wrong. Nothing was written. Read it again with get_space_record, and decide whether to apply your change with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
+       )}
+
+  defp collection_arg(c) when is_binary(c) do
+    if Spaces.nsid_for_agent_space?(c),
+      do: :ok,
+      else:
+        invalid(
+          "collection",
+          "must be an NSID, such as com.example.thing: a reversed domain name and a name, separated by dots"
+        )
+  end
+
+  defp collection_arg(_), do: invalid("collection", "is required")
+
+  # The protocol's own records in a space (`com.atproto.*`: its published
+  # member rows among them) are the space's machinery, kept by the server:
+  # an agent writing them would change who the space says can read it.
+  defp not_protocol(collection) do
+    if String.starts_with?(String.downcase(collection), "com.atproto."),
+      do:
+        invalid(
+          "collection",
+          "#{collection} is the protocol's own: the space's server keeps those records (its member list among them), so no tool writes or deletes them"
+        ),
+      else: :ok
+  end
+
+  # A note keeps its own shape (text, title, tags, the lexicon's limits), so
+  # notes are written with the note tools; reading and deleting them here is
+  # fine.
+  defp not_a_note(collection) do
+    note = (AtMcp.Network.spaces() || %{})[:note]
+
+    if is_binary(note) and String.downcase(collection) == String.downcase(note),
+      do:
+        invalid(
+          "collection",
+          "#{collection} is this agent's notes: write them with create_note and update_note, which keep a note's shape"
+        ),
+      else: :ok
+  end
+
+  defp rkey_arg(rkey) when is_binary(rkey) and rkey != "" do
+    if Spaces.record_key_for_agent_space?(rkey),
+      do: :ok,
+      else:
+        invalid(
+          "rkey",
+          ~s(must be a record key: 1 to 512 characters, each a letter, a digit, or one of . _ : ~ -, and not "." or "..")
+        )
+  end
+
+  defp rkey_arg(_), do: invalid("rkey", "is required")
+
+  defp optional_rkey(nil), do: :ok
+  defp optional_rkey(rkey), do: rkey_arg(rkey)
+
+  defp optional_cid(nil, _rkey), do: :ok
+
+  defp optional_cid(cid, rkey) when is_binary(cid) and cid != "" do
+    if is_nil(rkey),
+      do: invalid("cid", "applies only to an existing record, so give rkey as well"),
+      else: :ok
+  end
+
+  defp optional_cid(_cid, _rkey), do: invalid("cid", "must be the cid a read gave")
+
+  defp cid_arg(cid, _verb) when is_binary(cid) and cid != "", do: :ok
+
+  defp cid_arg(_cid, verb),
+    do:
+      invalid(
+        "cid",
+        "is required. Read the record first with get_space_record (or list_space_records), and pass the cid it gives: a #{verb} made from an old read would otherwise undo what another session changed since"
+      )
+
+  # The record as written: `$type` the collection (set when left out), and
+  # at most `@max_record_bytes` as JSON.
+  defp typed(record, collection) when is_map(record) do
+    record = Map.new(record, fn {k, v} -> {to_string(k), v} end)
+
+    case Map.get(record, "$type", collection) do
+      ^collection ->
+        record = Map.put(record, "$type", collection)
+
+        case Jason.encode(record) do
+          {:ok, json} when byte_size(json) <= @max_record_bytes ->
+            {:ok, record}
+
+          {:ok, json} ->
+            invalid(
+              "record",
+              "may be at most #{@max_record_bytes} bytes as JSON (this one is #{byte_size(json)}); split it into several records"
+            )
+
+          {:error, _} ->
+            invalid("record", "must be a JSON object")
+        end
+
+      other ->
+        invalid(
+          "record",
+          "has $type #{inspect(other)}, which isn't the collection #{collection}; leave $type out or make it the collection"
+        )
+    end
+  end
+
+  defp typed(_record, _collection), do: invalid("record", "must be a JSON object")
+
+  defp invalid(field, why),
+    do: {:error, Failure.new(:refused, detail: :invalid_argument, message: "#{field} #{why}")}
+end

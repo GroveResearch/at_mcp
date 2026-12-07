@@ -1744,6 +1744,33 @@ defmodule AtMcp.MCP.Schemas do
     }
   end
 
+  defp space_record_properties do
+    %{
+      "uri" => nullable_string("The record's URI in the agent's space"),
+      "collection" => nullable_string("The record's type, an NSID"),
+      "rkey" => nullable_string("The record's key"),
+      "cid" => nullable_string("CID of the record as written"),
+      "created_at" => nullable_string("Its createdAt, where it has one"),
+      "updated_at" => nullable_string("Its updatedAt, where it has one"),
+      "record" => any_object(),
+      "space" => nullable_string("The agent's space"),
+      "readable_by" => nullable_string("Who can read this space, and that it is not encrypted")
+    }
+  end
+
+  defp space_records_page do
+    %{
+      "records" => %{
+        "type" => ["array", "null"],
+        "items" => %{"type" => "object", "properties" => space_record_properties()}
+      },
+      "cursor" => nullable_string("Pass back for the next page"),
+      "later_page" => nullable_boolean("true for a page reached with a cursor"),
+      "space" => nullable_string("The agent's space"),
+      "readable_by" => nullable_string("Who can read this space, and that it is not encrypted")
+    }
+  end
+
   defp any_object, do: %{"type" => ["object", "null"]}
   defp any_list, do: %{"type" => ["array", "null"]}
   defp nullable_boolean, do: %{"type" => ["boolean", "null"]}
@@ -1877,6 +1904,41 @@ defmodule AtMcp.MCP.Schemas do
       })
 
   defp spaces_schema(:note), do: object(note_properties())
+
+  defp spaces_schema(:space_record), do: object(space_record_properties())
+
+  defp spaces_schema(:space_records),
+    do: object(space_records_page())
+
+  defp spaces_schema(:space_deleted),
+    do:
+      object(%{
+        "deleted" => nullable_boolean(),
+        "collection" => nullable_string(),
+        "rkey" => nullable_string(),
+        "readable_by" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_space),
+    do:
+      object(
+        Map.merge(space_records_page(), %{
+          "agent" => nullable_string("The agent's DID: the space's authority"),
+          "exists" => nullable_boolean("false when the space isn't made yet"),
+          "why" => nullable_string("Why there is nothing to read yet"),
+          "members" => %{
+            "type" => ["object", "null"],
+            "description" =>
+              "Its members, as the space publishes them: every principal up the agent's chain, reading. The agent is its authority and has no row. list is null, with why, when they couldn't be read",
+            "properties" => %{
+              "authority" => nullable_string(),
+              "list" => %{"type" => ["array", "null"], "items" => any_object()},
+              "more" => nullable_boolean("true when there are more than those listed"),
+              "why" => nullable_string()
+            }
+          }
+        })
+      )
 
   defp spaces_schema(:notes),
     do:

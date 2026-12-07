@@ -946,6 +946,166 @@ defmodule AtMcp.Reading do
     join([header, fence(note["text"]), cut], :line)
   end
 
+  @doc "One record of an agent's space: its type, key, time and contents."
+  def space_record(%{"collection" => _} = r),
+    do:
+      to_text(join([space_record_block(r, nil, @page_chars), readable(r["readable_by"])], :line))
+
+  def space_record(_other), do: nil
+
+  @doc "A page of this agent's own space, newest first."
+  def space_records(%{"records" => records} = page) when is_list(records) do
+    header =
+      join(
+        [
+          cat([
+            if(page["later_page"] == true, do: ~L"A later page: "),
+            count(length(records), ~L"record", ~L"records"),
+            ~L" in this agent's space",
+            if(is_binary(page["space"]), do: cat([~L" (", ident(page["space"]), ~L")"])),
+            ~L", newest first",
+            if(is_binary(page["cursor"]), do: ~L"; there are more (cursor at the end)"),
+            ~L"."
+          ]),
+          readable(page["readable_by"])
+        ],
+        :space
+      )
+
+    to_text(join([header | record_blocks(records)] ++ [more_line(page)], :blank))
+  end
+
+  def space_records(_other), do: nil
+
+  @doc """
+  An agent's space as a principal reads it: its members, then the agent's
+  records, each as its type, its time and its contents (a note as its text,
+  anything else as JSON).
+  """
+  def agent_space(%{"agent" => agent} = page) when is_binary(agent) do
+    members = page["members"] || %{}
+
+    member_line =
+      case members["list"] do
+        list when is_list(list) ->
+          cat([
+            ~L"Members: ",
+            ident(agent),
+            ~L" (the agent, its authority)",
+            if(list != [],
+              do:
+                cat([
+                  ~L", and ",
+                  join(
+                    Enum.map(list, fn m ->
+                      cat([
+                        ident(m["did"]),
+                        if(m["write"] == true, do: ~L" (reads and writes)", else: ~L" (reads)")
+                      ])
+                    end),
+                    :comma
+                  )
+                ])
+            ),
+            if(members["more"] == true, do: ~L", and more"),
+            ~L"."
+          ])
+
+        _ ->
+          if Map.has_key?(page, "members") and is_map(page["members"]),
+            do: cat([~L"Members: unavailable now. ", literal(members["why"])])
+      end
+
+    header =
+      cond do
+        page["exists"] == false ->
+          cat([~L"Nothing to read yet. ", literal(page["why"])])
+
+        true ->
+          cat([
+            if(page["later_page"] == true, do: ~L"A later page: "),
+            count(length(page["records"] || []), ~L"record", ~L"records"),
+            ~L" by ",
+            ident(agent),
+            ~L" in its space",
+            if(is_binary(page["space"]), do: cat([~L" (", ident(page["space"]), ~L")"])),
+            ~L", newest first",
+            if(is_binary(page["cursor"]), do: ~L"; there are more (cursor at the end)"),
+            ~L"."
+          ])
+      end
+
+    to_text(
+      join(
+        Enum.reject(
+          [header, member_line, readable(page["readable_by"])],
+          &is_nil/1
+        ) ++ record_blocks(page["records"] || []) ++ [more_line(page)],
+        :blank
+      )
+    )
+  end
+
+  def agent_space(_other), do: nil
+
+  defp more_line(page) do
+    if is_binary(page["cursor"]) and page["cursor"] != "",
+      do: cat([~L"More: pass cursor ", ident(page["cursor"]), ~L"."])
+  end
+
+  # Each record an equal share of the page's text; the structured content
+  # keeps each whole.
+  defp record_blocks(records) do
+    share = div(@page_chars, max(length(records), 1))
+
+    records
+    |> Enum.with_index(1)
+    |> Enum.map(fn {r, n} -> space_record_block(r, numbered(n), share) end)
+  end
+
+  defp space_record_block(r, label, share) do
+    value = if is_map(r["record"]), do: r["record"], else: %{}
+    note? = r["collection"] == (AtMcp.Network.spaces() || %{})[:note]
+
+    header =
+      cat([
+        if(label, do: cat([label, ~L" "])),
+        join(
+          [
+            ident(r["collection"]),
+            cat([~L"rkey ", ident(r["rkey"])]),
+            if(is_binary(r["cid"]), do: cat([~L"cid ", ident(r["cid"])])),
+            if(note? and is_binary(value["title"]) and value["title"] != "",
+              do: shown(value["title"])
+            ),
+            if(is_binary(r["updated_at"]),
+              do: cat([~L"changed ", time(r["updated_at"])]),
+              else: if(is_binary(r["created_at"]), do: cat([~L"made ", time(r["created_at"])]))
+            )
+          ],
+          :dot
+        )
+      ])
+
+    body =
+      if note? and is_binary(value["text"]),
+        do: value["text"],
+        else: value |> Map.delete("$type") |> Jason.encode!(pretty: true)
+
+    {body, cut} =
+      if String.length(body) > share,
+        do:
+          {String.slice(body, 0, share),
+           cat([
+             ~L"[… ",
+             int(String.length(body) - share),
+             ~L" more characters: the structured content holds it whole]"
+           ])},
+        else: {body, nil}
+
+    join([header, fence(body), cut], :line)
+  end
+
   defp readable(text) when is_binary(text), do: cat([~L"Readable by: ", literal(text)])
   defp readable(_text), do: nil
 
@@ -2041,6 +2201,34 @@ defmodule AtMcp.Reading do
         ~L") among this agent's notes."
       ])
 
+  defp written_line("put_space_record", r),
+    do:
+      join(
+        [
+          cat([
+            ~L"Wrote the ",
+            ident(r["collection"]),
+            ~L" record (rkey ",
+            ident(r["rkey"]),
+            ~L", cid ",
+            ident(r["cid"]),
+            ~L") in this agent's space."
+          ]),
+          readable(r["readable_by"])
+        ],
+        :line
+      )
+
+  defp written_line("delete_space_record", r),
+    do:
+      cat([
+        ~L"Deleted the ",
+        ident(r["collection"]),
+        ~L" record (rkey ",
+        ident(r["rkey"]),
+        ~L") from this agent's space."
+      ])
+
   defp written_line("update_note", r),
     do: cat([~L"Changed the note (rkey ", ident(r["rkey"]), ~L")."])
 
@@ -2280,7 +2468,6 @@ defmodule AtMcp.Reading do
     writes? = c["can"] in ["write", "manage", nil]
     # A host without Spaces can't join: its invites are named, not offered.
     joins? = writes? and c["spaces_host"] != "none"
-    notes_ok? = principal["status"] in ["confirmed", "self"]
 
     to_text(
       join(
@@ -2315,17 +2502,17 @@ defmodule AtMcp.Reading do
                 "confirmed" ->
                   cat([
                     person(principal),
-                    ~L", confirmed by its endorsement; it governs this account's identity and holds its notes."
+                    ~L", confirmed by its endorsement; it governs this account's identity and can read its notes."
                   ])
 
                 "self" ->
                   ~L"none: this account governs itself."
 
                 "unconfirmed" ->
-                  ~L"named in its identity but not confirmed by an endorsement: notes aren't written until it is."
+                  ~L"named in its identity but not confirmed by an endorsement."
 
                 "conflict" ->
-                  ~L"more than one confirmed: notes aren't written until its principals settle it."
+                  ~L"more than one confirmed."
 
                 "not_here" ->
                   ~L"not on this network."
@@ -2337,14 +2524,11 @@ defmodule AtMcp.Reading do
             cat([
               ~L"Notes: ",
               cond do
-                not notes_ok? and principal["status"] in ["unconfirmed", "conflict"] ->
-                  ~L"not written until its principal is confirmed (see Principal)."
-
                 is_binary(notes["space"]) and notes["ready"] == true ->
                   cat([
                     ~L"the place for them is ready (",
                     ident(notes["space"]),
-                    ~L"). Readable by this agent, its principal, the apps they grant and the servers holding it; not encrypted.",
+                    ~L"). It is this agent's own space: readable by this agent, every principal up its chain, the apps they grant and the servers holding it; not encrypted. Any record type can go there too (put_space_record).",
                     if(writes?,
                       do:
                         ~L" Keep private things there with create_note, not in public records; get_notes reads them.",
@@ -2356,7 +2540,7 @@ defmodule AtMcp.Reading do
                   cat([
                     ~L"the place for them isn't made yet (",
                     ident(notes["space"]),
-                    ~L"): its principal makes it."
+                    ~L"): the town makes it when a principal approves this agent; an account with no principal makes it at its first note."
                   ])
 
                 is_binary(notes["space"]) ->

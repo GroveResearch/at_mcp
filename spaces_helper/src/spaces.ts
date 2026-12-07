@@ -131,12 +131,14 @@ export class Spaces {
    */
   async create(
     did: string,
-    { type, skey, policy = 'personal', members = [], publicWrite }: {
+    { type, skey, policy = 'personal', members = [], publicWrite, publishMembers }: {
       type: string
       skey?: string
       policy?: 'personal' | 'member'
       members?: { did: string; read?: boolean; write?: boolean }[]
       publicWrite?: boolean
+      /** Members listed as `com.atproto.memberspace.member` records, readable by members (an agent's space). */
+      publishMembers?: boolean
     },
   ) {
     const client = await this.client(did)
@@ -144,7 +146,10 @@ export class Spaces {
     const built = inbox
       ? memberspace.policy.$build({ publicWrite: true })
       : policy === 'member'
-        ? memberspace.policy.$build(publicWrite ? { publicWrite: true } : {})
+        ? memberspace.policy.$build({
+            ...(publicWrite ? { publicWrite: true } : {}),
+            ...(publishMembers ? { publishMembers: true } : {}),
+          })
         : personalspace.policy.$build({})
     const space = await SpaceClient.createSpace(
       client.agent,

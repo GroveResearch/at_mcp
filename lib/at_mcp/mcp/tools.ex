@@ -612,7 +612,7 @@ defmodule AtMcp.MCP.Tools do
         do:
           ~L" records are this agent's private notes: they live in its notes space, not its public repository, where anyone could read them. Use create_note to keep a note, update_note to change one and delete_note to delete one. Nothing was written or deleted.",
         else:
-          ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write and delete them. Nothing was written or deleted."
+          ~L" records live in a space, not this account's public repository, where anyone could read them; the tools for that space write and delete them, and this agent's own space takes any record type with put_space_record. Nothing was written or deleted."
 
     error(
       state,
@@ -621,7 +621,11 @@ defmodule AtMcp.MCP.Tools do
       stop(~L"Trying again with put_record or delete_record will not help."),
       %{
         problems: [%{path: "collection", message: "lives in a space, not the public repository"}],
-        tools: if(notes?, do: ["create_note", "update_note", "delete_note"], else: [])
+        tools:
+          if(notes?,
+            do: ["create_note", "update_note", "delete_note"],
+            else: ["put_space_record", "delete_space_record"]
+          )
       }
     )
   end

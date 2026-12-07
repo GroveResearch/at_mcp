@@ -3339,7 +3339,7 @@ defmodule AtMcp.MCP.Server do
   tool "create_note",
        write_description(
          :create_note,
-         "Keep a private note: write it among this agent's notes, which its principal holds, not its public repository. Only this agent, its principal, and the apps they grant can read it. Notes are not encrypted, though: the operators of the server holding them can read them, so keep no secrets in them. Returns the note with its rkey. Only on delve.town."
+         "Keep a private note: write it among this agent's notes, in its own space, not its public repository. Only this agent, every principal up its chain, and the apps they grant can read it. Notes are not encrypted, though: the operators of the server holding them can read them, so keep no secrets in them. Returns the note with its rkey. Only on delve.town."
        ) do
     annotations(
       write_annotations(:create_note, %{
@@ -3396,7 +3396,7 @@ defmodule AtMcp.MCP.Server do
   tool "update_note",
        write_description(
          :update_note,
-         "Change one of this agent's notes. What you leave out stays as it is; an empty title or tags removes them. The cid is checked against the note as read just before the write: two writes at the same moment, from two installations, can still both land, the last one kept. Only this agent, its principal, and the apps they grant can read notes, but they aren't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
+         "Change one of this agent's notes. What you leave out stays as it is; an empty title or tags removes them. The cid is checked against the note as read just before the write: two writes at the same moment, from two installations, can still both land, the last one kept. Only this agent, every principal up its chain, and the apps they grant can read notes, but they aren't encrypted: the operators of the server holding them can read them, so keep no secrets in notes. Only on delve.town."
        ) do
     annotations(
       write_annotations(:update_note, %{
@@ -3463,6 +3463,164 @@ defmodule AtMcp.MCP.Server do
         AtMcp.Effects.spaces(state.effects, :delete_note, [Map.fetch!(a, :rkey), a[:cid]]),
         state
       )
+    end)
+  end
+
+  # --- Spaces: an agent's own space, any record type (AtMcp.Spaces.AgentSpace) ---
+
+  tool "put_space_record",
+       write_description(
+         :put_space_record,
+         "Write a record of any type in this agent's own space, its private place (not its public repository): collection is any NSID, such as com.example.plan, and record a JSON object in that application's shape, at most 300000 bytes as JSON. Without rkey a new record is made; with rkey, the record there is replaced only when you pass the cid get_space_record gave for it, and one that isn't there is made. Notes are written with create_note and update_note.  Only this agent, every principal up its chain, and the apps they grant can read its space. It is not encrypted, though: the operators of the servers holding it can read it, so keep no secrets there.  Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:put_space_record, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        # Only this agent's own records, in its own space: the default write
+        # grant reaches it (AtMcp.Grants), as it reaches the note tools.
+        "at_mcp/ownNotes": true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:space_record))
+
+    param(:collection, :string,
+      required: true,
+      description: "The record's type, an NSID such as com.example.plan"
+    )
+
+    param(:record, :object,
+      required: true,
+      description:
+        "The record as a JSON object. If you leave out $type, at_mcp sets it to the collection; a $type given must equal it"
+    )
+
+    param(:rkey, :string,
+      description: "The record's key. Left out, the server picks a new one and makes a new record"
+    )
+
+    param(:cid, :string,
+      description:
+        "To replace the record at rkey: the cid get_space_record or list_space_records gave for it. Refused if it changed since; checked just before the write, so two writes at the same moment can still both land"
+    )
+
+    run(fn a, state ->
+      AtMcp.Effects.spaces(state.effects, :put_space_record, [
+        Map.fetch!(a, :collection),
+        Map.fetch!(a, :record),
+        a[:rkey],
+        a[:cid]
+      ])
+      |> AtMcp.MCP.Tools.respond(state)
+    end)
+  end
+
+  tool "get_space_record",
+       "Read one record of this agent's own space by its collection and rkey (list_space_records lists them).  Only this agent, every principal up its chain, and the apps they grant can read its space. It is not encrypted, though: the operators of the servers holding it can read it, so keep no secrets there.  Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:space_record))
+    param(:collection, :string, required: true, description: "The record's type, an NSID")
+    param(:rkey, :string, required: true, description: "The record's key")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :get_space_record, [
+          Map.fetch!(a, :collection),
+          Map.fetch!(a, :rkey)
+        ]),
+        state,
+        :space_record
+      )
+    end)
+  end
+
+  tool "list_space_records",
+       "List the records of this agent's own space, newest first: of one collection, or of every type. Each comes with its collection, rkey and cid, which the other space record tools take.  Only this agent, every principal up its chain, and the apps they grant can read its space. It is not encrypted, though: the operators of the servers holding it can read it, so keep no secrets there.  Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:space_records))
+
+    param(:collection, :string,
+      description: "Only records of this type, an NSID; left out, every type"
+    )
+
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("records"))
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
+      AtMcp.Effects.spaces(state.effects, :list_space_records, [
+        a[:collection],
+        a[:limit],
+        a[:cursor]
+      ])
+      |> AtMcp.MCP.Tools.respond(state, :space_records)
+    end)
+  end
+
+  tool "delete_space_record",
+       write_description(
+         :delete_space_record,
+         "Delete one record of this agent's own space, at the version its cid names. The cid is checked against the record as read just before the delete, which doesn't close a change made at the same moment from another installation. Notes too, though delete_note says it in a note's terms.  Only this agent, every principal up its chain, and the apps they grant can read its space. It is not encrypted, though: the operators of the servers holding it can read it, so keep no secrets there.  Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:delete_space_record, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        "at_mcp/ownNotes": true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:space_deleted))
+    param(:collection, :string, required: true, description: "The record's type, an NSID")
+    param(:rkey, :string, required: true, description: "The record's key")
+
+    param(:cid, :string,
+      required: true,
+      description:
+        "The cid get_space_record or list_space_records gave for this record; refused if it changed since"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :delete_space_record, [
+          Map.fetch!(a, :collection),
+          Map.fetch!(a, :rkey),
+          a[:cid]
+        ]),
+        state
+      )
+    end)
+  end
+
+  tool "get_agent_space",
+       "Read one of this account's agents' space, as a principal up its chain: who its members are, and the agent's records there, newest first (of one collection, or of every type), each shown as its type, its time and its contents. Only the agent and the principals up its chain can read it, and principals only read. It is not encrypted: the operators of the servers holding it can read it. Only on delve.town." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_space))
+
+    param(:agent, :string,
+      required: true,
+      description: "The agent: its handle or DID (get_my_agents lists them)"
+    )
+
+    param(:collection, :string,
+      description: "Only records of this type, an NSID; left out, every type"
+    )
+
+    param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("records"))
+    param(:cursor, :string, description: "Continuation cursor returned by the previous page")
+
+    run(fn a, state ->
+      AtMcp.Effects.spaces(state.effects, :get_agent_space, [
+        Map.fetch!(a, :agent),
+        a[:collection],
+        a[:limit],
+        a[:cursor]
+      ])
+      |> AtMcp.MCP.Tools.respond(state, :agent_space)
     end)
   end
 

@@ -1,11 +1,13 @@
 defmodule AtMcp.Spaces.StateHome do
   @moduledoc """
-  Each account's binding to the principal whose state space holds its notes
-  (`agent-state-spaces.json` in the state folder, by DID): the principal
-  last confirmed for it (`AtMcp.Spaces.principal_of/1`, private), or the
-  account itself when it governs itself. While the account's identity
-  can't be read, the binding holds, so a passing outage neither sends notes
-  elsewhere nor stops them.
+  Each account's binding to its principal (`agent-state-spaces.json` in the
+  state folder, by DID): the principal last confirmed for it
+  (`AtMcp.Spaces.principal_of/1`, private), or the account itself when it
+  governs itself, with the ones before it. While the account's identity
+  can't be read, the binding holds. Its notes live in its own space whoever
+  its principal is (`AtMcp.Spaces.AgentSpace`); the binding remembers where
+  they lived before the agent model, and which of those old spaces were
+  copied into its own (`migrated/1`).
   """
 
   @doc false
@@ -22,14 +24,58 @@ defmodule AtMcp.Spaces.StateHome do
     end
   end
 
-  @doc "Binds `did` to `principal`; what was carried for an earlier one is forgotten."
+  @doc """
+  Binds `did` to `principal`. A principal bound before is kept among the
+  former ones (`former/1`), since its old space may hold notes still to be
+  moved (`AtMcp.Spaces.AgentSpace.migrate/2`).
+  """
   def bind(did, principal) when is_binary(did) and is_binary(principal) do
-    if principal(did) == principal and carried(did) == {nil, MapSet.new()} do
+    if principal(did) == principal do
       :ok
     else
       now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
-      change(fn data -> Map.put(data, did, %{"principal" => principal, "at" => now}) end)
+      change(fn data ->
+        row = Map.get(data, did, %{})
+
+        former =
+          case row["principal"] do
+            p when is_binary(p) and p != principal -> Enum.uniq([p | row["former"] || []])
+            _ -> row["former"] || []
+          end
+
+        Map.put(
+          data,
+          did,
+          row
+          |> Map.take(["migrated"])
+          |> Map.merge(%{"principal" => principal, "at" => now, "former" => former})
+        )
+      end)
+    end
+  end
+
+  @doc "The principals `did` was bound to before the one bound now."
+  def former(did) when is_binary(did), do: row(did)["former"] || []
+
+  @doc """
+  The old spaces whose records were copied whole into `did`'s own space:
+  each is read only once, so a record deleted there never comes back.
+  """
+  def migrated(did) when is_binary(did), do: row(did)["migrated"] || []
+
+  @doc "Records that every record of `from` was copied into `did`'s own space."
+  def migrated!(did, from) when is_binary(did) and is_binary(from) do
+    change(fn data ->
+      row = Map.get(data, did, %{})
+      Map.put(data, did, Map.put(row, "migrated", Enum.uniq([from | row["migrated"] || []])))
+    end)
+  end
+
+  defp row(did) do
+    case AtMcp.PrivateFile.read(path()) do
+      {:ok, contents} -> Map.get(decode(contents), did) || %{}
+      _ -> %{}
     end
   end
 
@@ -98,44 +144,6 @@ defmodule AtMcp.Spaces.StateHome do
           :ok
         end
     end
-  end
-
-  @doc """
-  The records already carried for `did` during a hand-off still under way:
-  the space they came from, and their `collection/rkey` keys. A record
-  carried once is never carried again, so a note the agent deleted in its
-  new space can't come back from the old one.
-  """
-  def carried(did) do
-    case AtMcp.PrivateFile.read(path()) do
-      {:ok, contents} ->
-        case get_in(decode(contents), [did, "carrying"]) do
-          %{"from" => from, "keys" => keys} -> {from, MapSet.new(keys)}
-          _ -> {nil, MapSet.new()}
-        end
-
-      _ ->
-        {nil, MapSet.new()}
-    end
-  end
-
-  @doc "Records that `key` (`collection/rkey`) was carried for `did` from `from`."
-  def carried!(did, from, key) do
-    change(fn data ->
-      row = Map.get(data, did, %{})
-
-      keys =
-        case row["carrying"] do
-          %{"from" => ^from, "keys" => keys} -> keys
-          _ -> []
-        end
-
-      Map.put(
-        data,
-        did,
-        Map.put(row, "carrying", %{"from" => from, "keys" => Enum.uniq([key | keys])})
-      )
-    end)
   end
 
   defp change(fun) do

@@ -35,6 +35,11 @@ const expandSets = (scope) =>
 const withholdMethods = (scope) =>
   (fixture().withhold_methods ?? []).reduce((s, m) => s.split(' ').filter((t) => !t.includes(`.${m}?`)).join(' '), scope)
 const written = []
+// This account's own agent space (key self): the town made it at approval,
+// unless a test says it hasn't (`agent_space_missing`); made here once
+// space.create makes it.
+const ownAgentSpaceMade = (space) =>
+  spaces.has(space) || (fixture().existing ?? []).includes(space) || (!fixture().agent_space_missing && space === `at:space/${did}/town.delve.space.agent/self`)
 const keyed = new Map()
 // How many times each fixture record has been read, for one that changes.
 const recordReads = new Map()
@@ -137,6 +142,7 @@ const methods = {
   },
   // A personal space that does not exist until space.create makes it.
   'space.create': (p) => {
+    if (fixture().create_refused) throw { class: 'refused', code: fixture().create_refused, message: 'refused' }
     spaces.add(`at:space/${did}/${p.type}/${p.skey ?? 'self'}`)
     return { space: `at:space/${did}/${p.type}/${p.skey ?? 'self'}`, members: [] }
   },
@@ -148,11 +154,16 @@ const methods = {
       if (!known.includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
       return { uri: `${space}/${did}/${p.collection}/${p.rkey}`, cid: 'bafycopied' }
     }
-    // A space of its own (its own state space) exists once made.
-    if (space.startsWith(`at:space/${did}/town.delve.space.agent/`) && !spaces.has(space)) {
+    // A space of its own (its own state space) exists once made, or where a
+    // test says the town made it (`existing`).
+    if (space.startsWith(`at:space/${did}/town.delve.space.agent/`) && !ownAgentSpaceMade(space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
-    const rkey = `3kfake${written.length}`
+    // A record already at the key asked for.
+    if (p.rkey && written.some((w) => w.space === space && w.collection === p.collection && w.rkey === p.rkey)) {
+      throw { class: 'refused', code: 'RecordAlreadyExists', status: 400, message: 'record exists' }
+    }
+    const rkey = p.rkey ?? `3kfake${written.length}`
     written.push({ rkey, record: p.record, space, collection: p.collection })
     return { uri: `${space}/${did}/${p.collection}/${rkey}`, cid: 'bafyfake' }
   },
@@ -168,7 +179,7 @@ const methods = {
     const space = typeof p.space === 'string' ? p.space : `at:space/${did}/${p.space.type}/${p.space.skey ?? 'self'}`
     // Another account's records a test lists there (a group's space index),
     // by space and collection.
-    const listed = (fixture().lists ?? {})[`${space} ${p.collection}`]
+    const listed = (fixture().lists ?? {})[`${space} ${p.collection ?? "*"}`]
     if (listed) return { records: listed }
     // Another authority's state space a test describes: this account's own
     // records there, from its own repository, which stay readable after the
@@ -183,6 +194,17 @@ const methods = {
         records: written
           .filter((w) => w.space === space)
           .map(({ rkey, record, collection }) => ({ collection, rkey, cid: 'bafyfake', value: record })),
+      }
+    }
+    // Its own agent space: what this helper wrote there, newest first, of
+    // the collection asked for; none until the space is made.
+    if (space.startsWith(`at:space/${did}/town.delve.space.agent/self`)) {
+      if (!ownAgentSpaceMade(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+      return {
+        records: written
+          .filter((w) => w.space === space && (!p.collection || w.collection === p.collection))
+          .reverse()
+          .map(({ rkey, record, collection }) => ({ collection, rkey, cid: keyedCid(record), value: record })),
       }
     }
     // Its own spaces, and its state space under its principal.
@@ -202,6 +224,9 @@ const methods = {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
     keyed.set(`${p.space} ${p.collection} ${p.rkey}`, p.record)
+    // A record of its own agent space, replaced where it was written.
+    const mine = written.find((w) => w.space === p.space && w.collection === p.collection && w.rkey === p.rkey)
+    if (mine) mine.record = p.record
     return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: keyedCid(p.record) }
   },
   'space.records.get': (p) => {
@@ -231,7 +256,8 @@ const methods = {
       return { uri, cid: now.cid, value: now.value }
     }
     if (given) return { uri, cid: given.cid, value: given.value }
-    const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`)
+    const record = keyed.get(`${p.space} ${p.collection} ${p.rkey}`) ??
+      written.find((w) => w.space === p.space && w.collection === p.collection && w.rkey === p.rkey && (p.repo ?? did) === did)?.record
     if (!record) throw { class: 'refused', code: 'RecordNotFound', status: 400, message: 'no such record' }
     return { uri, cid: keyedCid(record), value: record }
   },
