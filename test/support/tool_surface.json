@@ -91,7 +91,8 @@
       "arguments": {
         "agent": "string",
         "candidate": "string",
-        "invite_code": "string"
+        "invite_code": "string",
+        "key_code": "string"
       },
       "required": [
         "agent"
@@ -911,6 +912,13 @@
     "list_notices": {
       "arguments": {
         "limit": "integer",
+        "format": "string"
+      },
+      "required": []
+    },
+    "list_invites": {
+      "arguments": {
+        "include_spent": "boolean",
         "format": "string"
       },
       "required": []

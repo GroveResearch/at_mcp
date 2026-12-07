@@ -101,7 +101,10 @@ defmodule AtMcp.ToolSetTest do
   # chain, who stopped an agent and the delete window; less the retired
   # enroll_agent_key's, set_agent_status's and the old hand-off tools'
   # descriptions, which now only say what replaced them; full set only.
-  @full_bound 144_300
+  # 2026-12-07: +900 for list_invites, a principal's agent invites
+  # (listAgentInvites), and make_code saying it names one of the account's
+  # Town invites for an agent (createAgentInvite); full set only.
+  @full_bound 145_200
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
