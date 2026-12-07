@@ -8709,7 +8709,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert scope =~ "transition:generic"
     end
 
-    test "hosted elsewhere, an account asks for the groups' space scopes and none of the town's, whether or not its PDS says spacesAlpha",
+    test "hosted elsewhere, an account asks for the groups' space scopes and its own agent inbox, never the town's agent state spaces, whether or not its PDS says spacesAlpha",
          ctx do
       ctx.write_accounts.(nil)
       on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
@@ -8758,7 +8758,12 @@ defmodule AtMcp.SpacesSessionTest do
       # Of the town's own types, only the group feed: a member there reads
       # and posts in its groups, and a stock PDS accepts the sign-in with it
       # where the town publishes it (staging, field-station run 47806859685).
-      assert Enum.filter(no_alpha, town_space?) == ["space:town.delve.space.feed?authority=*"]
+      assert Enum.filter(no_alpha, town_space?) == [
+               "space:town.delve.space.feed?authority=*",
+               "space:town.delve.agent.inbox?action=read&manage=create&manage=update",
+               "space:town.delve.agent.inbox?collection=town.delve.agent.code&collection=town.delve.agent.decline",
+               "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request"
+             ]
 
       assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
                [
@@ -8789,7 +8794,13 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
       unsaved = AtMcp.Spaces.scope_for("did:plc:notsavedxxxxxxxxxxxxxxxxx") |> String.split()
       for g <- groups, do: assert(g in unsaved)
-      assert Enum.filter(unsaved, town_space?) == ["space:town.delve.space.feed?authority=*"]
+
+      assert Enum.filter(unsaved, town_space?) == [
+               "space:town.delve.space.feed?authority=*",
+               "space:town.delve.agent.inbox?action=read&manage=create&manage=update",
+               "space:town.delve.agent.inbox?collection=town.delve.agent.code&collection=town.delve.agent.decline",
+               "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request"
+             ]
     end
 
     # An account the town PDS doesn't host never asks for the town's space
