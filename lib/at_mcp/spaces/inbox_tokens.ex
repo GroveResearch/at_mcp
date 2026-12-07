@@ -36,8 +36,8 @@ defmodule AtMcp.Spaces.InboxTokens do
   list, looked at again every 30 minutes, which also finds groups joined
   since.
 
-  Each pass also carries an agent's records into its new state space after
-  it was handed to another principal (`AtMcp.Spaces.carry_agent_state/2`).
+  Each pass also moves an agent's notes from its spaces before the agent
+  model into its own space, once (`AtMcp.Spaces.carry_agent_state/1`).
 
   Whatever the AppView answers, no space gets a token more often than every
   8 minutes, except one at once after the account's session is established

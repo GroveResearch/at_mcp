@@ -104,7 +104,7 @@ defmodule AtMcp.ToolSetTest do
   # Town invites for an agent (createAgentInvite); full set only.
   # 2026-12-07: +5,500 for the agent's own space: the four space record
   # tools and a principal's get_agent_space.
-  @full_bound 150_200
+  @full_bound 150_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

@@ -175,6 +175,8 @@ const methods = {
     if (space.startsWith(`at:space/${did}/town.delve.space.agent/`) && !ownAgentSpaceMade(space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     }
+    // A write the host can't take now, for a key a test names (a pass cut short).
+    if (p.rkey && (fixture().unavailable_keys ?? []).includes(p.rkey)) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host busy' }
     // A record already at the key asked for.
     if (p.rkey && written.some((w) => w.space === space && w.collection === p.collection && w.rkey === p.rkey)) {
       throw { class: 'refused', code: 'RecordAlreadyExists', status: 400, message: 'record exists' }
@@ -202,6 +204,8 @@ const methods = {
     // space is gone, as the Spaces proposal has it.
     const known = fixture().existing
     if (known && space.includes('/town.delve.space.agent/') && !space.startsWith(`at:space/${did}/`)) {
+      // An old space that refuses this account now, where a test says so.
+      if ((fixture().refuse_list ?? []).includes(space)) throw { class: 'refused', code: 'Forbidden', status: 403, message: 'not a member' }
       return { records: (fixture().own ?? {})[space] ?? [] }
     }
     // A group's feed: this account's own records there, from its own repository.
@@ -247,6 +251,10 @@ const methods = {
   },
   'space.records.get': (p) => {
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
+    // Its own agent space, not made yet: no such space.
+    if (String(p.space).startsWith(`at:space/${did}/town.delve.space.agent/self`) && !ownAgentSpaceMade(p.space)) {
+      throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
+    }
     // A space whose host can't be reached (the helper's guard refused it,
     // or it didn't answer), where a test says so.
     if ((fixture().unreachable ?? []).includes(p.space)) {

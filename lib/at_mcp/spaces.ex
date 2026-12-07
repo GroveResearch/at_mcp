@@ -194,7 +194,9 @@ defmodule AtMcp.Spaces do
           # its authority; read as a principal up an agent's chain, and its
           # old spaces from before the agent model read for the move. Town
           # accounts only (a remote agent has no Town space on its own host).
-          "space:town.delve.space.agent?manage=create&manage=update",
+          # Making it only: the town keeps its members and policy, and an
+          # agent's session never changes who can read its space.
+          "space:town.delve.space.agent?manage=create",
           "space:town.delve.space.agent?authority=*&collection=*"
         ]
 
@@ -369,9 +371,6 @@ defmodule AtMcp.Spaces do
   def inbox_reader?, do: Application.get_env(:at_mcp, :town_inbox_reader, true) != false
 
   # --- an agent's notes, in its state space ---
-
-  # An agent's state space (`agent_space_uri/2`), where an agent's notes go.
-  @agent_space "town.delve.space.agent"
 
   @note_fields ~w(text title tags)
   # The note lexicon's limits (`town.delve.notes.note`, in
@@ -7489,39 +7488,15 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # --- an agent's state: one space, its principal's ---
+  # --- an agent's space from before the agent model ---
   #
-  # Each agent's state lives in `town.delve.space.agent`, with its principal
-  # as authority and the agent's DID as key; principal and agent are both
-  # read/write members. The principal's at_mcp makes it after createAgent.
-  # It holds the agent's notes (and any records of its own). An account with
-  # no principal has no state space, and so no notes.
+  # Until the agent model, an agent's state lived in `town.delve.space.agent`
+  # under its principal, keyed by the agent's DID. Its own space now holds it
+  # (`AtMcp.Spaces.AgentSpace`); this URI names the old one, which the move
+  # reads and messages name.
 
-  @doc "The URI of `agent`'s state space under `principal`."
-  def agent_space_uri(principal, agent), do: "at:space/#{principal}/#{@agent_space}/#{agent}"
-
-  defp make_agent_space(session, agent) do
-    principal = Session.did(session)
-
-    case helper(session, "space.create", %{
-           type: @agent_space,
-           skey: agent,
-           policy: "member",
-           members: [
-             %{did: principal, read: true, write: true},
-             %{did: agent, read: true, write: true}
-           ]
-         }) do
-      {:ok, %{"space" => space}} ->
-        space
-
-      {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
-        agent_space_uri(principal, agent)
-
-      {:error, failure} ->
-        %{error: "The place for the agent's notes wasn't made: #{to_failure(failure).message}"}
-    end
-  end
+  @doc "The URI of `agent`'s old state space under `principal`."
+  def agent_space_uri(principal, agent), do: AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
 
   @doc """
   Gives one of this account's agents a new login key and enrolls it at the
@@ -8434,14 +8409,16 @@ defmodule AtMcp.Spaces do
           end
         end
 
-      state = make_agent_space(session, agent)
+      # Its space is its own, and the town keeps its members in step with
+      # its chain: nothing is made or moved here.
+      state = AtMcp.Spaces.AgentSpace.uri(agent)
       old = old_principal(accepted["oldEndorsement"])
       # Its key is suspended: started again here, it gets a new one.
       AtMcp.Spaces.AgentRevocations.mark(principal, agent)
 
       # Each step as it is, read back rather than assumed, and who acts next.
       confirmed = endorsement(session, principal, agent)
-      space_ready = is_binary(state)
+      space_ready = true
 
       {:ok,
        %{
@@ -8450,7 +8427,7 @@ defmodule AtMcp.Spaces do
          endorsement_confirmed: confirmed,
          state_space_ready: space_ready,
          pairing_required: true,
-         records_carried: false,
+         records_carried: true,
          next_steps: handoff_next_steps(agent, confirmed, space_ready, old),
          principal: principal,
          rotation_key: rotation_key,
@@ -8460,11 +8437,10 @@ defmodule AtMcp.Spaces do
          password:
            "not kept: at_mcp gets a fresh one from the PDS when this account must sign in as the agent",
          next:
-           "The agent is stopped until it is paired again: where it runs, its operator runs at_mcp-accounts repair NAME --principal <this account's handle>, and this account enrolls the key that prints (or, to run it on this installation, enroll_agent_key and at_mcp-accounts add-agent NAME --did #{agent}). Once it runs, its at_mcp copies its notes into its new state space and clears them from the old one" <>
+           "The agent is stopped until it is paired again: where it runs, its operator runs at_mcp-accounts repair NAME --principal <this account's handle>, and this account enrolls the key that prints (or, to run it on this installation, enroll_agent_key and at_mcp-accounts add-agent NAME --did #{agent}). Its notes stay in its own space (#{state}), which this account reads with get_agent_space." <>
              if(old,
-               do:
-                 " (#{agent_space_uri(old, agent)}), which goes when #{old}'s account is deleted. #{old} deletes its old endorsement of the agent.",
-               else: "."
+               do: " #{old} deletes its old endorsement of the agent.",
+               else: ""
              )
        }}
     end
@@ -8486,20 +8462,12 @@ defmodule AtMcp.Spaces do
         }
       ),
       if(not space_ready,
-        do: %{
-          who: "this account",
-          step: "make the agent's state space: accept_agent_handoff again (safe to retry)"
-        }
+        do: %{who: "this account", step: "accept_agent_handoff again (safe to retry)"}
       ),
       %{
         who: "the agent's operator",
         step:
           "pair it again where it runs (at_mcp-accounts repair NAME --principal <this account's handle>), then this account enrolls the key that prints"
-      },
-      %{
-        who: "the agent",
-        step:
-          "once it runs, its at_mcp carries its notes into the new state space and clears them from the old one"
       },
       if(old,
         do: %{who: old, step: "delete its old endorsement of the agent"}
@@ -8560,10 +8528,13 @@ defmodule AtMcp.Spaces do
           _ -> []
         end
 
+      # The current principal's old space first: where its notes most
+      # likely are. Each source is tried on its own anyway.
       principals =
         Enum.uniq(
-          AtMcp.Spaces.StateHome.former(did) ++
-            List.wrap(AtMcp.Spaces.StateHome.principal(did)) ++ current
+          current ++
+            List.wrap(AtMcp.Spaces.StateHome.principal(did)) ++
+            AtMcp.Spaces.StateHome.former(did)
         )
 
       AtMcp.Spaces.AgentSpace.migrate(session, principals)

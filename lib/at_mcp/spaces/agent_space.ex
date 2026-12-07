@@ -88,18 +88,21 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         case Spaces.principal_for_agent_space(session) do
           :none ->
-            with {:ok, _} <-
-                   Spaces.helper_for_agent_space(session, "space.create", %{
-                     type: type(),
-                     skey: @key,
-                     # A memberspace, as the town PDS makes an agent's and
-                     # keeps in step with its chain: the authority needs no
-                     # member row, and none is public.
-                     policy: "member",
-                     publishMembers: true,
-                     members: []
-                   }),
-                 do: write.()
+            case Spaces.helper_for_agent_space(session, "space.create", %{
+                   type: type(),
+                   skey: @key,
+                   # A memberspace, as the town PDS makes an agent's and
+                   # keeps in step with its chain: the authority needs no
+                   # member row, and none is public.
+                   policy: "member",
+                   publishMembers: true,
+                   members: []
+                 }) do
+              {:ok, _} -> write.()
+              # Made meanwhile, by another session: write there.
+              {:error, %Failure{detail: "SpaceAlreadyExists"}} -> write.()
+              error -> error
+            end
 
           {:ok, _principal} ->
             {:error,
@@ -178,8 +181,16 @@ defmodule AtMcp.Spaces.AgentSpace do
 
     current =
       case rkey do
-        nil -> {:ok, nil}
-        rkey -> read(session, space, collection, rkey)
+        nil ->
+          {:ok, nil}
+
+        rkey ->
+          case read(session, space, collection, rkey) do
+            # No space yet holds no record: the write below says why, or
+            # (an account with no principal) makes it.
+            {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, nil}
+            other -> other
+          end
       end
 
     with {:ok, current} <- current,
@@ -405,7 +416,9 @@ defmodule AtMcp.Spaces.AgentSpace do
              readable_by: Spaces.readable_by()
            }}
 
-        {:error, %Failure{kind: :refused} = f} ->
+        # Not a member: said as what it is. Any other refusal passes as it is.
+        {:error, %Failure{kind: :refused, detail: d} = f}
+        when d in ["Forbidden", "NotAMember", "AuthRequired", "ScopeMissingError"] ->
           {:error,
            %{
              f
@@ -465,15 +478,24 @@ defmodule AtMcp.Spaces.AgentSpace do
   @doc """
   Copies this account's own records from the spaces its state lived in
   before the agent model (`old_uri/2`: under each principal it was bound to
-  or is now confirmed for, and under itself) into its space (`uri/1`),
-  under the same keys, once. A record already there is never overwritten,
-  and a source copied whole is never read again
-  (`AtMcp.Spaces.StateHome.migrated/1`), so a record the agent deletes in
-  its space stays deleted. Nothing is deleted from the old spaces. Logs a
-  line per account and source.
+  or is now confirmed for, the current one first, and under itself) into its
+  space (`uri/1`), under the same keys, once.
 
-  Answers `{:ok, %{copied: n, sources: [...]}}`, or the first source that
-  couldn't be finished (tried again on the next pass).
+  - A record already there is never overwritten (create-only).
+  - Each record copied is remembered by its source
+    (`AtMcp.Spaces.StateHome.copied!/3`), and a source copied whole is never
+    read again (`migrated/1`), so a record the agent deletes in its space
+    stays deleted, after a pass cut short too.
+  - A record the space record tools would refuse (`com.atproto.*`, past
+    `max_record_bytes/0`), or one the server refuses, is skipped with a log
+    line, never retried forever.
+  - Each source is tried on its own: one that can't be read now doesn't keep
+    the others from moving.
+  - Nothing is deleted from the old spaces. A line is logged per account and
+    source.
+
+  Answers `{:ok, %{copied: n, sources: [...]}}` when every source is done,
+  else the first failure (its sources tried again on the next pass).
   """
   def migrate(session, principals) do
     did = Session.did(session)
@@ -485,17 +507,33 @@ defmodule AtMcp.Spaces.AgentSpace do
       |> Enum.uniq()
       |> Enum.reject(&(&1 == to or &1 in done))
 
-    Enum.reduce_while(sources, {:ok, %{copied: 0, sources: []}}, fn from, {:ok, acc} ->
-      case copy(session, from, to) do
-        {:ok, n} ->
-          :ok = AtMcp.Spaces.StateHome.migrated!(did, from)
-          {:cont, {:ok, %{acc | copied: acc.copied + n, sources: [from | acc.sources]}}}
+    results =
+      for from <- sources do
+        case copy(session, from, to) do
+          {:ok, n} ->
+            :ok = AtMcp.Spaces.StateHome.migrated!(did, from)
+            {:ok, from, n}
 
-        {:error, _} = error ->
-          {:halt, error}
+          {:error, reason} ->
+            {:error, reason}
+        end
       end
-    end)
+
+    case for({:error, reason} <- results, do: reason) do
+      [] ->
+        {:ok,
+         %{
+           copied: Enum.sum(for {:ok, _, n} <- results, do: n),
+           sources: for({:ok, from, _} <- results, do: from)
+         }}
+
+      [first | _] ->
+        {:error, first}
+    end
   end
+
+  # Pages read of one old space, at most: past it, the source isn't done.
+  @max_pages 200
 
   defp copy(session, from, to) do
     did = Session.did(session)
@@ -518,41 +556,69 @@ defmodule AtMcp.Spaces.AgentSpace do
         {:ok, 0}
 
       {:ok, mine} ->
+        copied_before = AtMcp.Spaces.StateHome.copied(did, from)
+
         with {:ok, there} <- own_records_or_none(session, to) do
           present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
 
           result =
-            Enum.reduce_while(mine, {:ok, 0}, fn r, {:ok, n} ->
-              if MapSet.member?(present, "#{r.collection}/#{r.rkey}") do
-                {:cont, {:ok, n}}
-              else
-                write = fn ->
-                  Spaces.helper_for_agent_space(session, "space.records.create", %{
-                    space: to,
-                    collection: r.collection,
-                    rkey: r.rkey,
-                    record: r.value
-                  })
-                end
+            Enum.reduce_while(mine, {:ok, 0, 0}, fn r, {:ok, n, skipped} ->
+              key = "#{r.collection}/#{r.rkey}"
 
-                case write.() |> ensure(session, write) do
-                  {:ok, _} ->
-                    {:cont, {:ok, n + 1}}
+              cond do
+                MapSet.member?(copied_before, key) or MapSet.member?(present, key) ->
+                  {:cont, {:ok, n, skipped}}
 
-                  # Made meanwhile, by an earlier pass: there already.
-                  {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
-                    {:cont, {:ok, n}}
+                not copyable?(r) ->
+                  Logger.warning(
+                    "notes migration for #{did}: skipped #{key} from #{from}: a record the space record tools refuse (com.atproto.*, or past #{@max_record_bytes} bytes)"
+                  )
 
-                  {:error, reason} ->
-                    {:halt, {:error, reason}}
-                end
+                  {:cont, {:ok, n, skipped + 1}}
+
+                true ->
+                  write = fn ->
+                    Spaces.helper_for_agent_space(session, "space.records.create", %{
+                      space: to,
+                      collection: r.collection,
+                      rkey: r.rkey,
+                      record: r.value
+                    })
+                  end
+
+                  case write.() |> ensure(session, write) do
+                    {:ok, _} ->
+                      :ok = AtMcp.Spaces.StateHome.copied!(did, from, key)
+                      {:cont, {:ok, n + 1, skipped}}
+
+                    # Made meanwhile, by an earlier pass: there already.
+                    {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
+                      :ok = AtMcp.Spaces.StateHome.copied!(did, from, key)
+                      {:cont, {:ok, n, skipped}}
+
+                    # The space isn't there yet: the whole source waits.
+                    {:error, %Failure{detail: "SpaceNotFound"} = f} ->
+                      {:halt, {:error, f}}
+
+                    # The server refuses this record for good: skipped, said.
+                    {:error, %Failure{kind: :refused} = f} ->
+                      Logger.warning(
+                        "notes migration for #{did}: skipped #{key} from #{from}: refused (#{Spaces.failure_text_for_agent_space(f)})"
+                      )
+
+                      :ok = AtMcp.Spaces.StateHome.copied!(did, from, key)
+                      {:cont, {:ok, n, skipped + 1}}
+
+                    {:error, reason} ->
+                      {:halt, {:error, reason}}
+                  end
               end
             end)
 
           case result do
-            {:ok, n} ->
+            {:ok, n, skipped} ->
               Logger.info(
-                "notes migration for #{did}: copied #{n} of #{length(mine)} records from #{from} to #{to}; the old ones are kept"
+                "notes migration for #{did}: copied #{n} of #{length(mine)} records from #{from} to #{to}#{if skipped > 0, do: " (#{skipped} skipped)", else: ""}; the old ones are kept"
               )
 
               {:ok, n}
@@ -568,6 +634,16 @@ defmodule AtMcp.Spaces.AgentSpace do
     end
   end
 
+  # What the space record tools would write: never the protocol's own
+  # records, and none past the size cap.
+  defp copyable?(%{collection: c, value: v}) do
+    not String.starts_with?(String.downcase(c), "com.atproto.") and is_map(v) and
+      case Jason.encode(v) do
+        {:ok, json} -> byte_size(json) <= @max_record_bytes
+        _ -> false
+      end
+  end
+
   # The new space not made yet holds nothing; a write there says why.
   defp own_records_or_none(session, space) do
     case own_records(session, space) do
@@ -576,8 +652,9 @@ defmodule AtMcp.Spaces.AgentSpace do
     end
   end
 
-  # Every record this account has in `space`, a page at a time.
-  defp own_records(session, space, cursor \\ nil, acc \\ []) do
+  # Every record this account has in `space`, a page at a time, at most
+  # `@max_pages`; a cursor that repeats, or more pages, isn't a whole read.
+  defp own_records(session, space, cursor \\ nil, acc \\ [], pages \\ 0) do
     case Spaces.helper_for_agent_space(session, "space.records.list", %{
            space: space,
            limit: 100,
@@ -592,8 +669,18 @@ defmodule AtMcp.Spaces.AgentSpace do
                 do: %{collection: collection, rkey: rkey, value: r["value"]}
 
         case page["cursor"] do
-          c when is_binary(c) and c != "" and records != [] -> own_records(session, space, c, acc)
-          _ -> {:ok, acc}
+          c when is_binary(c) and c != "" and records != [] ->
+            if c == cursor or pages + 1 >= @max_pages,
+              do:
+                {:error,
+                 Failure.new(:indeterminate,
+                   detail: :read_cut_off,
+                   message: "#{space} couldn't be read whole (its pages didn't end)"
+                 )},
+              else: own_records(session, space, c, acc, pages + 1)
+
+          _ ->
+            {:ok, acc}
         end
 
       {:error, _} = error ->
@@ -658,13 +745,25 @@ defmodule AtMcp.Spaces.AgentSpace do
 
   defp same_version(cid, %{"cid" => cid}, _collection, _rkey) when is_binary(cid), do: :ok
 
-  defp same_version(cid, got, collection, rkey) when is_binary(cid),
+  defp same_version(cid, %{"cid" => current} = got, collection, rkey)
+       when is_binary(cid) and is_binary(current),
+       do:
+         {:error,
+          Failure.new(:refused,
+            detail: :record_changed,
+            message:
+              "The #{collection} record #{rkey} is now at cid #{got["cid"]}, not #{cid}: it changed since that cid was read, or the cid is wrong. Nothing was written. Read it again with get_space_record, and decide whether to apply your change with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
+          )}
+
+  # A record read back without its version can't be checked: nothing is
+  # written over it.
+  defp same_version(_cid, _got, collection, rkey),
     do:
       {:error,
-       Failure.new(:refused,
-         detail: :record_changed,
+       Failure.new(:indeterminate,
+         detail: :record_version_unreadable,
          message:
-           "The #{collection} record #{rkey} is now at cid #{got["cid"]}, not #{cid}: it changed since that cid was read, or the cid is wrong. Nothing was written. Read it again with get_space_record, and decide whether to apply your change with the new cid. (This check is best-effort: a space's putRecord has no swapRecord.)"
+           "The #{collection} record #{rkey} came back without its cid, so whether it changed can't be told; nothing was written. Try again."
        )}
 
   defp collection_arg(c) when is_binary(c) do

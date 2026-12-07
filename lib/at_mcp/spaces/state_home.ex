@@ -48,7 +48,7 @@ defmodule AtMcp.Spaces.StateHome do
           data,
           did,
           row
-          |> Map.take(["migrated"])
+          |> Map.take(["migrated", "copied"])
           |> Map.merge(%{"principal" => principal, "at" => now, "former" => former})
         )
       end)
@@ -68,7 +68,33 @@ defmodule AtMcp.Spaces.StateHome do
   def migrated!(did, from) when is_binary(did) and is_binary(from) do
     change(fn data ->
       row = Map.get(data, did, %{})
-      Map.put(data, did, Map.put(row, "migrated", Enum.uniq([from | row["migrated"] || []])))
+      copied = Map.delete(row["copied"] || %{}, from)
+
+      Map.put(
+        data,
+        did,
+        row
+        |> Map.put("migrated", Enum.uniq([from | row["migrated"] || []]))
+        |> Map.put("copied", copied)
+      )
+    end)
+  end
+
+  @doc """
+  The `collection/rkey` keys copied from `from` into `did`'s own space while
+  that source isn't done: a record copied once is never copied again, so
+  one the agent deleted after a pass cut short stays deleted.
+  """
+  def copied(did, from) when is_binary(did) and is_binary(from),
+    do: MapSet.new(get_in(row(did), ["copied", from]) || [])
+
+  @doc "Records that `key` (`collection/rkey`) was copied from `from` for `did`."
+  def copied!(did, from, key) when is_binary(did) and is_binary(from) and is_binary(key) do
+    change(fn data ->
+      row = Map.get(data, did, %{})
+      copied = row["copied"] || %{}
+      keys = Enum.uniq([key | copied[from] || []])
+      Map.put(data, did, Map.put(row, "copied", Map.put(copied, from, keys)))
     end)
   end
 
