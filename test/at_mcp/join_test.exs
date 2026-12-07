@@ -172,6 +172,7 @@ defmodule AtMcp.JoinTest do
              handle: "scout.example",
              principal: @principal,
              login_key: @did_key,
+             fingerprint: AtMcp.Pairing.join_code(@agent, @did_key),
              status: "pendingApproval",
              expires_at: "2026-12-11T02:00:00Z",
              tos_hash: "tos-hash"
@@ -210,6 +211,15 @@ defmodule AtMcp.JoinTest do
     assert {:posted, _, body} = Enum.find(msgs, &match?({:posted, _, _}, &1))
     assert body["code"] == "ABCD1234WXYZ"
     refute Map.has_key?(body, "tosSignature")
+  end
+
+  test "a join's key code is over the agent's DID and its key, as the spec's worked example" do
+    did = "did:plc:agentexampleaaaaaaaaaaaa"
+    key = "did:key:zDnaebhtjSgCXgN3uPg8pNTv5CCrxKvR3sZPYpYH3PyTqrgcb"
+    assert AtMcp.Pairing.join_code(did, key) == "DWPJ-X65Z"
+    # Not the key's own fingerprint, which repair and key requests keep.
+    refute AtMcp.Pairing.join_code(did, key) == AtMcp.Pairing.fingerprint(key)
+    refute AtMcp.Pairing.join_code("did:plc:otherexampleaaaaaaaaaaa", key) == "DWPJ-X65Z"
   end
 
   test "what a person gives is read leniently: code and handle, or a bare code" do
@@ -436,6 +446,16 @@ defmodule AtMcp.JoinTest do
     assert result.principal == @principal
     assert result.message =~ "Asked boss.example to let @scout.example in"
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
+    # The key code of the key it signed up with, in the words and field
+    # repair uses: the principal types it on their approval card.
+    code = AtMcp.Pairing.join_code(@agent, @did_key)
+    refute code == AtMcp.Pairing.fingerprint(@did_key)
+    assert code =~ ~r/^[A-Z2-7]{4}-[A-Z2-7]{4}$/
+    assert result.fingerprint == code
+
+    assert result.message =~
+             "Key code: #{code}. Tell @boss.example this code by another channel than the request: they type it on their approval card, and Approve works only when it matches."
+
     assert result.next =~ "setup scout --resume"
     # Its grant is issued now: until it is approved, calls say it waits.
     assert is_map(result.mcp)
@@ -457,7 +477,8 @@ defmodule AtMcp.JoinTest do
              "id" => "scout",
              "principal" => @principal,
              "principal_handle" => "boss.example",
-             "expires_at" => "2026-12-11T02:00:00Z"
+             "expires_at" => "2026-12-11T02:00:00Z",
+             "fingerprint" => code
            }
 
     # Asked again: it says it is waiting, and asks nothing twice.
@@ -482,8 +503,9 @@ defmodule AtMcp.JoinTest do
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     assert {:generated, ^pending_key} = Enum.find(drain(), &match?({:generated, _}, &1))
 
-    # The account was made meanwhile: its handle resolves now.
-    assert {:ok, %{account: %{"did" => @agent}}} =
+    # The account was made meanwhile: its handle resolves now. The retry
+    # asks with the kept key, so its key code is that key's.
+    assert {:ok, %{account: %{"did" => @agent}, fingerprint: code}} =
              AtMcp.AccountSetup.execute(setup_args(path, []),
                pairing: fakes(taken: ["scout.example"]),
                release_root: nil
@@ -494,6 +516,8 @@ defmodule AtMcp.JoinTest do
     refute Enum.any?(msgs, &match?({:generated, _}, &1))
     refute Enum.any?(msgs, &match?({:looked, _}, &1))
     refute File.exists?(pending_key)
+    assert code == AtMcp.Pairing.join_code(@agent, @did_key)
+    assert AtMcp.Join.Pending.get(@agent)["fingerprint"] == code
   end
 
   test "setup refuses a handle the PDS would refuse before any key is made", %{path: path} do
@@ -660,7 +684,7 @@ defmodule AtMcp.JoinTest do
     signed_up(path)
     resume = ["--file", path, "setup", "scout", "--resume"]
 
-    assert {:ok, %{status: "pendingApproval", message: "Still waiting: " <> m}} =
+    assert {:ok, %{status: "pendingApproval", message: "Still waiting: " <> m} = waiting} =
              AtMcp.AccountSetup.execute(resume,
                pairing:
                  fakes(
@@ -672,6 +696,19 @@ defmodule AtMcp.JoinTest do
 
     assert m =~ "@boss.example"
     assert m =~ "2026-12-11T02:00:00Z"
+    assert waiting.fingerprint == AtMcp.Pairing.join_code(@agent, @did_key)
+    assert m =~ "Key code: #{waiting.fingerprint}. Tell @boss.example this code"
+
+    # A record with no key code (from before they were kept) says none.
+    kept = AtMcp.Join.Pending.get(@agent)
+    :ok = AtMcp.Join.Pending.put(@agent, Map.delete(kept, "fingerprint"))
+
+    assert {:ok, %{status: "pendingApproval", message: uncoded} = old} =
+             AtMcp.AccountSetup.execute(resume, pairing: fakes())
+
+    refute Map.has_key?(old, :fingerprint)
+    refute uncoded =~ "Key code"
+    :ok = AtMcp.Join.Pending.put(@agent, kept)
     assert_received {:join_status, %{"did" => @agent}}
     assert AtMcp.Join.Pending.get(@agent)
 
@@ -783,6 +820,8 @@ defmodule AtMcp.JoinTest do
     assert line =~ "waiting for @boss.example to approve it"
     assert line =~ "lapses at 2026-12-11T02:00:00Z"
     assert line =~ "setup scout --resume"
+    # A waiting record with no key code says none.
+    refute line =~ "Key code"
 
     # The same line is what reload and every call to it say, and it isn't
     # tried again by itself.
@@ -798,8 +837,17 @@ defmodule AtMcp.JoinTest do
       AtMcp.Join.Pending.put(@agent, %{
         "id" => "scout",
         "principal" => @principal,
-        "principal_handle" => "boss.example"
+        "principal_handle" => "boss.example",
+        "fingerprint" => "ABCD-EFGH"
       })
+
+    # One that signed up with this release says its key code on every call,
+    # so the agent can tell its person what to type on their approval card.
+    assert {:error, %Failure{detail: "pending_approval", message: coded}} =
+             Join.held(@agent, @service, get_json.({:ok, %{"status" => "pendingApproval"}}))
+
+    assert coded =~
+             "approve it in the app. Key code: ABCD-EFGH. Tell @boss.example this code by another channel than the request: they type it on their approval card, and Approve works only when it matches. Nothing is signed in"
 
     assert {:error, %Failure{kind: :refused, detail: "join_lapsed", message: lapsed}} =
              Join.held(@agent, @service, get_json.({:ok, %{"status" => "lapsed"}}))

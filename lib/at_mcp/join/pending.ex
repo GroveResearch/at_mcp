@@ -1,7 +1,8 @@
 defmodule AtMcp.Join.Pending do
   @moduledoc """
   The agents on this installation that signed up and wait for their principal
-  (`AtMcp.Join`), by DID: who was asked, by which handle, and until when.
+  (`AtMcp.Join`), by DID: who was asked, by which handle, until when, and the
+  key code of its login key (`fingerprint`).
 
   It is its own 0600 file beside the login keys (`joins.json`), not a field in
   the accounts file, so an older at_mcp rolled back to reads the accounts file
@@ -28,9 +29,19 @@ defmodule AtMcp.Join.Pending do
 
   def get(_), do: nil
 
-  @doc "Records `did` as waiting: `entry` holds `principal`, `principal_handle`, `expires_at`, `id`."
+  @doc """
+  Records `did` as waiting: `entry` holds `principal`, `principal_handle`,
+  `expires_at`, `id`, and `fingerprint` (the key code of its login key).
+  """
   def put(did, %{} = entry) when is_binary(did),
-    do: change(&Map.put(&1, did, Map.take(entry, ~w(id principal principal_handle expires_at))))
+    do:
+      change(
+        &Map.put(
+          &1,
+          did,
+          Map.take(entry, ~w(id principal principal_handle expires_at fingerprint))
+        )
+      )
 
   @doc "Forgets `did`: it joined, or its signup was given up."
   def delete(did) when is_binary(did), do: change(&Map.delete(&1, did))

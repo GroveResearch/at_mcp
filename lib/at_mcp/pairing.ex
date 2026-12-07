@@ -218,23 +218,27 @@ defmodule AtMcp.Pairing do
   end
 
   @doc """
-  A join request's key code (`town.delve.agent.requestAgent` naming a
-  principal): the same form over `"<agent DID>|<did:key>"`, as the web
-  computes it from `getJoinStatus`. The DID is made by the server after the
-  key is fixed, so the 40-bit code can't be ground offline from the public
-  key alone, as the key-only form can once `getJoinStatus` shows the key.
-  """
-  def join_code(did, did_key), do: fingerprint(did <> "|" <> did_key)
-
-  @doc """
   A short fingerprint of a login key, for a person to compare on two
   screens: the first 8 characters of the base32 (RFC 4648, no padding) of
   the SHA-256 of its did:key string, as `XXXX-XXXX`. The web page computes
   the same from the link's `key`.
   """
-  def fingerprint(did_key) do
+  def fingerprint(did_key), do: key_code(did_key)
+
+  @doc """
+  The key code of a join request (`setup NAME --principal`): as
+  `fingerprint/1`, but over the UTF-8 string `"<agent DID>|<did:key>"`.
+  `getJoinStatus` shows a pending signup's key to anyone, so a code over
+  the key alone could be ground offline; the DID is made by the PDS after
+  the key is fixed. The approval card checks the code the principal types
+  against the same. `fingerprint/1` stays for `repair` and key requests.
+  """
+  def join_code(did, did_key) when is_binary(did) and is_binary(did_key),
+    do: key_code(did <> "|" <> did_key)
+
+  defp key_code(text) do
     <<a::binary-size(4), b::binary-size(4), _::binary>> =
-      Base.encode32(:crypto.hash(:sha256, did_key), padding: false)
+      Base.encode32(:crypto.hash(:sha256, text), padding: false)
 
     a <> "-" <> b
   end
