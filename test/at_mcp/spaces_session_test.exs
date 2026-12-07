@@ -11263,7 +11263,22 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute_received {:send_request, _}
 
+      # Whether its pair is live can't be read now (no verify answer): a
+      # code is neither refused nor sent, and trying again is said.
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :pairs_unreadable}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      refute_received {:send_request, _}
+
       # A code isn't used when adding a principal: refused, nothing sent.
+      write_fixture(ctx, %{
+        verify: %{"did:plc:principalxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: @me}}}
+      })
+
       assert {:error, %AtMcp.Effects.Failure{detail: :code_not_for_add_principal, message: m}} =
                AtMcp.Effects.spaces(ctx.effects, :request_principal, [
                  mira,
@@ -11723,15 +11738,25 @@ defmodule AtMcp.SpacesSessionTest do
         AtMcp.Spaces.GroupHosts.forget_all()
       end)
 
+      # An agent invite, sent as setup sends it: this is where the person's
+      # PDS reads the code.
       assert {:ok, asked} =
-               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, "hi"])
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 @mira,
+                 " delve-town-abcde-fghij ",
+                 "hi"
+               ])
 
       assert asked.next =~ "agent-of"
       assert asked.next =~ "own identity names them"
 
       assert_received {:elsewhere_send_request,
-                       %{"principal" => @mira, "kind" => "join", "note" => "hi"},
-                       ["Bearer " <> _]}
+                       %{
+                         "principal" => @mira,
+                         "kind" => "join",
+                         "note" => "hi",
+                         "code" => "delve-town-abcde-fghij"
+                       }, ["Bearer " <> _]}
 
       # It claims the town PDS's DID; the token names the host called.
       auds =
