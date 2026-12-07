@@ -502,5 +502,47 @@ defmodule AtMcp.OwnKeyTest do
       assert AtMcp.AccountSetup.said(reason) =~ "own-key NAME --retire-password"
       assert [] = sent()
     end
+
+    test "add-key enrolls only from the password typed for it: never the stored app password, an app-password session or OAuth",
+         ctx do
+      owner = self()
+
+      deps = fn session ->
+        [
+          node_check: fn -> :ok end,
+          password: fn -> "the-account-password\n" end,
+          login: fn handle, password, _ ->
+            send(owner, {:login, handle, password})
+            {:ok, session}
+          end,
+          pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+          key_login: fn did, _ -> {:ok, %{did: did}} end
+        ]
+      end
+
+      # The accounts file holds an app password: it is never what signs in.
+      {:ok, [scout]} = AtMcp.AccountConfig.load(ctx.accounts)
+      assert scout["password"] == "app-password"
+
+      app_pass = %{ctx.session | access_jwt: jwt("com.atproto.appPass")}
+      oauth = struct(ProtoRune.Atproto.OAuth.Session, did: @me, handle: "scout.delve.town")
+
+      for {session, code} <- [{app_pass, :root_password_needed}, {oauth, :app_password_needed}] do
+        assert {:error, %Failure{kind: :refused, detail: ^code}} =
+                 AtMcp.AccountSetup.execute(
+                   ["--file", ctx.accounts, "add-key", "scout"],
+                   deps.(session)
+                 )
+
+        assert_received {:login, "scout.delve.town", "the-account-password"}
+        refute_received {:login, _, "app-password"}
+        # Refused before anything is sent: no enrollKey.
+        assert [] = sent()
+      end
+
+      {:ok, [still]} = AtMcp.AccountConfig.load(ctx.accounts)
+      assert still["password"] == "app-password"
+      refute Map.has_key?(still, "key_file")
+    end
   end
 end
