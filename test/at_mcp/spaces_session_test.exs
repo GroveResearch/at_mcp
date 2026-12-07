@@ -10980,6 +10980,23 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       refute_received {:send_request, _}
+
+      # Its principal is read as endorsing it: still addPrincipal.
+      principal = "did:plc:principalxxxxxxxxxxxxxxx"
+      write_fixture(ctx, %{verify: %{principal => %{found: true, record: %{agent: @me}}}})
+
+      assert {:ok, %{kind: "addPrincipal"}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      # None of them endorses it now: its PDS files a join, and it says so.
+      write_fixture(ctx, %{verify: %{principal => %{found: false}}})
+
+      assert {:ok, %{kind: "join", next: next}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert next =~ "filed this as a join"
+      assert_received {:send_request, %{"kind" => "addPrincipal"}}
+      assert Enum.any?(remembered(), &(&1["kind"] == "join" and &1["to"] == mira))
     end
 
     test "each of sendRequest's refusals of an addPrincipal request has its own code, and nothing is remembered",
@@ -11123,8 +11140,11 @@ defmodule AtMcp.SpacesSessionTest do
         write_fixture(ctx, %{all: %{@my_inbox => records}})
         receive_all()
 
-        assert {:ok, %{kind: "handOn", status: "accepted"}} =
+        assert {:ok, %{kind: "handOn", status: "accepted", next: next}} =
                  AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+        # The other request is named, and which one the PDS acts on.
+        assert next =~ "also held the agent's own addPrincipal request"
 
         assert_received {:agent_route, :accept, %{"agent" => @newcomer} = body}
         refute Map.has_key?(body, "candidate")

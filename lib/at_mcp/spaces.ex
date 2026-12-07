@@ -9340,18 +9340,29 @@ defmodule AtMcp.Spaces do
   # sendRequest takes that only from the account's root credential there,
   # never from service auth or an app password, and writes the request
   # itself (#pds-add-principal). A pair that isn't live is the PDS's to
-  # treat as a join.
+  # treat as a join: when none of them is read as endorsing this account
+  # now, the request is said as the join it becomes (`as_join`).
   defp request_route(session, candidate, []) do
     with {:ok, target} <- person_pds(session, candidate),
          {:ok, via} <- request_via(session, target),
          do: {:ok, via, target}
   end
 
-  defp request_route(session, _candidate, _claimed) do
+  defp request_route(session, _candidate, claimed) do
     with {:ok, names} <- names() do
       case privileged_session(session, names.agent <> ".sendRequest") do
         {:ok, _} ->
-          {:ok, :add_principal, nil}
+          me = Session.did(session)
+
+          # Only a definite no counts: a pair that can't be read now may be
+          # live, and is said as addPrincipal.
+          as_join =
+            Enum.all?(
+              claimed,
+              &(endorsement(session, &1, me) in ["not_endorsed", "proof_invalid"])
+            )
+
+          {:ok, :add_principal, %{as_join: as_join}}
 
         # No session of its key here (an app password only), or one whose
         # fresh sign-in wasn't granted the route: nothing is sent.
@@ -9466,6 +9477,19 @@ defmodule AtMcp.Spaces do
       # Its own session at its own PDS (DPoP for an OAuth session), never
       # service auth, which the PDS refuses for addPrincipal.
       case AtMcp.ATProto.agent_route(own, method, body) do
+        # No pair of this account is live: its PDS files a join, which the
+        # person alone accepts (its answer is the same for both).
+        {:ok, _answer} when checked.target.as_join ->
+          remember_outgoing(me, candidate, "join")
+
+          {:ok,
+           requested(who, candidate, code, nil)
+           |> Map.update!(
+             :next,
+             &("None of the principals this account's identity names endorses it now, so its PDS filed this as a join, not a request for another principal. " <>
+                 &1)
+           )}
+
         {:ok, _answer} ->
           remember_outgoing(me, candidate, "addPrincipal")
 
@@ -10476,7 +10500,7 @@ defmodule AtMcp.Spaces do
      }
      |> put_present(:candidate, candidate)
      |> put_present(:agent_space, notes)
-     |> Map.put(:next, approved_next(status, request, candidate))}
+     |> Map.put(:next, approved_next(status, request, candidate) <> shadowed_note(request))}
   end
 
   defp final_refusal(session, f, agent, candidate, endorsed, kind) do
@@ -10512,7 +10536,11 @@ defmodule AtMcp.Spaces do
   defp request_for(requests, agent, candidate) do
     matching = Enum.filter(requests, &(&1.agent == agent and &1[:candidate] == candidate))
 
-    case Enum.find(matching, &(&1.kind == "handOn")) || List.first(matching) do
+    hand_on = Enum.find(matching, &(&1.kind == "handOn"))
+    shadowed = if hand_on, do: Enum.find(matching, &(&1.kind != "handOn"))
+
+    case (hand_on && put_present(hand_on, :shadowed, shadowed && shadowed.kind)) ||
+           List.first(matching) do
       nil ->
         {:error,
          Failure.new(:refused,
@@ -10726,6 +10754,15 @@ defmodule AtMcp.Spaces do
         end
     end
   end
+
+  # Both a principal's handOn and the agent's own request were in the inbox
+  # under its key: the PDS acts on the hand-off when its writer is a live
+  # principal hosted there, else on the agent's own request.
+  defp shadowed_note(%{shadowed: kind}) when is_binary(kind),
+    do:
+      " Your inbox also held the agent's own #{kind} request under the same key. Its PDS acts on the hand-off when the principal offering it is still a live principal hosted there (so that principal leaves), and otherwise on the agent's #{kind} request; get_principals says which happened."
+
+  defp shadowed_note(_request), do: ""
 
   defp approved_next("awaitingApproval", _request, _candidate),
     do:
