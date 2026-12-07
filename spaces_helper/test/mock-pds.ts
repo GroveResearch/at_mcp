@@ -18,6 +18,8 @@ export type MockPds = {
   revokeKey(): void
   /** Pauses the agent, as the PDS does while its principal's account is deactivated: nothing revoked. */
   pause(paused: boolean): void
+  /** A stop's description, as the PDS refuses a stopped account's key (AgentStopped), or null. */
+  stop(description: string | null): void
   switchOff(off: boolean): void
   previews: number
   consents: number
@@ -75,6 +77,7 @@ export async function startMockPds(): Promise<MockPds> {
   const otherDid = 'did:plc:otheraccountaaaaaaaaaaaa'
   let enrolled: string | null = null
   let paused = false
+  let stopped: string | null = null
   let switchedOff = false
   const requests = new Map<string, { params: URLSearchParams; used: boolean }>()
   const codes = new Map<string, { scope: string; clientId: string; redirect: string; challenge: string; sub?: string }>()
@@ -240,6 +243,7 @@ export async function startMockPds(): Promise<MockPds> {
     const jkt = await calculateJwkThumbprint(jwk, 'sha256')
     if ((wp.cnf as { jkt?: string })?.jkt !== jkt) return send(401, { error: 'invalid_token' })
     if (paused) return send(401, { error: 'AgentPaused', error_description: "This agent is paused: its principal's account is deactivated" })
+    if (stopped) return send(401, { error: 'AgentStopped', error_description: stopped })
     if (jkt !== enrolled) return send(401, { error: 'invalid_token', error_description: 'key not enrolled' })
     const hint = p.get('login_hint')
     if (hint && hint !== handle && hint !== did) return send(403, { error: 'access_denied' })
@@ -322,6 +326,7 @@ export async function startMockPds(): Promise<MockPds> {
     handle,
     enroll: (jkt: string) => (enrolled = jkt),
     pause: (p: boolean) => void (paused = p),
+    stop: (d: string | null) => void (stopped = d),
     switchOff: (o: boolean) => void (switchedOff = o),
     revokeKey: () => {
       enrolled = null

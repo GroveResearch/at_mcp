@@ -258,6 +258,23 @@ test('a key the PDS refuses is auth_refused, and says a principal may have repla
   assert.match(out.error.message, /principal may have stopped the agent or replaced its key, or its server.s operators may have taken the account down/)
 })
 
+test('a stopped account\'s key refusal carries who stopped it and since when, as the PDS says it', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.stop('This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)')
+  try {
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.equal(out.error.data.class, 'auth_refused')
+    assert.equal(out.error.data.code, 'key_refused')
+    assert.match(out.error.message, /\(AgentStopped\): This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z/)
+  } finally {
+    pds.stop(null)
+  }
+})
+
 test('a paused agent (its principal deactivated) is refused AgentPaused, not key_refused, and keeps its key', async () => {
   const keyFile = join(dir, 'agent.json')
   pds.pause(true)
