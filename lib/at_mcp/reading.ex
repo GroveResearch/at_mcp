@@ -1176,6 +1176,7 @@ defmodule AtMcp.Reading do
           [
             inbox,
             if(is_binary(result["inbox_note"]), do: literal(result["inbox_note"])),
+            if(is_binary(result["unread_note"]), do: literal(result["unread_note"])),
             if(is_binary(result["notice"]), do: literal(result["notice"]))
           ],
         :blank

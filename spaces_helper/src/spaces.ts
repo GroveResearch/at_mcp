@@ -14,6 +14,7 @@ import {
   personalspace,
   type SpaceReader,
 } from '@atproto/lex-space'
+import { XrpcResponseError } from '@atproto/lex-client'
 import { createDidResolver, DidCacheMemory } from '@atproto-labs/did-resolver'
 import { createHash } from 'node:crypto'
 import { classify } from './classify.ts'
@@ -296,12 +297,32 @@ export class Spaces {
     })
   }
 
-  /** Every record of every writer, verified, up to `limit`. */
-  async all(did: string, space: SpaceArg, { limit = 200 }: { limit?: number } = {}) {
+  /**
+   * Every record of every writer, verified, up to `limit`. With
+   * `untrusted` (a publicWrite space: an invite inbox, an agent inbox),
+   * each writer is read on its own (`readWriters`): one whose host refuses
+   * or fails is skipped and reported, never failing the read, and a read
+   * fetches at most `maxWriters` of them, newest first, within `timeoutMs`.
+   */
+  async all(
+    did: string,
+    space: SpaceArg,
+    { limit = 200, untrusted = false, maxWriters, timeoutMs }: { limit?: number; untrusted?: boolean; maxWriters?: number; timeoutMs?: number } = {},
+  ) {
     return this.#on(did, space, async (s) => {
       const records: unknown[] = []
       let more = false
-      for await (const r of s.allRecords()) {
+      const read = untrusted
+        ? await readWriters(s as unknown as WriterSource, {
+            maxWriters,
+            timeoutMs,
+            limit,
+            owner: this.#uri(did, space).uri.split('/')[1],
+            hostOf: (repo) => this.#hostOf(repo, false),
+          })
+        : undefined
+      const source = read ? read.records : s.allRecords()
+      for await (const r of source as AsyncIterable<ReadRecord> | Iterable<ReadRecord>) {
         if (records.length >= limit) {
           more = true
           break
@@ -320,7 +341,8 @@ export class Spaces {
           ...(r.valid ? {} : { error: String((r as { error?: unknown }).error) }),
         })
       }
-      return { records, more }
+      if (!read) return { records, more }
+      return { records, more: more || read.capped > 0 || read.truncated, writers: read.writers, skipped: read.skipped, unread: read.unread, capped: read.capped }
     })
   }
 
@@ -466,4 +488,178 @@ export function pdsOf(did: string, doc: { service?: unknown }): string | undefin
     }
   }
   return undefined
+}
+
+type ReadRecord = { repo: string; collection: string; rkey?: string; cid?: unknown; record: unknown; valid: boolean; error?: unknown }
+
+/** What `readWriters` needs of a SpaceReader (lex-space), so tests can stand in for it. */
+export type WriterSource = {
+  writers(options: { signal?: AbortSignal }): AsyncIterable<{ $type?: string; repo: string; spaceRev?: string }>
+  getRepoSnapshot(options: { repo: string; signal?: AbortSignal }): Promise<{ records: { collection: string; rkey: string; cid: unknown; record: unknown }[] }>
+  collectionSchema(collection: string): { safeValidate(value: unknown): { success: boolean; value?: unknown; reason?: unknown } }
+}
+
+/**
+ * How much one read of a publicWrite space may fetch: anyone can become a
+ * writer there by writing one record, so a flood of writers, or writers on
+ * hosts that stall or refuse, must neither fail the read nor make it slow
+ * (#at-mcp-cold-path, muse's inbox, 2026-12-07). The newest writers come
+ * first; the rest are counted (`unread`), not fetched.
+ */
+export const UNTRUSTED_READ = { maxWriters: 50, perWriter: 5, perWriterMs: 8_000, hostLookupMs: 2_000, timeoutMs: 15_000, concurrency: 4 }
+
+// A writer lex-space's allRecords skips too: its repo holds nothing readable.
+const GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated']
+
+// Only valid records are kept, at most `perWriter` of each writer, its newest
+// by `createdAt`: a writer is anyone, and the newest writers are read first,
+// so one writer serving hundreds of records must not fill the read's `limit`
+// and push real groups' invites out (security review of #508). A writer with
+// more is counted (`capped`), and the read says so (`more`). Each repo is
+// dropped once its records are taken, so at most `concurrency` repos are held
+// at once. The space's own authority (`owner`: the account, whose declines
+// and codes live in its agent inbox) is read first and whole, outside both
+// caps (code review of #508): its records are the ones that must never be
+// crowded out.
+
+/**
+ * Reads each writer of a space on its own, as lex-space's allRecords does
+ * (the writer set, then each repo fetched in full and verified), except that
+ * a writer whose DID doesn't resolve (no identity at the PLC directory, no
+ * PDS in its document, a document that can't be fetched), or whose host
+ * refuses, fails, stalls or answers a repo that doesn't verify, is skipped and reported (`skipped`, with its host and the error),
+ * instead of failing the whole read. Records are classified as allRecords
+ * classifies them: of a collection the space type declares, and valid
+ * against its schema.
+ */
+export async function readWriters(
+  s: WriterSource,
+  {
+    maxWriters = UNTRUSTED_READ.maxWriters,
+    timeoutMs = UNTRUSTED_READ.timeoutMs,
+    perWriterMs = UNTRUSTED_READ.perWriterMs,
+    perWriter = UNTRUSTED_READ.perWriter,
+    hostLookupMs = UNTRUSTED_READ.hostLookupMs,
+    concurrency = UNTRUSTED_READ.concurrency,
+    limit = Infinity,
+    owner = undefined,
+    hostOf = async () => undefined,
+  }: {
+    maxWriters?: number
+    timeoutMs?: number
+    perWriterMs?: number
+    perWriter?: number
+    hostLookupMs?: number
+    concurrency?: number
+    limit?: number
+    owner?: string
+    hostOf?: (repo: string) => Promise<string | undefined>
+  } = {},
+) {
+  const deadline = AbortSignal.timeout(timeoutMs)
+  // A repo listed again was updated while listing: its last entry is current.
+  const latest = new Map<string, { $type?: string; repo: string }>()
+  for await (const entry of s.writers({ signal: deadline })) {
+    latest.delete(entry.repo)
+    latest.set(entry.repo, entry)
+  }
+  const all = [...latest.values()].filter((e) => !String(e.$type ?? '').endsWith('#repoRemoved')).map((e) => e.repo)
+  const own = owner !== undefined && all.includes(owner)
+  // Listed in ascending spaceRev: the newest writers last, read first; the
+  // owner first of all, and not counted against maxWriters.
+  const others = all.filter((r) => r !== owner).reverse()
+  const queue = [...(own ? [owner as string] : []), ...others.slice(0, maxWriters)]
+  const skipped: { repo: string; host?: string; error: string }[] = []
+  const records: ReadRecord[] = []
+  let capped = 0
+  let unread = others.length - Math.min(others.length, maxWriters)
+  while (queue.length) {
+    if (deadline.aborted) {
+      unread += queue.length
+      break
+    }
+    const batch = queue.splice(0, concurrency)
+    await Promise.all(
+      batch.map(async (repo) => {
+        try {
+          const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
+          const valid: ReadRecord[] = []
+          for (const r of snap.records) {
+            const c = classifyRecord(s, r.collection, r.record)
+            if (c.valid) valid.push({ ...r, repo, ...c })
+          }
+          if (repo === owner) {
+            records.unshift(...valid)
+          } else {
+            valid.sort((a, b) => createdAt(b).localeCompare(createdAt(a)))
+            if (valid.length > perWriter) capped++
+            records.push(...valid.slice(0, perWriter))
+          }
+        } catch (err) {
+          const code = (err as { error?: unknown }).error
+          if (err instanceof XrpcResponseError && typeof code === 'string' && GONE.includes(code)) return
+          // The account's own repo is its own PDS's: a failure there fails
+          // the read, as listWriters' does, never a silent loss of its
+          // declines and codes (code review of #508).
+          if (repo === owner) throw err
+          // A DID that didn't resolve has no host to look up; any other
+          // lookup is held to its own short wait and the read's deadline.
+          const didFailed = typeof (err as { code?: unknown }).code === 'string' && String((err as { code: string }).code).startsWith('did-')
+          const host = didFailed || deadline.aborted
+            ? undefined
+            : await Promise.race([
+                hostOf(repo).catch(() => undefined),
+                new Promise<undefined>((done) => setTimeout(done, hostLookupMs, undefined)),
+              ])
+          // A writer's DID document and host are anyone's to write: what
+          // they say is bounded and kept to one line before it is logged.
+          skipped.push({ repo, host: host === undefined ? undefined : oneLine(host), error: oneLine(describe(err)) })
+        }
+      }),
+    )
+  }
+  // Newest writers first; within the cap of valid records per writer, the
+  // read's limit can be reached only by maxWriters × perWriter records.
+  return { records: records.slice(0, limit), writers: all.length, skipped, unread, capped, truncated: records.length > limit }
+}
+
+const createdAt = (r: ReadRecord) => {
+  const v = (r.record as { createdAt?: unknown } | null)?.createdAt
+  return typeof v === 'string' ? v : ''
+}
+
+function classifyRecord(s: WriterSource, collection: string, value: unknown): { valid: boolean; record: unknown; error?: unknown } {
+  const $type = value && typeof value === 'object' ? (value as { $type?: unknown }).$type : undefined
+  if ($type !== collection) return { valid: false, record: value, error: `$type ${String($type)} isn't its collection ${collection}` }
+  let schema
+  try {
+    schema = s.collectionSchema(collection)
+  } catch {
+    return { valid: false, record: value, error: `${collection} isn't a collection of this space type` }
+  }
+  const r = schema.safeValidate(value)
+  return r.success ? { valid: true, record: r.value } : { valid: false, record: value, error: r.reason }
+}
+
+// Control characters (C0, DEL, C1), line and paragraph separators, and
+// bidirectional overrides and isolates: what could split a log line or make
+// it read other than it is.
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').slice(0, 200)
+}
+
+// What a writer's host said, short: its XRPC error and status, or the kind of failure.
+function describe(err: unknown): string {
+  const e = err as { error?: unknown; status?: unknown; name?: unknown; message?: unknown }
+  if (typeof e?.error === 'string') return typeof e.status === 'number' ? `${e.status} ${e.error}` : e.error
+  // The writer's DID didn't resolve (@atproto/did's DidError: a PLC 404, a
+  // document that couldn't be fetched or read), before any host was asked.
+  const code = (err as { code?: unknown })?.code
+  if (typeof code === 'string' && code.startsWith('did-')) {
+    const m = typeof e.message === 'string' ? e.message : ''
+    return `its DID didn't resolve (${code}${typeof e.status === 'number' ? ` ${e.status}` : ''}: ${m})`.slice(0, 200)
+  }
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'no answer in time'
+  const m = typeof e?.message === 'string' ? e.message : String(err)
+  return `${typeof e?.name === 'string' ? e.name + ': ' : ''}${m}`.slice(0, 200)
 }
