@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/release_version.sh takes a good tag's version and refuses a bad tag,
-# a commit off main and one with no passing run, with `gh` replaced by a stub
-# that answers as GitHub would.
+# a commit off main (or its own protected release branch) and one with no
+# passing run there, with `gh` replaced by a stub that answers as GitHub would.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,14 +10,22 @@ stub=$(mktemp -d)
 trap 'rm -rf "$stub"' EXIT
 
 # The stub answers `gh api .../tags` with $TAGS (space-separated, one per
-# line out), `gh api .../compare/...` with $COMPARE and `gh run list` with
-# $RUN, each already filtered as the script's --jq would leave it.
+# line out), `gh api .../compare/main...` with $COMPARE,
+# `.../compare/release/...` with $COMPARE_RELEASE, `.../rules/branches/...`
+# with $RULES (each already filtered as the script's --jq would leave it),
+# and `gh run list` with $RUNS, the JSON GitHub gives, which the script
+# filters itself. $RUN=N is short for one merge-queue run of main.
 cat >"$stub/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   api\ */tags) for t in ${TAGS:-}; do echo "$t"; done ;;
-  api\ *) echo "$COMPARE" ;;
-  run\ *) echo "$RUN" ;;
+  api\ */compare/main...*) echo "$COMPARE" ;;
+  api\ */compare/release/*) [ -n "${COMPARE_RELEASE:-}" ] || exit 1; echo "$COMPARE_RELEASE" ;;
+  api\ */rules/branches/*) echo "${RULES:-}" ;;
+  run\ *)
+    if [ -n "${RUNS:-}" ]; then echo "$RUNS"
+    elif [ -n "${RUN:-}" ]; then echo "[{\"databaseId\":$RUN,\"event\":\"merge_group\",\"headBranch\":\"gh-readonly-queue/main/pr-1-abc\"}]"
+    else echo "[]"; fi ;;
   *) exit 2 ;;
 esac
 EOF
@@ -60,6 +68,27 @@ check "refuses a commit of main with no passing run" 1 "" \
   GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 COMPARE=identical RUN= -- --from-green-main
 check "refuses a bad tag before asking GitHub" 1 "" \
   GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2 COMPARE=identical RUN=42 -- --from-green-main
+
+# A release branch, release/X.Y, for a line cut apart from main: the tag's
+# own X.Y, protected as main is, with a passing run on that branch.
+dispatched='[{"databaseId":7,"event":"workflow_dispatch","headBranch":"release/0.5"}]'
+queued='[{"databaseId":8,"event":"merge_group","headBranch":"gh-readonly-queue/release/0.5/pr-9-abc"}]'
+check "a green commit of a protected release/0.5 is released as 0.5.0" 0 "RELEASE_VERSION=0.5.0" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.5.0 COMPARE=ahead COMPARE_RELEASE=identical "RULES=pull_request" "RUNS=$dispatched" -- --from-green-main
+check "one that passed release/0.5's merge queue too" 0 "RELEASE_VERSION=0.5.1" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.5.1 COMPARE=diverged COMPARE_RELEASE=behind "RULES=deletion merge_queue" "RUNS=$queued" -- --from-green-main
+check "refuses a release branch no ruleset protects" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.5.0 COMPARE=ahead COMPARE_RELEASE=identical "RULES=deletion non_fast_forward" "RUNS=$dispatched" -- --from-green-main
+check "refuses a commit on another line's release branch" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.6.0 COMPARE=ahead "RULES=pull_request" "RUNS=$dispatched" -- --from-green-main
+check "refuses a release-branch commit whose passing run was on main" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.5.0 COMPARE=ahead COMPARE_RELEASE=identical "RULES=pull_request" RUN=42 -- --from-green-main
+check "refuses a main commit whose only passing run was on a release branch" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 COMPARE=identical "RUNS=$dispatched" -- --from-green-main
+check "refuses a run requested on another branch" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 COMPARE=identical 'RUNS=[{"databaseId":5,"event":"workflow_dispatch","headBranch":"feature"}]' -- --from-green-main
+check "refuses a pull request's run" 1 "" \
+  GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 COMPARE=identical 'RUNS=[{"databaseId":5,"event":"pull_request","headBranch":"main"}]' -- --from-green-main
 
 # After v0.2.11 (the pushed tag itself is listed too, and build-named and
 # other tags are not release tags), only the next patch, minor or major.

@@ -10,9 +10,13 @@
 # the build is mix.exs's development version.
 #
 # With --from-green-main, a tag is refused unless its commit (GITHUB_SHA) is
-# on main and a run of the `check` workflow passed for it in the merge queue
-# (or a run requested on main), so only a commit that passed everything is
-# released, and unless its version is the next patch, minor or major after
+# on main, or on its own release branch `release/X.Y` (v0.5.0 on
+# release/0.5, for a line cut apart from main), and a run of the `check`
+# workflow passed for it in that branch's merge queue or on request on that
+# branch, so only a commit that passed everything is released. A release
+# branch counts only while a ruleset makes it take changes by pull request or
+# merge queue, as main does, so nobody publishes by pushing to it. And a tag
+# is refused unless its version is the next patch, minor or major after
 # the newest other `vX.Y.Z` tag (after v0.2.11: v0.2.12, v0.3.0 or v1.0.0). A
 # published version cannot really be taken back (Hex keeps it, a server may
 # have fetched it), so a typo such as v0.2.21 or v0.21.0 stops here. That asks GitHub (gh, with
@@ -52,24 +56,42 @@ if [ "${1:-}" = --from-green-main ]; then
     esac
   fi
 
-  # `behind` or `identical`: the commit is main or an ancestor of it.
-  status=$(gh api "repos/$repo/compare/main...$sha" --jq .status)
-  case "$status" in
-    identical | behind) ;;
-    *)
-      echo "$tag is on $sha, which is not on main (compared with main: $status); tag a commit of main" >&2
-      exit 1
-      ;;
-  esac
+  # `behind` or `identical`: the commit is the branch's head or an
+  # ancestor of it.
+  on_branch() {
+    local status
+    status=$(gh api "repos/$repo/compare/$1...$sha" --jq .status 2>/dev/null) || return 1
+    case "$status" in identical | behind) return 0 ;; *) return 1 ;; esac
+  }
 
-  run=$(gh run list --repo "$repo" --workflow check --commit "$sha" --status success \
-    --limit 50 --json databaseId,event,headBranch \
-    --jq '[.[] | select(.event == "merge_group" or (.event == "workflow_dispatch" and .headBranch == "main"))][0].databaseId // empty')
-  if [ -z "$run" ]; then
-    echo "no run of check passed for $sha in the merge queue or on request on main; tag a commit of main that passed the merge queue, or run check on main (gh workflow run check --ref main) and tag once it passes" >&2
+  release_branch="release/${version%.*}"
+  if on_branch main; then
+    branch=main
+  elif on_branch "$release_branch"; then
+    branch=$release_branch
+    rules=$(gh api "repos/$repo/rules/branches/$release_branch" --jq '[.[].type] | join(" ")')
+    case " $rules " in
+      *" pull_request "* | *" merge_queue "*) ;;
+      *)
+        echo "$tag is on $release_branch, which no ruleset makes take changes by pull request or merge queue (its rules: ${rules:-none}); a maintainer protects release/* as main is before anything is released from it" >&2
+        exit 1
+        ;;
+    esac
+  else
+    echo "$tag is on $sha, which is on neither main nor $release_branch; tag a commit of main, or of $release_branch for a line cut apart from main" >&2
     exit 1
   fi
-  echo "$tag: $sha is on main and passed check in run $run" >&2
+
+  # A passing run for this commit in the branch's merge queue
+  # (gh-readonly-queue/<branch>/...), or one requested on the branch.
+  run=$(gh run list --repo "$repo" --workflow check --commit "$sha" --status success \
+    --limit 50 --json databaseId,event,headBranch |
+    jq -r --arg b "$branch" '[.[] | select((.event == "merge_group" and (.headBranch | startswith("gh-readonly-queue/" + $b + "/"))) or (.event == "workflow_dispatch" and .headBranch == $b))][0].databaseId // empty')
+  if [ -z "$run" ]; then
+    echo "no run of check passed for $sha in $branch's merge queue or on request on $branch; tag a commit that passed the merge queue, or run check there (gh workflow run check --ref $branch) and tag once it passes" >&2
+    exit 1
+  fi
+  echo "$tag: $sha is on $branch and passed check in run $run" >&2
 fi
 
 echo "RELEASE_VERSION=$version"

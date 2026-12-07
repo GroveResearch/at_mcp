@@ -212,11 +212,23 @@ CI then:
 
 1. checks the tag's form, `vX.Y.Z`, and that it follows the newest release as
    the next patch, minor or major version
-2. checks the commit is on `main` with a passing `check` run
+2. checks the commit is on `main` (or its own protected `release/X.Y`) with a
+   passing `check` run there
 3. builds the Linux and macOS releases as that version and checks each one
 4. upgrades the newest published release to the candidate and rolls back
 5. publishes the GitHub release once both platforms pass
 6. publishes the Hex package and its documentation
+
+**A line cut apart from main.** When a release must come from commits that
+aren't on main yet (a line held for a coordinated cutover, while main
+keeps its own patch releases), push that line as `release/X.Y` and tag its
+`vX.Y.Z` there. CI takes it under the same rule as main: the tag's commit
+on `release/X.Y` for its own X.Y, with a passing `check` run on that branch
+(`gh workflow run check --ref release/X.Y`, or its merge queue), and the
+version the next after the newest tag. A release branch counts only while
+a repository ruleset makes `release/*` take changes by pull request or merge
+queue, as main does: a maintainer sets that up once. Merge the line back
+into main afterwards.
 
 If the run fails before publishing, delete the tag with
 `git push origin :refs/tags/v0.3.0` and tag again. If the GitHub release

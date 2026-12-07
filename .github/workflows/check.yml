@@ -31,8 +31,9 @@ name: check
 # publishes X.Y.Z (scripts/release_version.sh sets RELEASE_VERSION, which
 # mix.exs reads), and nothing in the repository is changed to cut one.
 # `release` and `macos` refuse any other tag, and a tag on a commit that is
-# not on main or has no passing run of this workflow in the merge queue (or a
-# requested run on main), before anything is built. Both advertised platforms must pass before a
+# on neither main nor its own protected `release/X.Y` branch, or has no
+# passing run of this workflow in that branch's merge queue (or a requested
+# run on that branch), before anything is built. Both advertised platforms must pass before a
 # release can be created or updated.
 # macOS runs only on a tag or on request because macOS runner minutes cost ten
 # times Linux's.
