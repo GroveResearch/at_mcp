@@ -150,6 +150,7 @@ defmodule AtMcp.SpacesSessionTest do
 
               case Application.get_env(:at_mcp, key) do
                 nil -> {501, %{error: "MethodNotImplemented", message: "Method Not Implemented"}}
+                {status, error, message} -> {status, %{error: error, message: message}}
                 {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
                 %{} = answer -> {200, answer}
               end
@@ -10717,8 +10718,7 @@ defmodule AtMcp.SpacesSessionTest do
       for {answer, code, words} <- [
             {{400, "NoInviteAvailable"}, :no_invite_available, "no Town invite free"},
             {{403, "RootCredentialRequired"}, :root_credential_required, "never an app password"},
-            {{429, "RateLimitExceeded"}, :rate_limited, "limiting agent invites"},
-            {nil, :agent_invites_not_served, "agent model is off"}
+            {{429, "RateLimitExceeded"}, :rate_limited, "limiting agent invites"}
           ] do
         if answer,
           do: Application.put_env(:at_mcp, :spaces_session_test_agent_invite, answer),
@@ -10733,6 +10733,44 @@ defmodule AtMcp.SpacesSessionTest do
       end
 
       refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
+
+    # A PDS without agent invites (before delvetown-atproto #556): the code
+    # the app's Create makes there, its hash in the agent inbox. Both ways a
+    # PDS shows it doesn't serve createAgentInvite: it says so, or it passes
+    # the unknown method on to the AppView, whose service-auth check refuses
+    # it (the flip PDS, field-station run 47940515724).
+    test "make_code falls back to a 12-character inbox code where the PDS doesn't serve agent invites",
+         ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
+      for answer <- [
+            nil,
+            {400, "InvalidRequest",
+             "Service auth for town.delve.agent.createAgentInvite needs a full session or an explicit rpc:town.delve.agent.createAgentInvite?aud=did:web:appview.example#bsky_appview grant"}
+          ] do
+        if answer,
+          do: Application.put_env(:at_mcp, :spaces_session_test_agent_invite, answer),
+          else: Application.delete_env(:at_mcp, :spaces_session_test_agent_invite)
+
+        before = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
+
+        assert {:ok, made} = AtMcp.Effects.spaces(ctx.effects, :make_code, []), inspect(answer)
+        assert AtMcp.Join.code?(made.code), made.code
+        assert is_binary(made.uri)
+        assert made.next =~ "--principal"
+        assert made.next =~ "--code #{made.code}"
+
+        created =
+          calls(ctx.log)
+          |> Enum.filter(&(&1["method"] == "space.records.create"))
+          |> Enum.drop(before)
+
+        assert [%{"params" => %{"collection" => "town.delve.agent.code", "record" => record}}] =
+                 created
+
+        assert record["codeHash"] == AtMcp.Join.code_hash(made.code)
+      end
     end
 
     test "list_invites lists the agent invites with where each stands, spent ones when asked",

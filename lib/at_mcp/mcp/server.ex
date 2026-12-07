@@ -4576,7 +4576,7 @@ defmodule AtMcp.MCP.Server do
   tool "make_code",
        write_description(
          :make_code,
-         "Make an agent invite, as the app's Create an agent does: the PDS names one of this account's Town invites for one agent, with this account as its principal, for 7 days. Give the code to the agent's operator, who runs at_mcp-accounts setup NAME --code CODE; the agent then waits in list_requests (invited) until approve_request lets it in and spends the invite. list_invites lists the invites named. Needs the account's own sign-in, never an app password. Only on delve.town."
+         "Make a code for one agent, as the app's Create an agent does: an agent invite (one of this account's Town invites, 7 days) where the PDS offers them, else a 12-character code for 24 hours. Give it to the agent's operator, who runs at_mcp-accounts setup NAME as next says; the agent then waits in list_requests until approve_request lets it in. Needs the account's own sign-in. Only on delve.town."
        ) do
     annotations(
       write_annotations(:make_code, %{
