@@ -62,7 +62,10 @@ const methods = {
       n++
       issuedTtl = 3600
     }
-    return creds(p.did)
+    // A sign-in for a wider scope the PDS refused, where a test says so: the
+    // session it has is answered, with why.
+    const widen = fixture().widen_refused
+    return widen ? { ...creds(p.did), widenRefused: widen } : creds(p.did)
   },
   'oauth.login': async (p) => {
     // A login that takes a while, or one the PDS limits, where a test says so.
@@ -122,6 +125,22 @@ const methods = {
     throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
   },
   'space.delegationToken': (p) => {
+    // A session without a scope on the space's type, as a PDS refuses it,
+    // where a test says so (scope_checked).
+    const [, authority, type] = p.space.split('/')
+    // Another authority's space is read only with an any-authority token
+    // that reads: `action=read`, or no collection limit. A token that only
+    // writes one collection there (a request) gives no delegation.
+    const reads = (t) => {
+      const q = new URLSearchParams(t.split('?')[1] ?? '')
+      const cols = q.getAll('collection')
+      const acts = q.getAll('action')
+      return q.getAll('authority').includes('*') && (acts.length === 0 || acts.includes('read')) && (acts.includes('read') || cols.length === 0 || cols.includes('*'))
+    }
+    const covers = (t) => t.startsWith(`space:${type}?`) && (authority === did || reads(t))
+    if (fixture().scope_checked && !currentScope.split(' ').some(covers)) {
+      throw { class: 'refused', code: 'ScopeMissing', status: 403, message: `Missing required scope "space:${type}"` }
+    }
     // This account's own spaces exist once made; another authority's (a
     // group's) are taken to exist.
     if (p.space.startsWith(`at:space/${did}/`) && !spaces.has(p.space)) {

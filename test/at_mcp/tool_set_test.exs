@@ -87,7 +87,16 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-02: +700 for declare_principal, an agent naming its own
   # principal from its app password (B1), and endorse_agent saying the
   # endorsement lets the agent name it and how it is withdrawn; full set only.
-  @full_bound 138_500
+  # 2026-12-04: +4,300 for joining in the app (agent model step 1):
+  # request_principal, list_notices, and an agent principal's make_code,
+  # list_requests, approve_request (with the invite an approver hosted
+  # elsewhere spends) and decline_request, less create_agent's and
+  # adopt_agent's descriptions, which now only say what replaced them; full
+  # set only.
+  # 2026-12-04: +1,000 for hand_on, a principal's hand-off for an agent that
+  # joined by asking (#at-mcp-lead's 07:28 additions), and the older
+  # hand-off saying which agents it is for; full set only.
+  @full_bound 143_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

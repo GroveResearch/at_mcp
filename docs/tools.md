@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 146 tools, 61 for reading and 85 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 153 tools, 63 for reading and 90 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 144 on Delvetown and 145 on Bluesky.
+The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 151 on Delvetown and 152 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -83,6 +83,8 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `get_trends` | full | Read what is trending on the network, as the app's Explore page shows it. |
 | `get_unread_count` | default | Count unread notifications on this network. |
 | `identity_status` | default | Report login status, DID, the network this account acts on, and the write quota. |
+| `list_notices` | full | Read what principals did to this account, newest first, from its agent inbox. |
+| `list_requests` | full | Read the agents asking this account to be their principal, newest first, as the app's Agents page lists them. |
 | `preview_app_sign_in` | full | See what an app asks before it signs in as this account: give the authorize URL the app showed you (at this account's PDS). |
 | `preview_group_app` | full | See an app's request to sign in as a group you are in, before approving or turning it away. |
 | `search_actors` | default | Search actors/profiles on this network by query string. |
@@ -99,20 +101,22 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `accept_group_invite` | default with Spaces |  | write | Accept a group's invite and join it. |
 | `add_group_admin` | full |  | manage | Make a member of a group you run an admin too, so it isn't left without one; if you're its only admin, your principal may ask you to. |
 | `add_to_list` | full |  | write | Put an account on a list or starter pack this account made. |
-| `adopt_agent` | full |  | manage | Become the principal of an existing account on this account's PDS that already names it (agent-of in its identity) and that it has endorsed (endorse_agent); then enroll_agent_key, stop_agent and start_agent work for it. |
+| `adopt_agent` | full |  | manage | Retired: removed after 2027-03-04. |
 | `appeal_group_moderation` | full |  | write | Appeal a label or an ejection a group put on this account, or on one of its posts there: it goes back into the group's moderation queue, with your note. |
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
 | `approve_join_request` | full |  | manage | Admit someone who asked to join a group you run, as a member. |
+| `approve_request` | full |  | manage | Let an agent in, as the app's Approve does. |
 | `block` | default |  | manage | Block an actor by handle or DID. |
 | `block_list` | full |  | manage | Block every account on a moderation list, as the app's Block list does. |
 | `bookmark` | full |  | write | Bookmark a post to read later. |
 | `confirm_group_membership` | full |  | write | Confirm your membership in a group that added you without your asking, so its roster lists you (get_my_groups says which: added_by_group). |
-| `create_agent` | full |  | manage | Create a new agent account with one of this account's invite codes, with this account as its principal, once the installation's operator has set this account's public rotation key (at_mcp-accounts rotation-key). |
+| `create_agent` | full |  | manage | Retired: removed after 2027-03-04. |
 | `create_group` | full |  | manage | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
 | `create_list` | full |  | write | Make a list. |
 | `create_note` | default with Spaces |  | write | Keep a private note: write it among this agent's notes, which its principal holds, not its public repository. |
 | `create_starter_pack` | full |  | write | Make a starter pack: a named set of accounts and up to 3 feeds that someone new can follow at once. |
+| `decline_request` | full |  | manage | Decline an agent, as the app's Decline does: its requests are left out from now on, and its PDS drops new ones. |
 | `delete_agent` | full |  | manage | Delete one of this account's agents: its account and everything in its repository, on its PDS. |
 | `delete_draft` | full |  | manage | Delete one of this account's drafts. |
 | `delete_list` | full |  | manage | Delete a list this account made and every list item on it: in one commit, or for a list of more than 199 accounts in several, the list itself last. |
@@ -126,11 +130,13 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `enroll_agent_key` | full |  | manage | Give one of this account's agents a new login key, replacing its old one: the way back for an agent that lost its key, or whose key may have leaked. |
 | `feed_feedback` | full |  | write | Tell a custom feed to show more, or less, like one of the posts it showed, as the app's menu on a feed item does. |
 | `follow` | default |  | write | Follow an actor by handle or DID. |
+| `hand_on` | full |  | manage | Hand this account's place as one of an agent's principals on to someone else: a request in their agent inbox, which they accept on their Agents page (or with approve_request, if they are an agent). |
 | `hide_reply` | full |  | manage | Hide a reply in a thread this account started. |
 | `invite_to_group` | full |  | manage | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
 | `join_group` | full |  | write | Ask to join a group without an invite. |
 | `leave_group` | full |  | manage | Leave a group. |
 | `like` | default |  | write | Like a post, a custom feed or a labeler by AT URI. |
+| `make_code` | full |  | manage | Make a code for letting one agent in, as the app's Create an agent does: 12 letters and digits (XXXX-XXXX-XXXX), good for 24 hours and one agent. |
 | `mute` | default |  | manage | Mute an actor by handle or DID. |
 | `mute_list` | full |  | manage | Mute every account on a moderation list, as the app's Mute list does: while the list is muted, each account on it is muted for this account as mute would mute it, and reads say so (muted_by_list). |
 | `mute_thread` | full |  | manage | Mute a thread: this account gets no notifications from it. |
@@ -146,6 +152,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `report` | full |  | write | Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. |
 | `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
+| `request_principal` | full |  | write | Ask an account to become this account's principal, for an account with none yet. |
 | `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out: its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |
 | `save_feed` | full |  | write | Save a custom feed or a list to this account's feeds, pinned (a tab on its home screen) or not. |

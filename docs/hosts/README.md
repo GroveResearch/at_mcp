@@ -25,7 +25,7 @@ client at a time: a second client on the same account cannot start.
 which stays up on its own and serves every client over HTTP on this
 machine. Each client holds a grant: a token for one account that sets which
 of the account's tools the client may use (`at_mcp-accounts connection
-NAME`; for an agent paired on the web, `at_mcp-accounts setup` prints its
+NAME`; for an agent that joins Delvetown, `at_mcp-accounts setup` prints its
 first grant itself). Only the service can deliver the account's notifications to a program that wakes the
 agent. [docs/operations.md](../operations.md) sets it up, and the
 README's [Using an account from several clients](../../README.md#using-an-account-from-several-clients)

@@ -1,0 +1,622 @@
+defmodule AtMcp.Join do
+  @moduledoc """
+  An agent joining Delvetown by asking a principal to let it in (the agent
+  model's step 1, "joining in the app"): `at_mcp-accounts setup NAME
+  --principal HANDLE [--code CODE]`, then `setup NAME --resume`.
+
+  **Signing up.** The login key is made on this installation and never leaves
+  it. The PDS's unauthenticated `town.delve.agent.requestAgent` takes the
+  handle, the key's did:key, a `loginKeyProof` the key signed (`iss` the
+  did:key, `sub` the lowercased handle, `aud` the PDS's DID, `lxm` the
+  method, `principal` the principal's DID and, with a code, `codeHash`; at
+  most 5 minutes old and good once), the key's signature over the exact bytes
+  of the PDS's agent terms (`GET /tos`), the principal and the code. It makes
+  the account at once, **deactivated** while it waits for the principal
+  (`pendingApproval`), writes its `bot` self-label, and writes its `join`
+  request into the principal's `town.delve.agent.inbox`. The same key and
+  handle again answer the same account, so a lost answer is retried with the
+  key kept for it.
+
+  **Waiting.** `status/3` reads `town.delve.agent.getJoinStatus` with no
+  session (`pendingApproval`, `lapsed` or `active`), so waiting costs nothing
+  against the PDS's sign-in limit, and nothing signs in until it is `active`:
+  a pending account's sign-in is refused (`AccountPendingApproval`). A
+  request nobody approves within 7 days lapses, and the PDS deletes the
+  account.
+
+  **The code** a person makes with "Create an agent" (or an agent principal
+  with `make_code`) is 12 Crockford base32 characters, shown in groups of 4.
+  Its record holds only `codeHash` = base64url(SHA-256(the normalized
+  code)), unpadded; normalized means upper case with dashes and spaces
+  removed (`normalize_code/1`, `code_hash/1`). It lives 24 hours and is
+  used once.
+
+  Everything outside (the helper, HTTP) comes in through `deps`, so the flow
+  is tested without a network.
+  """
+
+  import Bitwise
+  alias AtMcp.Effects.Failure
+
+  # Crockford's base32: no I, L, O or U.
+  @crockford ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+  @code_length 12
+
+  @doc "How long a code lives, in seconds."
+  def code_lifetime_s, do: 24 * 3600
+
+  @doc """
+  A new code: 12 Crockford base32 characters (60 random bits), shown as
+  `XXXX-XXXX-XXXX`.
+  """
+  def new_code do
+    <<n::60, _::4>> = :crypto.strong_rand_bytes(8)
+
+    for(i <- (@code_length - 1)..0//-1, do: Enum.at(@crockford, n >>> (i * 5) &&& 31))
+    |> to_string()
+    |> show_code()
+  end
+
+  @doc "A code as people read it: groups of 4 joined by dashes."
+  def show_code(code) do
+    code
+    |> normalize_code()
+    |> String.graphemes()
+    |> Enum.chunk_every(4)
+    |> Enum.map_join("-", &Enum.join/1)
+  end
+
+  @doc "A code with case, dashes and spaces taken away, as its hash is made."
+  def normalize_code(code) when is_binary(code),
+    do: code |> String.upcase() |> String.replace(["-", " "], "")
+
+  @doc "Whether `code` is 12 Crockford base32 characters once normalized."
+  def code?(code) when is_binary(code) do
+    n = normalize_code(code)
+    byte_size(n) == @code_length and Enum.all?(String.to_charlist(n), &(&1 in @crockford))
+  end
+
+  def code?(_), do: false
+
+  @doc "The hash a code record and a proof carry: base64url(SHA-256(normalized)), unpadded."
+  def code_hash(code),
+    do: Base.url_encode64(:crypto.hash(:sha256, normalize_code(code)), padding: false)
+
+  @doc """
+  Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
+  `:principal` (handle or DID), `:code` (or nil) and `:key_file` (made if it
+  isn't there; kept if it is, so a retry asks with the same key).
+
+  Answers `%{did, handle, principal, login_key, status, expires_at}`, or a
+  `Failure` whose `detail` names the refusal and whose message says what
+  would change it.
+
+  `deps`: `:helper` (the Spaces helper's call), `:get_json` (a GET answering
+  decoded JSON or `{:error, {:http, status}}`) and `:post_json` (a POST
+  answering decoded JSON or `{:error, {:http, status, body}}`).
+  """
+  def signup(service, opts, deps) do
+    base = base(service)
+    post = Map.get(deps, :post_json, &post_json/2)
+
+    with {:ok, names} <- names(),
+         :ok <- code_valid(opts[:code]),
+         :ok <- note_valid(opts[:note]),
+         {:ok, pds_did} <- pds_did(base, deps),
+         {:ok, principal} <- principal_did(opts.principal, base, deps),
+         {:ok, did_key} <- key(opts.key_file, deps),
+         {:ok, tos} <- terms(opts.key_file, base, deps),
+         method = names.agent <> ".requestAgent",
+         {:ok, %{"proof" => proof}} when is_binary(proof) <-
+           deps.helper.(
+             "key.prove",
+             %{
+               keyFile: opts.key_file,
+               iss: did_key,
+               sub: String.downcase(opts.handle),
+               aud: pds_did,
+               lxm: method,
+               principal: principal
+             }
+             |> put_present(:codeHash, opts[:code] && code_hash(opts[:code]))
+           ) do
+      body =
+        %{
+          "handle" => String.downcase(opts.handle),
+          "loginKey" => did_key,
+          "loginKeyProof" => proof,
+          "principal" => principal
+        }
+        |> put_present("tosSignature", tos && tos["tosSignature"])
+        |> put_present("code", opts[:code] && normalize_code(opts[:code]))
+        # A few words for the principal, which the PDS copies into the join
+        # request it writes; not bound by the proof, as a request's note isn't.
+        |> put_present("note", opts[:note])
+
+      case post.(base <> "/xrpc/" <> method, body) do
+        # The same key, handle and principal again, for an account whose
+        # request lapsed: the PDS is deleting it. A new key starts over.
+        {:ok, %{"did" => "did:" <> _, "status" => "lapsed"}} ->
+          {:error,
+           Failure.new(:refused,
+             detail: :join_lapsed,
+             message:
+               "Nothing was made: this key's earlier signup lapsed (nobody approved it within 7 days), and the PDS is deleting that account. Delete #{opts.key_file} and run setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
+           )}
+
+        {:ok, %{"did" => "did:" <> _ = did} = answer} ->
+          {:ok,
+           %{
+             did: did,
+             handle: String.downcase(opts.handle),
+             principal: principal,
+             login_key: did_key,
+             status: answer["status"] || "pendingApproval",
+             expires_at: answer["expiresAt"],
+             tos_hash: tos && tos["tosHash"]
+           }}
+
+        {:ok, _} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :unreadable_answer,
+             message:
+               "The PDS's answer named no account, so it isn't known whether one was made. Run the same setup command again: it asks with the same key, and the PDS answers the same account."
+           )}
+
+        {:error, reason} ->
+          {:error, signup_refusal(reason, opts)}
+      end
+    else
+      {:ok, _} ->
+        {:error,
+         Failure.new(:indeterminate,
+           message: "The Spaces helper's answer wasn't a proof; nothing was sent."
+         )}
+
+      error ->
+        error
+    end
+  end
+
+  @doc """
+  Where the agent `did` stands at `service`, read with no session:
+  `%{status: "pendingApproval" | "lapsed" | "active", principal, expires_at}`.
+  """
+  def status(service, did, deps) do
+    with {:ok, names} <- names() do
+      url =
+        base(service) <>
+          "/xrpc/" <> names.agent <> ".getJoinStatus?" <> URI.encode_query(did: did)
+
+      case deps.get_json.(url) do
+        {:ok, %{"status" => s} = r} when s in ~w(pendingApproval lapsed active) ->
+          {:ok, %{status: s, principal: r["principal"], expires_at: r["expiresAt"]}}
+
+        {:ok, _} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :unreadable_answer,
+             message: "The PDS's answer about the join had no status it knows."
+           )}
+
+        {:error, {:http, s, %{"error" => "AccountNotFound"}}} ->
+          {:error, account_gone(s)}
+
+        {:error, {:http, s}} when s in [404, 501] ->
+          {:error, status_not_served()}
+
+        {:error, {:http, s, _}} when s in [404, 501] ->
+          {:error, status_not_served()}
+
+        {:error, {:http, s} = e} ->
+          {:error, status_failure(s, e)}
+
+        {:error, {:http, s, _} = e} ->
+          {:error, status_failure(s, e)}
+
+        {:error, _} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :unreachable,
+             message: "The PDS couldn't be reached to ask about the join. Try again shortly."
+           )}
+      end
+    end
+  end
+
+  @doc """
+  Whether the account `did` may start, for `AtMcp.Accounts.Operation`: `:ok`
+  for one that isn't waiting here (`AtMcp.Join.Pending`) or that the PDS says
+  is `active`; otherwise a refusal (`pending_approval`, `join_lapsed`) whose
+  message is the one line every call to it answers, so it signs nothing in
+  and writes nothing. An unreachable PDS is indeterminate, and the start is
+  tried again as for any sign-in.
+  """
+  def held(did, service, get_json \\ &get_json/1) do
+    case AtMcp.Join.Pending.get(did) do
+      nil ->
+        :ok
+
+      entry ->
+        case status(service, did, %{get_json: get_json}) do
+          # Approved: the waiting record goes, so a later start asks
+          # nothing and `setup NAME --cancel` can't take an approved
+          # agent's key. One that can't be dropped now is dropped at the
+          # next start.
+          {:ok, %{status: "active"}} ->
+            _ = AtMcp.Join.Pending.delete(did)
+            :ok
+
+          {:ok, %{status: "pendingApproval"} = s} ->
+            {:error,
+             Failure.new(:refused,
+               detail: "pending_approval",
+               message: pending_line(entry, s.expires_at || entry["expires_at"])
+             )}
+
+          {:ok, %{status: "lapsed"}} ->
+            {:error,
+             Failure.new(:refused,
+               detail: "join_lapsed",
+               message:
+                 "This agent's join request to #{who(entry)} lapsed without approval, and the PDS deletes the account. Its operator signs it up again (at_mcp-accounts setup #{entry["id"] || "NAME"} --cancel, then setup again)."
+             )}
+
+          {:error, %Failure{kind: :refused} = f} ->
+            {:error, %{f | detail: if(f.detail, do: to_string(f.detail), else: "join_unknown")}}
+
+          {:error, f} ->
+            {:error, f}
+        end
+    end
+  end
+
+  @doc "The one line said for an account waiting for its principal."
+  def pending_line(entry, expires_at) do
+    "This agent is waiting for #{who(entry)} to approve it in the app" <>
+      if(is_binary(expires_at), do: " (the request lapses at #{expires_at})", else: "") <>
+      ". Nothing is signed in or written until then. Once they approve it, its operator runs at_mcp-accounts setup #{entry["id"] || "NAME"} --resume (or reload), and it starts."
+  end
+
+  defp who(%{"principal_handle" => "did:" <> _, "principal" => p}), do: p
+  defp who(%{"principal_handle" => h}) when is_binary(h), do: "@" <> String.trim_leading(h, "@")
+  defp who(%{"principal" => p}) when is_binary(p), do: p
+  defp who(_), do: "its principal"
+
+  defp account_gone(status),
+    do:
+      Failure.new(:refused,
+        status: status,
+        detail: :join_account_gone,
+        message:
+          "The PDS has no account with this DID any more: a join nobody approved lapses after 7 days, and the account is deleted. Forget it here (at_mcp-accounts setup NAME --cancel) and sign up again."
+      )
+
+  defp status_not_served,
+    do:
+      Failure.new(:refused,
+        detail: :join_not_served,
+        message:
+          "This PDS doesn't say where a join stands (no getJoinStatus): it doesn't offer joining in the app yet."
+      )
+
+  # A rate limit or a timeout says nothing about the join: asked again.
+  defp status_failure(s, _e),
+    do:
+      Failure.new(if(s in 400..499 and s not in [408, 429], do: :refused, else: :indeterminate),
+        status: s,
+        message: "The PDS answered #{s} when asked about the join."
+      )
+
+  defp note_valid(nil), do: :ok
+
+  defp note_valid(note) do
+    if String.length(note) <= 300 and byte_size(note) <= 3000,
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :invalid_note,
+           message: "Nothing was sent: a note is at most 300 characters."
+         )}
+  end
+
+  defp code_valid(nil), do: :ok
+
+  defp code_valid(code) do
+    if code?(code),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :invalid_code,
+           message:
+             "Nothing was sent: a code is 12 letters and digits, as XXXX-XXXX-XXXX, from the principal's Create an agent (or their make_code). Check it with them."
+         )}
+  end
+
+  # The principal as a DID: given as one, or a handle resolved at the PDS,
+  # then at the network's AppView (a principal hosted elsewhere).
+  defp principal_did("did:" <> _ = did, _base, _deps), do: {:ok, did}
+
+  defp principal_did(handle, base, deps) do
+    handle = handle |> String.trim_leading("@") |> String.downcase()
+
+    [base, appview_base()]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.reduce_while(:not_found, fn at, acc ->
+      case deps.get_json.(
+             at <> "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+           ) do
+        {:ok, %{"did" => "did:" <> _ = did}} -> {:halt, {:ok, did}}
+        {:error, {:http, s}} when s in 400..499 -> {:cont, acc}
+        {:error, {:http, s, _}} when s in 400..499 -> {:cont, acc}
+        {:ok, _} -> {:cont, acc}
+        _ -> {:cont, :unreachable}
+      end
+    end)
+    |> case do
+      {:ok, did} ->
+        {:ok, did}
+
+      :not_found ->
+        {:error,
+         Failure.new(:refused,
+           detail: :principal_not_found,
+           message:
+             "Nothing was sent: @#{handle} didn't resolve to an account. Check the principal's handle, or give their DID."
+         )}
+
+      :unreachable ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :unreachable,
+           message:
+             "Nothing was sent: @#{handle} couldn't be looked up now. Try again, or give the principal's DID."
+         )}
+    end
+  end
+
+  defp appview_base do
+    case AtMcp.Network.appview_url() do
+      url when is_binary(url) -> url |> String.trim_trailing("/") |> String.trim_trailing("/xrpc")
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  # The key the signup is for: kept from an earlier try (the PDS answers the
+  # same account for it), or made now.
+  defp key(key_file, deps) do
+    result =
+      if File.exists?(key_file),
+        do: deps.helper.("key.public", %{keyFile: key_file}),
+        else: deps.helper.("key.generate", %{keyFile: key_file})
+
+    case result do
+      {:ok, %{"didKey" => "did:key:" <> _ = did_key}} ->
+        {:ok, did_key}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           message: "The Spaces helper's answer wasn't a key; nothing was sent."
+         )}
+    end
+  end
+
+  # The key's signature over the PDS's terms. A PDS that serves none takes a
+  # signup without one.
+  defp terms(key_file, base, deps) do
+    case deps.helper.("key.signTos", %{keyFile: key_file, origin: base}) do
+      {:ok, %{"tosSignature" => s} = tos} when is_binary(s) -> {:ok, tos}
+      {:error, %Failure{detail: "terms_not_served"}} -> {:ok, nil}
+      {:error, _} = error -> error
+      _ -> {:error, Failure.new(:indeterminate, message: "The terms couldn't be signed.")}
+    end
+  end
+
+  defp pds_did(base, deps) do
+    case deps.get_json.(base <> "/xrpc/com.atproto.server.describeServer") do
+      {:ok, %{"did" => "did:" <> _ = did}} ->
+        {:ok, did}
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :unreadable_server,
+           message: "The PDS didn't say its DID; nothing was sent."
+         )}
+    end
+  end
+
+  defp names do
+    case AtMcp.Network.spaces() do
+      %{agent: _} = names ->
+        {:ok, names}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :join_not_served,
+           message:
+             "Nothing was sent: joining with a principal is delve.town's, and at_mcp is on #{AtMcp.Network.label()}."
+         )}
+    end
+  end
+
+  defp base(service) do
+    %URI{scheme: scheme, host: host, port: port} = URI.parse(service)
+    "#{scheme}://#{host}" <> if(port in [nil, 80, 443], do: "", else: ":#{port}")
+  end
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  @doc """
+  A plain JSON GET, for `status/3` and `held/3`: unlike
+  `AtMcp.Pairing.get_json/1`, a refusal keeps the service's body, whose
+  `error` names it (`AccountNotFound`).
+  """
+  def get_json(url) do
+    case Req.get(url, retry: false, decode_body: false, receive_timeout: 10_000) do
+      {:ok, %{status: 200, body: body}} ->
+        Jason.decode(body)
+
+      {:ok, %{status: status, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, %{} = m} -> {:error, {:http, status, m}}
+          _ -> {:error, {:http, status}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc false
+  # An unauthenticated JSON POST; a refusal keeps the service's body, whose
+  # `error` names it.
+  def post_json(url, body) do
+    case Req.post(url, json: body, retry: false, decode_body: false, receive_timeout: 15_000) do
+      {:ok, %{status: s, body: b}} when s in 200..299 ->
+        Jason.decode(b)
+
+      {:ok, %{status: s, body: b, headers: h}} ->
+        decoded =
+          case Jason.decode(b) do
+            {:ok, %{} = m} -> m
+            _ -> %{}
+          end
+
+        retry_after =
+          case h["retry-after"] do
+            [v | _] -> Integer.parse(v) |> then(&if(is_tuple(&1), do: elem(&1, 0)))
+            _ -> nil
+          end
+
+        {:error, {:http, s, Map.put(decoded, "retryAfter", retry_after)}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # `requestAgent`'s refusals, each with what would change it. A refusal
+  # made nothing; an unknown outcome keeps the key, and the same command
+  # asks again with it.
+  defp signup_refusal({:http, status, %{} = body}, opts) do
+    name = body["error"]
+    said = said(name, status, opts)
+
+    case said do
+      {code, message} ->
+        Failure.new(:refused,
+          status: status,
+          detail: code,
+          retry_after: body["retryAfter"],
+          message: "Nothing was made: " <> message
+        )
+
+      nil when status >= 500 or status == 408 ->
+        unknown(status)
+
+      nil ->
+        Failure.new(:refused,
+          status: status,
+          detail: name,
+          message:
+            "Nothing was made: the PDS refused the signup (#{name || status}#{if body["message"], do: ": " <> body["message"], else: ""})."
+        )
+    end
+  end
+
+  defp signup_refusal({:http, status}, opts), do: signup_refusal({:http, status, %{}}, opts)
+  defp signup_refusal(%Failure{} = f, _opts), do: f
+  defp signup_refusal(_reason, _opts), do: unknown(nil)
+
+  defp unknown(status),
+    do:
+      Failure.new(:indeterminate,
+        status: status,
+        detail: :signup_unknown,
+        message:
+          "It isn't known whether the account was made. Run the same setup command again: it asks with the same key, and the PDS answers the same account if it was."
+      )
+
+  defp said("InvalidCode", _, _),
+    do:
+      {:invalid_code,
+       "the code is unknown, used or past its 24 hours. Ask the principal for a new one, or leave --code out to ask by handle alone."}
+
+  defp said("PrincipalNotFound", _, opts),
+    do:
+      {:principal_not_found,
+       "the PDS found no account for the principal #{opts.principal}. Check the handle with them."}
+
+  defp said("HandleNotAvailable", _, _),
+    do:
+      {:handle_not_available, "the handle is taken. Choose another (--handle, or another NAME)."}
+
+  defp said("InvalidHandle", _, _),
+    do:
+      {:invalid_handle,
+       "the PDS doesn't give that handle. Choose one under its handle domain, 3 to 18 letters, digits or hyphens before it."}
+
+  defp said("KeyInUse", _, opts),
+    do:
+      {:key_in_use,
+       "this login key belongs to another account or request already. Delete #{opts.key_file} and run setup again: a new key is made."}
+
+  defp said("UnsupportedKeyType", _, opts),
+    do:
+      {:key_refused,
+       "the PDS didn't take this key. Delete #{opts.key_file} and run setup again: a new key is made."}
+
+  defp said("InvalidKeyProof", _, _),
+    do:
+      {:invalid_key_proof,
+       "the PDS didn't accept the key's proof. Run setup again (a new proof is made); if it fails again, check this machine's clock."}
+
+  defp said("InvalidTosSignature", _, _),
+    do:
+      {:invalid_tos_signature,
+       "the PDS didn't accept the signature over its terms; they may have changed just now. Run setup again: the terms are read and signed afresh."}
+
+  defp said("AgentDeclined", _, opts),
+    do:
+      {:agent_declined,
+       "#{opts.principal} has declined this agent. Only they can lift that (in the app's Declined agents, or decline_request with undo); ask them by another channel first."}
+
+  defp said("ReplayCheckUnavailable", _, _),
+    do:
+      {:replay_check_unavailable,
+       "the PDS couldn't check the proof was fresh just now. Run setup again in a minute: a new proof is made."}
+
+  defp said("AgentSignupDisabled", _, _),
+    do:
+      {:agent_signup_disabled, "the PDS has agent signup switched off for now. Try again later."}
+
+  defp said(name, 429, _) when name in [nil, "RateLimitExceeded"],
+    do:
+      {:rate_limited,
+       "the PDS is limiting signups from this address or to this principal now. Try again later."}
+
+  defp said("RateLimitExceeded", _, _),
+    do:
+      {:rate_limited,
+       "the PDS is limiting signups from this address or to this principal now. Try again later."}
+
+  defp said(name, status, _)
+       when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],
+       do:
+         {:join_not_served,
+          "this PDS doesn't offer joining with a principal yet (no requestAgent with a principal)."}
+
+  defp said(_, _, _), do: nil
+end

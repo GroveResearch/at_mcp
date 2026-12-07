@@ -444,6 +444,11 @@ defmodule AtMcp.Spaces.InboxTokens do
         # Once at start, beside the inbox: an agent with a confirmed
         # principal carries the Automation label (`automation_label_if_agent/1`).
         label(id, effects)
+        # Beside it, the agent inbox, made and registered so agents' requests
+        # and principals' notices reach the account as notifications
+        # (`AtMcp.Spaces.prepare_agent_inbox/1`). The tools that write there
+        # make it too, so a failure here costs only the notifications.
+        agent_inbox(id, effects)
 
         # Registered as a listed reader when the inbox was made or found, or
         # not: tokens from this pass on, either way.
@@ -581,6 +586,15 @@ defmodule AtMcp.Spaces.InboxTokens do
     case AtMcp.Effects.spaces(effects, :automation_label_if_agent, []) do
       {:ok, _} = ok -> told(id, :label, ok, "the Automation label")
       error -> told(id, :label, error, "the Automation label")
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp agent_inbox(id, effects) do
+    case AtMcp.Effects.spaces(effects, :prepare_agent_inbox, []) do
+      {:ok, _} = ok -> told(id, :agent_inbox, ok, "the agent inbox")
+      error -> told(id, :agent_inbox, error, "making the account's agent inbox")
     end
   catch
     :exit, _ -> :ok

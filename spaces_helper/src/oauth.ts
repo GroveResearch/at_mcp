@@ -53,6 +53,8 @@ export type Credentials = {
   issuer: string
   scope: string
   expiresAt: string | null
+  /** Set when signing in again for a new scope was refused: why. */
+  widenRefused?: string
 }
 
 export type Relogin = { account: string; keyFile: string; scope: string; priority?: boolean }
@@ -62,6 +64,17 @@ const sameScopes = (a: string, b: string) => {
   const x = scopeSet(a)
   const y = scopeSet(b)
   return x.size === y.size && [...x].every((s) => y.has(s))
+}
+
+/** How long a refused sign-in for a new scope waits before it is tried again. */
+const WIDEN_RETRY_MS = 60 * 60 * 1000
+const WIDEN_SOON_MS = 60 * 1000
+
+// A PDS's refusal as at_mcp says it to the agent: server-written text, so
+// one line, no control characters, at most 400 characters.
+const said = (text: string) => {
+  const flat = text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()
+  return flat.length > 400 ? `${flat.slice(0, 399)}…` : flat
 }
 
 export class OAuthSessions {
@@ -352,7 +365,9 @@ export class OAuthSessions {
         throw indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429); retry after ${retryAfter} s`, { retryAfter, status: 429 })
       }
       const cause = (err as { cause?: Error }).cause
-      throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`)
+      // The PDS's status, when it answered: a 4xx is its refusal; none (a
+      // network failure) or a 5xx may go another time.
+      throw refused('authorize_failed', `could not start an authorization for ${account}: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`, answer ? { status: answer.status } : undefined)
     }
     const code = await this.approve(url, key, {
       clientId: client.clientMetadata.client_id,
@@ -623,6 +638,13 @@ export class OAuthSessions {
     // 10 min), not a refresh nor a sign-in at every call and sweep.
     const off = this.#off.get(did)
     if (off && Date.now() < off.until && !relogin?.priority) throw this.#suspended(off)
+    // A session asked for another scope than at_mcp asks for now (an
+    // upgrade that needs more, say): signed in again with the key, once, so
+    // the account holds what this release asks for. A refusal (the PDS
+    // can't resolve a permission's lexicon, say) is said; a sign-in that
+    // can't happen now keeps the session it has, and is tried at the next
+    // call.
+    if (relogin) await this.#widen(did, relogin)
     try {
       // One refresh at most: `restore` refreshes (always, with `refresh`;
       // else when the token is near expiry). Asking the session for its
@@ -682,6 +704,91 @@ export class OAuthSessions {
       issuer: tokenSet.iss,
       scope: tokenSet.scope,
       expiresAt: tokenSet.expires_at ?? null,
+      ...(this.#widenFailed.get(did)?.refusal ? { widenRefused: this.#widenFailed.get(did)!.refusal } : {}),
+    }
+  }
+
+  // Accounts whose sign-in for a new scope didn't happen: when to try
+  // again, and why, when the PDS refused it (`refusal`, said to at_mcp).
+  #widenFailed = new Map<string, { until: number; refusal?: string }>()
+  // One sign-in for a new scope at a time per account: calls at once (a
+  // start makes several) wait for it rather than each signing in.
+  #widening = new Map<string, Promise<void>>()
+
+  /**
+   * Signs `did` in again with its key when the scope its session was asked
+   * for isn't what at_mcp asks for now (an upgrade that needs more, or less),
+   * once, before its credentials are answered. Never fails the call: the
+   * session it has is kept when the sign-in doesn't happen. A refusal by the
+   * PDS (4xx: a permission whose lexicon it can't resolve, say), or a sign-in
+   * as another account, is held for an hour and said (`widenRefused`); a
+   * failure that may pass (the network, a 5xx, the sign-in limit) is tried
+   * again after a minute, or the limit's wait, and said only in the log. The
+   * session it replaces is revoked, so its grant doesn't outlive it.
+   */
+  async #widen(did: string, relogin: Relogin): Promise<void> {
+    const running = this.#widening.get(did)
+    if (running) return running
+    const run = this.#widenOnce(did, relogin).finally(() => this.#widening.delete(did))
+    this.#widening.set(did, run)
+    return run
+  }
+
+  async #widenOnce(did: string, relogin: Relogin): Promise<void> {
+    const asked = await this.asked.get(did)
+    if (!asked) return
+    if (sameScopes(asked.scope, relogin.scope)) {
+      // The session holds what is asked for now: nothing left to say.
+      this.#widenFailed.delete(did)
+      return
+    }
+    const held = this.#widenFailed.get(did)
+    if (held && Date.now() < held.until) return
+    // The session this sign-in replaces, with its server as its own client,
+    // taken before the sign-in overwrites it: revoked once it has.
+    const old = await this.sessions.get(did)
+    const oldServer = old
+      ? await this.#clientFor(did, old)
+          .then((client) => client.restore(did, false))
+          .then((session) => session.server)
+          .catch(() => undefined)
+      : undefined
+    try {
+      const again = await this.login(relogin)
+      if (again.did !== did) throw refused('wrong_account', `the login key logged in as ${again.did}, not ${did}`)
+      this.#widenFailed.delete(did)
+      this.config.log('info', 'oauth session widened: signed in again for the scope this release asks for', { did })
+    } catch (err) {
+      const e = err as HelperError
+      const status = Number(e.details?.status)
+      const refusal =
+        e instanceof HelperError && e.failureClass !== 'indeterminate' && (e.code !== 'authorize_failed' || (status >= 400 && status < 500))
+      if (refusal) {
+        this.#widenFailed.set(did, { until: Date.now() + WIDEN_RETRY_MS, refusal: said(e.message) })
+        this.config.log('info', 'oauth session not widened for this release: the PDS refused the sign-in; keeping the session it has', { did, cause: e.message })
+      } else {
+        const wait = Number(e.details?.retryAfter) > 0 ? Number(e.details?.retryAfter) * 1000 : WIDEN_SOON_MS
+        this.#widenFailed.set(did, { until: Date.now() + wait })
+        this.config.log('info', 'oauth session not widened yet: the sign-in could not be made now; keeping the session it has, and trying again soon', {
+          did,
+          cause: (err as Error).message,
+        })
+      }
+      return
+    }
+    if (old && oldServer) await this.#revokeOld(did, old, oldServer)
+  }
+
+  // The session a new sign-in replaced, revoked at its server as the client
+  // it was issued to; a revoke that fails is logged, and the session is gone
+  // here either way.
+  async #revokeOld(did: string, old: NodeSavedSession, server: OAuthSession['server']): Promise<void> {
+    try {
+      for (const token of [old.tokenSet.refresh_token, old.tokenSet.access_token]) {
+        if (token) await server.request('revocation', { token })
+      }
+    } catch (err) {
+      this.config.log('warning', 'the session replaced by a new sign-in could not be revoked at its server', { did, cause: (err as Error).message })
     }
   }
 

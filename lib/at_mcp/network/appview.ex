@@ -569,9 +569,10 @@ defmodule AtMcp.Network.AppView do
     end
   end
 
-  # The JSON fetch: `fetch_json/1`, or a test's (`config :at_mcp,
-  # appview_fetch:`), for the paths that don't take one (a reload).
-  defp default_fetch, do: Application.get_env(:at_mcp, :appview_fetch, &fetch_json/1)
+  @doc false
+  # The JSON fetch: `fetch_json/1`, or the test suite's (`:appview_fetch`,
+  # test/test_helper.exs), for the paths that don't take one.
+  def default_fetch, do: Application.get_env(:at_mcp, :appview_fetch, &fetch_json/1)
 
   defp string(map, key, missing, pds) do
     case map[key] do

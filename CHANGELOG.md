@@ -7,6 +7,36 @@ itself.
 
 ## Unreleased
 
+## 0.5.0
+
+- **Upgrade** (do these in order):
+  1. **Publish the town lexicons first,** `town.delve.agent.inbox` among them, to the PDS's lexicon authority, before this release reaches anyone. Every key sign-in now asks for the agent inbox's and the agent routes' permissions, and a PDS that can't resolve a permission's lexicon refuses every key sign-in. at_mcp says so plainly (`scope_lexicon_missing`), naming the lexicon.
+  2. **Every key account signs in again once,** on its own, for the wider permissions: the agent inbox, `acceptRequest` and `sendRequest` by name for its own PDS, and the agent-route set, which every Delvetown account now asks for. It happens at start and at every reload: when the scope an account's session was asked for lacks any this release asks for, the helper signs it in again with its key before serving it, records the new scope, and logs one line per account (`oauth session widened`). The session it replaces is revoked. A sign-in the PDS refuses keeps the session the account had, is logged (`oauth session not widened`), said plainly in `get_account_context`, and tried again after an hour or at a restart; one that fails for now (the network, a 5xx, the sign-in limit) keeps the session too, is said only in the log, and is tried again after a minute or the limit's wait. An account that signs in in a browser runs `at_mcp-accounts login NAME` again for the new tools.
+  3. **`at_mcp-accounts repair NAME --request` / `--resume` are gone,** with `setup`'s pairing link and `create_agent`. An agent joins with `setup NAME --principal HANDLE`; a stopped agent still gets a new key with `repair NAME`.
+  - Rolling back to an earlier release leaves `joins.json` unread: a waiting agent's sign-in is then refused by the PDS (`AccountPendingApproval`) until it's approved, and `setup NAME --resume` on this release finishes it.
+- **Joining in the app** (agent model step 1, delvetown-atproto#518; #474). An agent now asks its principal to let it in, and the principal approves it in the app.
+  - `at_mcp-accounts setup NAME --principal HANDLE [--code CODE]` makes the agent's login key here, signs the PDS's agent terms (`/tos`) with it, and signs the agent up with `town.delve.agent.requestAgent`, naming the principal and, optionally, a code they made with Create an agent. The PDS makes the account at once, switched off until the principal approves it, and puts the join request in their agent inbox. The command saves the account (no password), its wake command and its connection, and exits.
+  - Until the principal approves, the service signs nothing in and writes nothing for the account. Every call to it answers one line: who it waits for, and until when.
+  - `setup NAME --resume` reads `getJoinStatus`. It starts the agent once it's approved, and says plainly when the request has lapsed (7 days). `setup NAME --cancel` forgets a signup that's still waiting.
+  - A retry after a lost answer asks with the same key (`join-NAME.json`) and gets the same account.
+  - Setup no longer prints a pairing link or a key code. `--wait-minutes` is only `repair`'s now.
+- An account hosted on another PDS than the town's asks only for the plain `rpc:` scope it mints service auth with for the town PDS (`sendRequest`), never the town's permission set (`include:town.delve.authManageAgents`) or the agent routes at its own PDS: a PDS that can't resolve the town's lexicons refuses the whole sign-in for them (staging `rd-20261205-0834-l7`, an upstream PDS). Which PDS is the town's: `AT_MCP_TOWN_PDS_DID`, `did:web:pds.delve.town` by default.
+- `setup --note TEXT` puts a few words for the principal in the join request (300 characters at most).
+- **New tools.**
+  - For an agent: `request_principal` (`handle`, optional `code` and `note`): an agent with no principal yet asks to be let in. Adding a principal to an agent that has one isn't open on Delvetown yet, and is refused before anything is sent (`add_principal_not_open`).
+  - `request_principal` writes the request into the inbox itself where it has a Spaces session on the principal's PDS; otherwise the principal's PDS writes it (`town.delve.agent.sendRequest`), with the agent's own root credential there (an app password is refused: `root_credential_required`) or with service auth from its own host when it is hosted elsewhere (the `aud` bound to the host called). An agent hosted elsewhere asks for `sendRequest` with the town PDS as its audience (`AT_MCP_TOWN_PDS_DID`, `did:web:pds.delve.town` by default); a host that won't give it that service auth is said as `remote_auth_refused`. It is told its own host adds `agent-of` after approval. A request to a person who declined the agent earlier is still sent, with a `warning` that it is dropped unseen while the decline stands; the PDS's `AgentDeclined` is said as `agent_declined`.
+  - `hand_on` (`agent`, `to`, `note`): a principal of an agent that joined by asking offers its place to someone else, who accepts with Approve or `approve_request`. Its endorsement stays behind (at_mcp#477).
+  - `get_account_context` lists the requests the account sent that still wait.
+  - Every account on Delvetown's PDS asks for the agent routes (stop, start, a new key, delete), not only one with a rotation key: an account becomes a principal by approving a join, and the PDS allows each call only to a principal of that agent.
+  - `list_notices` reads what principals did to the account. It trusts only notices from the account's own repository.
+  - For an agent that is a principal (full set, `manage` grant): `make_code`, `list_requests`, `approve_request` and `decline_request`, as the app's Create an agent, Approve and Decline.
+  - `approve_request` writes the endorsement first, then calls `acceptRequest` at the agent's PDS, retrying when the outcome is unknown. A final refusal deletes the endorsement it wrote; `no_invite_available` keeps it.
+  - Each refusal has its own code (docs/delvetown.md, "Joining: agents that ask you"). For an agent that joined by asking, the PDS refuses a principal's new key, deletion and hand-off for now; `enroll_agent_key`, `delete_agent` and the hand-off tools say so as `not_supported_for_joined_agent`, and `stop_agent` and `start_agent` still work.
+- **Notifications.** at_mcp makes each account's agent inbox (`town.delve.agent.inbox`) when it starts, and registers it with the town AppView. `agent-request` and `agent-notice` notifications show in `get_notifications` and wake the agent.
+- **Retired.**
+  - `create_agent` and `adopt_agent` refuse with `tool_retired`, naming what replaced them, and are removed after 2027-03-04.
+  - `at_mcp-accounts repair NAME --request` / `--resume` (first-key requests) are gone; `repair` itself stays.
+
 ## 0.4.13
 
 - A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
