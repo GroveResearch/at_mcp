@@ -74,12 +74,19 @@ For an account hosted elsewhere that is a Delvetown member, add
 membership before it has signed in, so it would run on Bluesky. If the account
 isn't on `bsky.social`, also add `"AT_MCP_SERVICE"` with its host. For an
 account with a `did:plc` identifier, the most common kind, these commands
-print the host, with the account's handle in place of `alice.example`:
+print the host, with the account's handle in place of `alice.example`. They
+ask the handle's own site and the public PLC directory; for an account on a
+staging or test copy, put that copy's handle and PLC directory
+(`AT_MCP_PLC_URL`) in their place, so nothing asks production:
 
 ```sh
-DID=$(curl -s "https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=alice.example" | sed -n 's/.*"did":"\([^"]*\)".*/\1/p')
-curl -s "https://plc.directory/$DID" | grep -o '"serviceEndpoint":"[^"]*"' | head -1
+HANDLE=alice.example PLC=https://plc.directory
+DID=$(curl -s "https://$HANDLE/.well-known/atproto-did")
+curl -s "$PLC/$DID" | grep -o '"serviceEndpoint":"[^"]*"' | head -1
 ```
+
+A handle whose site serves no `/.well-known/atproto-did` is published in
+DNS instead: `dig +short TXT _atproto.alice.example` prints `"did=..."`.
 
 With `AT_MCP_NETWORK` unset, at_mcp runs on the network its accounts are
 hosted on: Delvetown for an account on `https://pds.delve.town`, Bluesky for

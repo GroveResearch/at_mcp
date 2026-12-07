@@ -19,10 +19,21 @@ defmodule AtMcp.Application do
   # configured accounts (at_mcp-stdio decides its own) skips this.
   def network(resolve \\ &AtMcp.Network.Detect.resolve_pds/1) do
     if AtMcp.Identities.boot_from_env?() do
-      case AtMcp.Network.Detect.ensure(configured_accounts(), resolve) do
+      accounts = configured_accounts()
+
+      # Then the AppView, which a test copy of the PDS needs its own of
+      # (AtMcp.Network.AppView): never production's by default.
+      with :ok <- AtMcp.Network.Detect.ensure(accounts, resolve),
+           :ok <- AtMcp.Network.AppView.ensure(accounts) do
+        :ok
+      end
+      |> case do
         :ok ->
           if how = AtMcp.Network.Detect.detected(),
             do: Logger.info(["network ", to_string(AtMcp.Network.name()), " (", said(how), ")"])
+
+          if AtMcp.Network.name() == :delve,
+            do: Logger.info(["AppView ", AtMcp.Network.appview_service()])
 
           :ok
 

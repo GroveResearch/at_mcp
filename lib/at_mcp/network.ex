@@ -38,7 +38,8 @@ defmodule AtMcp.Network do
   `service` is the `atproto-proxy` value the home PDS forwards AppView calls
   to, and `url` the AppView that direct reads go to. It is application
   configuration, not an operator setting: nothing in config/runtime.exs reads
-  it.
+  it. An operator names another AppView with `AT_MCP_APPVIEW`, and on delve
+  one is derived for a test copy of the PDS (`AtMcp.Network.AppView`).
 
   ## Where the limits come from
 
@@ -369,7 +370,15 @@ defmodule AtMcp.Network do
   defp appview(key, field) do
     case Application.fetch_env(:at_mcp, :appview) do
       :error ->
-        @networks |> Map.fetch!(name()) |> Map.fetch!(field)
+        # AT_MCP_APPVIEW, or the one derived for a test copy of the PDS
+        # (AtMcp.Network.AppView); else the network's own.
+        case Application.get_env(:at_mcp, :appview_resolved) do
+          {service, url, _how} ->
+            if key == :service, do: service, else: url
+
+          nil ->
+            @networks |> Map.fetch!(name()) |> Map.fetch!(field)
+        end
 
       {:ok, appview} ->
         with true <- Keyword.keyword?(appview),
@@ -562,6 +571,15 @@ defmodule AtMcp.Network do
       _ -> @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
     end
   end
+
+  @doc "The network's own AppView URL, whatever is configured."
+  def own_appview_url, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:appview_url)
+
+  @doc "The network's own AppView service, whatever is configured."
+  def own_appview_service, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:appview)
+
+  @doc "The network's own web app origin, whatever `AT_MCP_WEB_ORIGIN` says."
+  def own_web_origin, do: @networks |> Map.fetch!(name()) |> Map.fetch!(:web_origin)
 
   @doc """
   The group host the network's accounts use where `AT_MCP_GROUP_HOST` names
