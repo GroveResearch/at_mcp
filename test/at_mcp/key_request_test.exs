@@ -238,6 +238,52 @@ defmodule AtMcp.KeyRequestTest do
 
   # --- at_mcp-accounts request-key ---
 
+  # With --did, the PDS is the one the DID document names: a --service
+  # elsewhere, or a PDS that isn't https, gets nothing, before any key is
+  # made (#cutover-security-review).
+  test "request-key NAME --did refuses a --service other than the DID document's PDS, or a PDS that isn't https",
+       ctx do
+    doc = fn pds ->
+      fn
+        "https://plc.directory/" <> _ ->
+          {:ok,
+           %{
+             "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => pds}],
+             "alsoKnownAs" => []
+           }}
+
+        url ->
+          flunk("unexpected GET #{url}")
+      end
+    end
+
+    line = "Code ABCD-EFGH-JKMN for #{@other} from @boss.delve.town"
+
+    assert {:error, {:service_not_did, "https://evil.example", @service}} =
+             cli(
+               ctx,
+               [
+                 "request-key",
+                 "other",
+                 "--did",
+                 @other,
+                 "--service",
+                 "https://evil.example",
+                 "--code",
+                 line
+               ],
+               %{get_json: doc.(@service)}
+             )
+
+    assert {:error, {:service_not_https, "http://pds.example"}} =
+             cli(ctx, ["request-key", "other", "--did", @other, "--code", line], %{
+               get_json: doc.("http://pds.example")
+             })
+
+    refute_received {:helper, "key.generate", _}
+    refute_received {:posted, _, _}
+  end
+
   test "request-key NAME without a code makes and sends nothing, and says Replace key and --code",
        ctx do
     for args <- [[], ["--principal", "boss.delve.town"]] do
