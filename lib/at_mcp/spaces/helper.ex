@@ -542,6 +542,9 @@ defmodule AtMcp.Spaces.Helper do
           # The helper's guard refused a host before sending anything
           # (#473): at_mcp's own refusal, the same as its own guard's.
           data["code"] == "host_refused" -> :host_refused
+          # A refresh of the account's session that got no answer (#476):
+          # the session is kept, and the request that needed it wasn't sent.
+          data["code"] == "refresh_unknown" -> :refresh_unknown
           true -> data["code"]
         end,
       status: data["status"],

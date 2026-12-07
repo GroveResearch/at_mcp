@@ -41,6 +41,20 @@ const json = (value: unknown) => lexToJson(value as LexValue)
 
 export class Spaces {
   #open = new Map<string, SpaceClient>()
+  // The session key (its DPoP key) each account's open spaces were opened
+  // with. A space client is bound to its session's DPoP key; a new sign-in
+  // makes a new key, and another process (`at_mcp-accounts login` while the
+  // service runs) can make one under this one. A client with the old key
+  // is refused (`Invalid DPoP key binding`), and the OAuth client then
+  // deletes the new session (TokenInvalidError). So the open spaces of an
+  // account whose session changed on disk are dropped before use (#476).
+  #keys = new Map<string, string | undefined>()
+
+  async #current(did: string) {
+    const key = await this.oauth.sessionKey(did)
+    if (this.#keys.has(did) && this.#keys.get(did) !== key) this.forget(did)
+    this.#keys.set(did, key)
+  }
   readonly didResolver: ReturnType<typeof createDidResolver>
   readonly sync: FileStore<SyncCopy>
 
@@ -111,6 +125,7 @@ export class Spaces {
   async open(did: string, space: SpaceArg): Promise<SpaceClient> {
     const { uri, type } = this.#uri(did, space)
     const key = `${did} ${uri}`
+    await this.#current(did)
     const known = this.#open.get(key)
     if (known) return known
     const client = await this.client(did)
@@ -163,6 +178,7 @@ export class Spaces {
       const manager = await SpaceManager.open(client.agent, space.uri, { policies: [MemberspacePolicyManager] })
       await manager.putMembers(all.map((m) => ({ did: m.did, read: m.read ?? true, write: m.write ?? false })) as never)
     }
+    await this.#current(did)
     this.#open.set(`${did} ${space.uri}`, space)
     return { space: space.uri.toString(), members: all }
   }

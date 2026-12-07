@@ -474,6 +474,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"list_notices", %{}},
     {"make_code", %{}},
     {"list_requests", %{}},
+    {"list_invites", %{}},
     {"approve_request", %{"agent" => "did:plc:agent"}},
     {"decline_request", %{"agent" => "did:plc:agent"}},
     {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
@@ -677,6 +678,7 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_principals" => :principals,
     "list_notices" => :agent_notices,
     "list_requests" => :agent_requests,
+    "list_invites" => :agent_invites,
     "get_my_agents" => :my_agents,
     "get_account_context" => :account_context,
     "get_agent_handoff_offers" => :agent_handoff_offers
@@ -839,6 +841,32 @@ defmodule AtMcp.MCP.ToolsTest do
   end
 
   @retired ~w(create_agent adopt_agent)
+
+  test "list_invites never gives a read-scope grant an invite code, which signs an agent up as this account's" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    text = fn scope ->
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Server.handle_call_tool(
+          "list_invites",
+          %{},
+          %{effects: effects, tools: "full", scope: scope}
+        )
+
+      text
+    end
+
+    # The scope as a grant gives it: an atom (`AtMcp.Grants`).
+    refute text.(:read) =~ "delve-town-abcde-fghij"
+    assert text.(:read) =~ "#abcd"
+    assert text.(:write) =~ "delve-town-abcde-fghij"
+    assert text.(:manage) =~ "delve-town-abcde-fghij"
+    # A local connection (stdio) has no grant and no scope.
+    assert text.(nil) =~ "delve-town-abcde-fghij"
+  end
 
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
