@@ -598,6 +598,10 @@ export async function readWriters(
         } catch (err) {
           const code = (err as { error?: unknown }).error
           if (err instanceof XrpcResponseError && typeof code === 'string' && GONE.includes(code)) return
+          // The account's own repo is its own PDS's: a failure there fails
+          // the read, as listWriters' does, never a silent loss of its
+          // declines and codes (code review of #508).
+          if (repo === owner) throw err
           // A DID that didn't resolve has no host to look up; any other
           // lookup is held to its own short wait and the read's deadline.
           const didFailed = typeof (err as { code?: unknown }).code === 'string' && String((err as { code: string }).code).startsWith('did-')

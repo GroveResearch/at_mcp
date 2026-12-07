@@ -231,3 +231,11 @@ test("a writer's newest records are the ones kept", async () => {
   assert.deepEqual(r.records.map((x) => x.rkey), ['r7', 'r6', 'r5', 'r4', 'r3'])
   assert.equal(r.capped, 1)
 })
+
+test("a failure reading the owner's own repo fails the read; a stranger's doesn't", async () => {
+  const owner = 'did:plc:owner'
+  const s = space([owner, 'did:plc:other'], { [owner]: xrpcError(500, 'InternalServerError'), 'did:plc:other': xrpcError(400, 'InvalidRequest') })
+  await assert.rejects(readWriters(s, { owner }), (e: unknown) => (e as { error?: string }).error === 'InternalServerError')
+  const ok = await readWriters(space([owner, 'did:plc:other'], { 'did:plc:other': xrpcError(400, 'InvalidRequest') }), { owner })
+  assert.equal(ok.skipped.length, 1)
+})
