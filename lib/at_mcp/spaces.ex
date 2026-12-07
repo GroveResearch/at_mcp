@@ -110,6 +110,10 @@ defmodule AtMcp.Spaces do
   none of the town's own scopes, neither its `town.delve.*` spaces nor its
   agent routes at its own PDS, which can't resolve them; it keeps the
   groups' `org.atgrp.*` space scopes and `sendRequest` for the town PDS.
+  So it has no group feed (`town.delve.space.feed`) and no agent state
+  space: a member there can see and confirm its groups, not read or post
+  in their feeds. One whose host can't be read asks for the town's spaces,
+  as before, and for no agent routes.
 
   `service` is the account's PDS, whose DID the agent routes name.
   """
@@ -139,6 +143,12 @@ defmodule AtMcp.Spaces do
         # real Spaces host its groups (#agents-and-spaces, 2026-12-07). It
         # also asks for the plain rpc scope it mints service auth with, for
         # the town PDS.
+        #
+        # Where the account's host can't be read now (its describeServer
+        # failed), that isn't taken to mean elsewhere: it asks for the
+        # town's space scopes, as before the account's host was looked at,
+        # and for none of the routes, whose audience it can't name. A sign-in
+        # at a host that can't answer describeServer doesn't complete either.
         at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
 
         groups = [
@@ -167,7 +177,7 @@ defmodule AtMcp.Spaces do
 
         base =
           ["atproto", "transition:generic"] ++
-            groups ++ if(at_town, do: town_spaces, else: [])
+            groups ++ if(at_town or is_nil(own_pds), do: town_spaces, else: [])
 
         # Approving an agent (`acceptRequest`, `approve_request/4`) and its
         # join request written by its PDS (`sendRequest`, `request_principal/4`),
@@ -1159,6 +1169,19 @@ defmodule AtMcp.Spaces do
     _, _ -> :unknown
   end
 
+  # Whether a sign-in now would ask for a scope on `space`'s type
+  # (`at:space/<authority>/<type>/<key>`, `scope_for/2`). A space whose type
+  # can't be read signs in as before.
+  defp asks_for_space?(did, space) do
+    case String.split(space, "/") do
+      ["at:space", _authority, type | _] ->
+        scope_for(did) |> String.split() |> Enum.any?(&String.starts_with?(&1, "space:#{type}?"))
+
+      _ ->
+        true
+    end
+  end
+
   defp fresh_session(did, session) do
     case AtMcp.Spaces.Login.fresh(did) do
       {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
@@ -1420,11 +1443,22 @@ defmodule AtMcp.Spaces do
 
   defp space_token(session, space) do
     case helper(session, "space.delegationToken", %{space: space}) do
-      {:error, %Failure{detail: detail}} when detail in ["ScopeMissing", "InsufficientScope"] ->
+      {:error, %Failure{detail: detail} = failure}
+      when detail in ["ScopeMissing", "InsufficientScope"] ->
         did = Session.did(session)
 
-        with {:ok, _creds} <- AtMcp.Spaces.Login.fresh(did),
-             do: helper(session, "space.delegationToken", %{space: space})
+        # Signing in anew helps only where it would ask for the space's
+        # type. An account the town PDS doesn't host never asks for the
+        # town's (`scope_for/2`), so for a group feed it would sign in again
+        # on every pass and spend the process's sign-in budget; its refusal
+        # stands.
+        if asks_for_space?(did, space),
+          do:
+            with(
+              {:ok, _creds} <- AtMcp.Spaces.Login.fresh(did),
+              do: helper(session, "space.delegationToken", %{space: space})
+            ),
+          else: {:error, failure}
 
       other ->
         other
@@ -9289,8 +9323,12 @@ defmodule AtMcp.Spaces do
 
     case granted_session(did) do
       %{scope: scope} when is_binary(scope) ->
+        # And only where a sign-in now asks for it: an account the town PDS
+        # doesn't host never does (`scope_for/2`), and would sign in again
+        # on every call.
         if String.contains?(scope, "space:#{agent_ns()}.inbox") or
-             not AtMcp.Spaces.Login.key?(did),
+             not AtMcp.Spaces.Login.key?(did) or
+             not String.contains?(scope_for(did), "space:#{agent_ns()}.inbox"),
            do: {:ok, session},
            else: {:ok, refreshed(fresh_session(did, session), session)}
 

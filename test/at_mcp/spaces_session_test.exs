@@ -8757,11 +8757,71 @@ defmodule AtMcp.SpacesSessionTest do
       refute Enum.any?(no_alpha, town_space?)
       refute Enum.any?(no_alpha, &String.contains?(&1, "town.delve.space"))
 
+      # So no group feed: its type is the town's own (`town.delve.space.feed`),
+      # which such a PDS can't resolve. A member there sees and confirms its
+      # groups, and can't read or post in their feeds.
+      refute "space:town.delve.space.feed?authority=*" in no_alpha
+
       assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
                [
                  "rpc:town.delve.agent.sendRequest?aud=" <>
                    URI.encode_www_form("did:web:town.example#atproto_pds")
                ]
+
+      # A host that can't be read now isn't taken to be elsewhere: the
+      # town's spaces, as before its host was looked at, and no routes,
+      # whose audience it can't name.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+
+      unread =
+        AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", "http://127.0.0.1:1")
+        |> String.split()
+
+      assert Enum.count(unread, town_space?) == 6
+      for g <- groups, do: assert(g in unread)
+
+      refute Enum.any?(
+               unread,
+               &(String.starts_with?(&1, "rpc:") or String.starts_with?(&1, "include:"))
+             )
+    end
+
+    # An account the town PDS doesn't host never asks for the town's space
+    # types, so a fresh sign-in can't get them: a group feed's token, or the
+    # agent inbox, must not sign in again for them, every pass, spending
+    # the process's sign-in budget (security review of at_mcp#493, F1).
+    test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
+         ctx do
+      ctx.write_accounts.(nil)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{scope_checked: true}))
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+      feed = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
+
+      session = fn ->
+        AtMcp.Spaces.Login.session(
+          elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagentxxxxxxxxxxxxxx"), 1),
+          "agent.test"
+        )
+      end
+
+      for _ <- 1..2 do
+        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
+                 AtMcp.Spaces.vouch_space(session.(), feed)
+
+        AtMcp.Effects.spaces(ctx.effects, :list_notices, [])
+      end
+
+      assert logins.() == before
+
+      # On the town PDS it does ask for the feed: the same session signs in
+      # again once for it, and then has it.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      assert {:ok, %{space: ^feed}} = AtMcp.Spaces.vouch_space(session.(), feed)
+      assert logins.() == before + 1
     end
 
     test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
