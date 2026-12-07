@@ -8863,6 +8863,27 @@ defmodule AtMcp.SpacesSessionTest do
     # sign-in can't get them: a token for either must not sign in again
     # for them, every pass, spending
     # the process's sign-in budget (security review of at_mcp#493, F1).
+    # Which any-authority tokens read another account's space, by whole
+    # parameters (#pr493-security-review).
+    test "a token reads another account's space only with authority=* and read, or no limit" do
+      for t <- [
+            "space:org.atgrp.members?authority=*&action=read",
+            "space:town.delve.space.feed?authority=*",
+            "space:town.delve.space.agent?authority=*&collection=*"
+          ],
+          do: assert(AtMcp.Spaces.reads_any?(t), t)
+
+      for t <- [
+            "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request",
+            "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+            "space:town.delve.space.feed?authority=*&action=create",
+            "space:town.delve.space.feed?authority=*x",
+            "space:town.delve.space.feed?action=read",
+            "space:town.delve.space.feed?authority=*&collection=*x&action=readx"
+          ],
+          do: refute(AtMcp.Spaces.reads_any?(t), t)
+    end
+
     test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
          ctx do
       ctx.write_accounts.(nil)
