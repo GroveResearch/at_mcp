@@ -2376,15 +2376,46 @@ defmodule AtMcp.AccountSetup do
                   saved -> {:error, {:saved_as, saved["id"]}}
                 end),
              {:ok, %{service: service, handle: handle}} <-
-               pairing(dependencies, &AtMcp.Pairing.service_of(did, &1)) do
+               pairing(dependencies, &AtMcp.Pairing.service_of(did, &1)),
+             :ok <- did_service(opts[:service], service) do
           {:ok,
            %{
              "id" => id,
              "did" => did,
              "handle" => handle || did,
-             "service" => opts[:service] || service
+             "service" => service
            }, true}
         end
+    end
+  end
+
+  # With --did, the PDS is the one the DID document names, never another:
+  # a --service pointing elsewhere would hand that host the account's codes
+  # and its new key before the real PDS holds anything (#cutover-security-
+  # review). It must be https (http only on this machine).
+  defp did_service(given, service) do
+    same? = fn a, b ->
+      norm = fn u -> u |> String.trim() |> String.trim_trailing("/") |> String.downcase() end
+      norm.(a) == norm.(b)
+    end
+
+    cond do
+      is_binary(given) and given != "" and not same?.(given, service) ->
+        {:error, {:service_not_did, given, service}}
+
+      not secure_service?(service) ->
+        {:error, {:service_not_https, service}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp secure_service?(url) do
+    case URI.parse(url) do
+      %URI{scheme: "https", host: h} when is_binary(h) and h != "" -> true
+      %URI{scheme: "http", host: h} when h in ["localhost", "127.0.0.1", "::1"] -> true
+      _ -> false
     end
   end
 
@@ -3326,6 +3357,14 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
+
+  defp message({:service_not_did, given, service}),
+    do:
+      "Nothing was done: --service #{given} isn't the PDS this DID's document names (#{service}). With --did, the account's PDS comes from its DID document; leave --service out."
+
+  defp message({:service_not_https, service}),
+    do:
+      "Nothing was done: the PDS this DID's document names (#{service}) isn't https, so no code or key is sent to it."
 
   defp message({:saved_as, other}),
     do:
