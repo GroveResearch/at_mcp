@@ -106,25 +106,74 @@ defmodule AtMcp.Spaces do
     inboxes (`request_principal/4`), and `acceptRequest` by name at any
     agent's PDS (`approve_request/4`).
 
+  An account the town PDS doesn't host (`AT_MCP_TOWN_PDS_DID`) asks for
+  none of the town's own scopes but its groups' feeds: no agent state or
+  agent inbox space, and no agent routes at its own PDS. It asks for the
+  groups' space scopes (`org.atgrp.*`, and the group feed,
+  `town.delve.space.feed`, which the town publishes so a stock PDS
+  resolves it) and `sendRequest` for the town PDS. One whose host is known
+  but can't be read asks for the town's spaces, as before, and for no
+  agent routes; one with no host known (a key checked before its account
+  is saved) asks as one elsewhere.
+
   `service` is the account's PDS, whose DID the agent routes name.
   """
   def scope_for(did, service \\ nil) do
     case AtMcp.Network.spaces() do
       %{feed: feed, agent: agent} ->
-        base = [
-          "atproto",
-          "transition:generic",
-          "space:#{feed}?authority=*",
+        host = if is_binary(did), do: account_host(service, did), else: :no_service
+        own_pds = with {:ok, pds} <- host, do: pds, else: (_ -> nil)
+
+        town = AtMcp.Network.town_pds_did()
+
+        # The town's own scopes (its space types, its agent routes by name
+        # and its permission set) only for an account the town PDS hosts.
+        # Another PDS can't resolve the town's lexicons, and a stock PDS
+        # refuses the whole sign-in for a scope it can't resolve (staging
+        # rd-20261205-0834-l7: "Unable to resolve Lexicon schema
+        # town.delve.authManageAgents"; rd-20261205-1323-l7: "Unable to
+        # retrieve space declarations"). A remote agent has no Town space on
+        # its own host: only the pair is written there (#at-mcp-lead,
+        # 2026-12-05 18:16). An account hosted elsewhere still asks for the
+        # groups' space scopes, `org.atgrp.*` and the group feed, whatever
+        # its PDS says in
+        # describeServer: a released Spaces PDS doesn't send `spacesAlpha`
+        # (`AtMcp.Spaces.Host`), so gating on it would cost an account on a
+        # real Spaces host its groups (#agents-and-spaces, 2026-12-07). A
+        # group's feed is the town's own type, but a stock PDS accepts the
+        # sign-in with it where the town publishes it, as production does
+        # (staging, field-station run 47806859685, a stock upstream PDS
+        # 0.6.0), so a member elsewhere reads and posts in its groups. It
+        # also asks for the plain rpc scope it mints service auth with, for
+        # the town PDS.
+        #
+        # Where the account's host is known but can't be read now (its
+        # describeServer failed), that isn't taken to mean elsewhere: it asks
+        # for the town's space scopes, as before the account's host was
+        # looked at, and for none of the routes, whose audience it can't
+        # name. On a stock PDS that sign-in is refused, and a retry once the
+        # host answers succeeds. Where no host is known (a key checked
+        # before its account is saved, `add-agent`), it asks as an account
+        # elsewhere does, which any PDS accepts; a town account widens at
+        # its next sign-in with its host known.
+        at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
+
+        groups = [
           # A group's members space, read for its delegation token where the
           # AppView isn't a member of the group (`vouch_space/2`).
           "space:org.atgrp.members?authority=*&action=read",
+          # The member's own confirmation there (`confirm_membership/2`).
+          "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+          inbox_scope(),
+          # Every group feed it is in (`space_feed/4`, `write_space_post/2`).
+          "space:#{feed}?authority=*"
+        ]
+
+        town_spaces = [
           # Its agents' state spaces, as their principal (`make_agent_space/2`),
           # and, as an agent, its own, under its principal.
           "space:town.delve.space.agent?manage=create&manage=update",
           "space:town.delve.space.agent?authority=*&collection=*",
-          # The member's own confirmation there (`confirm_membership/2`).
-          "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
-          inbox_scope(),
           # Its agent inbox: reading it, making it and adding the town
           # AppView as its reader, and its own codes and declines there
           # (`prepare_agent_inbox/1`, `decline_request/3`; codes made before
@@ -135,6 +184,10 @@ defmodule AtMcp.Spaces do
           "space:#{agent}.inbox?authority=*&collection=#{agent}.request"
         ]
 
+        base =
+          ["atproto", "transition:generic"] ++
+            groups ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
+
         # Approving an agent (`acceptRequest`, `approve_request/4`) and its
         # join request written by its PDS (`sendRequest`, `request_principal/4`),
         # each by name for this account's own PDS, its explicit audience: the
@@ -143,24 +196,6 @@ defmodule AtMcp.Spaces do
         # agent that joined is hosted there. A local agent calls sendRequest
         # with its own session; an agent hosted elsewhere mints its token at
         # its own host, for the person's PDS.
-        own_pds =
-          case is_binary(did) && service_did(service, did) do
-            {:ok, pds} -> pds
-            _ -> nil
-          end
-
-        town = AtMcp.Network.town_pds_did()
-
-        # The town's own scopes (its agent routes by name and its permission
-        # set) only for an account the town PDS hosts. Another PDS can't
-        # resolve the town's lexicons, and a stock PDS refuses the whole
-        # sign-in for a permission set it can't resolve (staging
-        # rd-20261205-0834-l7: "Unable to resolve Lexicon schema
-        # town.delve.authManageAgents" on an upstream PDS). An account hosted
-        # elsewhere asks only for the plain rpc scope it mints service auth
-        # with, for the town PDS.
-        at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
-
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
@@ -241,6 +276,28 @@ defmodule AtMcp.Spaces do
     if inbox_reader?(),
       do: "space:org.atgrp.inbox?action=read&manage=create&manage=update",
       else: "space:org.atgrp.inbox?action=read&manage=create"
+  end
+
+  # The account's host: `{:ok, its DID}`, `:unreadable` where its service
+  # is known and its describeServer can't be read, or `:no_service`.
+  defp account_host(nil, did) do
+    case AtMcp.AccountConfig.load(AtMcp.AccountConfig.path()) do
+      {:ok, accounts} ->
+        case Enum.find(accounts, &(&1["did"] == did)) do
+          %{"service" => service} when is_binary(service) -> account_host(service, did)
+          _ -> :no_service
+        end
+
+      _ ->
+        :no_service
+    end
+  end
+
+  defp account_host(service, did) do
+    case service_did(service, did) do
+      {:ok, pds} -> {:ok, pds}
+      _ -> :unreadable
+    end
   end
 
   # The DID of the PDS at `service` (its describeServer), cached. With no
@@ -1157,6 +1214,27 @@ defmodule AtMcp.Spaces do
     _, _ -> :unknown
   end
 
+  # Whether a sign-in now would ask for a scope that covers `space`
+  # (`at:space/<authority>/<type>/<key>`, `scope_for/2`): one on its type,
+  # and, for another account's space, for any authority. The URI may come
+  # from a group host (`group_view/3`), so one that names a type the
+  # account asks for only for itself, or doesn't parse, signs in for
+  # nothing.
+  defp asks_for_space?(did, space) do
+    case String.split(space, "/") do
+      ["at:space", authority, type | _] when authority != "" and type != "" ->
+        scope_for(did)
+        |> String.split()
+        |> Enum.any?(
+          &(String.starts_with?(&1, "space:#{type}?") and
+              (authority == did or String.contains?(&1, "authority=*")))
+        )
+
+      _ ->
+        false
+    end
+  end
+
   defp fresh_session(did, session) do
     case AtMcp.Spaces.Login.fresh(did) do
       {:ok, creds} -> AtMcp.Spaces.Login.session(creds, session.handle)
@@ -1418,11 +1496,22 @@ defmodule AtMcp.Spaces do
 
   defp space_token(session, space) do
     case helper(session, "space.delegationToken", %{space: space}) do
-      {:error, %Failure{detail: detail}} when detail in ["ScopeMissing", "InsufficientScope"] ->
+      {:error, %Failure{detail: detail} = failure}
+      when detail in ["ScopeMissing", "InsufficientScope"] ->
         did = Session.did(session)
 
-        with {:ok, _creds} <- AtMcp.Spaces.Login.fresh(did),
-             do: helper(session, "space.delegationToken", %{space: space})
+        # Signing in anew helps only where it would ask for the space's
+        # type. An account the town PDS doesn't host never asks for the
+        # town's (`scope_for/2`), so for a group feed it would sign in again
+        # on every pass and spend the process's sign-in budget; its refusal
+        # stands.
+        if asks_for_space?(did, space),
+          do:
+            with(
+              {:ok, _creds} <- AtMcp.Spaces.Login.fresh(did),
+              do: helper(session, "space.delegationToken", %{space: space})
+            ),
+          else: {:error, failure}
 
       other ->
         other
@@ -9287,8 +9376,12 @@ defmodule AtMcp.Spaces do
 
     case granted_session(did) do
       %{scope: scope} when is_binary(scope) ->
+        # And only where a sign-in now asks for it: an account the town PDS
+        # doesn't host never does (`scope_for/2`), and would sign in again
+        # on every call.
         if String.contains?(scope, "space:#{agent_ns()}.inbox") or
-             not AtMcp.Spaces.Login.key?(did),
+             not AtMcp.Spaces.Login.key?(did) or
+             not String.contains?(scope_for(did), "space:#{agent_ns()}.inbox"),
            do: {:ok, session},
            else: {:ok, refreshed(fresh_session(did, session), session)}
 

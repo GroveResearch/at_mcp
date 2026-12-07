@@ -8761,6 +8761,137 @@ defmodule AtMcp.SpacesSessionTest do
       assert scope =~ "transition:generic"
     end
 
+    test "hosted elsewhere, an account asks for the groups' space scopes and none of the town's, whether or not its PDS says spacesAlpha",
+         ctx do
+      ctx.write_accounts.(nil)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      base = String.trim_trailing(ctx.fake_service, "/")
+
+      # Its PDS's describeServer read afresh, as at a first sign-in: any
+      # cached answer for this host is dropped.
+      scope = fn ->
+        for {{AtMcp.Spaces, _, ^base} = key, _} <- :persistent_term.get(),
+            do: :persistent_term.erase(key)
+
+        AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+        |> String.split()
+      end
+
+      groups = [
+        "space:org.atgrp.members?authority=*&action=read",
+        "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+        "space:org.atgrp.inbox?action=read&manage=create&manage=update"
+      ]
+
+      town_space? = &String.starts_with?(&1, "space:town.delve.")
+
+      # On the town PDS: the groups' and the town's own space scopes.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      at_town = scope.()
+      for g <- groups, do: assert(g in at_town)
+      assert Enum.count(at_town, town_space?) == 6
+
+      # Elsewhere (AT_MCP_TOWN_PDS_DID names another PDS), on a PDS that says
+      # spacesAlpha, and on one that doesn't, as a released Spaces PDS and a
+      # stock one both don't: the same scope, with the groups' space scopes
+      # and none of the town's, which a stock PDS can't resolve and refuses
+      # the whole sign-in for (staging rd-20261205-1323-l7, "Unable to
+      # retrieve space declarations").
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      Application.delete_env(:at_mcp, :spaces_session_test_no_alpha)
+      alpha = scope.()
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      no_alpha = scope.()
+
+      assert alpha == no_alpha
+      for g <- groups, do: assert(g in no_alpha)
+
+      # Of the town's own types, only the group feed: a member there reads
+      # and posts in its groups, and a stock PDS accepts the sign-in with it
+      # where the town publishes it (staging, field-station run 47806859685).
+      assert Enum.filter(no_alpha, town_space?) == ["space:town.delve.space.feed?authority=*"]
+
+      assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
+               [
+                 "rpc:town.delve.agent.sendRequest?aud=" <>
+                   URI.encode_www_form("did:web:town.example#atproto_pds")
+               ]
+
+      # A host that can't be read now isn't taken to be elsewhere: the
+      # town's spaces, as before its host was looked at, and no routes,
+      # whose audience it can't name.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+
+      unread =
+        AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", "http://127.0.0.1:1")
+        |> String.split()
+
+      assert Enum.count(unread, town_space?) == 6
+      for g <- groups, do: assert(g in unread)
+
+      refute Enum.any?(
+               unread,
+               &(String.starts_with?(&1, "rpc:") or String.starts_with?(&1, "include:"))
+             )
+
+      # No host known at all (a key checked before its account is saved,
+      # `add-agent`): asked as an account elsewhere is, which a stock PDS
+      # accepts, never the town's spaces (code review of at_mcp#493).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      unsaved = AtMcp.Spaces.scope_for("did:plc:notsavedxxxxxxxxxxxxxxxxx") |> String.split()
+      for g <- groups, do: assert(g in unsaved)
+      assert Enum.filter(unsaved, town_space?) == ["space:town.delve.space.feed?authority=*"]
+    end
+
+    # An account the town PDS doesn't host never asks for the town's space
+    # types but the group feed, so a fresh sign-in can't get them: a token
+    # for an agent state space, or the agent inbox, must not sign in again
+    # for them, every pass, spending
+    # the process's sign-in budget (security review of at_mcp#493, F1).
+    test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
+         ctx do
+      ctx.write_accounts.(nil)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{scope_checked: true}))
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      state =
+        "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      session = fn ->
+        AtMcp.Spaces.Login.session(
+          elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagentxxxxxxxxxxxxxx"), 1),
+          "agent.test"
+        )
+      end
+
+      # Nor for a space a group host names that no sign-in would cover:
+      # another account's inbox (its scope is for its own), or a URI that
+      # doesn't parse (security review of at_mcp#493).
+      others_inbox = "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/org.atgrp.inbox/self"
+
+      for _ <- 1..2, space <- [state, others_inbox, "not-a-space"] do
+        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
+                 AtMcp.Spaces.vouch_space(session.(), space)
+      end
+
+      for _ <- 1..2 do
+        AtMcp.Effects.spaces(ctx.effects, :list_notices, [])
+      end
+
+      assert logins.() == before
+
+      # On the town PDS it does ask for agent state spaces: the same session
+      # signs in again once for one, and then has it.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      assert {:ok, %{space: ^state}} = AtMcp.Spaces.vouch_space(session.(), state)
+      assert logins.() == before + 1
+    end
+
     test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
          ctx do
       ctx.write_accounts.(@rotation)
