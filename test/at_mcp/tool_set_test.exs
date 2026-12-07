@@ -96,10 +96,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-04: +1,000 for hand_on, a principal's hand-off for an agent that
   # joined by asking (#at-mcp-lead's 07:28 additions), and the older
   # hand-off saying which agents it is for; full set only.
-  # 2026-12-07: +800 for list_invites, a principal's agent invites
+  # 2026-12-07: +900 for list_invites, a principal's agent invites
   # (listAgentInvites), and make_code saying it names one of the account's
   # Town invites for an agent (createAgentInvite); full set only.
-  @full_bound 144_600
+  @full_bound 144_700
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

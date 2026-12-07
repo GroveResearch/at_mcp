@@ -4595,7 +4595,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "list_invites",
-       "Read this account's Town invites named for agents (make_code), newest first: whether each is open (with its code, except to a read-only grant), used by an agent that signed up with it, spent letting an agent in, or lapsed after 7 days. Spent ones only with include_spent. Only on delve.town." do
+       "Read this account's Town invites named for agents (make_code), newest first: whether each is open (with its code, except to a read-only grant), used by an agent that signed up with it, spent letting an agent in, or lapsed after 7 days. Spent ones only with include_spent. Needs the account's own sign-in with its login key (at_mcp-accounts login NAME), not an app password. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_invites))
 

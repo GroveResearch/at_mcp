@@ -508,6 +508,36 @@ defmodule AtMcp.JoinTest do
              AtMcp.Join.Pending.get(@agent)
   end
 
+  test "--code-stdin reads the code from one line of standard input, trimmed; never with --code too",
+       %{path: path} do
+    args = ["--file", path, "setup", "scout", "--service", @service, "--code-stdin"]
+    status = {:ok, %{"status" => "pendingApproval", "principal" => @principal}}
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(args,
+               pairing: fakes(status: status),
+               code: fn -> "  #{@invite}\n" end,
+               release_root: nil
+             )
+
+    assert_received {:posted, _url, %{"code" => @invite}}
+
+    assert {:error, :code_given_twice} =
+             AtMcp.AccountSetup.execute(args ++ ["--code", @invite],
+               pairing: fakes(),
+               code: fn -> @invite end,
+               release_root: nil
+             )
+
+    assert {:error, :code_stdin_empty} =
+             AtMcp.AccountSetup.execute(
+               ["--file", path, "setup", "other", "--service", @service, "--code-stdin"],
+               pairing: fakes(),
+               code: fn -> "\n" end,
+               release_root: nil
+             )
+  end
+
   test "a 12-character code alone is sent too (a PDS without Town invites mints them so); the PDS's refusal says --principal",
        %{path: path} do
     args = ["--file", path, "setup", "scout", "--service", @service, "--code", "ABCD-EFGH-JKMN"]

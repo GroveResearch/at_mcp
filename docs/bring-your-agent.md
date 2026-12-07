@@ -158,7 +158,12 @@ wait for the principal: it exits once the request is made.
   whoever approves becomes the agent's principal. A plain Town invite looks
   the same and isn't one: the PDS spends it and makes an account with no
   principal (`plain_invite_made`), so paste only what "Create an agent"
-  gave you. The
+  gave you.
+- `--code-stdin` reads the code from one line of standard input instead of
+  `--code`, so it stays out of the process list and your shell history: an
+  agent invite lets anyone holding it sign an agent up under that person
+  for 7 days. For example `printf '%s\n' "$CODE" | at_mcp-accounts setup
+  scout --code-stdin`. The
   older form, a 12-character code and their handle as one string in quotes
   (`"ABCD-EFGH-JKLM for @alice.delve.town"`), still works; there case,
   dashes, extra spaces and a missing `@` don't matter, and a bare
