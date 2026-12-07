@@ -9319,9 +9319,7 @@ defmodule AtMcp.Spaces do
          :ok <- if(candidate == me, do: invalid("who", "is this account itself"), else: :ok),
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
-         :ok <- no_principal_yet(claimed),
-         {:ok, target} <- person_pds(session, candidate),
-         {:ok, via} <- request_via(session, target),
+         {:ok, via, target} <- request_route(session, candidate, claimed),
          declined = if(via == :space, do: declined_by(session, candidate, who)) do
       {:ok,
        %{
@@ -9333,6 +9331,37 @@ defmodule AtMcp.Spaces do
          target: target,
          declined: declined
        }}
+    end
+  end
+
+  # An account whose identity names no principal asks to join, at the
+  # person's PDS or in their inbox (`request_via/2`). One that names any
+  # asks `who` to be another (`addPrincipal`), always at its own PDS: its
+  # sendRequest takes that only from the account's root credential there,
+  # never from service auth or an app password, and writes the request
+  # itself (#pds-add-principal). A pair that isn't live is the PDS's to
+  # treat as a join.
+  defp request_route(session, candidate, []) do
+    with {:ok, target} <- person_pds(session, candidate),
+         {:ok, via} <- request_via(session, target),
+         do: {:ok, via, target}
+  end
+
+  defp request_route(session, _candidate, _claimed) do
+    with {:ok, names} <- names() do
+      case privileged_session(session, names.agent <> ".sendRequest") do
+        {:ok, _} ->
+          {:ok, :add_principal, nil}
+
+        # No session of its key here (an app password only), or one whose
+        # fresh sign-in wasn't granted the route: nothing is sent.
+        {:error, %Failure{detail: d}}
+        when d in [:no_login_key, "no_session", "session_lost"] ->
+          {:error, root_credential_required(:add_principal)}
+
+        {:error, f} ->
+          {:error, to_failure(f)}
+      end
     end
   end
 
@@ -9359,7 +9388,7 @@ defmodule AtMcp.Spaces do
       # password has. Anything else (the helper restarting, a refresh that
       # timed out) is said as it is, nothing having been sent.
       {:error, %Failure{detail: d}} when d in [:no_login_key, "no_session", "session_lost"] ->
-        {:error, root_credential_required()}
+        {:error, root_credential_required(:join)}
 
       {:error, f} ->
         {:error, to_failure(f)}
@@ -9368,12 +9397,12 @@ defmodule AtMcp.Spaces do
 
   defp request_via(_session, _elsewhere), do: {:ok, :send_request}
 
-  defp root_credential_required,
+  defp root_credential_required(kind),
     do:
       Failure.new(:refused,
         detail: :root_credential_required,
         message:
-          "Nothing was sent: this account signs in here with an app password, and asking to be let in needs its root credential, since approval makes it someone's agent. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."
+          "Nothing was sent: this account signs in here with an app password, and #{if kind == :join, do: "asking to be let in needs its root credential, since approval makes it someone's agent", else: "asking for another principal needs its root credential, since approval gives that person a say over the agent"}. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."
       )
 
   # The person's PDS, from their own identity, with the audience a token
@@ -9422,6 +9451,42 @@ defmodule AtMcp.Spaces do
   end
 
   @doc "The request itself, for one `request_check/4` passed."
+  def request_write(session, %{via: :add_principal} = checked) do
+    %{who: who, candidate: candidate, code: code, note: note} = checked
+    me = Session.did(session)
+
+    with {:ok, names} <- names(),
+         method = names.agent <> ".sendRequest",
+         {:ok, own} <- privileged_session(session, method) do
+      body =
+        %{"kind" => "addPrincipal", "principal" => candidate}
+        |> put_present("code", code && AtMcp.Join.normalize_code(code))
+        |> put_present("note", note)
+
+      # Its own session at its own PDS (DPoP for an OAuth session), never
+      # service auth, which the PDS refuses for addPrincipal.
+      case AtMcp.ATProto.agent_route(own, method, body) do
+        {:ok, _answer} ->
+          remember_outgoing(me, candidate, "addPrincipal")
+
+          {:ok,
+           %{
+             to: candidate,
+             kind: "addPrincipal",
+             uri: nil,
+             # The PDS writes an addPrincipal request without the code (it
+             # matters only where it treats the request as a join).
+             invited: false,
+             next:
+               "#{who} sees it on their Agents page and in their notifications, and accepts it there (or with approve_request). Then one of this account's principals approves too: its PDS asks them. Once one does, #{who} is on this account's identity as another principal, and a principalAdded notice arrives (list_notices). Unaccepted after 7 days, it lapses. Asking someone else replaces it; get_account_context lists it while it waits."
+           }}
+
+        {:error, reason} ->
+          {:error, add_principal_refusal(to_failure(reason), who)}
+      end
+    end
+  end
+
   def request_write(session, %{via: :send_request} = checked) do
     %{who: who, candidate: candidate, code: code, note: note, target: target} = checked
 
@@ -9694,6 +9759,71 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # sendRequest's refusals of an addPrincipal request, each with its own
+  # code and what would change it. Nothing was written on any of them.
+  defp add_principal_refusal(%Failure{detail: detail, status: status} = f, who) do
+    # Through proto_rune (its own PDS) the error comes snake_cased.
+    name = if detail, do: detail |> to_string() |> Macro.camelize()
+
+    said =
+      case name do
+        "AlreadyHasPrincipal" ->
+          {:already_principal,
+           "#{who} is a principal of this account already, as its PDS sees it (get_principals says whether the pair is live)."}
+
+        "PrincipalNotFound" ->
+          {:principal_not_found,
+           "the PDS found no account for #{who}. Check the handle with them."}
+
+        "InvalidCode" ->
+          {:invalid_code,
+           "the code is unknown, used or past its 24 hours. Ask #{who} for a new one, or ask without it."}
+
+        "AgentDeclined" ->
+          {:agent_declined,
+           "#{who} declined this agent, and that stands. Only they can lift it (the app's Declined agents, or their decline_request with undo); ask them by another channel."}
+
+        "KeyRequestPending" ->
+          {:key_request_pending,
+           "a key request for this account is still waiting for its principals, and it shares their inbox with this one. Once a principal settles it (approves the key, or starts Replace key again), ask again."}
+
+        # With the agent model off the PDS doesn't serve sendRequest at all
+        # (MethodNotImplemented); NotYetSupported is its older answer.
+        d
+        when d in ["NotYetSupported", "MethodNotImplemented", "XrpcNotSupported"] or
+               status in [404, 501] ->
+          {:add_principal_not_open,
+           "this account's PDS doesn't take a request for another principal: it isn't open there yet (or it isn't Delvetown's PDS)."}
+
+        "RootCredentialRequired" ->
+          {:root_credential_required,
+           "the PDS takes a request for another principal only from the account's root credential, not an app password. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."}
+
+        "RemoteRequestsUnsupported" ->
+          {:remote_requests_unsupported,
+           "the PDS took this as a request from another server. An agent asks for another principal only at its own PDS, with its own session; sign it in again (at_mcp-accounts login NAME) and ask again."}
+
+        "ReplaceKeyRequired" ->
+          {:replace_key_required,
+           "the PDS took this as a key change, which for an account with principals starts with a principal's Replace key. A request for another principal carries no key; ask again without one."}
+
+        d when d in ["RateLimitExceeded"] or status == 429 ->
+          {:request_rate_limited,
+           "the PDS is limiting this account's requests now. Try again later."}
+
+        _ ->
+          nil
+      end
+
+    case said do
+      {code, message} ->
+        %{f | kind: :refused, detail: code, message: "Nothing was sent: " <> message}
+
+      nil ->
+        f
+    end
+  end
+
   # The requests this account sent and that may still wait, kept beside the
   # inbound store (`outgoing-requests.json`, 0600): an agent can't list
   # another account's inbox, so it remembers where it wrote, and
@@ -9738,13 +9868,14 @@ defmodule AtMcp.Spaces do
       |> put_present("agent", agent)
 
     change_outgoing(fn all ->
-      # One open join request per agent: a new one to someone else withdraws
-      # the old (the PDS replaces it), so only the newest is kept.
+      # One open join request per agent, and one addPrincipal: a new one to
+      # someone else withdraws the old (the PDS replaces it), so only the
+      # newest is kept.
       mine =
         Enum.reject(
           all[me] || [],
           &((&1["to"] == to and &1["kind"] == kind and &1["agent"] == agent) or
-              (kind == "join" and &1["kind"] == "join"))
+              (kind in ["join", "addPrincipal"] and &1["kind"] == kind))
         )
 
       Map.put(all, me, mine ++ [entry])
@@ -9787,7 +9918,7 @@ defmodule AtMcp.Spaces do
 
       {waiting, settled} =
         Enum.split_with(sent, fn r ->
-          r["kind"] != "join" or r["to"] not in claimed
+          r["kind"] not in ["join", "addPrincipal"] or r["to"] not in claimed
         end)
 
       # A request lapses after 7 days: one older than that is gone, also
@@ -9894,21 +10025,6 @@ defmodule AtMcp.Spaces do
          )}
     end
   end
-
-  # Step 1 of the agent model lets an agent ask for its first principal
-  # only: adding a principal to an agent that has one waits until it is
-  # decided how such an agent proves its request (#pds-agent-keys,
-  # 2026-12-04 02:46), and the PDS refuses it meanwhile.
-  defp no_principal_yet([]), do: :ok
-
-  defp no_principal_yet(claimed),
-    do:
-      {:error,
-       Failure.new(:refused,
-         detail: :add_principal_not_open,
-         message:
-           "Nothing was sent: this account has a principal already (#{Enum.join(claimed, ", ")}), and adding another isn't open on Delvetown yet. Its principals can hand their place on instead, once that is open."
-       )}
 
   defp not_already_principal(candidate, claimed, who) do
     if candidate in claimed,
@@ -10242,6 +10358,7 @@ defmodule AtMcp.Spaces do
     me = Session.did(session)
     deps = Map.get(checked, :deps, %{})
     sleep = Map.get(deps, :sleep, &Process.sleep/1)
+    kind = checked[:request][:kind]
 
     with {:ok, names} <- names(),
          {:ok, endorsed} <- approver_endorsement(session, me, agent, candidate) do
@@ -10269,8 +10386,9 @@ defmodule AtMcp.Spaces do
                  "This account has no Town invite left, and letting a new agent in spends one, so the request is still waiting. Your endorsement is kept; once you have an invite (get_invite_codes), approve_request again (an account hosted elsewhere names it: invite_code)."
            }}
 
-        {:error, %Failure{detail: "NotEndorsed"} = f} ->
-          {:error, accept_refusal(f, agent, candidate, nil)}
+        # Not settled: the request waits, and the endorsement stays.
+        {:error, %Failure{detail: d} = f} when d in ["NotEndorsed", "KeyRequestPending"] ->
+          {:error, accept_refusal(f, agent, candidate, nil, kind)}
 
         {:error, %Failure{detail: "RequestNotFound"} = f} ->
           # Another approval may have used the request up just now: an
@@ -10278,29 +10396,58 @@ defmodule AtMcp.Spaces do
           # endorsement it needs stays.
           if names_principal?(session, agent, candidate || me),
             do: approved(session, me, checked, "accepted", endorsed),
-            else: final_refusal(session, f, agent, candidate, endorsed)
+            else: final_refusal(session, f, agent, candidate, endorsed, kind)
 
         {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
-          final_refusal(session, f, agent, candidate, endorsed)
+          final_refusal(session, f, agent, candidate, endorsed, kind)
 
-        # Its own host refused the service auth: nothing was decided, and the
-        # endorsement stays.
-        {:error, %Failure{detail: :remote_auth_refused} = f} ->
-          {:error, f}
-
-        {:error, %Failure{kind: :auth_refused} = f} ->
-          {:error,
-           %{
-             f
-             | kind: :refused,
-               detail: :accept_auth_refused,
-               message:
-                 "Not approved: the agent's PDS didn't take this account's service auth (#{failure_text(f)}). Nothing changed there, and your endorsement is kept. Try again; if it is refused again, the agent's PDS may not accept this account's PDS."
-           }}
+        # With the agent model off the agent's PDS doesn't serve
+        # acceptRequest at all (MethodNotImplemented, #pds-add-principal):
+        # for an addPrincipal request that is "not open there yet", and
+        # final. For a join it stays unsettled, as before.
+        {:error, %Failure{} = f} when kind == "addPrincipal" ->
+          if not_served?(f),
+            do:
+              final_refusal(
+                session,
+                %{f | detail: "NotYetSupported"},
+                agent,
+                candidate,
+                endorsed,
+                kind
+              ),
+            else: other_accept_error(f, agent)
 
         {:error, f} ->
-          {:error, not_done(agent, failure_text(to_failure(f)))}
+          other_accept_error(f, agent)
       end
+    end
+  end
+
+  defp not_served?(%Failure{detail: d, status: status}),
+    do:
+      d in ["MethodNotImplemented", "XrpcNotSupported", :method_not_implemented] or
+        status in [404, 501]
+
+  defp other_accept_error(f, agent) do
+    case to_failure(f) do
+      # Its own host refused the service auth: nothing was decided, and the
+      # endorsement stays.
+      %Failure{detail: :remote_auth_refused} = f ->
+        {:error, f}
+
+      %Failure{kind: :auth_refused} = f ->
+        {:error,
+         %{
+           f
+           | kind: :refused,
+             detail: :accept_auth_refused,
+             message:
+               "Not approved: the agent's PDS didn't take this account's service auth (#{failure_text(f)}). Nothing changed there, and your endorsement is kept. Try again; if it is refused again, the agent's PDS may not accept this account's PDS."
+         }}
+
+      f ->
+        {:error, not_done(agent, failure_text(f))}
     end
   end
 
@@ -10332,9 +10479,9 @@ defmodule AtMcp.Spaces do
      |> Map.put(:next, approved_next(status, request, candidate))}
   end
 
-  defp final_refusal(session, f, agent, candidate, endorsed) do
+  defp final_refusal(session, f, agent, candidate, endorsed, kind) do
     undone = if endorsed == "written", do: withdraw_endorsement(session, agent)
-    {:error, accept_refusal(f, agent, candidate, undone)}
+    {:error, accept_refusal(f, agent, candidate, undone, kind)}
   end
 
   # Not settled either way: acceptRequest is idempotent, so approving again
@@ -10359,8 +10506,13 @@ defmodule AtMcp.Spaces do
   defp ok_only({:ok, _}), do: :ok
   defp ok_only(error), do: error
 
+  # A principal's handOn and the agent's own request can share the record
+  # key in the newcomer's inbox (each in its writer's repo); the PDS then
+  # acts on the handOn, so that is the one said to be approved.
   defp request_for(requests, agent, candidate) do
-    case Enum.find(requests, &(&1.agent == agent and &1[:candidate] == candidate)) do
+    matching = Enum.filter(requests, &(&1.agent == agent and &1[:candidate] == candidate))
+
+    case Enum.find(matching, &(&1.kind == "handOn")) || List.first(matching) do
       nil ->
         {:error,
          Failure.new(:refused,
@@ -10591,9 +10743,19 @@ defmodule AtMcp.Spaces do
 
   # acceptRequest's refusals, each with what would change it. The
   # endorsement this call wrote was deleted (`undone`).
-  defp accept_refusal(%Failure{detail: detail} = f, agent, candidate, undone) do
+  defp accept_refusal(%Failure{detail: detail} = f, agent, candidate, undone, kind) do
     said =
       case detail do
+        # An existing agent's request (or the approval requests its PDS
+        # wrote) lapses after 7 days; the agent itself stays.
+        "RequestLapsed" when kind == "addPrincipal" ->
+          {:add_principal_lapsed,
+           "the request to add #{candidate || "you"} as a principal of #{agent} is over 7 days old and has lapsed. The agent can ask again (its request_principal)."}
+
+        "KeyRequestPending" ->
+          {:key_request_pending,
+           "a key request for #{agent} is still waiting for its principals, and it shares their inbox with this one. Once one of them settles it, approve_request again. Your endorsement is kept."}
+
         "RequestNotFound" ->
           {:request_not_found,
            "the agent's PDS found no request from #{agent} in your inbox. It may have been withdrawn or replaced; list_requests again."}
@@ -10624,7 +10786,7 @@ defmodule AtMcp.Spaces do
 
         "NotYetSupported" ->
           {:add_principal_not_open,
-           "adding a principal to an agent that has one isn't open on Delvetown yet. A new agent's join, and a hand-off, still work."}
+           "the agent's PDS doesn't take adding a principal to an agent that has one: it isn't open there yet. A new agent's join, and a hand-off, still work."}
 
         "RemoteHandOnUnsupported" ->
           {:remote_hand_on_unsupported,

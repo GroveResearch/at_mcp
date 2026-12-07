@@ -936,7 +936,14 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
     already_principal: ~L"Don't ask again: they are on this account's identity already.",
     add_principal_not_open:
-      ~L"Trying again will not help until Delvetown opens adding a principal to an agent that has one.",
+      ~L"Trying again will not help until the agent's PDS opens adding a principal to an agent that has one.",
+    add_principal_lapsed:
+      ~L"Trying again will not help: the agent asks again (its request_principal).",
+    key_request_pending:
+      ~L"Trying again will not help until one of the agent's principals settles its key request.",
+    replace_key_required:
+      ~L"Trying again will not help until the request carries no key; a key change starts with a principal's Replace key.",
+    request_rate_limited: ~L"Trying again later may help.",
     request_not_found:
       ~L"Trying again will not help: list_requests shows the requests that are waiting.",
     agent_declined:
