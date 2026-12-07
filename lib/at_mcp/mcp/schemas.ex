@@ -2423,7 +2423,11 @@ defmodule AtMcp.MCP.Schemas do
           "items" => %{
             "type" => "object",
             "properties" => %{
-              "code" => nullable_string("The Town invite code"),
+              "code" =>
+                nullable_string(
+                  "The Town invite code: only for an open invite, and never to a read-only grant"
+                ),
+              "code_hint" => nullable_string("The code's last group, to tell invites apart"),
               "principal" =>
                 nullable_string("Who it names as the agent's principal: this account"),
               "created_at" => nullable_string(),
@@ -2431,7 +2435,7 @@ defmodule AtMcp.MCP.Schemas do
               "agent" => nullable_string("The agent waiting with it, or approved with it"),
               "agent_handle" => nullable_string(),
               "spent_at" => nullable_string("When an agent was approved with it"),
-              "state" => nullable_string("open, waiting, spent or lapsed")
+              "state" => nullable_string("open, used, spent or lapsed")
             }
           }
         }
@@ -2469,7 +2473,10 @@ defmodule AtMcp.MCP.Schemas do
           "description" => "Agents this account declined (decline_request with undo lifts it)",
           "items" => %{"type" => "string"}
         },
-        "codes_live" => %{"type" => ["integer", "null"]}
+        "codes_live" => %{
+          "type" => ["integer", "null"],
+          "description" => "This account's live codes and open agent invites"
+        }
       })
 
   defp spaces_schema(:agent_approved),

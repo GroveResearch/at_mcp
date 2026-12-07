@@ -2281,7 +2281,7 @@ Arguments:
 
 Structured content:
 
-- `invites` (array) Fields: `agent`, `agent_handle`, `created_at`, `expires_at`, `principal`, `spent_at`, `state`.
+- `invites` (array) Fields: `agent`, `agent_handle`, `code_hint`, `created_at`, `expires_at`, `principal`, `spent_at`, `state`.
 
 ## `list_notices`
 
@@ -2306,7 +2306,7 @@ Arguments:
 
 Structured content:
 
-- `codes_live` (integer)
+- `codes_live` (integer): This account's live codes and open agent invites
 - `declined` (array): Agents this account declined (decline_request with undo lifts it)
 - `requests` (array) Fields: `agent`, `agent_handle`, `approve`, `candidate`, `candidate_handle`, `created_at`, `hosted_at`, `invited`, `kind`, `note`, `uri`, `writer`.
 

@@ -833,6 +833,29 @@ defmodule AtMcp.MCP.ToolsTest do
 
   @retired ~w(create_agent adopt_agent)
 
+  test "list_invites never gives a read-scope grant an invite code, which signs an agent up as this account's" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+
+    text = fn scope ->
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Server.handle_call_tool(
+          "list_invites",
+          %{},
+          %{effects: effects, tools: "full", scope: scope}
+        )
+
+      text
+    end
+
+    refute text.("read") =~ "delve-town-abcde-fghij"
+    assert text.("read") =~ "…fghij"
+    assert text.("manage") =~ "delve-town-abcde-fghij"
+    assert text.(nil) =~ "delve-town-abcde-fghij"
+  end
+
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)

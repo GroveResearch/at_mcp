@@ -644,11 +644,12 @@ defmodule AtMcp.Test.MockBackend do
       next: "Give it."
     }
 
-  defp spaces_summary(:list_invites, _),
+  defp spaces_summary(:list_invites, [_spent, show_codes]),
     do: %{
       invites: [
         %{
-          code: "delve-town-abcde-fghij",
+          code: if(show_codes, do: "delve-town-abcde-fghij"),
+          code_hint: "…fghij",
           principal: "did:plc:mock",
           created_at: "2026-12-04T00:00:00Z",
           expires_at: "2026-12-11T00:00:00Z",

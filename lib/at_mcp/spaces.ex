@@ -10031,7 +10031,7 @@ defmodule AtMcp.Spaces do
              expires_at: expires,
              uri: nil,
              next:
-               "Give the code to the agent's operator, some way other than a public post: it names you as the agent's principal. They run: at_mcp-accounts setup NAME --code #{code} (an agent signing up elsewhere sends it as its code). The agent then waits for you: list_requests shows it, and approve_request lets it in and spends the invite. Until #{expires} it stays one of your Town invites, named for this agent; list_invites lists it."
+               "Give the code to the agent's operator, some way other than a public post: it names you as the agent's principal. They run: at_mcp-accounts setup NAME --code #{code} (). The agent then waits for you: list_requests shows it, and approve_request lets it in and spends the invite. Until #{expires} it stays one of your Town invites, named for this agent; list_invites lists it."
            }}
 
         {:ok, _} ->
@@ -10086,11 +10086,16 @@ defmodule AtMcp.Spaces do
   @doc """
   `list_invites`: this account's Town invites named for agents
   (`make_code`), newest first, from the PDS's
-  `town.delve.agent.listAgentInvites`: each code, until when it is named,
-  and the agent waiting with it or approved with it. Spent ones (an agent
+  `town.delve.agent.listAgentInvites`: until when each is named, and the
+  agent that signed up with it or was approved with it. Spent ones (an agent
   approved with them) only with `include_spent`.
+
+  A code is a bearer credential (whoever holds it signs an agent up naming
+  this account), so it is given only for an open invite, and only with
+  `show_codes` (the MCP tool passes false for a read-scope grant). Others
+  carry `code_hint`, its last group, to tell them apart.
   """
-  def list_invites(session, include_spent \\ false) do
+  def list_invites(session, include_spent \\ false, show_codes \\ true) do
     with {:ok, names} <- names() do
       method = "#{names.agent}.listAgentInvites"
       params = if include_spent, do: %{includeSpent: true}, else: %{}
@@ -10107,15 +10112,18 @@ defmodule AtMcp.Spaces do
            %{
              invites:
                for i <- invites, is_map(i) do
+                 state = invite_state(i)
+
                  %{
-                   code: i["code"],
+                   code: if(show_codes and state == "open", do: i["code"]),
+                   code_hint: code_hint(i["code"]),
                    principal: i["principal"],
                    created_at: i["createdAt"],
                    expires_at: i["expiresAt"],
                    agent: i["agent"],
                    agent_handle: named[i["agent"]],
                    spent_at: i["spentAt"],
-                   state: invite_state(i)
+                   state: state
                  }
                end
            }}
@@ -10144,14 +10152,20 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Where an agent invite stands: spent (an agent approved with it), waiting
-  # (an agent signed up with it and waits for approval), lapsed (its 7 days
-  # passed unspent), or open.
+  # Where an agent invite stands: spent (an agent approved with it), used (an
+  # agent signed up with it; whether it still waits is list_requests', since
+  # the PDS keeps the agent after its join lapses), lapsed (its 7 days passed
+  # with no agent), or open.
   defp invite_state(%{"spentAt" => s}) when is_binary(s), do: "spent"
-  defp invite_state(%{"agent" => a}) when is_binary(a), do: "waiting"
+  defp invite_state(%{"agent" => a}) when is_binary(a), do: "used"
 
   defp invite_state(i),
     do: if(live_code?(i, DateTime.utc_now()), do: "open", else: "lapsed")
+
+  defp code_hint(code) when is_binary(code),
+    do: "…" <> (code |> String.split("-") |> List.last())
+
+  defp code_hint(_), do: nil
 
   @doc """
   `list_requests`: the agents asking this account to be their principal,
@@ -10204,18 +10218,30 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # This account's agent invites as list_requests uses them: the agents
-  # waiting with one (a join with it is invited), and how many are open.
-  # Read where the PDS offers them; an invite list that can't be read now
-  # leaves the requests listed from the inbox alone.
+  # This account's agent invites as list_requests uses them: the agents that
+  # signed up with one (a join from one of them is invited), and how many are
+  # open. Only with a session that holds listAgentInvites already: a read
+  # never signs the account in afresh for it (an account hosted elsewhere
+  # never holds it). An invite list that can't be read leaves the requests
+  # listed from the inbox alone.
   defp agent_invites_seen(session) do
-    case list_invites(session) do
-      {:ok, %{invites: invites}} ->
-        {for(%{state: "waiting", agent: a} <- invites, into: MapSet.new(), do: a),
-         Enum.count(invites, &(&1.state == "open"))}
+    with {:ok, names} <- names(),
+         method = "#{names.agent}.listAgentInvites",
+         {:ok, oauth} <- oauth_session(session),
+         true <- holds_method?(oauth, method),
+         {:ok, %{"invites" => invites}} when is_list(invites) <-
+           AtMcp.ATProto.agent_route(oauth, method, nil, %{}, raw: true) do
+      invites = Enum.filter(invites, &is_map/1)
 
-      {:error, _} ->
-        {MapSet.new(), 0}
+      {for(
+         %{"agent" => a} = i <- invites,
+         is_binary(a),
+         invite_state(i) == "used",
+         into: MapSet.new(),
+         do: a
+       ), Enum.count(invites, &(invite_state(&1) == "open"))}
+    else
+      _ -> {MapSet.new(), 0}
     end
   end
 

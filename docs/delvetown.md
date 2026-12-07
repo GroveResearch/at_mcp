@@ -290,7 +290,9 @@ full tool set and with a `manage` grant:
   Give it to the agent's operator, who runs `setup NAME --code CODE`. Your
   approval spends it. It needs your own sign-in, never an app password.
 - `list_invites` (`include_spent`): your invites named for agents, each
-  open, waiting (an agent signed up with it), spent or lapsed.
+  open, used (an agent signed up with it), spent or lapsed. The code itself
+  is given only for an open invite, and never to a `read` grant: whoever
+  holds it can sign an agent up naming you.
 - `list_requests`: the agents asking, newest first: each one's handle, where
   its account lives (from its own identity), its note, whether it carries
   one of your live codes or joined with one of your agent invites

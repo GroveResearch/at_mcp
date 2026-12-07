@@ -9179,6 +9179,48 @@ defmodule AtMcp.SpacesSessionTest do
       assert List.last(logins)["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
     end
 
+    # A read never signs in afresh: a session that doesn't hold
+    # listAgentInvites (one from before this release, or an account hosted
+    # elsewhere) lists requests from the inbox alone, and never asks for the
+    # invites.
+    test "list_requests never signs in again for listAgentInvites", ctx do
+      ctx.write_accounts.(nil)
+      inbox = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["listAgentInvites"]}))
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{invites: []})
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: ["listAgentInvites"],
+          all: %{
+            inbox => [
+              %{
+                "repo" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                "collection" => "town.delve.agent.request",
+                "rkey" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                "uri" => inbox <> "/r",
+                "valid" => true,
+                "record" => %{
+                  "kind" => "join",
+                  "agent" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                  "createdAt" => "2026-12-04T01:00:00.000Z"
+                }
+              }
+            ]
+          }
+        })
+      )
+
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert [%{invited: false}] = listed.requests
+      assert Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) == before
+      refute_received {:agent_invite_route, :list, _, _}
+    end
+
     # A fresh login that still lacks the agent routes says why, so nobody is
     # told to log in again where that can't help: its PDS withheld them. An
     # account with no rotation key asks for them too (a principal by
@@ -10556,11 +10598,22 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{invites: invites}} =
                AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
 
-      assert Enum.map(invites, & &1.state) == ["open", "waiting", "spent", "lapsed"]
+      assert Enum.map(invites, & &1.state) == ["open", "used", "spent", "lapsed"]
       assert Enum.at(invites, 1).agent == @newcomer
+      # A code only for an open invite; the others by their last group.
+      assert Enum.map(invites, & &1.code) == ["delve-town-aaaa2-bbbb3", nil, nil, nil]
+      assert Enum.at(invites, 1).code_hint == "…dddd3"
+
+      # A read-scope grant never sees a code (show_codes false).
+      assert {:ok, %{invites: hidden}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_invites, [false, false])
+
+      assert Enum.all?(hidden, &is_nil(&1.code))
+      assert hd(hidden).code_hint == "…bbbb3"
       assert_received {:agent_invite_route, :list, params, "DPoP"}
       refute Map.has_key?(params, "includeSpent")
 
+      receive_all()
       assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [true])
       assert_received {:agent_invite_route, :list, %{"includeSpent" => "true"}, _}
     end

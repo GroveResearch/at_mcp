@@ -39,15 +39,20 @@ defmodule AtMcp.Join do
   - an **inbox code** (`:inbox`), from before agent invites: 12 Crockford
     base32 characters, shown in groups of 4, whose record in the
     principal's agent inbox holds only its hash. It lives 24 hours, goes
-    with a principal, and is sent normalized.
+    with a principal, and is sent normalized. A PDS without Town invites
+    mints an agent invite of this same shape, so one given alone is sent
+    too, and the PDS says whether it names a principal.
 
   Either way the proof's `codeHash` = base64url(SHA-256(the normalized
   code)), unpadded; normalized means upper case with dashes and spaces
   removed (`normalize_code/1`, `code_hash/1`), as the PDS hashes `code`.
 
-  A plain Town invite names no principal: the PDS makes that account active
-  at once. Finishing such a signup here isn't built yet; `signup/3` says so
-  and keeps the key (`plain_invite_signup`).
+  A plain Town invite names no principal: the PDS spends it and makes that
+  account active at once, and at_mcp can't tell one from an agent invite
+  before sending. `signup/3` answers that account as it is (`status:
+  "active"`, `principal: nil`), never as a join waiting for anyone; the
+  caller decides what to do with it (`AtMcp.AccountSetup` keeps its key and
+  says so: `plain_invite_made`).
 
   Everything outside (the helper, HTTP) comes in through `deps`, so the flow
   is tested without a network.
@@ -135,9 +140,11 @@ defmodule AtMcp.Join do
   def code_kind(code) when is_binary(code) do
     trimmed = String.trim(code)
 
+    # The invite's shape first: an invite from a short hostname can be 12
+    # Crockford characters once normalized (x-y-abcde-fghj2).
     cond do
-      code?(trimmed) -> :inbox
       byte_size(trimmed) <= 64 and Regex.match?(@invite_code, trimmed) -> :invite
+      code?(trimmed) -> :inbox
       true -> :invalid
     end
   end
@@ -165,9 +172,10 @@ defmodule AtMcp.Join do
   principal), `:code` (or nil) and `:key_file` (made if it isn't there; kept
   if it is, so a retry asks with the same key).
 
-  Answers `%{did, handle, principal, login_key, fingerprint, status,
-  expires_at}` (`principal`: the DID, read back from the PDS's join status
-  when none was given, nil if it couldn't be read; `fingerprint`: the join's
+  Answers `%{did, handle, principal, principal_handle, login_key,
+  fingerprint, status, expires_at}` (`principal`: the DID, read back from
+  the PDS's join status when none was given, nil if it couldn't be read;
+  `principal_handle` its handle then, from its PDS, else nil; `fingerprint`: the join's
   key code, over the DID the PDS answered and `login_key`, as
   `AtMcp.Pairing.join_code/2`), or a
   `Failure` whose `detail` names the refusal and whose message says what
@@ -227,30 +235,40 @@ defmodule AtMcp.Join do
                "Nothing was made: this key's earlier signup lapsed (nobody approved it within 7 days), and the PDS is deleting that account. Delete #{opts.key_file} and run setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
            )}
 
-        # A plain Town invite names no principal: the PDS made the account
-        # active at once. That signup is another path's to finish (an agent
-        # with no principal); the key stays where a retry, or that path,
-        # finds it, and asking again answers the same account.
-        {:ok, %{"did" => "did:" <> _ = did, "status" => "active"}} when is_nil(principal) ->
-          {:error,
-           Failure.new(:refused,
-             detail: :plain_invite_signup,
-             message:
-               "The code was a plain Town invite, not one named for an agent: the PDS made #{did} (@#{String.downcase(opts.handle)}) active at once, with no principal. A plain invite is for an agent of its own (setup NAME --invite CODE, where that is built); its login key stays at #{opts.key_file}. To join with a principal, ask them for an agent invite (Create an agent, or their make_code), or name them with --principal."
-           )}
-
-        {:ok, %{"did" => "did:" <> _ = did} = answer} ->
+        # Active at once: a plain Town invite, spent, and an account with no
+        # principal; or the same key and handle again for that account,
+        # whatever principal is named now. Answered as it is, never as a
+        # join waiting for anyone: nobody approved it.
+        {:ok, %{"did" => "did:" <> _ = did, "status" => "active"} = answer} ->
           {:ok,
            %{
              did: did,
              handle: String.downcase(opts.handle),
-             principal: principal || principal_from_status(service, did, deps),
+             principal: nil,
+             login_key: did_key,
+             fingerprint: AtMcp.Pairing.join_code(did, did_key),
+             status: "active",
+             expires_at: answer["expiresAt"],
+             tos_hash: tos && tos["tosHash"]
+           }}
+
+        {:ok, %{"did" => "did:" <> _ = did} = answer} ->
+          named = if is_nil(principal), do: principal_from_status(service, did, deps)
+
+          {:ok,
+           %{
+             did: did,
+             handle: String.downcase(opts.handle),
+             principal: principal || named,
              login_key: did_key,
              fingerprint: AtMcp.Pairing.join_code(did, did_key),
              status: answer["status"] || "pendingApproval",
              expires_at: answer["expiresAt"],
              tos_hash: tos && tos["tosHash"]
-           }}
+           }
+           # Who the invite named, by handle, for the operator to check: only
+           # when no principal was given.
+           |> put_present(:principal_handle, named && handle_of(base, named, deps))}
 
         {:ok, _} ->
           {:error,
@@ -272,6 +290,17 @@ defmodule AtMcp.Join do
 
       error ->
         error
+    end
+  end
+
+  # A DID's handle as its PDS says it (the invite's principal is hosted where
+  # the invite was issued), or nil.
+  defp handle_of(base, did, deps) do
+    case deps.get_json.(
+           base <> "/xrpc/com.atproto.repo.describeRepo?" <> URI.encode_query(repo: did)
+         ) do
+      {:ok, %{"did" => ^did, "handle" => handle}} when is_binary(handle) -> handle
+      _ -> nil
     end
   end
 
@@ -683,7 +712,7 @@ defmodule AtMcp.Join do
   defp said("InvalidCode", _, _),
     do:
       {:invalid_code,
-       "the code is unknown, spent or expired: an agent invite is named for 7 days and spent once its agent is let in. Ask the person who gave it to you for a new one (their Create an agent, or make_code)."}
+       "the code is unknown, spent or expired: an agent invite is named for 7 days and spent once its agent is let in. Ask the person who gave it to you for a new one (their Create an agent, or make_code). An older 12-character code goes with its principal: add --principal HANDLE."}
 
   defp said("PrincipalMismatch", _, opts),
     do:
@@ -693,7 +722,7 @@ defmodule AtMcp.Join do
   defp said("InviteRequired", _, _),
     do:
       {:invite_required,
-       "without a principal, the PDS needs an agent invite as the code. Give --code with the invite the person made for this agent, or name them with --principal."}
+       "without a principal, the PDS needs an agent invite as the code, and this code isn't one. Give --code with the invite the person made for this agent; an older 12-character code goes with --principal HANDLE."}
 
   defp said("PrincipalNotFound", _, opts),
     do:

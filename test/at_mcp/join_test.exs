@@ -89,6 +89,13 @@ defmodule AtMcp.JoinTest do
           do: {:ok, %{"did" => "did:plc:someone"}},
           else: {:error, {:http, 400}}
 
+      @service <> "/xrpc/com.atproto.repo.describeRepo?repo=" <> repo ->
+        send(test, {:described, URI.decode_www_form(repo)})
+
+        if URI.decode_www_form(repo) == @principal,
+          do: {:ok, %{"did" => @principal, "handle" => "boss.example"}},
+          else: {:error, {:http, 400}}
+
       @service <> "/xrpc/town.delve.agent.getJoinStatus?" <> query ->
         send(test, {:join_status, URI.decode_query(query)})
         status
@@ -375,6 +382,10 @@ defmodule AtMcp.JoinTest do
     assert Join.code_kind(@invite) == :invite
     assert Join.code_kind("  " <> @invite <> " ") == :invite
     assert Join.code_kind("bsky-app-abc23-567xy") == :invite
+    # A short host's invite is 12 Crockford characters once normalized: its
+    # shape says invite, and it goes as written.
+    assert Join.code_kind("x-y-abcde-fghj2") == :invite
+    assert Join.code_to_send("x-y-abcde-fghj2") == "x-y-abcde-fghj2"
 
     for not_one <- ["not-a-code", "delve-town-abcd1-efgh3", "abcde-fghij x", "", nil] do
       assert Join.code_kind(not_one) == :invalid, inspect(not_one)
@@ -396,6 +407,7 @@ defmodule AtMcp.JoinTest do
              signup(%{principal: nil, code: @invite}, fakes(status: status))
 
     assert joined.principal == @principal
+    assert joined.principal_handle == "boss.example"
     assert joined.status == "pendingApproval"
     msgs = drain()
     assert {:proved, proof} = Enum.find(msgs, &match?({:proved, _}, &1))
@@ -423,17 +435,54 @@ defmodule AtMcp.JoinTest do
     assert m =~ "Leave --principal"
   end
 
-  test "a plain Town invite (the PDS answers active) isn't taken as a join: said, and the key kept" do
+  test "an account the PDS makes active at once (a plain Town invite) is answered as it is, never as a join" do
+    answer =
+      {:ok, %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-07T00:00:00Z"}}
+
+    assert {:ok, %{status: "active", principal: nil, did: @agent}} =
+             signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+
+    # Named a principal now, the same key's account is still nobody's join.
+    assert {:ok, %{status: "active", principal: nil}} =
+             signup(%{code: @invite}, fakes(answer: answer))
+  end
+
+  test "setup with a plain Town invite saves nothing as a join, keeps the only key, and --cancel never discards it",
+       %{path: path} do
     answer =
       {:ok, %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-07T00:00:00Z"}}
 
     key_file = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    args = ["--file", path, "setup", "scout", "--service", @service, "--code", @invite]
 
-    assert {:error, %Failure{kind: :refused, detail: :plain_invite_signup, message: m}} =
-             signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+    assert {:error, {:plain_invite_made, "scout", @agent, "scout.example", ^key_file} = reason} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(answer: answer), release_root: nil)
 
-    assert m =~ "plain Town invite"
-    assert m =~ key_file
+    said = AtMcp.AccountSetup.said(reason)
+    assert said =~ "made @scout.example (#{@agent}) active at once, with no principal"
+    assert said =~ "keep it"
+    assert File.exists?(key_file)
+    assert AtMcp.Join.Pending.get(@agent) == nil
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+
+    # Retried with --principal: the PDS answers the same active account, and
+    # it still isn't saved as approved by anyone.
+    assert {:error, {:plain_invite_made, "scout", @agent, _, _}} =
+             AtMcp.AccountSetup.execute(setup_args(path, ["--code", @invite]),
+               pairing: fakes(answer: answer),
+               release_root: nil
+             )
+
+    assert AtMcp.Join.Pending.get(@agent) == nil
+
+    # --cancel keeps the key of an account that exists.
+    assert {:error, {:plain_invite_made, "scout", @agent, _, _}} =
+             AtMcp.AccountSetup.execute(
+               ["--file", path, "setup", "scout", "--cancel", "--service", @service],
+               pairing: fakes(),
+               release_root: nil
+             )
+
     assert File.exists?(key_file)
   end
 
@@ -447,19 +496,30 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(args, pairing: fakes(status: status), release_root: nil)
 
     assert result.principal == @principal
-    assert result.message =~ "Asked #{@principal} to let @scout.example in, with their code"
+
+    assert result.message =~
+             "Asked @boss.example (#{@principal}) to let @scout.example in, with their code"
+
+    assert result.message =~ "check that is who gave you the code"
     assert_received {:posted, _url, %{"code" => @invite} = body}
     refute Map.has_key?(body, "principal")
-    assert %{"principal" => @principal} = AtMcp.Join.Pending.get(@agent)
+
+    assert %{"principal" => @principal, "principal_handle" => "boss.example"} =
+             AtMcp.Join.Pending.get(@agent)
   end
 
-  test "setup --code with an older inbox code alone still needs --principal", %{path: path} do
+  test "a 12-character code alone is sent too (a PDS without Town invites mints them so); the PDS's refusal says --principal",
+       %{path: path} do
     args = ["--file", path, "setup", "scout", "--service", @service, "--code", "ABCD-EFGH-JKMN"]
+    refused = {:error, {:http, 400, %{"error" => "InviteRequired"}}}
 
-    assert {:error, {:principal_missing, "scout"}} =
-             AtMcp.AccountSetup.execute(args, pairing: fakes(), release_root: nil)
+    assert {:error, %Failure{detail: :invite_required, message: m}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(answer: refused), release_root: nil)
 
-    refute Enum.any?(drain(), &match?({:posted, _, _}, &1))
+    assert m =~ "--principal HANDLE"
+    assert {:posted, _, body} = Enum.find(drain(), &match?({:posted, _, _}, &1))
+    refute Map.has_key?(body, "principal")
+    assert body["code"] == "ABCDEFGHJKMN"
   end
 
   test "a principal's handle the PDS can't resolve is looked up at the AppView" do

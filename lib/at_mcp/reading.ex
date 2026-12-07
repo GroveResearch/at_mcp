@@ -1531,7 +1531,7 @@ defmodule AtMcp.Reading do
           Enum.map(invites, fn i ->
             join(
               [
-                ident(i["code"]),
+                ident(i["code"] || i["code_hint"]),
                 invite_state_line(i),
                 if(is_binary(i["created_at"]), do: cat([~L"made ", time(i["created_at"])]))
               ],
@@ -1548,11 +1548,11 @@ defmodule AtMcp.Reading do
   defp invite_state_line(%{"state" => "spent"} = i),
     do: cat([~L"spent: ", invite_agent(i), ~L" was let in with it ", time(i["spent_at"])])
 
-  defp invite_state_line(%{"state" => "waiting"} = i),
+  defp invite_state_line(%{"state" => "used"} = i),
     do:
       cat([
         invite_agent(i),
-        ~L" signed up with it and waits for you (list_requests; approve_request spends it)"
+        ~L" signed up with it (list_requests shows whether it still waits; approve_request spends it)"
       ])
 
   defp invite_state_line(%{"state" => "lapsed"} = i),
