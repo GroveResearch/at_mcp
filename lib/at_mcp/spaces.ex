@@ -169,11 +169,14 @@ defmodule AtMcp.Spaces do
           "space:#{feed}?authority=*"
         ]
 
-        town_spaces = [
-          # Its agents' state spaces, as their principal (`make_agent_space/2`),
-          # and, as an agent, its own, under its principal.
-          "space:town.delve.space.agent?manage=create&manage=update",
-          "space:town.delve.space.agent?authority=*&collection=*",
+        # Its agent inbox, which every account has, wherever it is hosted:
+        # an agent's join request reaches its person there, and a principal
+        # hosted elsewhere reads it to approve its agents (`approve_check/5`;
+        # story 480 step 3c, field-station run 47817092044: without it a
+        # principal on a stock PDS was refused "Missing required scope
+        # space:town.delve.agent.inbox…"). A stock PDS resolves it where the
+        # town publishes its lexicons, as for the group feed.
+        agent_inbox = [
           # Its agent inbox: reading it, making it and adding the town
           # AppView as its reader, and its own codes and declines there
           # (`prepare_agent_inbox/1`, `make_code/1`, `decline_request/3`).
@@ -183,9 +186,17 @@ defmodule AtMcp.Spaces do
           "space:#{agent}.inbox?authority=*&collection=#{agent}.request"
         ]
 
+        town_spaces = [
+          # Its agents' state spaces, as their principal (`make_agent_space/2`),
+          # and, as an agent, its own, under its principal: town accounts only
+          # (a remote agent has no Town space on its own host).
+          "space:town.delve.space.agent?manage=create&manage=update",
+          "space:town.delve.space.agent?authority=*&collection=*"
+        ]
+
         base =
           ["atproto", "transition:generic"] ++
-            groups ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
+            groups ++ agent_inbox ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
 
         # Approving an agent (`acceptRequest`, `approve_request/4`) and its
         # join request written by its PDS (`sendRequest`, `request_principal/4`),
