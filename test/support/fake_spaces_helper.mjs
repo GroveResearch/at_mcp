@@ -127,8 +127,9 @@ const methods = {
   'space.delegationToken': (p) => {
     // A session without a scope on the space's type, as a PDS refuses it,
     // where a test says so (scope_checked).
-    const type = p.space.split('/')[2]
-    if (fixture().scope_checked && !currentScope.split(' ').some((t) => t.startsWith(`space:${type}?`))) {
+    const [, authority, type] = p.space.split('/')
+    const covers = (t) => t.startsWith(`space:${type}?`) && (authority === did || t.includes('authority=*'))
+    if (fixture().scope_checked && !currentScope.split(' ').some(covers)) {
       throw { class: 'refused', code: 'ScopeMissing', status: 403, message: `Missing required scope "space:${type}"` }
     }
     // This account's own spaces exist once made; another authority's (a

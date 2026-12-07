@@ -1169,16 +1169,24 @@ defmodule AtMcp.Spaces do
     _, _ -> :unknown
   end
 
-  # Whether a sign-in now would ask for a scope on `space`'s type
-  # (`at:space/<authority>/<type>/<key>`, `scope_for/2`). A space whose type
-  # can't be read signs in as before.
+  # Whether a sign-in now would ask for a scope that covers `space`
+  # (`at:space/<authority>/<type>/<key>`, `scope_for/2`): one on its type,
+  # and, for another account's space, for any authority. The URI may come
+  # from a group host (`group_view/3`), so one that names a type the
+  # account asks for only for itself, or doesn't parse, signs in for
+  # nothing.
   defp asks_for_space?(did, space) do
     case String.split(space, "/") do
-      ["at:space", _authority, type | _] ->
-        scope_for(did) |> String.split() |> Enum.any?(&String.starts_with?(&1, "space:#{type}?"))
+      ["at:space", authority, type | _] when authority != "" and type != "" ->
+        scope_for(did)
+        |> String.split()
+        |> Enum.any?(
+          &(String.starts_with?(&1, "space:#{type}?") and
+              (authority == did or String.contains?(&1, "authority=*")))
+        )
 
       _ ->
-        true
+        false
     end
   end
 

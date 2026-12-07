@@ -8808,10 +8808,17 @@ defmodule AtMcp.SpacesSessionTest do
         )
       end
 
-      for _ <- 1..2 do
-        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
-                 AtMcp.Spaces.vouch_space(session.(), feed)
+      # Nor for a space a group host names that no sign-in would cover:
+      # another account's inbox (its scope is for its own), or a URI that
+      # doesn't parse (security review of at_mcp#493).
+      others_inbox = "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/org.atgrp.inbox/self"
 
+      for _ <- 1..2, space <- [feed, others_inbox, "not-a-space"] do
+        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
+                 AtMcp.Spaces.vouch_space(session.(), space)
+      end
+
+      for _ <- 1..2 do
         AtMcp.Effects.spaces(ctx.effects, :list_notices, [])
       end
 
