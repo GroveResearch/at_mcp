@@ -217,13 +217,17 @@ defmodule AtMcp.JoinTest do
           "ABCD-EFGH-JKMN for @mira.delve.town",
           "  abcd-efgh-jkmn   FOR   mira.delve.town  ",
           "ABCD EFGH JKMN for @Mira.Delve.Town.",
-          "abcdefghjkmn for @mira.delve.town\n"
+          "abcdefghjkmn for @mira.delve.town\n",
+          # The web's line, as Replace key's: "Code <code> for @handle".
+          "Code ABCD-EFGH-JKMN for @mira.delve.town",
+          "code abcd-efgh-jkmn for mira.delve.town"
         ] do
       assert {code, "mira.delve.town"} = Join.read_given(given), given
       assert Join.normalize_code(code) == "ABCDEFGHJKMN"
     end
 
     assert Join.read_given("ABCD-EFGH-JKMN") == {"ABCD-EFGH-JKMN", nil}
+    assert Join.read_given("Code ABCD-EFGH-JKMN") == {"ABCD-EFGH-JKMN", nil}
     assert Join.read_given(nil) == {nil, nil}
     assert Join.same_principal?("@Mira.delve.town", "mira.delve.town")
     refute Join.same_principal?("mira.delve.town", "boss.example")
