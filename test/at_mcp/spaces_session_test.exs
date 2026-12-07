@@ -1267,7 +1267,15 @@ defmodule AtMcp.SpacesSessionTest do
     test "a browser sign-in saved by at_mcp-accounts login is a session anew for the running service",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      # The fixture's PDS isn't Delvetown's: at_mcp-accounts needs its
+      # AppView named (AtMcp.Network.AppView), as an operator would.
+      Application.put_env(:at_mcp, :appview_setting, "did:web:api.delve.town")
+
+      on_exit(fn ->
+        for key <- [:group_host, :appview_setting, :appview_resolved],
+            do: Application.delete_env(:at_mcp, key)
+      end)
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
       accounts = [{:agent, ctx.effects}]

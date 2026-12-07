@@ -134,6 +134,48 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(b["id"])
   end
 
+  # A cold agent started the service with no AT_MCP_ACCOUNTS_FILE, added an
+  # account, and met a bare `named_configuration_required` (hand trial 2).
+  test "a service started without AT_MCP_ACCOUNTS_FILE says what to set when asked to reload" do
+    AtMcp.Test.Settings.put(accounts_file: nil)
+    restart_accounts!()
+
+    assert {:error, {:named_configuration_required, message}} = Accounts.reload()
+    assert message =~ "AT_MCP_ACCOUNTS_FILE="
+    assert message =~ "restart"
+  end
+
+  # The accounts here are on a PDS that isn't Delvetown's. Started with no
+  # AppView of theirs, a reload on delve must not run them on Delvetown's.
+  test "a reload refuses accounts that need another AppView than the one chosen at start",
+       %{config_file: file, rows: rows} do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+    on_exit(fn -> Application.put_env(:at_mcp, :network, previous) end)
+    Application.delete_env(:at_mcp, :appview_resolved)
+
+    # Their PDS is a test copy: its web names its own AppView.
+    Application.put_env(:at_mcp, :appview_fetch, fn url ->
+      cond do
+        String.ends_with?(url, "/xrpc/com.atproto.server.describeServer") ->
+          {:ok,
+           %{
+             "did" => "did:web:copy.example",
+             "links" => %{"termsOfService" => "https://web.copy.example/tos"}
+           }}
+
+        url == "https://web.copy.example/settings.json" ->
+          {:ok, %{"pdsDid" => "did:web:copy.example", "appviewDid" => "did:web:api.copy.example"}}
+      end
+    end)
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :appview_fetch) end)
+
+    write(file, rows)
+    assert {:error, {:appview_mismatch, message}} = Accounts.reload()
+    assert message =~ "Nothing was reloaded"
+  end
+
   # A rotation key is read where it is used, so it takes effect at a reload
   # without a restart: the reload names it, and says "unchanged" only of an
   # account none of whose fields changed.
