@@ -8754,13 +8754,11 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert alpha == no_alpha
       for g <- groups, do: assert(g in no_alpha)
-      refute Enum.any?(no_alpha, town_space?)
-      refute Enum.any?(no_alpha, &String.contains?(&1, "town.delve.space"))
 
-      # So no group feed: its type is the town's own (`town.delve.space.feed`),
-      # which such a PDS can't resolve. A member there sees and confirms its
-      # groups, and can't read or post in their feeds.
-      refute "space:town.delve.space.feed?authority=*" in no_alpha
+      # Of the town's own types, only the group feed: a member there reads
+      # and posts in its groups, and a stock PDS accepts the sign-in with it
+      # where the town publishes it (staging, field-station run 47806859685).
+      assert Enum.filter(no_alpha, town_space?) == ["space:town.delve.space.feed?authority=*"]
 
       assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
                [
@@ -8791,12 +8789,13 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
       unsaved = AtMcp.Spaces.scope_for("did:plc:notsavedxxxxxxxxxxxxxxxxx") |> String.split()
       for g <- groups, do: assert(g in unsaved)
-      refute Enum.any?(unsaved, town_space?)
+      assert Enum.filter(unsaved, town_space?) == ["space:town.delve.space.feed?authority=*"]
     end
 
     # An account the town PDS doesn't host never asks for the town's space
-    # types, so a fresh sign-in can't get them: a group feed's token, or the
-    # agent inbox, must not sign in again for them, every pass, spending
+    # types but the group feed, so a fresh sign-in can't get them: a token
+    # for an agent state space, or the agent inbox, must not sign in again
+    # for them, every pass, spending
     # the process's sign-in budget (security review of at_mcp#493, F1).
     test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
          ctx do
@@ -8807,7 +8806,9 @@ defmodule AtMcp.SpacesSessionTest do
       File.write!(ctx.fixture, Jason.encode!(%{scope_checked: true}))
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
-      feed = "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxxx/town.delve.space.feed/general"
+
+      state =
+        "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
 
       session = fn ->
         AtMcp.Spaces.Login.session(
@@ -8821,7 +8822,7 @@ defmodule AtMcp.SpacesSessionTest do
       # doesn't parse (security review of at_mcp#493).
       others_inbox = "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/org.atgrp.inbox/self"
 
-      for _ <- 1..2, space <- [feed, others_inbox, "not-a-space"] do
+      for _ <- 1..2, space <- [state, others_inbox, "not-a-space"] do
         assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
                  AtMcp.Spaces.vouch_space(session.(), space)
       end
@@ -8832,10 +8833,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert logins.() == before
 
-      # On the town PDS it does ask for the feed: the same session signs in
-      # again once for it, and then has it.
+      # On the town PDS it does ask for agent state spaces: the same session
+      # signs in again once for one, and then has it.
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
-      assert {:ok, %{space: ^feed}} = AtMcp.Spaces.vouch_space(session.(), feed)
+      assert {:ok, %{space: ^state}} = AtMcp.Spaces.vouch_space(session.(), state)
       assert logins.() == before + 1
     end
 

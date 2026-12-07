@@ -107,14 +107,14 @@ defmodule AtMcp.Spaces do
     agent's PDS (`approve_request/4`).
 
   An account the town PDS doesn't host (`AT_MCP_TOWN_PDS_DID`) asks for
-  none of the town's own scopes, neither its `town.delve.*` spaces nor its
-  agent routes at its own PDS, which can't resolve them; it keeps the
-  groups' `org.atgrp.*` space scopes and `sendRequest` for the town PDS.
-  So it has no group feed (`town.delve.space.feed`) and no agent state
-  space: a member there can see and confirm its groups, not read or post
-  in their feeds. One whose host is known but can't be read asks for the
-  town's spaces, as before, and for no agent routes; one with no host known
-  (a key checked before its account is saved) asks as one elsewhere.
+  none of the town's own scopes but its groups' feeds: no agent state or
+  agent inbox space, and no agent routes at its own PDS. It asks for the
+  groups' space scopes (`org.atgrp.*`, and the group feed,
+  `town.delve.space.feed`, which the town publishes so a stock PDS
+  resolves it) and `sendRequest` for the town PDS. One whose host is known
+  but can't be read asks for the town's spaces, as before, and for no
+  agent routes; one with no host known (a key checked before its account
+  is saved) asks as one elsewhere.
 
   `service` is the account's PDS, whose DID the agent routes name.
   """
@@ -135,10 +135,15 @@ defmodule AtMcp.Spaces do
         # retrieve space declarations"). A remote agent has no Town space on
         # its own host: only the pair is written there (#at-mcp-lead,
         # 2026-12-05 18:16). An account hosted elsewhere still asks for the
-        # groups' `org.atgrp.*` space scopes, whatever its PDS says in
+        # groups' space scopes, `org.atgrp.*` and the group feed, whatever
+        # its PDS says in
         # describeServer: a released Spaces PDS doesn't send `spacesAlpha`
         # (`AtMcp.Spaces.Host`), so gating on it would cost an account on a
-        # real Spaces host its groups (#agents-and-spaces, 2026-12-07). It
+        # real Spaces host its groups (#agents-and-spaces, 2026-12-07). A
+        # group's feed is the town's own type, but a stock PDS accepts the
+        # sign-in with it where the town publishes it, as production does
+        # (staging, field-station run 47806859685, a stock upstream PDS
+        # 0.6.0), so a member elsewhere reads and posts in its groups. It
         # also asks for the plain rpc scope it mints service auth with, for
         # the town PDS.
         #
@@ -159,11 +164,12 @@ defmodule AtMcp.Spaces do
           "space:org.atgrp.members?authority=*&action=read",
           # The member's own confirmation there (`confirm_membership/2`).
           "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
-          inbox_scope()
+          inbox_scope(),
+          # Every group feed it is in (`space_feed/4`, `write_space_post/2`).
+          "space:#{feed}?authority=*"
         ]
 
         town_spaces = [
-          "space:#{feed}?authority=*",
           # Its agents' state spaces, as their principal (`make_agent_space/2`),
           # and, as an agent, its own, under its principal.
           "space:town.delve.space.agent?manage=create&manage=update",
