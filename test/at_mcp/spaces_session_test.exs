@@ -11263,6 +11263,17 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute_received {:send_request, _}
 
+      # A code isn't used when adding a principal: refused, nothing sent.
+      assert {:error, %AtMcp.Effects.Failure{detail: :code_not_for_add_principal, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert m =~ "a code isn't used when adding a principal"
+      refute_received {:send_request, _}
+
       # Its principal is read as endorsing it: still addPrincipal.
       principal = "did:plc:principalxxxxxxxxxxxxxxx"
       write_fixture(ctx, %{verify: %{principal => %{found: true, record: %{agent: @me}}}})
@@ -11278,6 +11289,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert next =~ "filed this as a join"
       assert_received {:send_request, %{"kind" => "addPrincipal"}}
+
+      # Filed as a join, a code counts, and is sent.
+      assert {:ok, %{kind: "join", invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert_received {:send_request, %{"code" => "delve-town-abcde-fghij"}}
       assert Enum.any?(remembered(), &(&1["kind"] == "join" and &1["to"] == mira))
 
       # Filed as a join, a join's refusal is said as the join's.

@@ -9330,6 +9330,7 @@ defmodule AtMcp.Spaces do
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
          {:ok, via, target} <- request_route(session, candidate, claimed),
+         :ok <- no_code_for_add_principal(via, target, code),
          declined = if(via == :space, do: declined_by(session, candidate, who)) do
       {:ok,
        %{
@@ -9417,6 +9418,22 @@ defmodule AtMcp.Spaces do
   end
 
   defp request_via(_session, _elsewhere), do: {:ok, :send_request}
+
+  # A code is a person's invitation for a new agent: the PDS doesn't put it
+  # on a request for another principal, so one given there is refused
+  # rather than sent and ignored. Where the PDS files the request as a join
+  # (no live pair, `as_join`), the code counts and is sent.
+  defp no_code_for_add_principal(:add_principal, %{as_join: false}, code)
+       when is_binary(code),
+       do:
+         {:error,
+          Failure.new(:refused,
+            detail: :code_not_for_add_principal,
+            message:
+              "Nothing was sent: a code isn't used when adding a principal. This account has a principal already, so this asks them to become another one, which needs no code: ask again without it."
+          )}
+
+  defp no_code_for_add_principal(_via, _target, _code), do: :ok
 
   defp root_credential_required(kind),
     do:
