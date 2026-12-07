@@ -3939,7 +3939,7 @@ defmodule AtMcp.Effects do
     case fun.(backend, session) do
       {:error, reason} = err ->
         if auth_refused?(reason) and not paused?(reason),
-          do: retry_after_recovery(session, fun, counted),
+          do: retry_after_recovery(session, fun, counted, err),
           else: err
 
       other ->
@@ -3950,7 +3950,7 @@ defmodule AtMcp.Effects do
   # A write that does not count against the write quota takes no slot on its
   # recovery retry either — otherwise a like would spend an account's writes
   # and be refused once they ran out.
-  defp retry_after_recovery(stale, fun, counted) do
+  defp retry_after_recovery(stale, fun, counted, refused_first) do
     with {:ok, backend, session} <- recover_session(stale),
          {:ok, _backend, _session} <- reserve_retry(counted),
          :ok <- before_deadline() do
@@ -3977,11 +3977,17 @@ defmodule AtMcp.Effects do
       {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused ->
         paused
 
-      # Recovery failed, so the credential is refused and the account is now
-      # logged out. Reporting the service's original complaint would send an
-      # agent to edit its request when the request was never the problem.
-      {:error, _} ->
-        {:error, :account_authentication_failed}
+      # Recovery was refused, so the account is now logged out. Reporting
+      # the service's original complaint would send an agent to edit its
+      # request when the request was never the problem.
+      {:error, reason} ->
+        if session_refused?(reason),
+          do: {:error, :account_authentication_failed},
+          # Recovery couldn't be finished now (no answer, the helper not
+          # ready): the account keeps its session, so it isn't said to be
+          # logged out. The write was refused and nothing else was sent,
+          # which the first refusal says.
+          else: refused_first
     end
   end
 
@@ -4305,7 +4311,10 @@ defmodule AtMcp.Effects do
   # logs in anew.
   def handle_call({:recover, stale}, from, state) do
     cond do
-      state.logged_in? and not is_nil(state.backend_state) and state.backend_state != stale ->
+      # Never one kept after a recovery that couldn't finish and now
+      # expiring: that one is recovered too.
+      state.logged_in? and not is_nil(state.backend_state) and state.backend_state != stale and
+          not AtMcp.Spaces.Login.expiring?(state.backend_state) ->
         {:reply, {:ok, state.backend, state.backend_state}, state}
 
       is_nil(state.backend_state) ->
@@ -4744,6 +4753,15 @@ defmodule AtMcp.Effects do
   # The service turned the session or the sign-in down: it answered, and
   # said no. Anything else (no answer, a deadline, a helper that timed out,
   # a reason no backend classified) says nothing about the session.
+  # A Spaces helper that isn't running or ready (it refuses with
+  # `spaces_unavailable`, at start-up among other times) and a 429 (come
+  # back later) refuse nothing about the session.
+  defp session_refused?(%AtMcp.Effects.Failure{detail: :spaces_unavailable}), do: false
+  defp session_refused?(%AtMcp.Effects.Failure{status: 429}), do: false
+
+  defp session_refused?(%AtMcp.Effects.Failure{detail: detail})
+       when detail in ["rate_limited", :rate_limited], do: false
+
   defp session_refused?(reason),
     do: AtMcp.Effects.Failure.kind(reason) in [:refused, :auth_refused]
 

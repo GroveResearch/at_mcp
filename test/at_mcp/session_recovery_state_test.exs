@@ -14,7 +14,7 @@ defmodule AtMcp.SessionRecoveryStateTest do
     def login(_opts) do
       case Application.get_env(:at_mcp, :recovery_test_login, :ok) do
         {:fail, f} -> {:error, f}
-        _ -> {:ok, session(10)}
+        _ -> {:ok, session(Application.get_env(:at_mcp, :recovery_test_ttl, 10))}
       end
     end
 
@@ -34,6 +34,15 @@ defmodule AtMcp.SessionRecoveryStateTest do
 
     def get_unread_count(_session), do: {:ok, %{count: 0}}
 
+    # A write the service refuses as an invalid credential, where a test
+    # says so (:recovery_test_write); otherwise done.
+    def update_seen(_session, _seen) do
+      case Application.get_env(:at_mcp, :recovery_test_write) do
+        {:fail, f} -> {:error, f}
+        _ -> {:ok, %{}}
+      end
+    end
+
     defp session(ttl) do
       %ProtoRune.Atproto.OAuth.Session{
         did: "did:plc:recoverytestxxxxxxxxxxxx",
@@ -50,7 +59,9 @@ defmodule AtMcp.SessionRecoveryStateTest do
     end
   end
 
-  setup do
+  setup ctx do
+    if ttl = ctx[:ttl], do: Application.put_env(:at_mcp, :recovery_test_ttl, ttl)
+
     on_exit(fn ->
       for k <- [
             :recovery_test_refresh,
@@ -129,5 +140,62 @@ defmodule AtMcp.SessionRecoveryStateTest do
     _ = AtMcp.Effects.get_unread_count(effects)
 
     assert logged_in(effects) == false
+  end
+
+  # Review of #504 (A): the Spaces helper not started or not ready refuses
+  # with spaces_unavailable, at start-up among other times. That refuses
+  # nothing about the session.
+  test "a helper that isn't ready keeps the account signed in", %{effects: effects} do
+    unavailable = AtMcp.Spaces.Helper.unavailable(:not_started)
+    Application.put_env(:at_mcp, :recovery_test_refresh, {:fail, unavailable})
+    Application.put_env(:at_mcp, :recovery_test_login, {:fail, unavailable})
+
+    _ = AtMcp.Effects.get_unread_count(effects)
+
+    assert logged_in(effects) == true
+  end
+
+  # Review of #504 (D): a 429 says come back later, not no.
+  test "a refresh and sign-in rate limited keep the account signed in", %{effects: effects} do
+    limited =
+      Failure.new(:refused, status: 429, detail: "RateLimitExceeded", message: "slow down")
+
+    Application.put_env(:at_mcp, :recovery_test_refresh, {:fail, limited})
+    Application.put_env(:at_mcp, :recovery_test_login, {:fail, limited})
+
+    _ = AtMcp.Effects.get_unread_count(effects)
+
+    assert logged_in(effects) == true
+  end
+
+  # Review of #504 (B): a write refused as an invalid credential, whose
+  # recovery couldn't be finished, isn't said as an authentication failure
+  # of an account that is still signed in.
+  @tag ttl: 3600
+  test "a refused write whose recovery couldn't finish says the refusal, and the account stays signed in",
+       %{effects: effects} do
+    refused =
+      Failure.new(:auth_refused, status: 401, detail: "InvalidToken", message: "bad token")
+
+    unknown = Failure.new(:indeterminate, detail: :refresh_unknown, message: "no answer")
+    Application.put_env(:at_mcp, :recovery_test_write, {:fail, refused})
+    Application.put_env(:at_mcp, :recovery_test_refresh, {:fail, unknown})
+    Application.put_env(:at_mcp, :recovery_test_login, {:fail, unknown})
+
+    assert {:error, reason} = AtMcp.Effects.update_seen(effects)
+    refute reason == :account_authentication_failed
+    assert Failure.kind(reason) == :auth_refused
+    assert logged_in(effects) == true
+  end
+
+  # Review of #504 (C): a session kept after a recovery that couldn't
+  # finish, now expiring, is never handed out as another caller's
+  # recovered session: it is recovered itself.
+  test "a kept session that is expiring is recovered, not handed out", %{effects: effects} do
+    kept = :sys.get_state(effects).backend_state
+    assert AtMcp.Spaces.Login.expiring?(kept)
+
+    assert {:ok, _backend, session} = GenServer.call(effects, {:recover, :some_other_stale})
+    assert session.expires_at > kept.expires_at + 600
   end
 end
