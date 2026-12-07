@@ -555,7 +555,10 @@ export async function readWriters(
         } catch (err) {
           const code = (err as { error?: unknown }).error
           if (typeof code === 'string' && GONE.includes(code)) return
-          skipped.push({ repo, host: await hostOf(repo).catch(() => undefined), error: describe(err) })
+          const host = await hostOf(repo).catch(() => undefined)
+          // A writer's DID document and host are anyone's to write: what
+          // they say is bounded and kept to one line before it is logged.
+          skipped.push({ repo, host: host === undefined ? undefined : oneLine(host), error: oneLine(describe(err)) })
         }
       }),
     )
@@ -574,6 +577,10 @@ function classifyRecord(s: WriterSource, collection: string, value: unknown): { 
   }
   const r = schema.safeValidate(value)
   return r.success ? { valid: true, record: r.value } : { valid: false, record: value, error: r.reason }
+}
+
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 200)
 }
 
 // What a writer's host said, short: its XRPC error and status, or the kind of failure.

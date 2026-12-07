@@ -1219,6 +1219,8 @@ Structured content:
 - `notice` (string): Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it
 - `notifications` (string): Whether the town AppView raises this inbox's invites in get_notifications (registered), or why not; off when this installation does not add it
 - `requests` (integer): How many of the invites are requests (request: true): from a group host this account is a member of no group on, named as host. Listed, not hidden; check who the group is before accepting one
+- `unread_note` (string): When unread_writers is set: what that means, in words
+- `unread_writers` (integer): How many of the inbox's writers couldn't be read (a host that refused or didn't answer, or past the 50 newest one listing reads); their invites, if any, aren't listed. Absent when every writer was read
 
 ## `get_group_members`
 

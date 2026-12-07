@@ -112,3 +112,13 @@ test('a writer whose DID does not resolve, or names no PDS, is skipped and named
   assert.match(byRepo['did:plc:nopds'].error, /No PDS found/)
   assert.equal(r.skipped.length, 2)
 })
+
+test("what a writer's host says is kept to one bounded line before it is logged", async () => {
+  const loud = Object.assign(new Error('x'), { error: 'Bad\nfake log line\r\n' + 'A'.repeat(500), status: 400 })
+  const r = await readWriters(space(['did:web:evil.example'], { 'did:web:evil.example': loud }), {
+    hostOf: async () => 'https://evil.example\nINJECTED',
+  })
+  const [k] = r.skipped
+  assert.ok(!/[\n\r]/.test(k.error) && !/[\n\r]/.test(k.host ?? ''))
+  assert.ok(k.error.length <= 200)
+})
