@@ -154,6 +154,9 @@ defmodule AtMcp.AccountsReloadTest do
     on_exit(fn -> Application.put_env(:at_mcp, :network, previous) end)
     Application.delete_env(:at_mcp, :appview_resolved)
 
+    previous_fetch = Application.get_env(:at_mcp, :appview_fetch)
+    on_exit(fn -> Application.put_env(:at_mcp, :appview_fetch, previous_fetch) end)
+
     # Their PDS is a test copy: its web names its own AppView.
     Application.put_env(:at_mcp, :appview_fetch, fn url ->
       cond do
@@ -168,8 +171,6 @@ defmodule AtMcp.AccountsReloadTest do
           {:ok, %{"pdsDid" => "did:web:copy.example", "appviewDid" => "did:web:api.copy.example"}}
       end
     end)
-
-    on_exit(fn -> Application.delete_env(:at_mcp, :appview_fetch) end)
 
     write(file, rows)
     assert {:error, {:appview_mismatch, message}} = Accounts.reload()
