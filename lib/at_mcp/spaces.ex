@@ -112,19 +112,17 @@ defmodule AtMcp.Spaces do
   groups' `org.atgrp.*` space scopes and `sendRequest` for the town PDS.
   So it has no group feed (`town.delve.space.feed`) and no agent state
   space: a member there can see and confirm its groups, not read or post
-  in their feeds. One whose host can't be read asks for the town's spaces,
-  as before, and for no agent routes.
+  in their feeds. One whose host is known but can't be read asks for the
+  town's spaces, as before, and for no agent routes; one with no host known
+  (a key checked before its account is saved) asks as one elsewhere.
 
   `service` is the account's PDS, whose DID the agent routes name.
   """
   def scope_for(did, service \\ nil) do
     case AtMcp.Network.spaces() do
       %{feed: feed, agent: agent} ->
-        own_pds =
-          case is_binary(did) && service_did(service, did) do
-            {:ok, pds} -> pds
-            _ -> nil
-          end
+        host = if is_binary(did), do: account_host(service, did), else: :no_service
+        own_pds = with {:ok, pds} <- host, do: pds, else: (_ -> nil)
 
         town = AtMcp.Network.town_pds_did()
 
@@ -144,11 +142,15 @@ defmodule AtMcp.Spaces do
         # also asks for the plain rpc scope it mints service auth with, for
         # the town PDS.
         #
-        # Where the account's host can't be read now (its describeServer
-        # failed), that isn't taken to mean elsewhere: it asks for the
-        # town's space scopes, as before the account's host was looked at,
-        # and for none of the routes, whose audience it can't name. A sign-in
-        # at a host that can't answer describeServer doesn't complete either.
+        # Where the account's host is known but can't be read now (its
+        # describeServer failed), that isn't taken to mean elsewhere: it asks
+        # for the town's space scopes, as before the account's host was
+        # looked at, and for none of the routes, whose audience it can't
+        # name. On a stock PDS that sign-in is refused, and a retry once the
+        # host answers succeeds. Where no host is known (a key checked
+        # before its account is saved, `add-agent`), it asks as an account
+        # elsewhere does, which any PDS accepts; a town account widens at
+        # its next sign-in with its host known.
         at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
 
         groups = [
@@ -177,7 +179,7 @@ defmodule AtMcp.Spaces do
 
         base =
           ["atproto", "transition:generic"] ++
-            groups ++ if(at_town or is_nil(own_pds), do: town_spaces, else: [])
+            groups ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
 
         # Approving an agent (`acceptRequest`, `approve_request/4`) and its
         # join request written by its PDS (`sendRequest`, `request_principal/4`),
@@ -253,6 +255,28 @@ defmodule AtMcp.Spaces do
     if inbox_reader?(),
       do: "space:org.atgrp.inbox?action=read&manage=create&manage=update",
       else: "space:org.atgrp.inbox?action=read&manage=create"
+  end
+
+  # The account's host: `{:ok, its DID}`, `:unreadable` where its service
+  # is known and its describeServer can't be read, or `:no_service`.
+  defp account_host(nil, did) do
+    case AtMcp.AccountConfig.load(AtMcp.AccountConfig.path()) do
+      {:ok, accounts} ->
+        case Enum.find(accounts, &(&1["did"] == did)) do
+          %{"service" => service} when is_binary(service) -> account_host(service, did)
+          _ -> :no_service
+        end
+
+      _ ->
+        :no_service
+    end
+  end
+
+  defp account_host(service, did) do
+    case service_did(service, did) do
+      {:ok, pds} -> {:ok, pds}
+      _ -> :unreadable
+    end
   end
 
   # The DID of the PDS at `service` (its describeServer), cached. With no

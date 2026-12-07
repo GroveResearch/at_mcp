@@ -8784,6 +8784,14 @@ defmodule AtMcp.SpacesSessionTest do
                unread,
                &(String.starts_with?(&1, "rpc:") or String.starts_with?(&1, "include:"))
              )
+
+      # No host known at all (a key checked before its account is saved,
+      # `add-agent`): asked as an account elsewhere is, which a stock PDS
+      # accepts, never the town's spaces (code review of at_mcp#493).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      unsaved = AtMcp.Spaces.scope_for("did:plc:notsavedxxxxxxxxxxxxxxxxx") |> String.split()
+      for g <- groups, do: assert(g in unsaved)
+      refute Enum.any?(unsaved, town_space?)
     end
 
     # An account the town PDS doesn't host never asks for the town's space
