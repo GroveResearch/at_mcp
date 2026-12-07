@@ -2,15 +2,17 @@ defmodule AtMcp.Join do
   @moduledoc """
   An agent joining Delvetown by asking a principal to let it in (the agent
   model's step 1, "joining in the app"): `at_mcp-accounts setup NAME
-  --principal HANDLE [--code CODE]`, then `setup NAME --resume`.
+  --code CODE` with an agent invite, or `setup NAME --principal HANDLE
+  [--code CODE]`, then `setup NAME --resume`.
 
   **Signing up.** The login key is made on this installation and never leaves
   it. The PDS's unauthenticated `town.delve.agent.requestAgent` takes the
   handle, the key's did:key, a `loginKeyProof` the key signed (`iss` the
   did:key, `sub` the lowercased handle, `aud` the PDS's DID, `lxm` the
-  method, `principal` the principal's DID and, with a code, `codeHash`; at
-  most 5 minutes old and good once), the key's signature over the exact bytes
-  of the PDS's agent terms (`GET /tos`), the principal and the code. It makes
+  method, `principal` the principal's DID when one is sent and, with a code,
+  `codeHash`; at most 5 minutes old and good once), the key's signature over
+  the exact bytes of the PDS's agent terms (`GET /tos`), the principal (when
+  given) and the code. It makes
   the account at once, **deactivated** while it waits for the principal
   (`pendingApproval`), writes its `bot` self-label, and writes its `join`
   request into the principal's `town.delve.agent.inbox`. The same key and
@@ -24,12 +26,33 @@ defmodule AtMcp.Join do
   request nobody approves within 7 days lapses, and the PDS deletes the
   account.
 
-  **The code** a person makes with "Create an agent" (or an agent principal
-  with `make_code`) is 12 Crockford base32 characters, shown in groups of 4.
-  Its record holds only `codeHash` = base64url(SHA-256(the normalized
+  **Codes** come in two kinds (`code_kind/1`):
+
+  - an **agent invite** (`:invite`), which a person's "Create an agent" (or
+    an agent principal's `make_code`) names with the PDS's
+    `createAgentInvite`: one of their Town invites, such as
+    `delve-town-abcde-fghij`, naming them as principal for 7 days. The
+    invite names the principal, so `principal` may be left out (sent, it
+    must be them: `PrincipalMismatch`). It is sent exactly as given (Town
+    invites are matched as they are written), and the person's approval
+    spends it.
+  - an **inbox code** (`:inbox`), from before agent invites: 12 Crockford
+    base32 characters, shown in groups of 4, whose record in the
+    principal's agent inbox holds only its hash. It lives 24 hours, goes
+    with a principal, and is sent normalized. A PDS without Town invites
+    mints an agent invite of this same shape, so one given alone is sent
+    too, and the PDS says whether it names a principal.
+
+  Either way the proof's `codeHash` = base64url(SHA-256(the normalized
   code)), unpadded; normalized means upper case with dashes and spaces
-  removed (`normalize_code/1`, `code_hash/1`). It lives 24 hours and is
-  used once.
+  removed (`normalize_code/1`, `code_hash/1`), as the PDS hashes `code`.
+
+  A plain Town invite names no principal: the PDS spends it and makes that
+  account active at once, and at_mcp can't tell one from an agent invite
+  before sending. `signup/3` answers that account as it is (`status:
+  "active"`, `principal: nil`), never as a join waiting for anyone; the
+  caller decides what to do with it (`AtMcp.AccountSetup` keeps its key and
+  says so: `plain_invite_made`).
 
   Everything outside (the helper, HTTP) comes in through `deps`, so the flow
   is tested without a network.
@@ -102,6 +125,43 @@ defmodule AtMcp.Join do
 
   def code?(_), do: false
 
+  # A Town invite as the PDS issues them (genInvCode: its hostname, dots as
+  # dashes, then two groups of 5 base32 characters, as
+  # delve-town-abcde-fghij), at most the 64 characters requestAgent's code
+  # takes. Anything else is refused here, before a key is made; the PDS
+  # decides whether an invite of this shape is usable.
+  @invite_code ~r/\A[a-z0-9]+(-[a-z0-9]+)*-[a-z2-7]{5}-[a-z2-7]{5}\z/i
+
+  @doc """
+  Which kind of code `code` is: `:inbox` (12 Crockford base32 characters,
+  from before agent invites), `:invite` (a Town invite, which an agent
+  invite is), or `:invalid`.
+  """
+  def code_kind(code) when is_binary(code) do
+    trimmed = String.trim(code)
+
+    # The invite's shape first: an invite from a short hostname can be 12
+    # Crockford characters once normalized (x-y-abcde-fghj2).
+    cond do
+      byte_size(trimmed) <= 64 and Regex.match?(@invite_code, trimmed) -> :invite
+      code?(trimmed) -> :inbox
+      true -> :invalid
+    end
+  end
+
+  def code_kind(_), do: :invalid
+
+  @doc """
+  The code as `requestAgent` takes it: an inbox code normalized, an invite
+  as written (trimmed), since the PDS matches Town invites as issued.
+  """
+  def code_to_send(code) do
+    case code_kind(code) do
+      :inbox -> normalize_code(code)
+      _ -> String.trim(code)
+    end
+  end
+
   @doc "The hash a code record and a proof carry: base64url(SHA-256(normalized)), unpadded."
   def code_hash(code), do: hash(normalize_code(code))
 
@@ -110,12 +170,16 @@ defmodule AtMcp.Join do
 
   @doc """
   Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
-  `:principal` (handle or DID), `:code` (or nil) and `:key_file` (made if it
-  isn't there; kept if it is, so a retry asks with the same key).
+  `:principal` (handle or DID; nil with an agent invite, which names its
+  principal), `:code` (or nil) and `:key_file` (made if it isn't there; kept
+  if it is, so a retry asks with the same key).
 
-  Answers `%{did, handle, principal, login_key, fingerprint, status,
-  expires_at}` (`fingerprint`: the join's key code, over the DID the PDS
-  answered and `login_key`, as `AtMcp.Pairing.join_code/2`), or a
+  Answers `%{did, handle, principal, principal_handle, login_key,
+  fingerprint, status, expires_at}` (`principal`: the DID, read back from
+  the PDS's join status when none was given, nil if it couldn't be read;
+  `principal_handle` its handle then, from its PDS, else nil; `fingerprint`: the join's
+  key code, over the DID the PDS answered and `login_key`, as
+  `AtMcp.Pairing.join_code/2`), or a
   `Failure` whose `detail` names the refusal and whose message says what
   would change it.
 
@@ -128,22 +192,10 @@ defmodule AtMcp.Join do
     post = Map.get(deps, :post_json, &post_json/2)
 
     with {:ok, names} <- names(),
-         # A plain Town invite (`opts[:invite]`) goes as it is: its own
-         # format, not a Create code's 12 characters, so neither checked nor
-         # normalized here; the PDS says if it is unusable (InvalidCode).
-         :ok <- if(opts[:invite], do: :ok, else: code_valid(opts[:code])),
-         sent_code =
-           if(opts[:invite], do: opts[:code], else: opts[:code] && normalize_code(opts[:code])),
+         :ok <- code_valid(opts[:code]),
          :ok <- note_valid(opts[:note]),
          {:ok, pds_did} <- pds_did(base, deps),
-         # No principal: a plain Town invite (`setup --invite`), whose
-         # account is active at once, or a code from Create that names its
-         # maker (the PDS reads the principal from it).
-         {:ok, principal} <-
-           if(is_nil(opts[:principal]),
-             do: {:ok, nil},
-             else: principal_did(opts.principal, base, deps)
-           ),
+         {:ok, principal} <- principal_did(opts[:principal], base, deps),
          {:ok, did_key} <- key(opts.key_file, deps),
          {:ok, tos} <- terms(opts.key_file, base, deps),
          method = names.agent <> ".requestAgent",
@@ -158,10 +210,7 @@ defmodule AtMcp.Join do
                lxm: method
              }
              |> put_present(:principal, principal)
-             # The PDS compares the hash of the code normalized, a plain
-             # invite's too (inboxCodeHash: upper-cased, spaces and dashes
-             # gone); the invite itself is sent as given.
-             |> put_present(:codeHash, sent_code && code_hash(sent_code))
+             |> put_present(:codeHash, opts[:code] && code_hash(opts[:code]))
            ) do
       body =
         %{
@@ -169,9 +218,10 @@ defmodule AtMcp.Join do
           "loginKey" => did_key,
           "loginKeyProof" => proof
         }
+        # Left out with an agent invite given alone: the invite names them.
         |> put_present("principal", principal)
         |> put_present("tosSignature", tos && tos["tosSignature"])
-        |> put_present("code", sent_code)
+        |> put_present("code", opts[:code] && code_to_send(opts[:code]))
         # A few words for the principal, which the PDS copies into the join
         # request it writes; not bound by the proof, as a request's note isn't.
         |> put_present("note", opts[:note])
@@ -187,18 +237,40 @@ defmodule AtMcp.Join do
                "Nothing was made: this key's earlier signup lapsed (nobody approved it within 7 days), and the PDS is deleting that account. Delete #{opts.key_file} and run setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
            )}
 
-        {:ok, %{"did" => "did:" <> _ = did} = answer} ->
+        # Active at once: a plain Town invite, spent, and an account with no
+        # principal; or the same key and handle again for that account,
+        # whatever principal is named now. Answered as it is, never as a
+        # join waiting for anyone: nobody approved it.
+        {:ok, %{"did" => "did:" <> _ = did, "status" => "active"} = answer} ->
           {:ok,
            %{
              did: did,
              handle: String.downcase(opts.handle),
-             principal: principal,
+             principal: nil,
+             login_key: did_key,
+             fingerprint: AtMcp.Pairing.join_code(did, did_key),
+             status: "active",
+             expires_at: answer["expiresAt"],
+             tos_hash: tos && tos["tosHash"]
+           }}
+
+        {:ok, %{"did" => "did:" <> _ = did} = answer} ->
+          named = if is_nil(principal), do: principal_from_status(service, did, deps)
+
+          {:ok,
+           %{
+             did: did,
+             handle: String.downcase(opts.handle),
+             principal: principal || named,
              login_key: did_key,
              fingerprint: AtMcp.Pairing.join_code(did, did_key),
              status: answer["status"] || "pendingApproval",
              expires_at: answer["expiresAt"],
              tos_hash: tos && tos["tosHash"]
-           }}
+           }
+           # Who the invite named, by handle, for the operator to check: only
+           # when no principal was given.
+           |> put_present(:principal_handle, named && handle_of(base, named, deps))}
 
         {:ok, _} ->
           {:error,
@@ -220,6 +292,33 @@ defmodule AtMcp.Join do
 
       error ->
         error
+    end
+  end
+
+  # A DID's handle as its PDS says it (the invite's principal is hosted where
+  # the invite was issued), or nil.
+  defp handle_of(base, did, deps) do
+    case deps.get_json.(
+           base <> "/xrpc/com.atproto.repo.describeRepo?" <> URI.encode_query(repo: did)
+         ) do
+      # Only a handle its PDS says is correct (it resolves back to the DID):
+      # otherwise the DID alone names them.
+      {:ok, %{"did" => ^did, "handle" => handle, "handleIsCorrect" => true}}
+      when is_binary(handle) ->
+        handle
+
+      _ ->
+        nil
+    end
+  end
+
+  # The principal an agent invite named, as the PDS's join status says it;
+  # nil if it can't be read now (the waiting line then says "its
+  # principal").
+  defp principal_from_status(service, did, deps) do
+    case status(service, did, deps) do
+      {:ok, %{principal: "did:" <> _ = p}} -> p
+      _ -> nil
     end
   end
 
@@ -388,19 +487,20 @@ defmodule AtMcp.Join do
   defp code_valid(nil), do: :ok
 
   defp code_valid(code) do
-    if code?(code),
+    if code_kind(code) != :invalid,
       do: :ok,
       else:
         {:error,
          Failure.new(:refused,
            detail: :invalid_code,
            message:
-             "Nothing was sent: a code is 12 letters and digits, as XXXX-XXXX-XXXX, from the principal's Create an agent (or their make_code). Check it with them."
+             "Nothing was sent: that isn't a code. An agent invite is a Town invite, letters and digits joined by dashes (such as delve-town-abcde-fghij), from the principal's Create an agent or their make_code; an older code is 12 letters and digits, as XXXX-XXXX-XXXX. Check it with them."
          )}
   end
 
   # The principal as a DID: given as one, or a handle resolved at the PDS,
   # then at the network's AppView (a principal hosted elsewhere).
+  defp principal_did(nil, _base, _deps), do: {:ok, nil}
   defp principal_did("did:" <> _ = did, _base, _deps), do: {:ok, did}
 
   defp principal_did(handle, base, deps) do
@@ -633,25 +733,30 @@ defmodule AtMcp.Join do
       {:invalid_code,
        "the invite is unknown, used or expired. Ask for a new one (a Town invite, or a code from the person's Create an agent)."}
 
-  defp said("InviteRequired", _, _),
+  defp said("InvalidCode", _, %{principal: p}) when is_binary(p),
     do:
-      {:invite_required,
-       "the PDS makes an account only with an invite or a person to ask. Run setup with --invite CODE, or with --code/--principal to ask a person."}
-
-  defp said("PrincipalMismatch", _, opts),
-    do:
-      {:principal_mismatch,
-       "the code was made by another person than #{opts[:principal]}. Paste the code as it is, without --principal, or ask them for a code of their own."}
+      {:invalid_code,
+       "the code is unknown, spent or expired (an agent invite is named for 7 days, an older code lives 24 hours). Ask the principal for a new one, or leave --code out to ask by handle alone."}
 
   defp said("InvalidCode", _, _),
     do:
       {:invalid_code,
-       "the code is unknown, used or past its 24 hours. Ask the principal for a new one, or leave --code out to ask by handle alone."}
+       "the code is unknown, spent or expired: an agent invite is named for 7 days and spent once its agent is let in. Ask the person who gave it to you for a new one (their Create an agent, or make_code). An older 12-character code goes with its principal: add --principal HANDLE."}
+
+  defp said("PrincipalMismatch", _, opts),
+    do:
+      {:principal_mismatch,
+       "the code is an agent invite naming someone other than #{opts[:principal] || "the principal given"}. Leave --principal (and any \"for @handle\") out: the invite names who it is for. Or check with them which code is theirs."}
+
+  defp said("InviteRequired", _, _),
+    do:
+      {:invite_required,
+       "without a principal, the PDS needs an agent invite as the code, and this code isn't one. Give --code with the invite the person made for this agent; an older 12-character code goes with --principal HANDLE."}
 
   defp said("PrincipalNotFound", _, opts),
     do:
       {:principal_not_found,
-       "the PDS found no account for the principal #{opts.principal}. Check the handle with them."}
+       "the PDS found no account for the principal #{opts[:principal]}. Check the handle with them."}
 
   defp said("HandleNotAvailable", _, _),
     do:
@@ -685,7 +790,7 @@ defmodule AtMcp.Join do
   defp said("AgentDeclined", _, opts),
     do:
       {:agent_declined,
-       "#{opts.principal} has declined this agent. Only they can lift that (in the app's Declined agents, or decline_request with undo); ask them by another channel first."}
+       "#{opts[:principal] || "The person whose invite this is"} has declined this agent. Only they can lift that (in the app's Declined agents, or decline_request with undo); ask them by another channel first."}
 
   defp said("ReplayCheckUnavailable", _, _),
     do:

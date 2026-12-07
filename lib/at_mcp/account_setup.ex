@@ -37,6 +37,7 @@ defmodule AtMcp.AccountSetup do
     address_stdin: :boolean,
     code: :string,
     invite: :string,
+    code_stdin: :boolean,
     note: :string,
     resume: :boolean,
     retire_password: :boolean,
@@ -337,9 +338,15 @@ defmodule AtMcp.AccountSetup do
 
   defp dispatch(["setup", id], opts, dependencies) do
     cond do
-      opts[:resume] -> resume_join(id, opts, dependencies)
-      opts[:cancel] -> cancel_join(id, opts, dependencies)
-      true -> sign_up(id, opts, dependencies)
+      opts[:resume] ->
+        resume_join(id, opts, dependencies)
+
+      opts[:cancel] ->
+        cancel_join(id, opts, dependencies)
+
+      true ->
+        with {:ok, opts} <- code_from_stdin(opts, dependencies),
+             do: sign_up(id, opts, dependencies)
     end
   end
 
@@ -714,6 +721,33 @@ defmodule AtMcp.AccountSetup do
 
   # --- joining: setup --principal [--code], --resume, --cancel ---
 
+  # --code-stdin: the code as one line of standard input, trimmed, as
+  # --password-stdin reads a password, so a code that lets an agent in
+  # under someone stays out of the process list and shell history.
+  defp code_from_stdin(opts, dependencies) do
+    cond do
+      not Keyword.get(opts, :code_stdin, false) ->
+        {:ok, opts}
+
+      is_binary(opts[:code]) ->
+        {:error, :code_given_twice}
+
+      true ->
+        read = Keyword.get(dependencies, :code, fn -> IO.read(:stdio, :line) end)
+
+        case read.() do
+          line when is_binary(line) or is_list(line) ->
+            case line |> to_string() |> String.trim() do
+              "" -> {:error, :code_stdin_empty}
+              code -> {:ok, Keyword.put(opts, :code, code)}
+            end
+
+          _ ->
+            {:error, :code_stdin_empty}
+        end
+    end
+  end
+
   # The key a signup is made with, kept under NAME until the PDS has answered
   # an account for it: a retry with the same NAME asks with the same key, and
   # the PDS answers the same account (same key and handle).
@@ -742,9 +776,13 @@ defmodule AtMcp.AccountSetup do
   end
 
   # Who to ask and with which code. What the person gave is pasted as it
-  # is: `--code "ABCD-EFGH-JKLM for @mira.delve.town"` names them, so no
-  # --principal is needed; a bare code goes with --principal. A handle in
-  # the string other than --principal's is refused before anything is made.
+  # is: an agent invite alone names them (the PDS knows whose it is), so
+  # `--code delve-town-abcde-fghij` needs no --principal, and the principal
+  # is left out of the signup; `--code "ABCD-EFGH-JKLM for @mira.delve.town"`
+  # names them too. An older inbox code alone needs --principal, which the
+  # PDS says. A
+  # handle in the string other than --principal's is refused before anything
+  # is made.
   defp principal_and_code(id, opts) do
     given = opts[:principal]
 
@@ -770,8 +808,14 @@ defmodule AtMcp.AccountSetup do
 
   defp principal_and_code_given(id, given, opts) do
     case AtMcp.Join.read_given(opts[:code]) do
-      {_code, nil} when is_nil(given) ->
+      {nil, nil} when is_nil(given) ->
         {:error, {:principal_missing, id}}
+
+      # Sent without a principal, whatever its shape: a PDS without Town
+      # invites mints agent invites shaped as the older inbox codes, and
+      # the PDS says (InviteRequired, InvalidCode) when one names nobody.
+      {code, nil} when is_nil(given) ->
+        {:ok, nil, code}
 
       {code, nil} ->
         {:ok, given, code}
@@ -803,6 +847,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- not_saved_yet(accounts, id),
          :ok <- name_valid(id, opts[:handle]),
          service = opts[:service] || AtMcp.Network.default_service(),
+         :ok <- invite_marked(id, opts),
          {:ok, joined} <-
            pairing(dependencies, fn deps ->
              with {:ok, handle} <-
@@ -834,6 +879,12 @@ defmodule AtMcp.AccountSetup do
                )
              end
            end),
+         # An --invite's account is active by design (`joined_active/4`).
+         :ok <-
+           if(is_binary(opts[:invite]),
+             do: :ok,
+             else: not_active_at_once(id, joined, service, pending_key)
+           ),
          key_file = AtMcp.Spaces.key_path(joined.did),
          account = %{
            "id" => id,
@@ -843,9 +894,8 @@ defmodule AtMcp.AccountSetup do
            "key_file" => key_file
          },
          :ok <- AccountConfig.validate(account),
-         # Only an invite's account is active with no one to ask; a join
-         # with a principal answered active (approved while a lost answer was
-         # retried) is recorded as waiting, and the first start clears it.
+         # Only an invite's account is active with no one to ask (any other
+         # active answer stopped at `not_active_at_once/4` above).
          :wait <-
            if(is_binary(opts[:invite]) and joined.status == "active",
              do: {:active, account},
@@ -854,7 +904,7 @@ defmodule AtMcp.AccountSetup do
          entry = %{
            "id" => id,
            "principal" => joined.principal,
-           "principal_handle" => principal,
+           "principal_handle" => principal || joined[:principal_handle] || joined.principal,
            "expires_at" => joined.expires_at,
            # The key code the principal types on their approval card, said again
            # by --resume and by every call while it waits.
@@ -876,6 +926,24 @@ defmodule AtMcp.AccountSetup do
       # retry goes.
       File.rm(pending_key)
       line = AtMcp.Join.pending_line(entry, joined.expires_at)
+      # Who was asked: as given, or the principal the invite named, by
+      # handle where its PDS says it.
+      principal =
+        cond do
+          principal -> principal
+          joined[:principal_handle] -> "@#{joined.principal_handle} (#{joined.principal})"
+          joined.principal -> joined.principal
+          true -> "the person whose invite this is"
+        end
+
+      # With an invite alone, the invite names who approves: said, for the
+      # operator to check it is the person who gave them the code.
+      check =
+        if (is_nil(opts[:principal]) and code) &&
+             !match?({_, named} when is_binary(named), AtMcp.Join.read_given(opts[:code])),
+           do:
+             " The invite names #{principal} as this agent's principal: check that is who gave you the code before you send them the key code; whoever approves becomes its principal.",
+           else: ""
 
       %{
         account: public(saved),
@@ -887,8 +955,8 @@ defmodule AtMcp.AccountSetup do
         file: path(opts),
         key_file: key_file,
         message:
-          "Asked #{principal} to let @#{joined.handle} in#{if code, do: ", with their code", else: ""}. The account exists, switched off until they approve it in the app (their Agents page, or approve_request if they are an agent). " <>
-            line
+          "Asked #{principal} to let @#{joined.handle} in#{if code, do: ", with their code", else: ""}. The account exists, switched off until they approve it in the app (their Agents page, or approve_request if they are an agent)." <>
+            check <> " " <> line
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
       # The reload's own word for the account ("unavailable", waiting) stays
@@ -931,6 +999,8 @@ defmodule AtMcp.AccountSetup do
              fn -> saved_with(path(opts), account["did"], account["key_file"]) end
            ) do
       File.rm(pending_key)
+      File.rm(invite_file(pending_key))
+      File.rm(plain_made_file_for(pending_key))
 
       %{
         account: public(saved),
@@ -945,6 +1015,56 @@ defmodule AtMcp.AccountSetup do
       |> Map.merge(finish_setup(saved, opts, dependencies))
       |> Map.put(:status, "active")
       |> then(&{:ok, &1})
+    end
+  end
+
+  # An account the PDS made active at once (a plain Town invite, which at_mcp
+  # can't tell from an agent invite before sending) isn't a join waiting for
+  # anyone, and nobody approved it: it isn't saved as one. Its kept key is
+  # its only login key, so a note beside it says the account exists, and
+  # --cancel never discards it (`find_or_unsaved/2`).
+  defp not_active_at_once(id, %{status: "active"} = joined, service, pending_key) do
+    made = %{"did" => joined.did, "handle" => joined.handle, "service" => service}
+    # No secret in it, and written under the signup's lock; kept private as
+    # the key beside it is. Unwritten, --cancel couldn't tell the key is an
+    # active account's: said, so the operator keeps it by hand.
+    case File.write(plain_made_file(id), Jason.encode!(made)) do
+      :ok ->
+        _ = File.chmod(plain_made_file(id), 0o600)
+        {:error, {:plain_invite_made, id, joined.did, joined.handle, pending_key}}
+
+      {:error, _} ->
+        {:error, {:plain_invite_made_unmarked, id, joined.did, joined.handle, pending_key}}
+    end
+  end
+
+  defp not_active_at_once(_id, _joined, _service, _pending_key), do: :ok
+
+  defp plain_made_file(id), do: join_key_file(id) <> ".active"
+  defp plain_made_file_for(pending_key), do: pending_key <> ".active"
+
+  # An --invite signup under way: noted beside its key before anything is
+  # sent, so while its outcome isn't known (a lost answer, a retry refused
+  # InvalidCode) --cancel never discards the key, which may be an active
+  # account's only one (`find_or_unsaved/2`). Removed once it is saved.
+  defp invite_file(pending_key), do: pending_key <> ".invite"
+
+  defp invite_marked(id, opts) do
+    if is_binary(opts[:invite]) do
+      marker = invite_file(join_key_file(id))
+
+      with :ok <- File.mkdir_p(Path.dirname(marker)),
+           :ok <- File.write(marker, "") do
+        _ = File.chmod(marker, 0o600)
+        :ok
+      else
+        _ -> {:error, {:join_not_recorded, :invite_marker, join_key_file(id)}}
+      end
+    else
+      # A signup by --code or --principal under this NAME: an earlier
+      # --invite's note no longer describes the key kept here.
+      _ = File.rm(invite_file(join_key_file(id)))
+      :ok
     end
   end
 
@@ -986,7 +1106,7 @@ defmodule AtMcp.AccountSetup do
                status: "active",
                principal: state.principal || entry["principal"],
                message:
-                 "Approved: #{entry["principal_handle"] || entry["principal"]} let @#{current["handle"]} in. Its key signs it in, and its principal is on its identity (agent-of).",
+                 "Approved: #{entry["principal_handle"] || entry["principal"] || state.principal || "its principal"} let @#{current["handle"]} in. Its key signs it in, and its principal is on its identity (agent-of).",
                next:
                  case applied do
                    {:ok, _} -> "Done: the service runs it now."
@@ -1084,9 +1204,28 @@ defmodule AtMcp.AccountSetup do
         found
 
       error ->
-        if File.exists?(join_key_file(id)),
-          do: discard_kept_key(id),
-          else: error
+        cond do
+          # An account made active at once with this key: never discarded.
+          File.exists?(plain_made_file(id)) ->
+            case Jason.decode(File.read!(plain_made_file(id))) do
+              {:ok, %{"did" => did, "handle" => handle}} ->
+                {:error, {:plain_invite_made, id, did, handle, join_key_file(id)}}
+
+              _ ->
+                {:error, {:plain_invite_made, id, nil, nil, join_key_file(id)}}
+            end
+
+          # An --invite signup whose outcome isn't known: its key may be an
+          # active account's only one.
+          File.exists?(join_key_file(id)) and File.exists?(invite_file(join_key_file(id))) ->
+            {:error, {:invite_key_kept, id, join_key_file(id)}}
+
+          File.exists?(join_key_file(id)) ->
+            discard_kept_key(id)
+
+          true ->
+            error
+        end
     end
   end
 
@@ -3133,7 +3272,11 @@ defmodule AtMcp.AccountSetup do
                  (a Town invite: the account is active at once, with its own
                  key and no one to ask)
       setup NAME | --name NAME --code "<what your person gave you>"
-                 (as Create shows it: "ABCD-EFGH-JKLM for @mira.delve.town")
+                 (--code-stdin reads it from one line of standard input instead,
+                 out of the process list and shell history;
+                 an agent invite alone, such as delve-town-abcde-fghij: it
+                 names its principal; or an older code as Create showed it,
+                 "ABCD-EFGH-JKLM for @mira.delve.town")
       setup NAME | --name NAME --principal HANDLE [--code CODE]
                  [--note TEXT] [--handle HANDLE] [--service URL] [--wake CMD]
                  [--transport http|stdio] [--scope read|write|manage]
@@ -3361,7 +3504,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:principal_missing, id}),
     do:
-      "setup #{id} needs a way in. With a Town invite, on its own: at_mcp-accounts setup #{id} --invite CODE (active at once). Or ask a person to let it in: paste what they gave you, at_mcp-accounts setup #{id} --code \"<what your person gave you>\" (for example \"ABCD-EFGH-JKMN for @mira.delve.town\"), or name them: at_mcp-accounts setup #{id} --principal HANDLE."
+      "setup #{id} needs a way in. With a Town invite, on its own: at_mcp-accounts setup #{id} --invite CODE (active at once). Or ask a person to let it in: paste what they gave you, at_mcp-accounts setup #{id} --code \"<what your person gave you>\" (an agent invite such as delve-town-abcde-fghij names them; an older 12-character code goes as \"ABCD-EFGH-JKLM for @mira.delve.town\"), or name them: at_mcp-accounts setup #{id} --principal HANDLE."
 
   defp message(:add_key_retire),
     do:
@@ -3370,6 +3513,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:invite_with_note),
     do:
       "--note is a few words for a principal, and an account from an invite has none to read them: leave --note out, or ask a person with --code or --principal."
+
+  defp message({:invite_key_kept, id, key_file}),
+    do:
+      "Not discarded: #{key_file} is the key of an --invite signup whose outcome isn't known, and if the PDS made the account it is that account's only credential. Run setup #{id} --invite with the same invite: the PDS answers this key's account if it was made, and it is saved here. If the PDS's operator confirms no account holds it, delete #{key_file} and #{key_file}.invite by hand."
 
   defp message(:invite_blank),
     do: "--invite needs the invite itself: setup NAME --invite CODE."
@@ -3429,6 +3576,28 @@ defmodule AtMcp.AccountSetup do
   defp message({:join_already_active, id}),
     do:
       "#{id}'s principal has approved it, so it isn't cancelled: it runs on this key. Run at_mcp-accounts setup #{id} --resume (or reload) to start it; remove it with at_mcp-accounts remove #{id} if you mean to."
+
+  defp message({:plain_invite_made, id, did, handle, key_file}),
+    do:
+      "The code was a plain Town invite, not an agent invite naming a principal: the PDS spent it and made " <>
+        if(is_binary(handle), do: "@#{handle} (#{did})", else: "an account") <>
+        " active at once, with no principal. Nobody approved it, so it isn't saved here as a join. Its only login key is #{key_file}: keep it (setup #{id} --cancel won't discard it). Finish it here with setup #{id} --invite and the same invite: the PDS answers this key's account, which is then saved and started. To join with a principal instead, use another NAME and an agent invite from them (Create an agent, or their make_code), or name them with --principal."
+
+  defp message(:code_given_twice),
+    do:
+      "Nothing was made or sent: give the code either with --code or on standard input with --code-stdin, not both."
+
+  defp message(:code_stdin_empty),
+    do:
+      "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin."
+
+  defp message({:plain_invite_made_unmarked, id, did, handle, key_file}),
+    do:
+      message({:plain_invite_made, id, did, handle, key_file})
+      |> String.replace(
+        "(setup #{id} --cancel won't discard it)",
+        "(at_mcp couldn't note beside it that its account exists, so don't run setup #{id} --cancel: it would discard the key)"
+      )
 
   defp message({:join_key_discarded, id}),
     do:

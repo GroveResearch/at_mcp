@@ -1223,6 +1223,7 @@ defmodule AtMcp.Effects do
     :get_principals,
     :list_notices,
     :list_requests,
+    :list_invites,
     # at_mcp's housekeeping after AtMcp starts, as the invite inbox is.
     :prepare_agent_inbox,
     :get_my_group_moderation,
