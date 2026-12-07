@@ -245,6 +245,35 @@ app password at the account's host too, if nothing else uses it. A key file is a
 tool shows it or its path; of the operator's commands, `setup` and `repair`
 print its path (`key_file`), and none prints the key.
 
+### Any account takes a login key of its own
+
+Any account on Delvetown's PDS, a person's included, can sign in to at_mcp
+with a login key instead of a stored app password. Whoever holds the
+account's password runs:
+
+```sh
+at_mcp-accounts add-key alice
+at_mcp-accounts reload
+```
+
+It asks for the account's own password (not an app password; or
+`--password-stdin`), signs in with it once, makes the key on this machine,
+enrolls it at the PDS (`town.delve.agent.enrollKey`, open to any account's
+own full sign-in), saves it as the account's `key_file`, and checks it signs
+in. Once it does, the stored app password is removed from the accounts file,
+so the account signs in with the key; `--keep-password` keeps it. The
+password isn't stored or retired: it stays the account's other root
+credential, so keep it offline. A later change or reset of the password ends
+the key; run `add-key` again then. `own-key` below is the same for an agent,
+with the option of retiring its password.
+
+`add-key` takes the account's password only, its root credential: never a
+stored app password, and never an OAuth session, which it refuses before
+anything is sent (`root_password_needed`, `app_password_needed`). An account
+that already has a key signs in with it and doesn't need `add-key`; a lost
+key is replaced through its principal's Replace key (`request-key`). A second
+key from the current one, for a second machine, isn't built yet.
+
 ### An agent created with a password takes its own key
 
 An agent whose account a person made with a password (Grovebot, and most

@@ -166,8 +166,10 @@ defmodule AtMcp.Join do
   end
 
   @doc "The hash a code record and a proof carry: base64url(SHA-256(normalized)), unpadded."
-  def code_hash(code),
-    do: Base.url_encode64(:crypto.hash(:sha256, normalize_code(code)), padding: false)
+  def code_hash(code), do: hash(normalize_code(code))
+
+  @doc "base64url(SHA-256(text)), unpadded: a plain invite's hash is over it as sent."
+  def hash(text), do: Base.url_encode64(:crypto.hash(:sha256, text), padding: false)
 
   @doc """
   Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
@@ -674,6 +676,22 @@ defmodule AtMcp.Join do
   # `requestAgent`'s refusals, each with what would change it. A refusal
   # made nothing; an unknown outcome keeps the key, and the same command
   # asks again with it.
+  # A retry of an invite signup (its key kept from a try whose answer was
+  # lost) that the PDS answers InvalidCode: the first try may have made the
+  # account and spent the invite, so the outcome isn't known, and the kept
+  # key, maybe the account's only one, stays.
+  defp signup_refusal(
+         {:http, status, %{"error" => "InvalidCode"}},
+         %{invite: true, retry: true} = opts
+       ) do
+    Failure.new(:indeterminate,
+      status: status,
+      detail: :signup_unknown,
+      message:
+        "The PDS says the invite is spent, and an earlier try with this key may be what spent it: whether the account was made isn't known. The key is kept at #{opts.key_file}; don't delete it: if the account was made, it is the account's only credential. Ask the PDS's operator whether an account was made for this handle; a new invite with the same key would be refused as KeyInUse if it was."
+    )
+  end
+
   defp signup_refusal({:http, status, %{} = body}, opts) do
     name = body["error"]
     said = said(name, status, opts)
@@ -712,6 +730,11 @@ defmodule AtMcp.Join do
         message:
           "It isn't known whether the account was made. Run the same setup command again: it asks with the same key, and the PDS answers the same account if it was."
       )
+
+  defp said("InvalidCode", _, %{invite: true}),
+    do:
+      {:invalid_code,
+       "the invite is unknown, used or expired. Ask for a new one (a Town invite, or a code from the person's Create an agent)."}
 
   defp said("InvalidCode", _, %{principal: p}) when is_binary(p),
     do:

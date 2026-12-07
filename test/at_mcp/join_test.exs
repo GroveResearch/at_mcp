@@ -337,10 +337,234 @@ defmodule AtMcp.JoinTest do
 
     said = AtMcp.AccountSetup.said(reason)
     assert said =~ ~s(at_mcp-accounts setup scout --code "<what your person gave you>")
+    assert said =~ "at_mcp-accounts setup scout --invite CODE"
     assert said =~ "at_mcp-accounts setup scout --principal HANDLE"
     seen = drain()
     refute Enum.any?(seen, &match?({:posted, _, _}, &1))
     refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
+  test "setup --invite signs up with the invite and no principal; the account is active at once",
+       %{path: path} do
+    active = %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-11T02:00:00Z"}
+
+    assert {:ok, result} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--service",
+                 @service,
+                 "--invite",
+                 "delve-town-abcde-fghij"
+               ],
+               pairing: fakes(answer: {:ok, active}),
+               release_root: nil
+             )
+
+    # Key-first, the terms signed, the invite as the code: no principal at all.
+    assert_received {:signed_tos, _}
+    assert_received {:posted, url, body}
+    assert url =~ "town.delve.agent.requestAgent"
+    # As given: an invite has its own format, so it isn't normalized.
+    assert body["code"] == "delve-town-abcde-fghij"
+    assert body["tosSignature"] == "tos-sig"
+    refute Map.has_key?(body, "principal")
+    assert_received {:proved, proof}
+    refute Map.has_key?(proof, :principal)
+    # Hashed normalized, as the PDS compares it (inboxCodeHash).
+    assert proof.codeHash == AtMcp.Join.code_hash("delve-town-abcde-fghij")
+
+    # Active: saved as a key account, nothing waiting.
+    assert result.status == "active"
+    assert result.principal == nil
+    assert result.message =~ "its account is active now"
+    assert AtMcp.Join.Pending.get(@agent) == nil
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == AtMcp.Spaces.key_path(@agent)
+    refute Map.has_key?(saved, "password")
+    refute File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json"))
+  end
+
+  test "--invite goes alone; the PDS's InviteRequired and PrincipalMismatch are said", %{
+    path: path
+  } do
+    assert {:error, :invite_with_principal = reason} =
+             AtMcp.AccountSetup.execute(
+               setup_args(path, ["--invite", "delve-town-abcde-fghij"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert AtMcp.AccountSetup.said(reason) =~ "goes without --code and --principal"
+    refute Enum.any?(drain(), &match?({:generated, _}, &1))
+
+    for {name, code} <- [
+          {"InviteRequired", :invite_required},
+          {"PrincipalMismatch", :principal_mismatch}
+        ] do
+      assert {:error, %Failure{kind: :refused, detail: ^code, message: "Nothing was made: " <> _}} =
+               signup(
+                 %{principal: nil, code: "delve-town-abcde-fghij", invite: true},
+                 fakes(answer: {:error, {:http, 400, %{"error" => name}}})
+               )
+    end
+  end
+
+  test "--invite refuses a blank invite and a note before anything is made", %{path: path} do
+    base = ["--file", path, "setup", "scout", "--service", @service]
+
+    for {extra, reason} <- [
+          {["--invite", "   "], :invite_blank},
+          {["--invite", "delve-town-abcde-fghij", "--note", "hi"], :invite_with_note}
+        ] do
+      assert {:error, ^reason} =
+               AtMcp.AccountSetup.execute(base ++ extra, pairing: fakes(), release_root: nil)
+    end
+
+    seen = drain()
+    refute Enum.any?(seen, &match?({:generated, _}, &1))
+    refute Enum.any?(seen, &match?({:posted, _, _}, &1))
+  end
+
+  test "a join whose answer was lost and that was approved before the retry is saved as approved",
+       %{path: path} do
+    active = %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-11T02:00:00Z"}
+    approved = {:ok, %{"status" => "active", "principal" => @principal}}
+
+    assert {:ok, result} =
+             AtMcp.AccountSetup.execute(setup_args(path, []),
+               pairing: fakes(answer: {:ok, active}, status: approved),
+               release_root: nil
+             )
+
+    assert result.status == "active"
+    assert result.principal == @principal
+    assert result.message =~ "Approved: boss.example let @scout.example in"
+    assert result.message =~ "The PDS names #{@principal} as its principal"
+    # Saved as an approved join: its key in place, nothing waiting, no note.
+    assert AtMcp.Join.Pending.get(@agent) == nil
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == AtMcp.Spaces.key_path(@agent)
+    refute File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json"))
+
+    # Where the PDS names no principal, it is a plain invite's account.
+    {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+    File.rm(AtMcp.Spaces.key_path(@agent))
+    drain()
+
+    assert {:error, {:plain_invite_made, "scout", @agent, _, _}} =
+             AtMcp.AccountSetup.execute(setup_args(path, []),
+               pairing: fakes(answer: {:ok, active}, status: {:ok, %{"status" => "active"}}),
+               release_root: nil
+             )
+
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+  end
+
+  test "an unknown --invite's key isn't taken by a --code or --principal signup of the same NAME",
+       %{path: path} do
+    kept = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    File.mkdir_p!(Path.dirname(kept))
+    File.write!(kept, ~s({"kty":"EC","d":"join"}))
+    File.write!(kept <> ".invite", "")
+    drain()
+
+    assert {:error, {:invite_key_kept, "scout", ^kept}} =
+             AtMcp.AccountSetup.execute(setup_args(path, ["--code", "ABCD-EFGH-JKMN"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert File.exists?(kept) and File.exists?(kept <> ".invite")
+    refute Enum.any?(drain(), &match?({:posted, _, _}, &1))
+    File.rm!(kept)
+    File.rm!(kept <> ".invite")
+  end
+
+  test "a first --invite the PDS refused leaves no key or note: a corrected invite starts afresh",
+       %{path: path} do
+    kept = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+
+    assert {:error, %Failure{kind: :refused, detail: :handle_not_available}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--service",
+                 @service,
+                 "--invite",
+                 "delve-town-abcde-fghij"
+               ],
+               pairing: fakes(answer: {:error, {:http, 400, %{"error" => "HandleNotAvailable"}}}),
+               release_root: nil
+             )
+
+    refute File.exists?(kept)
+    refute File.exists?(kept <> ".invite")
+  end
+
+  test "an invite retried with its kept key and refused InvalidCode is unknown, and the key stays",
+       %{path: path} do
+    kept = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    File.mkdir_p!(Path.dirname(kept))
+    File.write!(kept, ~s({"kty":"EC","d":"join"}))
+    File.chmod!(kept, 0o600)
+
+    assert {:error, %Failure{kind: :indeterminate, detail: :signup_unknown, message: m}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--service",
+                 @service,
+                 "--invite",
+                 "delve-town-abcde-fghij"
+               ],
+               pairing: fakes(answer: {:error, {:http, 400, %{"error" => "InvalidCode"}}}),
+               release_root: nil
+             )
+
+    assert m =~ "don't delete it"
+    assert File.exists?(kept)
+
+    # --cancel, the command reached for next, never discards that key.
+    assert {:error, {:invite_key_kept, "scout", ^kept} = reason} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert AtMcp.AccountSetup.said(reason) =~ "setup scout --invite with the same invite"
+    assert File.exists?(kept)
+    File.rm!(kept <> ".invite")
+
+    # A first try refused InvalidCode is the invite's fault, said so.
+    File.rm!(kept)
+
+    assert {:error, %Failure{kind: :refused, detail: :invalid_code, message: first}} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--service",
+                 @service,
+                 "--invite",
+                 "delve-town-abcde-fghij"
+               ],
+               pairing: fakes(answer: {:error, {:http, 400, %{"error" => "InvalidCode"}}}),
+               release_root: nil
+             )
+
+    assert first =~ "the invite is unknown, used or expired"
   end
 
   test "a code that isn't one is refused before anything is made or sent" do
