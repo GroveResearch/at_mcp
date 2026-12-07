@@ -131,7 +131,11 @@ const methods = {
     // Another authority's space is read only with an any-authority token
     // that reads: `action=read`, or no collection limit. A token that only
     // writes one collection there (a request) gives no delegation.
-    const reads = (t) => t.includes('authority=*') && (t.includes('action=read') || !t.includes('collection=') || t.includes('collection=*'))
+    const reads = (t) => {
+      const q = new URLSearchParams(t.split('?')[1] ?? '')
+      const cols = q.getAll('collection')
+      return q.getAll('authority').includes('*') && (q.getAll('action').includes('read') || cols.length === 0 || cols.includes('*'))
+    }
     const covers = (t) => t.startsWith(`space:${type}?`) && (authority === did || reads(t))
     if (fixture().scope_checked && !currentScope.split(' ').some(covers)) {
       throw { class: 'refused', code: 'ScopeMissing', status: 403, message: `Missing required scope "space:${type}"` }
