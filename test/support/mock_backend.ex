@@ -592,7 +592,7 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:request_write, [%{candidate: who}]),
     do: spaces_summary(:request_principal, [who])
 
-  defp spaces_summary(:approve_check, [agent, candidate, invite_code]),
+  defp spaces_summary(:approve_check, [agent, candidate, invite_code | _key_code]),
     do: %{
       agent: agent,
       candidate: candidate,
