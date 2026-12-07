@@ -1,0 +1,53 @@
+defmodule AtMcp.StopSaid do
+  @moduledoc """
+  Who stopped an account and since when, as its PDS says it: the
+  `stopper` and `at` fields of a refusal's body (`AgentStopped`), or, where
+  only its text came through (a refused key sign-in, whose OAuth error
+  carries a description only), the PDS's sentence "stopped by <stopper>
+  since <time>". Nil when neither says it.
+
+  The stopper is a DID, `operator` (said "Grove" in the PDS's text), or
+  `replaceKey:<principal DID>` for a Replace key's stop. What it says is the
+  PDS's claim, used only to word a refusal; it decides nothing.
+  """
+
+  @time ~S"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
+  @sentence Regex.compile!("stopped by (\\S+) since (" <> @time <> ")")
+
+  @doc "`%{stopper, at}` from a failure (its `said`, else its message), or nil."
+  def from(%AtMcp.Effects.Failure{said: %{"stopper" => stopper} = said})
+      when is_binary(stopper),
+      do: %{stopper: stopper, at: said["at"]}
+
+  def from(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
+    do: from_text(message)
+
+  def from(_other), do: nil
+
+  @doc "`%{stopper, at}` from the PDS's sentence, or nil."
+  def from_text(text) when is_binary(text) do
+    case Regex.run(@sentence, text) do
+      [_, "Grove", at] -> %{stopper: "operator", at: at}
+      [_, stopper, at] -> %{stopper: stopper, at: at}
+      _ -> nil
+    end
+  end
+
+  def from_text(_other), do: nil
+
+  @doc """
+  The stopper in words: "Grove", "replacing its key (started by …)", or
+  the DID, or `handle` (with the DID) where the caller knows it.
+  """
+  def who(stopper, handle \\ nil)
+  def who("operator", _handle), do: "Grove"
+  def who("operator:" <> _, _handle), do: "Grove"
+
+  def who("replaceKey:" <> principal, handle),
+    do: "replacing its key (started by #{named(principal, handle)})"
+
+  def who(stopper, handle), do: named(stopper, handle)
+
+  defp named(did, handle) when is_binary(handle), do: "@#{handle} (#{did})"
+  defp named(did, _handle), do: did
+end

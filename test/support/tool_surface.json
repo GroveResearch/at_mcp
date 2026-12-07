@@ -7,7 +7,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-04"
     },
     "accept_group_invite": {
       "arguments": {
@@ -118,6 +119,14 @@
       },
       "required": [
         "uri"
+      ]
+    },
+    "cancel_delete": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
       ]
     },
     "confirm_group_membership": {
@@ -291,7 +300,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-04"
     },
     "feed_feedback": {
       "arguments": {
@@ -356,7 +366,8 @@
       "arguments": {
         "format": "string"
       },
-      "required": []
+      "required": [],
+      "remove_after": "2027-03-04"
     },
     "get_author_feed": {
       "arguments": {
@@ -960,7 +971,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-04"
     },
     "pin_post": {
       "arguments": {
@@ -1197,7 +1209,7 @@
         "agent",
         "status"
       ],
-      "remove_after": "2027-02-26"
+      "remove_after": "2027-03-04"
     },
     "set_group_notifications": {
       "arguments": {

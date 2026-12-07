@@ -29,6 +29,39 @@ defmodule AtMcp.MCP.Tools do
           "adopt_agent is retired (removed after 2027-03-04): nothing changed. The agent asks you itself (its request_principal); list_requests shows it, and approve_request accepts it."
       )
 
+  def retired(:enroll_agent_key),
+    do:
+      retired_said(
+        "enroll_agent_key is retired (removed after 2027-03-04): no key was enrolled. A principal no longer chooses an agent's key: Replace key on the agent's profile revokes its key and gives a code, its operator asks for a new key with it (at_mcp-accounts request-key NAME --code ...), and a principal approves that request (list_requests, approve_request). To stop or start the agent, use stop_agent and start_agent."
+      )
+
+  def retired(:set_agent_status),
+    do:
+      retired_said(
+        "set_agent_status is retired (removed after 2027-03-04): nothing changed. Use stop_agent to stop an agent and start_agent to start it again."
+      )
+
+  def retired(:offer_agent_handoff),
+    do:
+      retired_said(
+        "offer_agent_handoff is retired (removed after 2027-03-04): nothing was offered. Hand your own place as one of an agent's principals on with hand_on; its other principals stay."
+      )
+
+  def retired(:get_agent_handoff_offers),
+    do:
+      retired_said(
+        "get_agent_handoff_offers is retired (removed after 2027-03-04): nothing was read. A place handed on to this account comes as a request: list_requests shows it, and approve_request accepts it."
+      )
+
+  def retired(:accept_agent_handoff),
+    do:
+      retired_said(
+        "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. A place handed on to this account (hand_on) comes as a request: list_requests shows it, and approve_request accepts it."
+      )
+
+  defp retired_said(message),
+    do: AtMcp.Effects.Failure.new(:refused, detail: :tool_retired, message: message)
+
   def respond({:ok, summary}, state), do: {:ok, encode(summary), state}
 
   def respond(
@@ -970,7 +1003,23 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until this account has a Spaces session or its PDS takes the request.",
     not_your_agent:
       ~L"Trying again will not help: only one of the agent's principals hands its place on.",
-    tool_retired: ~L"Trying again will not help: use the tools the message names."
+    tool_retired: ~L"Trying again will not help: use the tools the message names.",
+    # A principal's actions on an agent (`AtMcp.Spaces` stop_agent,
+    # start_agent, delete_agent, cancel_delete), each its own code.
+    not_up_chain:
+      ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
+    agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
+    has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
+    no_delete_pending: ~L"Trying again will not help: there is no deletion to cancel.",
+    start_not_principal:
+      ~L"Trying again will not help: only someone up the agent's chain, or above whoever stopped it, can start it.",
+    start_peer_stop:
+      ~L"Trying again will not help while that stop stands: a peer can't lift another principal's stop. Ask whoever placed it, someone above them, or Grove.",
+    start_stop_above:
+      ~L"Trying again will not help while that stop stands: someone above this account holds it, and only they, someone above them, or Grove lift it.",
+    start_operator_stop: ~L"Trying again will not help: only Grove starts it again.",
+    start_key_replacement:
+      ~L"Trying again will not help: approving the new key the agent asks for lifts that stop."
   }
 
   # A principal's re-key, password, delete or hand-off for an agent that
@@ -1029,6 +1078,7 @@ defmodule AtMcp.MCP.Tools do
       cat([~L"error: ", own_words(refusal)]),
       stop(Map.fetch!(@join_refusals, detail)),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+      |> put_stopped_by(refusal)
     )
   end
 
@@ -2340,7 +2390,8 @@ defmodule AtMcp.MCP.Tools do
       else: respond_account_stopped(upstream, state)
   end
 
-  defp key_refusal?(%AtMcp.Effects.Failure{detail: "key_refused"}), do: true
+  defp key_refusal?(%AtMcp.Effects.Failure{detail: d}) when d in ["key_refused", "AgentStopped"],
+    do: true
 
   defp key_refusal?(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
     do: String.contains?(message, "refused this account's login key")
@@ -2348,6 +2399,88 @@ defmodule AtMcp.MCP.Tools do
   defp key_refusal?(_), do: false
 
   defp respond_key_refused(upstream, state) do
+    case AtMcp.StopSaid.from(upstream) do
+      %{stopper: stopper} = stop when is_binary(stopper) ->
+        respond_stopped_by(upstream, state, stop)
+
+      _ ->
+        respond_key_refused_unnamed(upstream, state)
+    end
+  end
+
+  # The PDS said who stopped the agent and since when (agent model): named,
+  # with who can start it again. Its principal's handle stands for their
+  # DID where they are the stopper.
+  defp respond_stopped_by(upstream, state, %{stopper: stopper, at: at}) do
+    who = principal_said(state)
+    page = agents_page()
+
+    principal = principal_did(state)
+
+    stopper_said =
+      if is_binary(principal) and stopper == principal and is_binary(who.handle),
+        do: who.name,
+        else: ident(AtMcp.StopSaid.who(stopper))
+
+    lifts =
+      case stopper do
+        "replaceKey:" <> _ ->
+          ~L"a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)"
+
+        s when s == "operator" ->
+          ~L"Grove starts it again"
+
+        "operator:" <> _ ->
+          ~L"Grove starts it again"
+
+        _ ->
+          cat([
+            ~L"they, someone above them in its chain, or Grove start it again (Start on ",
+            page,
+            ~L", or start_agent)"
+          ])
+      end
+
+    text =
+      cat([
+        ~L"error: This agent is stopped by ",
+        stopper_said,
+        if(is_binary(at), do: cat([~L" since ", time(at)]), else: ~L""),
+        ~L": its sessions are ended and it can't sign in. Nothing was applied. Trying again will not help until ",
+        lifts,
+        ~L". Tell the person you're talking to."
+      ])
+
+    error(
+      state,
+      "agent_stopped",
+      text,
+      stop(service_said(upstream)),
+      upstream_fields(upstream)
+      |> Map.merge(%{stopper: stopper, stopped_at: at})
+      |> Map.put(
+        :operator_hint,
+        "once it is started again, run at_mcp-accounts reload to sign it in now"
+      )
+      |> put_principal(who)
+    )
+  end
+
+  defp principal_did(state) do
+    effects = if is_map(state), do: Map.get(state, :effects)
+
+    with %{} <- effects,
+         did when is_binary(did) <-
+           AtMcp.Effects.account_did(effects) || AtMcp.Effects.expected_did(effects) do
+      AtMcp.Spaces.StateHome.principal(did)
+    else
+      _ -> nil
+    end
+  catch
+    _, _ -> nil
+  end
+
+  defp respond_key_refused_unnamed(upstream, state) do
     who = principal_said(state)
     page = agents_page()
 
@@ -2357,11 +2490,11 @@ defmodule AtMcp.MCP.Tools do
         who.after_principal,
         ~L" (Stop on ",
         page,
-        ~L", or stop_agent), or its principal gave it a new key: its sessions are ended and it can't sign in with this key. Nothing was applied. Trying again will not help until ",
+        ~L", or stop_agent), or its key is being replaced: its sessions are ended and it can't sign in with this key. Nothing was applied. Trying again will not help until ",
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L") and its operator saves the new key. Tell the person you're talking to",
+        ~L"), or approves the new key it asks for. Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
@@ -2374,7 +2507,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "once the principal has pressed Start, run at_mcp-accounts repair, then at_mcp-accounts reload"
+        "once a principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was replaced instead, run at_mcp-accounts request-key with the line the principal's Replace key copies"
       )
       |> put_principal(who)
     )
@@ -2925,12 +3058,13 @@ defmodule AtMcp.MCP.Tools do
   # until it next signs in), and that is said, as when logged in.
   defp standing(%{logged_in: false} = status, effects) do
     case AtMcp.Effects.stopped(effects) do
-      "key_refused" ->
-        Map.merge(status, %{
-          can_act: false,
-          stopped:
-            "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
-        })
+      detail when detail in ["key_refused", "AgentStopped"] ->
+        stop = AtMcp.Effects.stopped_by(effects)
+
+        Map.merge(status, %{can_act: false, stopped: stopped_sentence(stop)})
+        |> then(fn s ->
+          if stop, do: Map.merge(s, %{stopper: stop.stopper, stopped_at: stop.at}), else: s
+        end)
 
       "AgentPaused" ->
         Map.merge(status, %{
@@ -2956,6 +3090,29 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp standing(status, _effects), do: status
+
+  @doc false
+  # A stopped agent's line in get_account_context and at_mcp-accounts
+  # status: who stopped it and since when, where its PDS said, and who can
+  # start it again.
+  def stopped_sentence(%{stopper: stopper, at: at}) do
+    since = if is_binary(at), do: " since #{at}", else: ""
+
+    case stopper do
+      "replaceKey:" <> _ ->
+        "This agent is stopped while its key is replaced (#{AtMcp.StopSaid.who(stopper)})#{since}: it can't act until a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)."
+
+      s when s == "operator" or binary_part(s, 0, min(byte_size(s), 9)) == "operator:" ->
+        "This agent is stopped by Grove#{since}: it can't act until Grove starts it again."
+
+      _ ->
+        "This agent is stopped by #{AtMcp.StopSaid.who(stopper)}#{since}: it can't act until they, someone above them in its chain, or Grove start it again."
+    end
+  end
+
+  def stopped_sentence(_none),
+    do:
+      "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until a principal starts it again."
 
   # Said plainly when the account is logged out, beside logged_in: false.
   defp logged_out(%{stopped: _} = status), do: status
@@ -3070,6 +3227,18 @@ defmodule AtMcp.MCP.Tools do
   # give the model only the structured half.
   #
   # `message` is a piece; `to_text/1` takes nothing else.
+  # The stops a refused start names, each with who placed it, when and
+  # what kind of stopper it is (`AtMcp.Spaces.stop_views/3`).
+  defp put_stopped_by(fields, %AtMcp.Effects.Failure{said: %{"stoppedBy" => [_ | _] = stops}}),
+    do:
+      Map.put(
+        fields,
+        :stopped_by,
+        for(s <- stops, do: Map.new(s, fn {k, v} -> {to_string(k), v} end))
+      )
+
+  defp put_stopped_by(fields, _refusal), do: fields
+
   defp error(state, code, message, %{retry: _} = advice, details \\ %{}) do
     text = to_text(cat([message, ~L" ", advice.sentence]))
 
@@ -3339,7 +3508,7 @@ defmodule AtMcp.MCP.Tools do
 
   # The account's own way in refused: its login key, or the account
   # deactivated or taken down.
-  @stopped ~w(key_refused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+  @stopped ~w(key_refused AgentStopped AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
   defp stopped?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
     detail in @stopped or

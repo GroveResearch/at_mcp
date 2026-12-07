@@ -341,12 +341,17 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # A stopped agent's way back: a new login key here, a link for its
-  # principal to enroll it with, and the account's key file replaced once
-  # the new key signs in. On a machine with no entry for NAME, --did names
-  # the agent: its PDS and handle come from its DID document, and the
-  # account is saved once the new key signs in.
-  defp dispatch(["repair", id], opts, dependencies), do: repair_paired(id, opts, dependencies)
+  # Retired with the agent model: a principal no longer enrolls a key it
+  # chose for its agent (enrollKey), so the pairing link `repair` printed
+  # enrolls nothing. A stopped agent is started with its own key
+  # (start_agent); a lost or leaked one is replaced by Replace key and
+  # `request-key`. `repair NAME --cancel` still forgets a pairing an
+  # earlier release left waiting here.
+  defp dispatch(["repair", id], opts, dependencies) do
+    if opts[:cancel],
+      do: repair_paired(id, opts, dependencies),
+      else: {:error, {:repair_retired, id}}
+  end
 
   # A new login key for an agent whose key a principal replaced
   # (`AtMcp.KeyRequest`): filed with the principal's Replace key code;
@@ -3006,8 +3011,8 @@ defmodule AtMcp.AccountSetup do
                  its wake command and connection)
       setup NAME --resume    (finishes it once the principal has approved it)
       setup NAME --cancel    (forgets a signup still waiting)
-      repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
-                  [--cancel [--force]]
+      repair NAME --cancel [--force]   (repair is retired: this only forgets
+                  a pairing an earlier release left waiting; see request-key)
       request-key NAME --code "Code XXXX-XXXX-XXXX for @agent from @principal"
                   [--did DID] (a new login key, after a principal's Replace
                   key: the line its copy button gives, or a bare code with
@@ -3314,6 +3319,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:key_file_missing),
     do:
       "No login key at that path. For an agent this installation created, leave --key-file out: its key is in the key folder under its DID."
+
+  defp message({:repair_retired, id}),
+    do:
+      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost or leaked key, a principal presses Replace key on the agent's profile and gives you the line it copies; then run at_mcp-accounts request-key #{id} --code \"…\". A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
 
   defp message(:key_refused),
     do:

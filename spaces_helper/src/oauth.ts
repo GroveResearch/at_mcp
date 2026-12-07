@@ -475,6 +475,16 @@ export class OAuthSessions {
       if ((res.status === 401 || res.status === 403) && err.error === 'AgentPaused') {
         throw refused('AgentPaused', err.error_description ?? "This agent is paused: its principal's account is deactivated")
       }
+      // A stopped account's key: the PDS says who stopped it and since when
+      // (AgentStopped's description), which at_mcp names in its refusal.
+      if ((res.status === 401 || res.status === 403) && err.error === 'AgentStopped') {
+        const said = (err.error_description ?? '').replace(/\s+/g, ' ').slice(0, 400)
+        throw authRefused(
+          'key_refused',
+          `the PDS refused this account's login key (AgentStopped): ${said}`,
+          { error: err.error, description: err.error_description },
+        )
+      }
       if (res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',

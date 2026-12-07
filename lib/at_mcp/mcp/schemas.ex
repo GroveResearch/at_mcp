@@ -2214,19 +2214,64 @@ defmodule AtMcp.MCP.Schemas do
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
-            "active or stopped, after the call; not_started when a step of start_agent didn't happen"
+            "active, stopped, deletion_pending or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read"
           ),
-        "key_enrolled" =>
-          nullable_boolean("start_agent on a PDS without startAgent: a new login key is enrolled"),
+        "already_stopped" =>
+          nullable_boolean("stop_agent: this account's own stop already stood; nothing changed"),
+        "still_stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "stopper" =>
+                nullable_string("Who placed it: a DID, operator, or replaceKey:<principal DID>"),
+              "at" => nullable_string("Since when"),
+              "kind" =>
+                nullable_string(
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                ),
+              "started_by" => nullable_string("replace_key: the principal who started it")
+            }
+          }
+        },
+        "stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" => "cancel_delete: the stops still standing after the cancel",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "stopper" =>
+                nullable_string("Who placed it: a DID, operator, or replaceKey:<principal DID>"),
+              "at" => nullable_string("Since when"),
+              "kind" =>
+                nullable_string(
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                ),
+              "started_by" => nullable_string("replace_key: the principal who started it")
+            }
+          }
+        },
+        "deletion_scheduled" =>
+          nullable_boolean(
+            "delete_agent: the deletion is asked, and takes effect at effective_at"
+          ),
+        "effective_at" =>
+          nullable_string(
+            "delete_agent: when the agent is deleted, unless a principal cancels it first (cancel_delete)"
+          ),
+        "deletion_cancelled" =>
+          nullable_boolean("cancel_delete: the pending deletion is cancelled"),
+        "deletion" => any_object(),
         "key_restored" =>
           nullable_boolean(
             "start_agent: the login key the stop suspended, the agent's own, is live again"
           ),
-        "activation" =>
-          nullable_string(
-            "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
+        "signed_in" =>
+          nullable_boolean(
+            "start_agent: the agent's key, kept on this installation, signs in as it here"
           ),
-        "signed_in" => nullable_boolean("start_agent: the new key signs in as the agent here"),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),
         "automation_label" =>
@@ -2330,6 +2375,12 @@ defmodule AtMcp.MCP.Schemas do
           "type" => ["integer", "null"],
           "description" => "Agents listed, at every depth"
         },
+        "truncated_at" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "Present when the PDS stopped listing early (8 links, 1000 accounts): the agents whose own agents weren't all listed",
+          "items" => %{"type" => "string"}
+        },
         "agents" => %{
           "type" => ["array", "null"],
           "items" => %{
@@ -2338,9 +2389,52 @@ defmodule AtMcp.MCP.Schemas do
               "did" => %{"type" => "string"},
               "handle" => nullable_string(),
               "state" =>
-                nullable_string("active, stopped (its key suspended), deactivated or taken down"),
-              "principal" => nullable_string(),
-              "depth" => %{"type" => ["integer", "null"]},
+                nullable_string(
+                  "active, stopped (a stop stands), deletion_pending, deactivated or taken down"
+                ),
+              "principal" => nullable_string("Its principal one level up"),
+              "depth" => %{
+                "type" => ["integer", "null"],
+                "description" => "1 for this account's own agents, 2 for theirs, and so on"
+              },
+              "via" => %{
+                "type" => ["array", "null"],
+                "description" =>
+                  "The accounts between this account and its principal, top first (empty at depths 1 and 2)",
+                "items" => %{"type" => "string"}
+              },
+              "stopped_by" => %{
+                "type" => ["array", "null"],
+                "description" => "The stops standing on it, oldest first",
+                "items" => %{
+                  "type" => "object",
+                  "properties" => %{
+                    "stopper" =>
+                      nullable_string(
+                        "Who placed it: a DID, operator, or replaceKey:<principal DID>"
+                      ),
+                    "at" => nullable_string("Since when"),
+                    "kind" =>
+                      nullable_string(
+                        "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                      ),
+                    "started_by" => nullable_string("replace_key: the principal who started it")
+                  }
+                }
+              },
+              "deletion" => %{
+                "type" => ["object", "null"],
+                "description" => "A pending deletion",
+                "properties" => %{
+                  "requested_by" => nullable_string(),
+                  "requested_at" => nullable_string(),
+                  "effective_at" => nullable_string("When it is deleted unless cancelled"),
+                  "by_you" => nullable_boolean()
+                }
+              },
+              "waiting_on" =>
+                nullable_string("Who or what it waits on: a stopper's DID, Grove, the agent"),
+              "next" => nullable_string("The step that moves it"),
               "linked_at" => nullable_string(),
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
@@ -2396,9 +2490,20 @@ defmodule AtMcp.MCP.Schemas do
               "actor_handle" => nullable_string(),
               "subject" => nullable_string("Whom it concerns"),
               "subject_handle" => nullable_string(),
+              "about_self" =>
+                nullable_boolean("true: about this account; false: about one of its agents"),
+              "agent_handle" => nullable_string(),
+              "actor_is_you" => nullable_boolean(),
+              "effective_at" =>
+                nullable_string("deleteScheduled: when the deletion takes effect"),
               "created_at" => nullable_string()
             }
           }
+        },
+        "notices_unchecked" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Notices about other agents left out because this account's agents couldn't be read to check them"
         }
       })
 

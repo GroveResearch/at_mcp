@@ -154,6 +154,8 @@ defmodule AtMcp.Effects do
       # Why the account's own way in was last refused (its login key, or
       # the account deactivated), until it next signs in: `stopped/1`.
       stopped: nil,
+      # The refusal that said it, for who stopped it and when (`stopped_by/1`).
+      stopped_failure: nil,
       # The refusal of its login key and when (`key_refused`): a call doesn't
       # sign in again with that key for `@key_refused_hold_ms`.
       key_refused: nil,
@@ -256,6 +258,19 @@ defmodule AtMcp.Effects do
   signs in.
   """
   def stopped(effects), do: Map.get(state(effects), :stopped)
+
+  @doc """
+  Who stopped the account and since when, as its PDS said it in the
+  refusal kept with `stopped/1` (`AtMcp.StopSaid`), or nil.
+  """
+  def stopped_by(effects) do
+    state = state(effects)
+
+    case Map.get(state, :key_refused) do
+      {failure, _, _} -> AtMcp.StopSaid.from(failure)
+      _ -> AtMcp.StopSaid.from(Map.get(state, :stopped_failure))
+    end
+  end
 
   @doc """
   A new login key for `did` was just enrolled on this installation (its
@@ -1200,7 +1215,6 @@ defmodule AtMcp.Effects do
     # at_mcp's housekeeping at an agent's start, not the agent's writing.
     :automation_label_if_agent,
     :get_my_agents,
-    :get_agent_handoff_offers,
     # Copies the agent's own records once after a hand-off: at_mcp's
     # housekeeping, not the agent's writing, so no quota.
     :carry_agent_state,
@@ -4656,7 +4670,7 @@ defmodule AtMcp.Effects do
   # A sign-in refused for the account itself (its principal stopped it or
   # replaced its key, or the account is deactivated) is kept until the
   # next one succeeds, for `at_mcp-accounts status`.
-  @stopped_details ~w(key_refused AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+  @stopped_details ~w(key_refused AgentStopped AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = failure}) do
     hold =
@@ -4672,9 +4686,9 @@ defmodule AtMcp.Effects do
     }
   end
 
-  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail} = failure})
        when detail in @stopped_details,
-       do: %{state | stopped: detail}
+       do: %{state | stopped: detail, stopped_failure: failure}
 
   defp note_stopped(state, _answer), do: state
 
@@ -4682,14 +4696,14 @@ defmodule AtMcp.Effects do
   # hold. A hold starts only when a sign-in is refused (`finish_session`),
   # so a call answered from the hold, which carries the same refusal, never
   # moves the next try later.
-  defp note_stopped_by_call(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+  defp note_stopped_by_call(state, {:error, %AtMcp.Effects.Failure{detail: detail} = failure})
        when detail in @stopped_details,
-       do: %{state | stopped: detail}
+       do: %{state | stopped: detail, stopped_failure: failure}
 
   # A call that worked: whatever stopped the account is over (a paused
   # agent's kept session acts again once its principal reactivates).
-  defp note_stopped_by_call(state, {:ok, _}), do: %{state | stopped: nil}
-  defp note_stopped_by_call(state, :ok), do: %{state | stopped: nil}
+  defp note_stopped_by_call(state, {:ok, _}), do: %{state | stopped: nil, stopped_failure: nil}
+  defp note_stopped_by_call(state, :ok), do: %{state | stopped: nil, stopped_failure: nil}
 
   defp note_stopped_by_call(state, _answer), do: state
 
@@ -4708,6 +4722,7 @@ defmodule AtMcp.Effects do
           logged_in?: true,
           identity_error: nil,
           stopped: nil,
+          stopped_failure: nil,
           key_refused: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }

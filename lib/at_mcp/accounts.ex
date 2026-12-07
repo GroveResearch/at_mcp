@@ -160,7 +160,9 @@ defmodule AtMcp.Accounts do
 
     row =
       if stopped,
-        do: %{row | ready: false} |> Map.put(:stopped, stopped_said(stopped)),
+        do:
+          %{row | ready: false}
+          |> Map.put(:stopped, stopped_said(stopped, effects_of(id))),
         else: row
 
     case is_binary(did) && AtMcp.Wake.health(did, wake) do
@@ -171,9 +173,21 @@ defmodule AtMcp.Accounts do
     :exit, _ -> row
   end
 
-  defp stopped_said("key_refused"),
+  defp effects_of(id) do
+    case AtMcp.Identity.effects_name(id) do
+      nil -> nil
+      effects -> AtMcp.Effects.stopped_by(effects)
+    end
+  end
+
+  defp stopped_said(detail, %{} = stop) when detail in ["key_refused", "AgentStopped"],
+    do: AtMcp.MCP.Tools.stopped_sentence(stop)
+
+  defp stopped_said("key_refused", _stop),
     do:
-      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (or at_mcp-accounts repair gives it a new key)."
+      "Its PDS refuses its login key: a principal stopped it or its key is being replaced. It can't act until a principal starts it again, or approves the new key it asks for (at_mcp-accounts request-key)."
+
+  defp stopped_said(detail, _stop), do: stopped_said(detail)
 
   defp stopped_said("AgentPaused"),
     do:
