@@ -231,6 +231,20 @@ defmodule AtMcp.JoinTest do
     refute AtMcp.Pairing.join_code("did:plc:otherexampleaaaaaaaaaaa", key) == "DWPJ-X65Z"
   end
 
+  # Create's line under the agent model (delvetown-web#734): the word Code,
+  # an invite exactly as issued, and the person's handle. The invite goes to
+  # requestAgent as issued; only codeHash is over its normalized form, as
+  # the PDS (#556) hashes it.
+  test "Create's line with a Town invite: Code stripped, the invite sent as issued, codeHash normalized" do
+    {code, handle} = Join.read_given("Code delve-town-abc2d-efg3h for @mira.delve.town")
+    assert handle == "mira.delve.town"
+    assert Join.code_kind(code) == :invite
+    assert Join.code_to_send(code) == "delve-town-abc2d-efg3h"
+
+    assert Join.code_hash(code) ==
+             Base.url_encode64(:crypto.hash(:sha256, "DELVETOWNABC2DEFG3H"), padding: false)
+  end
+
   test "what a person gives is read leniently: code and handle, or a bare code" do
     for given <- [
           "ABCD-EFGH-JKMN for @mira.delve.town",
