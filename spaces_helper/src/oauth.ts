@@ -524,8 +524,8 @@ export class OAuthSessions {
     scopes,
   }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope?: string; scopes?: string[] }) {
     // The scopes at_mcp approves for this app: `scope`, or any one of
-    // `scopes`, each exactly (as a set, in any order).
-    // An empty one would match an empty preview: never taken.
+    // `scopes`, each exactly (as a set, in any order). An empty one would
+    // match an empty preview: never taken.
     const allowed = [scope, ...(Array.isArray(scopes) ? scopes : [])].filter(
       (s): s is string => typeof s === 'string' && s.trim() !== '',
     )
@@ -639,7 +639,7 @@ export class OAuthSessions {
       // as it was, on disk: it is indeterminate, never "lost" (`#unknown`).
       // With a login key, a failure that keeps coming back (a metadata
       // document gone, an identity that no longer resolves) is not waited
-      // out forever: after UNKNOWN_RELOGIN in a row, the key logs in again,
+      // out forever: after UNKNOWN_RELOGIN in a row (at the next), the key logs in again,
       // at most once per UNKNOWN_RELOGIN_EVERY_MS.
       let unknown = err instanceof HelperError && err.code === 'refresh_unknown' ? err : null
       if (!unknown && err instanceof HelperError && err.code !== 'no_session') throw err

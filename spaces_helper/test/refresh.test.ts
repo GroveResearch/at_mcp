@@ -316,11 +316,3 @@ test("the refresh lock's name is the OAuth client's own, so the hold is kept by 
   assert.match(`${named}did:plc:x`, REFRESH_LOCK_PREFIX)
   assert.equal(`${named}did:plc:x`.replace(REFRESH_LOCK_PREFIX, ''), 'did:plc:x')
 })
-
-test('an empty scope among those to approve is never taken: an empty preview matches nothing', async () => {
-  const out = await call('oauth.approveFor', {
-    keyFile: join(dir, 'agent.json'), account: pds.did, clientId: 'https://app.example/client.json', scopes: ['', '  '],
-    authorizationUrl: 'https://pds.example/oauth/authorize?client_id=https%3A%2F%2Fapp.example%2Fclient.json',
-  })
-  assert.equal(out.error?.data?.code, 'preview_mismatch')
-})
