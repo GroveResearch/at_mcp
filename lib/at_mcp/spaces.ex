@@ -10253,7 +10253,7 @@ defmodule AtMcp.Spaces do
           session,
           Enum.flat_map(
             notices,
-            &[&1.actor, &1.subject, if(&1.about_self, do: nil, else: &1.agent)]
+            &[&1.actor, &1[:subject], if(&1.about_self, do: nil, else: &1.agent)]
           )
         )
 
@@ -10264,7 +10264,7 @@ defmodule AtMcp.Spaces do
            for n <- notices do
              n
              |> Map.put(:actor_handle, named[n.actor])
-             |> put_present(:subject_handle, named[n.subject])
+             |> put_present(:subject_handle, named[n[:subject]])
              |> put_present(:agent_handle, if(n.about_self, do: nil, else: named[n.agent]))
            end
        }}
