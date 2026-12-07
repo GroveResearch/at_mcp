@@ -103,8 +103,10 @@ defmodule AtMcp.Join do
   def code?(_), do: false
 
   @doc "The hash a code record and a proof carry: base64url(SHA-256(normalized)), unpadded."
-  def code_hash(code),
-    do: Base.url_encode64(:crypto.hash(:sha256, normalize_code(code)), padding: false)
+  def code_hash(code), do: hash(normalize_code(code))
+
+  @doc "base64url(SHA-256(text)), unpadded: a plain invite's hash is over it as sent."
+  def hash(text), do: Base.url_encode64(:crypto.hash(:sha256, text), padding: false)
 
   @doc """
   Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
@@ -126,10 +128,22 @@ defmodule AtMcp.Join do
     post = Map.get(deps, :post_json, &post_json/2)
 
     with {:ok, names} <- names(),
-         :ok <- code_valid(opts[:code]),
+         # A plain Town invite (`opts[:invite]`) goes as it is: its own
+         # format, not a Create code's 12 characters, so neither checked nor
+         # normalized here; the PDS says if it is unusable (InvalidCode).
+         :ok <- if(opts[:invite], do: :ok, else: code_valid(opts[:code])),
+         sent_code =
+           if(opts[:invite], do: opts[:code], else: opts[:code] && normalize_code(opts[:code])),
          :ok <- note_valid(opts[:note]),
          {:ok, pds_did} <- pds_did(base, deps),
-         {:ok, principal} <- principal_did(opts.principal, base, deps),
+         # No principal: a plain Town invite (`setup --invite`), whose
+         # account is active at once, or a code from Create that names its
+         # maker (the PDS reads the principal from it).
+         {:ok, principal} <-
+           if(is_nil(opts[:principal]),
+             do: {:ok, nil},
+             else: principal_did(opts.principal, base, deps)
+           ),
          {:ok, did_key} <- key(opts.key_file, deps),
          {:ok, tos} <- terms(opts.key_file, base, deps),
          method = names.agent <> ".requestAgent",
@@ -141,20 +155,20 @@ defmodule AtMcp.Join do
                iss: did_key,
                sub: String.downcase(opts.handle),
                aud: pds_did,
-               lxm: method,
-               principal: principal
+               lxm: method
              }
-             |> put_present(:codeHash, opts[:code] && code_hash(opts[:code]))
+             |> put_present(:principal, principal)
+             |> put_present(:codeHash, sent_code && hash(sent_code))
            ) do
       body =
         %{
           "handle" => String.downcase(opts.handle),
           "loginKey" => did_key,
-          "loginKeyProof" => proof,
-          "principal" => principal
+          "loginKeyProof" => proof
         }
+        |> put_present("principal", principal)
         |> put_present("tosSignature", tos && tos["tosSignature"])
-        |> put_present("code", opts[:code] && normalize_code(opts[:code]))
+        |> put_present("code", sent_code)
         # A few words for the principal, which the PDS copies into the join
         # request it writes; not bound by the proof, as a request's note isn't.
         |> put_present("note", opts[:note])
@@ -594,6 +608,21 @@ defmodule AtMcp.Join do
         message:
           "It isn't known whether the account was made. Run the same setup command again: it asks with the same key, and the PDS answers the same account if it was."
       )
+
+  defp said("InvalidCode", _, %{invite: true}),
+    do:
+      {:invalid_code,
+       "the invite is unknown, used or expired. Ask for a new one (a Town invite, or a code from the person's Create an agent)."}
+
+  defp said("InviteRequired", _, _),
+    do:
+      {:invite_required,
+       "the PDS makes an account only with an invite or a person to ask. Run setup with --invite CODE, or with --code/--principal to ask a person."}
+
+  defp said("PrincipalMismatch", _, opts),
+    do:
+      {:principal_mismatch,
+       "the code was made by another person than #{opts[:principal]}. Paste the code as it is, without --principal, or ask them for a code of their own."}
 
   defp said("InvalidCode", _, _),
     do:

@@ -310,10 +310,79 @@ defmodule AtMcp.JoinTest do
 
     said = AtMcp.AccountSetup.said(reason)
     assert said =~ ~s(at_mcp-accounts setup scout --code "<what your person gave you>")
+    assert said =~ "at_mcp-accounts setup scout --invite CODE"
     assert said =~ "at_mcp-accounts setup scout --principal HANDLE"
     seen = drain()
     refute Enum.any?(seen, &match?({:posted, _, _}, &1))
     refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
+  test "setup --invite signs up with the invite and no principal; the account is active at once",
+       %{path: path} do
+    active = %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-11T02:00:00Z"}
+
+    assert {:ok, result} =
+             AtMcp.AccountSetup.execute(
+               [
+                 "--file",
+                 path,
+                 "setup",
+                 "scout",
+                 "--service",
+                 @service,
+                 "--invite",
+                 "town-invite-123"
+               ],
+               pairing: fakes(answer: {:ok, active}),
+               release_root: nil
+             )
+
+    # Key-first, the terms signed, the invite as the code: no principal at all.
+    assert_received {:signed_tos, _}
+    assert_received {:posted, url, body}
+    assert url =~ "town.delve.agent.requestAgent"
+    # As given: an invite has its own format, so it isn't normalized.
+    assert body["code"] == "town-invite-123"
+    assert body["tosSignature"] == "tos-sig"
+    refute Map.has_key?(body, "principal")
+    assert_received {:proved, proof}
+    refute Map.has_key?(proof, :principal)
+    assert proof.codeHash == AtMcp.Join.hash("town-invite-123")
+
+    # Active: saved as a key account, nothing waiting.
+    assert result.status == "active"
+    assert result.principal == nil
+    assert result.message =~ "its account is active now"
+    assert AtMcp.Join.Pending.get(@agent) == nil
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    assert saved["key_file"] == AtMcp.Spaces.key_path(@agent)
+    refute Map.has_key?(saved, "password")
+    refute File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json"))
+  end
+
+  test "--invite goes alone; the PDS's InviteRequired and PrincipalMismatch are said", %{
+    path: path
+  } do
+    assert {:error, :invite_with_principal = reason} =
+             AtMcp.AccountSetup.execute(
+               setup_args(path, ["--invite", "town-invite-123"]),
+               pairing: fakes(),
+               release_root: nil
+             )
+
+    assert AtMcp.AccountSetup.said(reason) =~ "goes without --code and --principal"
+    refute Enum.any?(drain(), &match?({:generated, _}, &1))
+
+    for {name, code} <- [
+          {"InviteRequired", :invite_required},
+          {"PrincipalMismatch", :principal_mismatch}
+        ] do
+      assert {:error, %Failure{kind: :refused, detail: ^code, message: "Nothing was made: " <> _}} =
+               signup(
+                 %{principal: nil, code: "town-invite-123", invite: true},
+                 fakes(answer: {:error, {:http, 400, %{"error" => name}}})
+               )
+    end
   end
 
   test "a code that isn't one is refused before anything is made or sent" do
