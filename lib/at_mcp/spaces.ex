@@ -10342,8 +10342,15 @@ defmodule AtMcp.Spaces do
   it is one of this account's, is deleted once it is accepted: it works
   once.
   """
-  def approve_request(session, agent, candidate \\ nil, invite_code \\ nil, deps \\ %{}) do
-    with {:ok, checked} <- approve_check(session, agent, candidate, invite_code),
+  def approve_request(
+        session,
+        agent,
+        candidate \\ nil,
+        invite_code \\ nil,
+        key_code \\ nil,
+        deps \\ %{}
+      ) do
+    with {:ok, checked} <- approve_check(session, agent, candidate, invite_code, key_code),
          do: approve_write(session, Map.put(checked, :deps, deps))
   end
 
@@ -10352,7 +10359,7 @@ defmodule AtMcp.Spaces do
   `request_check/4`): the request in this account's inbox, from the agent
   itself, and not declined.
   """
-  def approve_check(session, agent, candidate \\ nil, invite_code \\ nil) do
+  def approve_check(session, agent, candidate \\ nil, invite_code \\ nil, key_code \\ nil) do
     me = Session.did(session)
 
     with {:ok, _} <- names(),
@@ -10363,6 +10370,7 @@ defmodule AtMcp.Spaces do
          {:ok, records} <- inbox_records(session, me),
          {requests, declined, codes} = inbox_parts(records, me),
          requests = Enum.filter(requests, &hand_on_from_principal?(session, &1)),
+         {:ok, key_code} <- key_code_arg(key_code),
          {:ok, request} <-
            request_for(
              requests,
@@ -10370,17 +10378,48 @@ defmodule AtMcp.Spaces do
              candidate,
              &(endorsement(session, &1, agent) != "not_endorsed")
            ),
+         :ok <- key_code_for(request, key_code),
          :ok <- not_declined(declined, agent) do
       {:ok,
        %{
          agent: agent,
          candidate: candidate,
          invite_code: invite_code,
+         key_code: key_code,
          request: request,
          codes: codes
        }}
     end
   end
+
+  # The key code the agent's operator gave this account out of band
+  # (XXXX-XXXX, `AtMcp.Pairing.join_code/2` on their side), as typed: case,
+  # spaces and dashes don't matter. It is never worked out here from the
+  # key the request shows: the PDS compares it with the key the join brings
+  # (`fingerprint`), and that comparison is the out-of-band check.
+  defp key_code_arg(nil), do: {:ok, nil}
+
+  defp key_code_arg(code) when is_binary(code) do
+    flat = code |> String.replace(~r/[\s-]/, "") |> String.upcase()
+
+    if flat =~ ~r/\A[A-Z2-7]{8}\z/,
+      do: {:ok, String.slice(flat, 0, 4) <> "-" <> String.slice(flat, 4, 4)},
+      else:
+        invalid(
+          "key_code",
+          "must be the agent's key code, 8 letters and digits (XXXX-XXXX), as its operator gave it to you"
+        )
+  end
+
+  defp key_code_arg(_), do: invalid("key_code", "must be text")
+
+  # Only a join brings a key: an addPrincipal or handOn approval has none.
+  defp key_code_for(%{kind: "join"}, _key_code), do: :ok
+  defp key_code_for(_request, nil), do: :ok
+
+  defp key_code_for(%{kind: kind}, _key_code),
+    do:
+      invalid("key_code", "is only for letting a new agent in (a join); this request is #{kind}")
 
   # The PDS's refusals that settle the request: the endorsement this call
   # wrote is withdrawn, since a pair only one side states counts as nothing.
@@ -10404,6 +10443,7 @@ defmodule AtMcp.Spaces do
         %{"agent" => agent}
         |> put_present("candidate", candidate)
         |> put_present("inviteCode", checked[:invite_code])
+        |> put_present("fingerprint", checked[:key_code])
 
       case accept_request(session, names, agent, body, sleep) do
         {:ok, %{"status" => status}} when status in ["accepted", "awaitingApproval"] ->
@@ -10423,7 +10463,13 @@ defmodule AtMcp.Spaces do
            }}
 
         # Not settled: the request waits, and the endorsement stays.
-        {:error, %Failure{detail: d} = f} when d in ["NotEndorsed", "KeyRequestPending"] ->
+        {:error, %Failure{detail: d} = f}
+        when d in [
+               "NotEndorsed",
+               "KeyRequestPending",
+               "FingerprintRequired",
+               "FingerprintMismatch"
+             ] ->
           {:error, accept_refusal(f, agent, candidate, nil, kind)}
 
         {:error, %Failure{detail: "RequestNotFound"} = f} ->
@@ -10806,6 +10852,16 @@ defmodule AtMcp.Spaces do
         "RequestLapsed" when kind == "addPrincipal" ->
           {:add_principal_lapsed,
            "the request to add #{candidate || "you"} as a principal of #{agent} is over 7 days old and has lapsed. The agent can ask again (its request_principal)."}
+
+        # A join that brings a key (the agent model on): its key code, which
+        # its operator gives the principal another way than the request.
+        "FingerprintRequired" ->
+          {:key_code_required,
+           "#{agent}'s join brings a login key, and approving it needs that key's code (key_code, XXXX-XXXX). Ask the agent's operator for it by another channel than the request (their at_mcp-accounts setup printed it), then approve_request again with key_code. Your endorsement is kept."}
+
+        "FingerprintMismatch" ->
+          {:key_code_mismatch,
+           "the key code you typed isn't the code of the key #{agent}'s join brings, so nothing was approved. Check it with the agent's operator by another channel: a code that doesn't match may mean the request isn't from the agent they set up. Your endorsement is kept."}
 
         "KeyRequestPending" ->
           {:key_request_pending,

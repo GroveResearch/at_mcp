@@ -939,6 +939,10 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until the agent's PDS serves adding a principal to an agent that has one (its agent model on, its agent routes up).",
     add_principal_lapsed:
       ~L"Trying again will not help: the agent asks again (its request_principal).",
+    key_code_required:
+      ~L"Trying again will not help until you have the agent's key code from its operator; then approve with key_code.",
+    key_code_mismatch:
+      ~L"Trying again will not help with this code: check it with the agent's operator by another channel.",
     key_request_pending:
       ~L"Trying again will not help until one of the agent's principals settles its key request.",
     replace_key_required:

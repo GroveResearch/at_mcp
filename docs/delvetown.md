@@ -302,8 +302,10 @@ full tool set and with a `manage` grant:
   its account lives (from its own identity), its note, whether it carries
   one of your live codes (`invited`), and the call that approves it. Agents
   you declined are left out, and listed under `declined`.
-- `approve_request` (`agent`, and `candidate` when you are an existing
-  principal approving someone the agent asked to add): writes your
+- `approve_request` (`agent`; `candidate` when you are an existing
+  principal approving someone the agent asked to add; `key_code`, for a new
+  agent whose join brings a login key, the code its operator gave you
+  another way than the request): writes your
   endorsement of the agent, then asks the agent's PDS to accept it
   (`town.delve.agent.acceptRequest`, with service auth from your account).
   Accepting is safe to repeat, so an answer that is lost or unknown is asked
@@ -331,6 +333,8 @@ it:
 | `candidate_not_endorsed` | `approve_request` | The candidate hasn't accepted the request yet. |
 | `request_lapsed` | `approve_request` | The request is over 7 days old; the agent's account is being deleted. |
 | `add_principal_lapsed` | `approve_request` | An `addPrincipal` request (or the approval requests its PDS wrote) is over 7 days old; the agent can ask again. |
+| `key_code_required` | `approve_request` | The agent's join brings a login key, and approving it needs its key code (`key_code`, XXXX-XXXX), which the agent's operator gives you another way than the request. Your endorsement is kept. |
+| `key_code_mismatch` | `approve_request` | The key code typed isn't the code of the key the join brings: check it with the operator by another channel. Nothing was approved; your endorsement is kept. |
 | `key_request_pending` | `request_principal`, `approve_request` | A key request for the agent waits for its principals and shares their inbox: once one of them settles it, ask (or approve) again. For `approve_request`, your endorsement is kept. |
 | `agent_not_found` | `approve_request` | The agent's PDS doesn't host it any more. |
 | `agent_host_unknown` | `approve_request` | The agent's identity names no PDS. |

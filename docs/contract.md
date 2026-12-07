@@ -253,6 +253,7 @@ Arguments:
 - `agent` (string): The agent's DID (list_requests)
 - `candidate` (string): For a request to add a principal to an agent this account is a principal of: the DID of who would join (list_requests names it)
 - `invite_code` (string): Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)
+- `key_code` (string): A new agent's key code (XXXX-XXXX), told by its operator
 
 Structured content:
 

@@ -90,7 +90,8 @@
       "arguments": {
         "agent": "string",
         "candidate": "string",
-        "invite_code": "string"
+        "invite_code": "string",
+        "key_code": "string"
       },
       "required": [
         "agent"

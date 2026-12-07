@@ -4521,7 +4521,7 @@ defmodule AtMcp.MCP.Server do
   tool "request_principal",
        write_description(
          :request_principal,
-         "Ask an account to become this account's principal: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). With no principal yet it asks to join; with one, it asks for another (addPrincipal), which one of its principals approves too once they accept. Asking again replaces the request. Only on delve.town."
+         "Ask an account to become this account's principal: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). With no principal it asks to join; with one, for another (addPrincipal), which a principal approves too. Asking again replaces it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:request_principal, %{
@@ -4635,12 +4635,17 @@ defmodule AtMcp.MCP.Server do
         "Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)"
     )
 
+    param(:key_code, :string,
+      description: "A new agent's key code (XXXX-XXXX), told by its operator"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :approve_request, [
           Map.fetch!(a, :agent),
           a[:candidate],
-          a[:invite_code]
+          a[:invite_code],
+          a[:key_code]
         ]),
         state
       )
