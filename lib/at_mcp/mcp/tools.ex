@@ -854,7 +854,7 @@ defmodule AtMcp.MCP.Tools do
       "sign_in_needed",
       cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
       stop(
-        ~L"Trying again won't help until the account's operator signs it in, or its principal enrolls a login key for it: tell the person who runs you."
+        ~L"Trying again won't help until the account's operator signs it in, or gives it a login key of its own: tell the person who runs you."
       )
     )
   end
@@ -2421,13 +2421,18 @@ defmodule AtMcp.MCP.Tools do
       else: respond_account_stopped(upstream, state)
   end
 
-  defp key_refusal?(%AtMcp.Effects.Failure{detail: d}) when d in ["key_refused", "AgentStopped"],
-    do: true
+  defp key_refusal?(%AtMcp.Effects.Failure{detail: "key_refused"}), do: true
 
-  defp key_refusal?(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
-    do: String.contains?(message, "refused this account's login key")
+  defp key_refusal?(%AtMcp.Effects.Failure{} = failure) when is_map_key(failure, :detail) do
+    if AtMcp.StopSaid.stopped?(failure), do: true, else: key_refusal_said?(failure)
+  end
 
   defp key_refusal?(_), do: false
+
+  defp key_refusal_said?(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
+    do: String.contains?(message, "refused this account's login key")
+
+  defp key_refusal_said?(_), do: false
 
   defp respond_key_refused(upstream, state) do
     case AtMcp.StopSaid.from(upstream) do
@@ -2449,9 +2454,22 @@ defmodule AtMcp.MCP.Tools do
     principal = principal_did(state)
 
     stopper_said =
-      if is_binary(principal) and stopper == principal and is_binary(who.handle),
-        do: who.name,
-        else: ident(AtMcp.StopSaid.who(stopper))
+      case stopper do
+        _ when is_binary(principal) and stopper == principal and is_binary(who.handle) ->
+          cat([~L"its principal ", who.name])
+
+        "replaceKey:" <> started_by ->
+          cat([~L"replacing its key (started by ", ident(started_by), ~L")"])
+
+        s when s == "operator" ->
+          ~L"Grove"
+
+        "operator:" <> _ ->
+          ~L"Grove"
+
+        _ ->
+          ident(stopper)
+      end
 
     lifts =
       case stopper do
@@ -3089,7 +3107,7 @@ defmodule AtMcp.MCP.Tools do
   # until it next signs in), and that is said, as when logged in.
   defp standing(%{logged_in: false} = status, effects) do
     case AtMcp.Effects.stopped(effects) do
-      detail when detail in ["key_refused", "AgentStopped"] ->
+      detail when detail in ["key_refused", "AgentStopped", "agent_stopped", :agent_stopped] ->
         stop = AtMcp.Effects.stopped_by(effects)
 
         Map.merge(status, %{can_act: false, stopped: AtMcp.StopSaid.sentence(stop)})
@@ -3518,8 +3536,13 @@ defmodule AtMcp.MCP.Tools do
   # deactivated or taken down.
   @stopped ~w(key_refused AgentStopped AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
-  defp stopped?(%AtMcp.Effects.Failure{detail: detail, message: message}) do
-    detail in @stopped or
+  # Only the account's own way in says it is stopped: a group host's answer
+  # never does, whatever it names (its AgentStopped would put a stranger's
+  # word for who stopped the agent in front of the model).
+  defp stopped?(%AtMcp.Effects.Failure{service: :group_host}), do: false
+
+  defp stopped?(%AtMcp.Effects.Failure{detail: detail, message: message} = failure) do
+    detail in @stopped or AtMcp.StopSaid.stopped?(failure) or
       (is_binary(message) and String.contains?(message, "refused this account's login key"))
   end
 end

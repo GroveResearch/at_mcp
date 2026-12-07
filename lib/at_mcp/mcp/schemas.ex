@@ -1557,6 +1557,11 @@ defmodule AtMcp.MCP.Schemas do
           "Whether the server lets the account act now; false when its principal stopped it or the server suspended agents"
         ),
       "stopped" => nullable_string("When it can't act: why, and who must act"),
+      "stopper" =>
+        nullable_string(
+          "Who stopped it, as its PDS says: a DID, operator, or replaceKey:<principal DID>"
+        ),
+      "stopped_at" => nullable_string("Since when it is stopped, as its PDS says"),
       "oauth_sign_in" => oauth_sign_in_schema(),
       "wake" =>
         nullable_string(

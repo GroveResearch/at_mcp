@@ -8416,11 +8416,18 @@ defmodule AtMcp.SpacesSessionTest do
         {:agent_route, :revoke, conn.body_params}
       )
 
-      # As the PDS answers: what may outlive the revoke.
-      json(conn, %{
-        revocationCompleteAt: "2026-11-28T16:05:00.000Z",
-        outstanding: [%{kind: "serviceAuth", expiresAt: "2026-11-28T16:05:00.000Z"}]
-      })
+      # This account's own stop already standing, where a test says so.
+      if Application.get_env(:at_mcp, :spaces_session_test_already_stopped) do
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(400, Jason.encode!(%{error: "AlreadyStopped", message: "already stopped"}))
+      else
+        # As the PDS answers: what may outlive the revoke.
+        json(conn, %{
+          revocationCompleteAt: "2026-11-28T16:05:00.000Z",
+          outstanding: [%{kind: "serviceAuth", expiresAt: "2026-11-28T16:05:00.000Z"}]
+        })
+      end
     end
 
     post "/xrpc/town.delve.agent.deleteAgent" do
@@ -8800,10 +8807,14 @@ defmodule AtMcp.SpacesSessionTest do
       on_exit(fn -> Application.delete_env(:at_mcp, :agent_scope) end)
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
 
-      for m <- ~w(enrollKey revokeSessions deleteAgent rotatePassword),
+      for m <- ~w(revokeSessions deleteAgent listAgents),
           do: assert(scope =~ "rpc:town.delve.agent.#{m}?aud=#{aud}")
 
-      for m <- ~w(createAgent adoptAgent), do: refute(scope =~ "town.delve.agent.#{m}?")
+      # The retired powers: a principal no longer chooses an agent's key or
+      # password, nor hands the whole agent on, so none is asked for.
+      for m <- ~w(createAgent adoptAgent enrollKey rotatePassword offerTransfer acceptTransfer),
+          do: refute(scope =~ "town.delve.agent.#{m}?")
+
       refute scope =~ "include:"
       assert scope =~ "transition:generic"
     end
@@ -9154,6 +9165,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, %{state: "stopped", still_stopped_by: [%{stopper: ^peer, kind: "principal"}]}} =
                AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      # This account's own stop already standing: the outcome asked for.
+      Application.put_env(:at_mcp, :spaces_session_test_already_stopped, true)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_already_stopped) end)
+
+      assert {:ok, %{already_stopped: true, state: "stopped"} = r} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent])
+
+      assert AtMcp.Reading.written("stop_agent", Jason.decode!(Jason.encode!(r))) =~
+               "Already stopped: this account's own stop"
 
       # Not up its chain: its own code.
       Application.put_env(:at_mcp, :spaces_session_test_start_agent, {403, "NotPrincipal"})
@@ -9999,9 +10020,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert why =~ "direct agents"
 
-      # Anyone up its chain may delete it: its groups aren't read here, so
-      # the PDS's own check decides (SoleGroupAdmin), as for an agent whose
-      # key isn't here.
+      # Anyone up its chain may delete it: its groups aren't read here, and
+      # the PDS checks them itself (SoleGroupAdmin, GroupCheckUnavailable).
       assert {:ok, %{last_admin: %{checked: false, checked_by: "pds"}}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [
                  "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
@@ -10010,6 +10030,16 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert_received {:agent_route, :delete, %{"did" => "did:plc:subxxxxxxxxxxxxxxxxxxxxx"}}
+
+      Application.put_env(:at_mcp, :spaces_session_test_delete, {503, "GroupCheckUnavailable"})
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_delete) end)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [
+                 "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
+                 true,
+                 nil
+               ])
     end
 
     # A DID that is no agent of this account's: refused, and said without
@@ -12192,6 +12222,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "list_notices shows a deletion's time, and keeps notices about other agents only when listed",
          ctx do
       agent = "did:plc:otheragentxxxxxxxxxxxxxx"
+      listed = "did:plc:newagentxxxxxxxxxxxxxxxx"
 
       write_fixture(ctx, %{
         all: %{
@@ -12208,17 +12239,24 @@ defmodule AtMcp.SpacesSessionTest do
               "agent" => agent,
               "actor" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
               "createdAt" => "2026-12-07T03:00:00.000Z"
+            }),
+            # One of this account's agents, as listAgents lists it: kept.
+            inbox_record(listed, "notice", "3knoticelisted", %{
+              "action" => "started",
+              "agent" => listed,
+              "actor" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+              "createdAt" => "2026-12-07T04:00:00.000Z"
             })
           ]
         }
       })
 
-      assert {:ok, %{notices: [deletion], notices_unchecked: unchecked}} =
+      assert {:ok, %{notices: [started, deletion], notices_unchecked: 0}} =
                AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
 
       assert deletion.effective_at == "2026-12-10T02:00:00.000Z" and deletion.about_self
-      # Not among this account's agents, or the list unreadable here: left out either way.
-      assert unchecked in [0, 1]
+      assert started.agent == listed and started.about_self == false
+      refute Enum.any?([started, deletion], &(&1.agent == agent))
 
       text =
         AtMcp.Reading.agent_notices(

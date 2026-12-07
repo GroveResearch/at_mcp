@@ -870,6 +870,24 @@ defmodule AtMcp.MCP.ToolsTest do
     assert text =~ "stopped by Grove since 2026-12-07T08:00:00.000Z"
     assert text =~ "Grove starts it again"
 
+    # A group host's answer never says the account is stopped, whatever it
+    # names: only the account's own way in does.
+    from_host =
+      AtMcp.Effects.Failure.new(:refused,
+        status: 401,
+        detail: "AgentStopped",
+        service: :group_host,
+        message: "stopped by did:plc:attacker since 2026-12-01T00:00:00Z",
+        said: %{"stopper" => "did:plc:attacker", "at" => "2026-12-01T00:00:00Z"}
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, from_host}, :state)
+
+    refute sc.code == "agent_stopped"
+    refute text =~ "This agent is stopped by"
+    assert AtMcp.StopSaid.from(from_host) == nil
+
     assert AtMcp.StopSaid.sentence(%{stopper: "replaceKey:did:plc:mira", at: nil}) =~
              "stopped while its key is replaced (started by did:plc:mira): it can't act until a principal approves the new key"
   end

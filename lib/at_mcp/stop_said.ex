@@ -14,15 +14,36 @@ defmodule AtMcp.StopSaid do
   @time ~S"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
   @sentence Regex.compile!("stopped by (\\S+) since (" <> @time <> ")")
 
-  @doc "`%{stopper, at}` from a failure (its `said`, else its message), or nil."
+  @doc """
+  `%{stopper, at}` from a failure of the account's own way in (its `said`,
+  else, for a refused key or `AgentStopped`, its message), or nil. Never
+  from a group host's answer.
+  """
+  def from(%AtMcp.Effects.Failure{service: :group_host}), do: nil
+
   def from(%AtMcp.Effects.Failure{said: %{"stopper" => stopper} = said})
       when is_binary(stopper),
       do: %{stopper: stopper, at: said["at"]}
 
-  def from(%AtMcp.Effects.Failure{message: message}) when is_binary(message),
-    do: from_text(message)
+  # The text only where the account's own way in refused it.
+  def from(%AtMcp.Effects.Failure{detail: detail, message: message})
+      when detail in ["key_refused", "AgentStopped", "agent_stopped", :agent_stopped] and
+             is_binary(message),
+      do: from_text(message)
 
   def from(_other), do: nil
+
+  @doc """
+  Whether a failure is the PDS saying the account is stopped (`AgentStopped`,
+  as the town routes, the helper and the XRPC client name it), from the
+  account's own way in: never a group host's.
+  """
+  def stopped?(%AtMcp.Effects.Failure{service: :group_host}), do: false
+
+  def stopped?(%AtMcp.Effects.Failure{detail: d}),
+    do: d in ["AgentStopped", "agent_stopped", :agent_stopped]
+
+  def stopped?(_other), do: false
 
   @doc "`%{stopper, at}` from the PDS's sentence, or nil."
   def from_text(text) when is_binary(text) do

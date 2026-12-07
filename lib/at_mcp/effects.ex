@@ -266,10 +266,14 @@ defmodule AtMcp.Effects do
   def stopped_by(effects) do
     state = state(effects)
 
-    case Map.get(state, :key_refused) do
-      {failure, _, _} -> AtMcp.StopSaid.from(failure)
-      _ -> AtMcp.StopSaid.from(Map.get(state, :stopped_failure))
-    end
+    kept =
+      case Map.get(state, :key_refused) do
+        {failure, _, _} -> AtMcp.StopSaid.from(failure)
+        _ -> nil
+      end
+
+    # The newer refusal names it where the key's didn't.
+    AtMcp.StopSaid.from(Map.get(state, :stopped_failure)) || kept
   end
 
   @doc """
@@ -4687,6 +4691,10 @@ defmodule AtMcp.Effects do
     }
   end
 
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: d} = failure})
+       when d in ["agent_stopped", :agent_stopped],
+       do: note_stopped(state, {:error, %{failure | detail: "AgentStopped"}})
+
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail} = failure})
        when detail in @stopped_details,
        do: %{state | stopped: detail, stopped_failure: failure}
@@ -4697,8 +4705,18 @@ defmodule AtMcp.Effects do
   # hold. A hold starts only when a sign-in is refused (`finish_session`),
   # so a call answered from the hold, which carries the same refusal, never
   # moves the next try later.
-  defp note_stopped_by_call(state, {:error, %AtMcp.Effects.Failure{detail: detail} = failure})
-       when detail in @stopped_details,
+  defp note_stopped_by_call(
+         state,
+         {:error, %AtMcp.Effects.Failure{detail: d, service: service} = failure}
+       )
+       when d in ["agent_stopped", :agent_stopped] and service != :group_host,
+       do: note_stopped_by_call(state, {:error, %{failure | detail: "AgentStopped"}})
+
+  defp note_stopped_by_call(
+         state,
+         {:error, %AtMcp.Effects.Failure{detail: detail, service: service} = failure}
+       )
+       when detail in @stopped_details and service != :group_host,
        do: %{state | stopped: detail, stopped_failure: failure}
 
   # A call that worked: whatever stopped the account is over (a paused

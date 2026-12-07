@@ -85,7 +85,11 @@ defmodule AtMcp.Spaces do
   # The town PDS counts the mutating agent routes as privileged: service auth
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
-  @agent_methods ~w(enrollKey revokeSessions deleteAgent rotatePassword offerTransfer acceptTransfer listAgents)
+  # Only the routes a principal still uses: a principal no longer chooses an
+  # agent's key or password, nor hands the whole agent on (enrollKey,
+  # rotatePassword, offerTransfer and acceptTransfer are retired), so a
+  # session that leaks can't either.
+  @agent_methods ~w(revokeSessions deleteAgent listAgents)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -7807,6 +7811,18 @@ defmodule AtMcp.Spaces do
      )}
   end
 
+  defp deleted_agent({:error, %Failure{detail: "GroupCheckUnavailable"} = f}, agent),
+    do:
+      {:error,
+       %{
+         principal_refusal(
+           f,
+           :last_admin_unchecked,
+           "Nothing was deleted: #{agent}'s PDS couldn't check whether it is the only admin of a group, and asks for no deletion until it can. Try again later."
+         )
+         | kind: :refused
+       }}
+
   defp deleted_agent({:error, %Failure{detail: "HasAgents"} = f}, agent) do
     said =
       if is_binary(f.message) and f.message != "", do: " (the PDS says: #{f.message})", else: ""
@@ -7828,12 +7844,16 @@ defmodule AtMcp.Spaces do
          "Nothing was deleted: this account isn't up #{agent}'s chain of principals, so it can't delete it. get_principals #{agent} says who its principals are."
        )}
 
-  defp deleted_agent({:error, %Failure{detail: d} = f} = error, _agent) do
-    if (is_binary(d) and String.contains?(d, "NotFound")) or
-         String.contains?(f.message || "", "not found"),
-       do: {:ok, :already},
-       else: error
-  end
+  # The PDS has no such account: it may never have hosted it (an agent
+  # paired from another PDS), so nothing here is removed on its word.
+  defp deleted_agent({:error, %Failure{detail: "AgentNotFound"} = f}, agent),
+    do:
+      {:error,
+       principal_refusal(
+         f,
+         :agent_not_hosted,
+         "Nothing was deleted: #{agent}'s PDS here has no such account. An agent hosted on another PDS is deleted there; one already deleted is gone."
+       )}
 
   defp deleted_agent(other, _agent), do: other
 
@@ -7854,7 +7874,9 @@ defmodule AtMcp.Spaces do
 
       # An agent's own agent: only its direct principal signs in as it, so
       # its groups can't be read here. Anyone up its chain may delete it,
-      # so the PDS's own check decides, as for an agent whose key isn't
+      # and the PDS checks its groups itself when the deletion is asked and
+      # again when it is due (SoleGroupAdmin, GroupCheckUnavailable;
+      # #pds-delete-window, 2026-12-07), as for an agent whose key isn't
       # here (below).
       %{checked: false, detail: :not_direct_agent} = last ->
         {:ok,
@@ -8720,16 +8742,11 @@ defmodule AtMcp.Spaces do
   # account can't lift; an operator's, which only Grove lifts; or a Replace
   # key's, which approving the agent's new key lifts.
   defp other_stops_stand(session, _agent, %Failure{} = f) do
-    stops = stop_views((f.said || %{})["stoppedBy"], Session.did(session), MapSet.new())
-
-    above =
-      if Enum.any?(stops, &(&1.kind == "principal")),
-        do: ancestors(session, Session.did(session)),
-        else: MapSet.new()
-
     stops =
-      for s <- stops,
-          do: if(s.kind == "principal" and s.stopper in above, do: %{s | kind: "above"}, else: s)
+      above_marked(
+        session,
+        stop_views((f.said || %{})["stoppedBy"], Session.did(session), MapSet.new())
+      )
 
     kinds = MapSet.new(stops, & &1.kind)
 
@@ -8815,19 +8832,55 @@ defmodule AtMcp.Spaces do
   # (agent-of), theirs, and so on, up to the 8 links the PDS walks. A claim,
   # not a confirmed pair: used only to word a refusal the PDS made, never
   # to decide anything.
-  defp ancestors(session, did) do
-    Enum.reduce_while(1..8, {MapSet.new(), [did]}, fn _, {seen, frontier} ->
+  # Stops the PDS says this account may not lift, each another principal's
+  # marked `above` where that principal is above this account
+  # (`principals_above/2`).
+  defp above_marked(session, stops) do
+    above =
+      if Enum.any?(stops, &(&1.kind == "principal")),
+        do: principals_above_within(session, Session.did(session)),
+        else: MapSet.new()
+
+    for s <- stops,
+        do: if(s.kind == "principal" and s.stopper in above, do: %{s | kind: "above"}, else: s)
+  end
+
+  # The PDS has already answered: the walk only words it, so it gets a few
+  # seconds, and what it hasn't found by then is said as a peer's.
+  @above_ms 4_000
+
+  defp principals_above_within(session, did) do
+    task = Task.async(fn -> principals_above(session, did) end)
+
+    case Task.yield(task, @above_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, above} -> above
+      _ -> MapSet.new()
+    end
+  end
+
+  @above_lookups 16
+
+  defp principals_above(session, did) do
+    Enum.reduce_while(1..8, {MapSet.new(), [did], 0}, fn _, {seen, frontier, looked} ->
+      # At most @above_lookups documents in all: a document naming many
+      # principals can't make one refusal read on and on.
+      frontier = Enum.take(frontier, max(@above_lookups - looked, 0))
+
       next =
         for d <- frontier,
-            {:ok, doc} <- [resolve_did_doc(session, d)],
-            "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [],
+            {:ok, %{"alsoKnownAs" => aka}} <- [resolve_did_doc(session, d)],
+            is_list(aka),
+            "https://ident.link/agent-of/" <> p <- aka,
+            match?("did:" <> _, p),
             p not in seen,
             uniq: true,
             do: p
 
-      if next == [],
-        do: {:halt, {seen, []}},
-        else: {:cont, {MapSet.union(seen, MapSet.new(next)), next}}
+      looked = looked + length(frontier)
+
+      if next == [] or looked >= @above_lookups,
+        do: {:halt, {MapSet.union(seen, MapSet.new(next)), [], looked}},
+        else: {:cont, {MapSet.union(seen, MapSet.new(next)), next, looked}}
     end)
     |> elem(0)
   end
@@ -8841,7 +8894,7 @@ defmodule AtMcp.Spaces do
     still =
       case stop_views(still, Session.did(session), MapSet.new()) do
         [] -> standing[:stopped_by] || []
-        named -> named
+        named -> above_marked(session, named)
       end
 
     # Its key is here only where it runs on this installation; an agent
