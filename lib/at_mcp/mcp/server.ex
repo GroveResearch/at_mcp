@@ -4541,7 +4541,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:code, :string,
       description:
-        "The code they made for this agent (XXXX-XXXX-XXXX, from Create an agent or their make_code), if any: it marks the request as one they invited"
+        "The code they made for this agent (an agent invite from Create an agent or their make_code, or an older XXXX-XXXX-XXXX code), if any: it marks the request as one they invited"
     )
 
     param(:note, :string, description: "A few words for them, at most 300 characters")

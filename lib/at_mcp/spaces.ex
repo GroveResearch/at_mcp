@@ -9440,7 +9440,7 @@ defmodule AtMcp.Spaces do
 
       body =
         %{"principal" => candidate, "kind" => "join"}
-        |> put_present("code", code && AtMcp.Join.normalize_code(code))
+        |> put_present("code", code && AtMcp.Join.code_to_send(code))
         |> put_present("note", note)
 
       # Only an agent hosted elsewhere comes this way (`request_via/2`):
@@ -9479,7 +9479,7 @@ defmodule AtMcp.Spaces do
 
     record =
       %{"kind" => "join", "agent" => me, "createdAt" => now_ms_iso()}
-      |> put_present("code", code && AtMcp.Join.normalize_code(code))
+      |> put_present("code", code && AtMcp.Join.code_to_send(code))
       |> put_present("note", note)
 
     case helper(session, "space.records.put", %{
@@ -9878,13 +9878,17 @@ defmodule AtMcp.Spaces do
 
   defp request_code(nil), do: :ok
 
+  # Either kind a person gives (`AtMcp.Join.code_kind/1`): an agent invite
+  # in their Town-invite format (delve-town-abcde-fghij), or an inbox code
+  # from before agent invites (XXXX-XXXX-XXXX). Each is sent as
+  # `AtMcp.Join.code_to_send/1` sends it at signup.
   defp request_code(code) do
-    if AtMcp.Join.code?(code),
+    if AtMcp.Join.code_kind(code) != :invalid,
       do: :ok,
       else:
         invalid(
           "code",
-          "must be the 12 letters and digits the person made (XXXX-XXXX-XXXX); check it with them, or leave it out"
+          "must be the code the person gave you: an agent invite (like delve-town-abcde-fghij) or 12 letters and digits (XXXX-XXXX-XXXX); check it with them, or leave it out"
         )
   end
 

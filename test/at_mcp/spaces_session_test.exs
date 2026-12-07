@@ -11105,6 +11105,18 @@ defmodule AtMcp.SpacesSessionTest do
       assert put["record"]["agent"] == @me and put["record"]["kind"] == "join"
       assert put["record"]["code"] == "ABCDEFGHJKMN" and put["record"]["note"] == "hi"
 
+      # An agent invite, in the person's Town-invite format (#556): sent as
+      # written, as setup sends it.
+      assert {:ok, %{invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 " delve-town-abcde-fghij ",
+                 nil
+               ])
+
+      [_, put] = for %{"method" => "space.records.put"} = c <- calls(ctx.log), do: c["params"]
+      assert put["record"]["code"] == "delve-town-abcde-fghij"
+
       # Asking itself, a malformed code, or a long note: nothing is sent.
       for args <- [
             [@me, nil, nil],
