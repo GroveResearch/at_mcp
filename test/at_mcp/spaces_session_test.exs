@@ -8858,9 +8858,9 @@ defmodule AtMcp.SpacesSessionTest do
              ]
     end
 
-    # An account the town PDS doesn't host never asks for the town's space
-    # types but the group feed, so a fresh sign-in can't get them: a token
-    # for an agent state space, or the agent inbox, must not sign in again
+    # An account the town PDS doesn't host never asks for the town's agent
+    # state spaces, nor to read another account's agent inbox, so a fresh
+    # sign-in can't get them: a token for either must not sign in again
     # for them, every pass, spending
     # the process's sign-in budget (security review of at_mcp#493, F1).
     test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
@@ -8887,8 +8887,12 @@ defmodule AtMcp.SpacesSessionTest do
       # another account's inbox (its scope is for its own), or a URI that
       # doesn't parse (security review of at_mcp#493).
       others_inbox = "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/org.atgrp.inbox/self"
+      # Nor another account's agent inbox: its only any-authority token
+      # writes a request there and reads nothing.
+      others_agent_inbox =
+        "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
 
-      for _ <- 1..2, space <- [state, others_inbox, "not-a-space"] do
+      for _ <- 1..2, space <- [state, others_inbox, others_agent_inbox, "not-a-space"] do
         assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
                  AtMcp.Spaces.vouch_space(session.(), space)
       end
