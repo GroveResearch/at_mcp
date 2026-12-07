@@ -8763,11 +8763,14 @@ defmodule AtMcp.SpacesSessionTest do
       # where the town publishes it (staging, field-station run 47806859685).
       assert Enum.filter(no_alpha, town_space?) == ["space:town.delve.space.feed?authority=*"]
 
+      # 0.5.1: acceptRequest at the town PDS too, from elsewhere (#480).
       assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
-               [
-                 "rpc:town.delve.agent.sendRequest?aud=" <>
-                   URI.encode_www_form("did:web:town.example#atproto_pds")
-               ]
+               for(
+                 m <- ["acceptRequest", "sendRequest"],
+                 do:
+                   "rpc:town.delve.agent.#{m}?aud=" <>
+                     URI.encode_www_form("did:web:town.example#atproto_pds")
+               )
 
       # A host that can't be read now isn't taken to be elsewhere: the
       # town's spaces, as before its host was looked at, and no routes,
