@@ -1243,7 +1243,8 @@ defmodule AtMcp.Spaces do
   # agent inbox, a confirmation in a group's members space) reads nothing,
   # so a host naming such a space signs in for nothing (#pr493-security-
   # review: otherwise every pass signed in again).
-  defp reads_any?(token) do
+  @doc false
+  def reads_any?(token) do
     params =
       case String.split(token, "?", parts: 2) do
         [_, query] -> query |> String.split("&") |> Enum.map(&String.split(&1, "=", parts: 2))
@@ -1253,7 +1254,11 @@ defmodule AtMcp.Spaces do
     has = fn key, value -> [key, value] in params end
     collections = for [k, v] <- params, k == "collection", do: v
 
-    has.("authority", "*") and
+    actions = for [k, v] <- params, k == "action", do: v
+
+    # A token that names actions reads only if one of them is read: no
+    # collection limit alone doesn't make `action=create` a reader.
+    has.("authority", "*") and (actions == [] or "read" in actions) and
       (has.("action", "read") or collections == [] or "*" in collections)
   end
 

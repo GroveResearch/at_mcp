@@ -137,7 +137,8 @@ const methods = {
     const reads = (t) => {
       const q = new URLSearchParams(t.split('?')[1] ?? '')
       const cols = q.getAll('collection')
-      return q.getAll('authority').includes('*') && (q.getAll('action').includes('read') || cols.length === 0 || cols.includes('*'))
+      const acts = q.getAll('action')
+      return q.getAll('authority').includes('*') && (acts.length === 0 || acts.includes('read')) && (acts.includes('read') || cols.length === 0 || cols.includes('*'))
     }
     const covers = (t) => t.startsWith(`space:${type}?`) && (authority === did || reads(t))
     if (fixture().scope_checked && !currentScope.split(' ').some(covers)) {
