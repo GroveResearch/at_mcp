@@ -35,8 +35,10 @@ export function classify(err: unknown) {
   if (err instanceof HelperError) {
     return { code: -32000, message: err.message, data: { class: err.failureClass, code: err.code, ...(err.details ?? {}) } }
   }
-  // The guard's refusal (guard.ts, `host_refused`), from inside a library's
-  // fetch that wrapped it: nothing was sent, so it is the refusal it was.
+  // The helper's own answer from inside a library's fetch that wrapped it:
+  // the guard's refusal (guard.ts, `host_refused`: nothing was sent), or a
+  // refresh of the session that got no answer (oauth.ts, `refresh_unknown`,
+  // in a Spaces call's session fetch, #476). Each is what it was.
   const guarded = refusalIn(err)
   if (guarded) return classify(guarded)
   const e = err as { name?: string; message?: string; error?: string; status?: number; code?: string }
@@ -91,7 +93,7 @@ export function classify(err: unknown) {
 function refusalIn(err: unknown): HelperError | null {
   let e = (err as { cause?: unknown })?.cause
   for (let i = 0; e && i < 6; i++) {
-    if (e instanceof HelperError && e.code === 'host_refused') return e
+    if (e instanceof HelperError && (e.code === 'host_refused' || e.code === 'refresh_unknown')) return e
     e = (e as { cause?: unknown }).cause
   }
   return null
