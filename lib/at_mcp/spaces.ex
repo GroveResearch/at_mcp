@@ -111,20 +111,42 @@ defmodule AtMcp.Spaces do
   def scope_for(did, service \\ nil) do
     case AtMcp.Network.spaces() do
       %{feed: feed, agent: agent} ->
-        base = [
-          "atproto",
-          "transition:generic",
-          "space:#{feed}?authority=*",
+        own_pds =
+          case is_binary(did) && service_did(service, did) do
+            {:ok, pds} -> pds
+            _ -> nil
+          end
+
+        town = AtMcp.Network.town_pds_did()
+
+        # The town's own scopes (its space types, its agent routes by name
+        # and its permission set) only for an account the town PDS hosts.
+        # Another PDS can't resolve the town's lexicons, and a stock PDS
+        # refuses the whole sign-in for a scope it can't resolve (staging
+        # rd-20261205-0834-l7: "Unable to resolve Lexicon schema
+        # town.delve.authManageAgents"; rd-20261205-1323-l7: "Unable to
+        # retrieve space declarations"). A remote agent has no Town space on
+        # its own host: only the pair is written there (#at-mcp-lead,
+        # 2026-12-05 18:16). An account hosted elsewhere asks for the groups'
+        # space scopes only where its PDS says it serves Spaces, and for the
+        # plain rpc scopes it mints service auth with, for the town PDS.
+        at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
+
+        groups = [
           # A group's members space, read for its delegation token where the
           # AppView isn't a member of the group (`vouch_space/2`).
           "space:org.atgrp.members?authority=*&action=read",
+          # The member's own confirmation there (`confirm_membership/2`).
+          "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+          inbox_scope()
+        ]
+
+        town_spaces = [
+          "space:#{feed}?authority=*",
           # Its agents' state spaces, as their principal (`make_agent_space/2`),
           # and, as an agent, its own, under its principal.
           "space:town.delve.space.agent?manage=create&manage=update",
           "space:town.delve.space.agent?authority=*&collection=*",
-          # The member's own confirmation there (`confirm_membership/2`).
-          "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
-          inbox_scope(),
           # Its agent inbox: reading it, making it and adding the town
           # AppView as its reader, and its own codes and declines there
           # (`prepare_agent_inbox/1`, `make_code/1`, `decline_request/3`).
@@ -134,31 +156,13 @@ defmodule AtMcp.Spaces do
           "space:#{agent}.inbox?authority=*&collection=#{agent}.request"
         ]
 
-        # Approving an agent (`acceptRequest`, `approve_request/4`) and its
-        # join request written by its PDS (`sendRequest`, `request_principal/4`),
-        # each by name for this account's own PDS, its explicit audience: the
-        # town PDS mints service auth for its agent routes only for an explicit
-        # audience, never `aud=*` (#pds-agent-keys, 2026-12-04 14:37), and an
-        # agent that joined is hosted there. A local agent calls sendRequest
-        # with its own session; an agent hosted elsewhere mints its token at
-        # its own host, for the person's PDS.
-        own_pds =
-          case is_binary(did) && service_did(service, did) do
-            {:ok, pds} -> pds
-            _ -> nil
-          end
-
-        town = AtMcp.Network.town_pds_did()
-
-        # The town's own scopes (its agent routes by name and its permission
-        # set) only for an account the town PDS hosts. Another PDS can't
-        # resolve the town's lexicons, and a stock PDS refuses the whole
-        # sign-in for a permission set it can't resolve (staging
-        # rd-20261205-0834-l7: "Unable to resolve Lexicon schema
-        # town.delve.authManageAgents" on an upstream PDS). An account hosted
-        # elsewhere asks only for the plain rpc scope it mints service auth
-        # with, for the town PDS.
-        at_town = is_binary(own_pds) and (is_nil(town) or own_pds == town)
+        base =
+          ["atproto", "transition:generic"] ++
+            cond do
+              at_town -> groups ++ town_spaces
+              serves_spaces?(service, did) -> groups
+              true -> []
+            end
 
         send_request =
           if at_town do
@@ -230,11 +234,28 @@ defmodule AtMcp.Spaces do
 
   # The DID of the PDS at `service` (its describeServer), cached. With no
   # service given, the accounts file's for the principal.
-  defp service_did(nil, did) do
+  defp service_did(service, did) do
+    with {:ok, %{"did" => pds}} <- service_info(service, did), do: {:ok, pds}
+  end
+
+  # Whether the account's PDS says in its describeServer that it serves
+  # Spaces (`spacesAlpha`, or a `spaces` section). A host that doesn't say
+  # so is asked for no space scope: a PDS refuses the whole sign-in for one
+  # it can't resolve. A released Spaces PDS may not say it
+  # (`AtMcp.Spaces.Host`); an account there asks again once it does.
+  defp serves_spaces?(service, did) do
+    case service_info(service, did) do
+      {:ok, info} -> info["spacesAlpha"] == true or is_map(info["spaces"])
+      _ -> false
+    end
+  end
+
+  # The PDS's describeServer, cached per service.
+  defp service_info(nil, did) do
     case AtMcp.AccountConfig.load(AtMcp.AccountConfig.path()) do
       {:ok, accounts} ->
         case Enum.find(accounts, &(&1["did"] == did)) do
-          %{"service" => service} when is_binary(service) -> service_did(service, did)
+          %{"service" => service} when is_binary(service) -> service_info(service, did)
           _ -> :error
         end
 
@@ -243,19 +264,19 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp service_did(service, _did) do
+  defp service_info(service, _did) do
     base = service |> String.trim_trailing("/") |> String.trim_trailing("/xrpc")
 
-    case :persistent_term.get({__MODULE__, :service_did, base}, nil) do
+    case :persistent_term.get({__MODULE__, :service_info, base}, nil) do
       nil ->
-        with {:ok, %{"did" => did}} <-
+        with {:ok, %{"did" => _} = info} <-
                http(:get, base <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
-          :persistent_term.put({__MODULE__, :service_did, base}, did)
-          {:ok, did}
+          :persistent_term.put({__MODULE__, :service_info, base}, info)
+          {:ok, info}
         end
 
-      did ->
-        {:ok, did}
+      info ->
+        {:ok, info}
     end
   end
 
