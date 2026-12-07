@@ -1263,7 +1263,7 @@ defmodule AtMcp.JoinTest do
                AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes())
 
       said = AtMcp.AccountSetup.message_for(reason)
-      assert said =~ "setup scout is already running, as process 4242"
+      assert said =~ "working on scout's signup, as process 4242"
       assert said =~ "kill 4242"
       refute said =~ "Try again"
     after

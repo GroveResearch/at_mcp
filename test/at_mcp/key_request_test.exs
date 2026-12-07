@@ -617,15 +617,15 @@ defmodule AtMcp.KeyRequestTest do
       AtMcp.NativeLock.flock(ctx.pending <> ".lock", wait: false, monitor_owner: false)
 
     try do
-      assert {:error, {:key_request_busy, "scout"}} =
+      assert {:error, {:key_request_busy, "scout", _}} =
                cli(ctx, ["request-key", "scout", "--code", @line])
 
-      assert {:error, {:key_request_busy, "scout"}} =
+      assert {:error, {:key_request_busy, "scout", _}} =
                cli(ctx, ["request-key", "scout", "--resume"], %{},
                  key_login: fn _, _ -> flunk("signed in") end
                )
 
-      assert {:error, {:key_request_busy, "scout"}} =
+      assert {:error, {:key_request_busy, "scout", _}} =
                cli(ctx, ["request-key", "scout", "--cancel"])
     after
       AtMcp.NativeLock.unflock(held)

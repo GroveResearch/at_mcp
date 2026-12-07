@@ -1221,13 +1221,14 @@ defmodule AtMcp.AccountSetup do
       {:ok, held} ->
         try do
           File.chmod(lock, 0o600)
+          mark_holder(lock)
           fun.()
         after
           AtMcp.NativeLock.unflock(held)
         end
 
       {:error, :eagain} ->
-        {:error, {:key_request_busy, id}}
+        {:error, {:key_request_busy, id, holder(lock)}}
 
       _ ->
         {:error, {:key_request_lock_failed, lock}}
@@ -3265,7 +3266,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_busy, id, %{pid: pid, since: since}}),
     do:
-      "setup #{id} is already running, as process #{pid} since #{since}, waiting for the principal; a command whose terminal or tool gave up on it keeps running. Its link and code still work. Wait for it, or stop it (kill #{pid}) and run the same setup again, which takes up the same key."
+      "Another at_mcp-accounts command is working on #{id}'s signup, as process #{pid} since #{since}; a command whose terminal or tool gave up on it keeps running. Wait for it to finish, or stop it (kill #{pid}) and run the same setup again, which takes up the same key."
 
   defp message({:pairing_busy, _id, nil}), do: message(:pairing_busy)
 
@@ -3421,7 +3422,11 @@ defmodule AtMcp.AccountSetup do
     do:
       "The record of which agent the requested key is for (#{meta}) couldn't be read or written, so nothing was sent or saved. Check the key folder's permissions, then run the same command again."
 
-  defp message({:key_request_busy, id}),
+  defp message({:key_request_busy, id, %{pid: pid, since: since}}),
+    do:
+      "Another request-key #{id} is running on this machine, as process #{pid} since #{since}, and may be waiting for the principal; a command whose terminal or tool gave up on it keeps running. Wait for it to finish, or stop it (kill #{pid}) and run this one again. Nothing was changed."
+
+  defp message({:key_request_busy, id, nil}),
     do:
       "Another request-key #{id} is running on this machine. Wait for it to finish, then run this one again. Nothing was changed."
 
