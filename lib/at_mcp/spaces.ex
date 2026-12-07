@@ -12026,9 +12026,12 @@ defmodule AtMcp.Spaces do
   helper's refusal: an account with no login key (one that signs in with an
   app password, on any host) gets one by a sign-in in a browser,
   `at_mcp-accounts login`; one whose sign-in ended signs in again. An
-  account with a login key keeps the helper's own words.
+  account with a login key keeps the helper's own words. An account whose
+  session the helper lost (its refresh was refused, #476) is told when and
+  why, from the helper's `oauth.status`, not that it never had one;
+  `status` is that lookup, replaced in tests.
   """
-  def sign_in_needed(session, failure) do
+  def sign_in_needed(session, failure, status \\ &helper_status/1) do
     did = Session.did(session)
     who = "@" <> (Session.handle(session) || did)
 
@@ -12053,12 +12056,34 @@ defmodule AtMcp.Spaces do
             "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
         )
 
+      lost = lost_sign_in(status, did) ->
+        Failure.new(:refused,
+          detail: :sign_in_ended,
+          message:
+            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+        )
+
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
             "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
         )
+    end
+  end
+
+  defp helper_status(did), do: Helper.call("oauth.status", %{did: did})
+
+  # The helper's record of `did`'s lost session (`at`, `cause`), when it
+  # holds none now and kept why; nil otherwise, or when it can't be asked.
+  defp lost_sign_in(status, did) do
+    case status.(did) do
+      {:ok, %{"held" => false, "lost" => %{"at" => at, "cause" => cause} = lost}}
+      when is_binary(at) and is_binary(cause) ->
+        lost
+
+      _ ->
+        nil
     end
   end
 

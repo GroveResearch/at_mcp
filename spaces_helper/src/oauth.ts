@@ -94,6 +94,21 @@ export class OAuthSessions {
   budget: SignInBudget
   // The DIDs whose session last failed to refresh, so that is logged once.
   #refreshFailing = new Set<string>()
+  // The last refresh of each DID that failed without the server refusing
+  // it (a lost answer, a timeout, a 5xx): when and why. Its token may have
+  // been spent at the server all the same, so a session deleted after it
+  // says so.
+  #refreshUnknown = new Map<string, { at: string; cause: string; count: number; mono: number }>()
+  // When each DID last logged in again after refreshes with no answer: at
+  // most once per UNKNOWN_RELOGIN_EVERY_MS, so an outage of its PDS (5xx,
+  // 429, no answer) doesn't spend the sign-in budget at every call.
+  #unknownRelogin = new Map<string, number>()
+  /** UNKNOWN_HOLD_MS, shorter in tests. */
+  unknownHoldMs = UNKNOWN_HOLD_MS
+  // Why each DID's session was deleted or lost, and when: kept until it
+  // gets a new session, so `status` (and at_mcp's words to the account)
+  // can say the session ended and why, not that there never was one.
+  readonly losses: FileStore<{ at: string; cause: string }>
   // Sign-ins a person approves in a browser (`begin`), by their state, until
   // `finish` takes the address they ended on. In memory: a pending sign-in
   // lives only in the process that began it, for at most PENDING_MS.
@@ -106,6 +121,7 @@ export class OAuthSessions {
     this.sessions = new FileStore(`${config.stateDir}/oauth-sessions.json`)
     this.asked = new FileStore(`${config.stateDir}/oauth-session-scopes.json`)
     this.persisted = new FileStore(`${config.stateDir}/oauth-pending-sign-ins.json`)
+    this.losses = new FileStore(`${config.stateDir}/oauth-session-losses.json`)
     this.budget = new SignInBudget(
       config.signInBudget?.max,
       config.signInBudget?.windowMs,
@@ -119,7 +135,7 @@ export class OAuthSessions {
   client(scope: string): NodeOAuthClient {
     const known = this.#clients.get(scope)
     if (known) return known
-    const client = this.#make(scope, this.sessions, new MemoryStore<NodeSavedState>())
+    const client = this.#make(scope, this.sessions, new MemoryStore<NodeSavedState>(), true)
     this.#clients.set(scope, client)
     return client
   }
@@ -139,6 +155,7 @@ export class OAuthSessions {
     scope: string,
     sessionStore: { get(k: string): Promise<NodeSavedSession | undefined>; set(k: string, v: NodeSavedSession): Promise<void>; del(k: string): Promise<void> },
     stateStore: MemoryStore<NodeSavedState>,
+    shared = false,
   ): NodeOAuthClient {
     const clientId = buildAtprotoLoopbackClientId({
       scope,
@@ -157,7 +174,16 @@ export class OAuthSessions {
       },
       stateStore,
       sessionStore,
-      fetch: this.config.fetch,
+      // A fetch that fails throws a TypeError ("fetch failed"), and the
+      // client deletes a session whose refresh threw any TypeError, as an
+      // invalid stored session (session-getter.js, isInvalidSessionError).
+      // Its own requests wrap that, but the identity lookups a refresh makes
+      // first may not: a network failure is never a reason to drop a session
+      // (#476), so none reaches the client as a TypeError.
+      fetch: networkFailuresApart(this.config.fetch),
+      // Every session the client deletes from the shared file is said, with
+      // why, and kept as a loss (#476): before, the only trace was the file.
+      ...(shared ? { onSessionDeleted: (sub: string, cause: unknown) => this.#deleted(sub, cause) } : {}),
       allowHttp: this.config.allowHttp,
       plcDirectoryUrl: this.config.plcDirectoryUrl,
       handleResolver: this.config.handleResolver,
@@ -165,8 +191,15 @@ export class OAuthSessions {
         // A refresh token is good for one refresh, and several at_mcp
         // processes may share this state folder: the client's refresh lock
         // is a lock file there.
-        requestLock: (name: string, fn: () => unknown) =>
-          withFileLock(join(this.config.stateDir, 'locks'), `oauth:${name}`, async () => fn()),
+        //
+        // Every refresh of the shared session file goes through here,
+        // whichever path asked for it: `credentials`, or the session's own
+        // fetch inside a Spaces call (#476). So a refresh that gets no
+        // answer is said, kept and held here, once, for all of them.
+        requestLock: (name: string, fn: () => unknown) => {
+          const locked = () => withFileLock(join(this.config.stateDir, 'locks'), `oauth:${name}`, async () => fn())
+          return shared ? this.#guardRefresh(name.replace(REFRESH_LOCK_PREFIX, ''), locked) : locked()
+        },
         // Every session's DPoP key is P-256 (ES256): at_mcp signs its own
         // requests with it (proto_rune's DPoP signs ES256 only), and atproto
         // OAuth requires servers to take ES256. Left to itself the client
@@ -303,7 +336,7 @@ export class OAuthSessions {
     if (!saved) throw indeterminate('session_missing', 'the sign-in finished, but its session could not be read: start it again')
     await this.asked.set(session.did, { scope: pending.scope })
     await this.sessions.set(session.did, saved)
-    this.onNewSession(session.did)
+    await this.#renewed(session.did)
     const info = await session.getTokenInfo(false)
     this.config.log('info', 'oauth sign-in approved in a browser', { did: session.did, scope: info.scope })
     return { did: session.did, scope: info.scope, expiresAt: info.expiresAt?.toISOString() ?? null }
@@ -351,7 +384,7 @@ export class OAuthSessions {
     const { session } = await client.callback(code, { redirect_uri: REDIRECT_URI })
     await this.asked.set(session.did, { scope })
     // A new session has a new DPoP key: anything holding the old one goes.
-    this.onNewSession(session.did)
+    await this.#renewed(session.did)
     // Signed in: agent authorization is on again for it.
     this.#off.delete(session.did)
     const info = await session.getTokenInfo(false)
@@ -613,15 +646,35 @@ export class OAuthSessions {
     // call.
     if (relogin) await this.#widen(did, relogin)
     try {
-      const session = await this.#restore(did, refresh ? true : 'auto')
-      await session.getTokenInfo(refresh ? true : 'auto')
+      // One refresh at most: `restore` refreshes (always, with `refresh`;
+      // else when the token is near expiry). Asking the session for its
+      // token info again would refresh a second time, spending another
+      // single-use token and doubling the chance of losing an answer (#476).
+      await this.#restore(did, refresh ? true : 'auto')
       this.#refreshFailing.delete(did)
+      this.#refreshUnknown.delete(did)
       this.#off.delete(did)
     } catch (err) {
       if (agentAuthorizationOff(err)) throw this.#suspended(this.#holdOff(did))
-      if (err instanceof HelperError && err.code !== 'no_session') throw err
+      // A refresh that failed without the server refusing it (no answer, a
+      // timeout, a 5xx or 429, a lock not had in time) leaves the session
+      // as it was, on disk: it is indeterminate, never "lost" (`#unknown`).
+      // With a login key, a failure that keeps coming back (a metadata
+      // document gone, an identity that no longer resolves) is not waited
+      // out forever: after UNKNOWN_RELOGIN in a row (at the next), the key logs in again,
+      // at most once per UNKNOWN_RELOGIN_EVERY_MS.
+      let unknown = err instanceof HelperError && err.code === 'refresh_unknown' ? err : null
+      if (!unknown && err instanceof HelperError && err.code !== 'no_session') throw err
+      if (!unknown && transientRefreshFailure(err) && (await this.sessions.get(did))) unknown = this.#unknown(did, err)
+      if (unknown) {
+        const count = this.#refreshUnknown.get(did)?.count ?? 1
+        const reloginNow =
+          !!relogin && count > UNKNOWN_RELOGIN && performance.now() - (this.#unknownRelogin.get(did) ?? -Infinity) > UNKNOWN_RELOGIN_EVERY_MS
+        if (!reloginNow) throw unknown
+        this.#unknownRelogin.set(did, performance.now())
+      }
       if (!relogin) {
-        throw authRefused('session_lost', `the OAuth session for ${did} can no longer be refreshed (${(err as Error).message}), and no login key was given to log in again`)
+        throw authRefused('session_lost', `the OAuth session for ${did} can no longer be refreshed (${describeFailure(err)}), and no login key was given to log in again`)
       }
       // Said once per run of failures, not at every call: again only after
       // a refresh has worked.
@@ -773,7 +826,10 @@ export class OAuthSessions {
 
   async status(did: string) {
     const saved = await this.sessions.get(did)
-    if (!saved) return { did, held: false }
+    if (!saved) {
+      const lost = await this.losses.get(did)
+      return lost ? { did, held: false, lost } : { did, held: false }
+    }
     return {
       did,
       held: true,
@@ -836,6 +892,8 @@ export class OAuthSessions {
     }
     await this.sessions.del(did)
     await this.asked.del(did)
+    await this.losses.del(did)
+    this.config.log('info', 'oauth session dropped by logout', { did, revoked })
     return { did, held: false, revoked }
   }
 
@@ -858,6 +916,85 @@ export class OAuthSessions {
       this.config.log('warning', 'whether the session was revoked could not be checked', { did, cause: (err as Error).message })
       return 'unknown'
     }
+  }
+
+  // A new session for `did` (a login, a browser sign-in): whatever ended
+  // its last one is no longer the news.
+  async #renewed(did: string) {
+    this.#refreshUnknown.delete(did)
+    await this.losses.del(did).catch(() => {})
+    this.onNewSession(did)
+  }
+
+  // The client deleted `sub`'s session from the shared file: said, with
+  // why (the error's class and message, never a token), and kept.
+  async #deleted(sub: string, cause: unknown) {
+    const unknown = this.#refreshUnknown.get(sub)
+    this.#refreshUnknown.delete(sub)
+    const why = describeFailure(cause) + (unknown ? `; an earlier refresh at ${unknown.at} got no answer (${unknown.cause}), so its server may have spent that token` : '')
+    // The client says this too when it finds no session to refresh: one
+    // another process (or an earlier failure here) deleted, already said.
+    if (/deleted by another process/.test(errorMessage(cause))) {
+      this.config.log('info', 'oauth session found already deleted', { did: sub, cause: why })
+      return
+    }
+    this.config.log('warning', 'oauth session deleted: it signs in again to use Spaces', { did: sub, cause: why })
+    await this.losses.set(sub, { at: new Date().toISOString(), cause: why }).catch(() => {})
+  }
+
+  // A refresh of `did`'s shared session, run under its lock (`#make`'s
+  // requestLock). One that fails without the server refusing it, while the
+  // session is still on disk, is `#unknown`. For UNKNOWN_HOLD_MS after
+  // that, no other refresh of `did` is sent: a burst of calls right after
+  // (an inbox sweep at start, an at_mcp recovery) would each present the
+  // same, possibly spent, token. They answer refresh_unknown at once. The
+  // first call after the hold refreshes again: if the server never took the
+  // token, the session goes on; if it did, it is refused, and the session
+  // ends, said as such. No client can recover a token whose answer was
+  // lost (the PDS keeps no replay window).
+  async #guardRefresh<T>(did: string, run: () => Promise<T>): Promise<T> {
+    const last = this.#refreshUnknown.get(did)
+    if (last && performance.now() - last.mono < this.unknownHoldMs) {
+      throw indeterminate(
+        'refresh_unknown',
+        `the OAuth session for ${did} is held for a few seconds after a refresh that got no answer at ${last.at} (${last.cause}): it is kept, and the next call after that tries again`,
+      )
+    }
+    try {
+      const out = await run()
+      this.#refreshUnknown.delete(did)
+      return out
+    } catch (err) {
+      if (err instanceof HelperError) throw err
+      if (transientRefreshFailure(err) && (await this.sessions.get(did).catch(() => undefined))) throw this.#unknown(did, err)
+      throw err
+    }
+  }
+
+  // A refresh of `did` that got no answer: kept (for the hold, the count
+  // toward a new login, and the cause of a later deletion), logged, and
+  // answered as `refresh_unknown`, with what failed as its cause.
+  #unknown(did: string, err: unknown): HelperError {
+    const cause = describeFailure(err)
+    const count = (this.#refreshUnknown.get(did)?.count ?? 0) + 1
+    this.#refreshUnknown.set(did, { at: new Date().toISOString(), cause, count, mono: performance.now() })
+    this.config.log('warning', 'oauth session refresh failed without an answer from its server; the session is kept', { did, cause })
+    const out = indeterminate(
+      'refresh_unknown',
+      `the OAuth session for ${did} couldn't be refreshed just now (${cause}). It is kept, and the next call tries again`,
+    )
+    Object.defineProperty(out, 'cause', { value: err })
+    return out
+  }
+
+  /**
+   * Which session `did` holds now, by its DPoP public key (a new sign-in,
+   * in this process or another, makes a new one; a refresh keeps it), or
+   * undefined with none.
+   */
+  async sessionKey(did: string): Promise<string | undefined> {
+    const jwk = (await this.sessions.get(did))?.dpopJwk as { x?: string; y?: string } | undefined
+    return jwk ? `${jwk.x}.${jwk.y}` : undefined
   }
 
   /**
@@ -892,6 +1029,17 @@ export function isServiceUrl(account: string): boolean {
 // How long an account is held while agent authorization is off: 30 s
 // first, doubling at each further refusal, up to 10 minutes.
 const OFF_FIRST_MS = 30_000
+// Refreshes in a row with no answer before an account with a login key logs
+// in again instead (`credentials`).
+const UNKNOWN_RELOGIN = 3
+const UNKNOWN_RELOGIN_EVERY_MS = 10 * 60_000
+// How long after a refresh with no answer no other refresh of that account
+// is sent (`#guardRefresh`).
+const UNKNOWN_HOLD_MS = 15_000
+// The name the OAuth client gives each account's refresh lock
+// (`@atproto-oauth-client-<did>`, session-getter.js): the hold is kept by
+// DID, read from it. A test pins it against the library.
+export const REFRESH_LOCK_PREFIX = /^@atproto-oauth-client-/
 const OFF_CAP_MS = 10 * 60_000
 
 // The server's agent kill switch (AgentAuthorizationOff), as a refresh, the
@@ -934,4 +1082,70 @@ function rateLimited(res: Response) {
   // Indeterminate: the same sign-in may pass once the wait is over. The
   // status says the PDS answered so, not at_mcp's own budget.
   return indeterminate('rate_limited', `the PDS is limiting sign-ins from this address (HTTP 429)${retryAfter ? `; retry after ${retryAfter} s` : ''}`, { retryAfter, status: 429 })
+}
+
+// A refresh failure in which the server refused nothing: no answer (a
+// network failure, a reset, a timeout, a lock not had in time), or one that
+// says to come back (5xx, 429). Only a refusal (`invalid_grant` and the
+// client's session errors that follow it, a 4xx) ends a session.
+export function transientRefreshFailure(err: unknown): boolean {
+  if (err instanceof HelperError) return false
+  const names = ['TokenRefreshError', 'TokenRevokedError', 'TokenInvalidError', 'AuthMethodUnsatisfiableError']
+  if (names.includes((err as { constructor?: { name?: string } })?.constructor?.name ?? '')) return false
+  if (err instanceof OAuthResponseError) return err.status >= 500 || err.status === 429
+  return true
+}
+
+const errorMessage = (err: unknown) => String((err as { message?: unknown })?.message ?? err)
+
+// An error as `Class: message (cause)`, for a log or an answer: never a
+// token (the client's errors carry none in their messages).
+export function describeFailure(err: unknown): string {
+  const name = (err as { constructor?: { name?: string } })?.constructor?.name ?? 'Error'
+  const cause = (err as { cause?: unknown })?.cause
+  const said = `${name}: ${errorMessage(err)}`
+  const all = cause && errorMessage(cause) !== errorMessage(err) ? `${said} (${errorMessage(cause)})` : said
+  // A server's own error text can be long: kept short in a log or a file.
+  return all.length > 400 ? `${all.slice(0, 400)}…` : all
+}
+
+/** A failed fetch, kept apart from a TypeError (see `#make`). */
+export class NetworkFailure extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause })
+    this.name = 'NetworkFailure'
+  }
+}
+
+// Both the fetch and the reading of its answer: a connection cut while the
+// body is read (undici's `TypeError: terminated`, a body timeout) rejects
+// in `text()`, and the client's token request lets that through as it is.
+export function networkFailuresApart(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
+  const apart = (err: unknown) => (err instanceof TypeError ? new NetworkFailure(err) : err)
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    let res: Response
+    try {
+      res = await fetch(input, init)
+    } catch (err) {
+      throw apart(err)
+    }
+    if (!res.body || [101, 204, 205, 304].includes(res.status)) return res
+    const reader = res.body.getReader()
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) controller.close()
+          else controller.enqueue(value)
+        } catch (err) {
+          controller.error(apart(err))
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    })
+    const out = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+    Object.defineProperty(out, 'url', { value: res.url })
+    Object.defineProperty(out, 'redirected', { value: res.redirected })
+    return out
+  }) as typeof globalThis.fetch
 }

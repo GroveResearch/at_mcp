@@ -53,4 +53,28 @@ defmodule AtMcp.SpacesHelperFailureTest do
     assert text =~ "nothing was sent"
     refute text =~ "the account's service answered"
   end
+
+  # #476: a refresh of the session that got no answer, as a Spaces call
+  # meets it inside the session fetch: its own code, the request not sent,
+  # never "the account's service answered" nor "trying again now is safe".
+  test "a refresh with no answer is refresh_unknown on the tool's answer, not the service's" do
+    error = %{
+      "message" =>
+        "the OAuth session for did:plc:x couldn't be refreshed just now (NetworkFailure: fetch failed). It is kept, and the next call tries again",
+      "data" => %{"class" => "indeterminate", "code" => "refresh_unknown"}
+    }
+
+    failure = Helper.failure(error)
+    assert %Failure{kind: :indeterminate, detail: :refresh_unknown} = failure
+
+    {:ok, %{isError: true, structuredContent: said, content: [%{text: text} | _]}, :state} =
+      AtMcp.MCP.Tools.respond({:error, failure}, :state)
+
+    assert said.code == "refresh_unknown"
+    assert said.retry == "after"
+    assert said.sent == false
+    assert text =~ "It is kept"
+    refute text =~ "the account's service answered"
+    refute text =~ "Trying again now is safe"
+  end
 end
