@@ -3787,6 +3787,23 @@ defmodule AtMcp.Effects do
   def call_deadline, do: Application.get_env(:at_mcp, :call_deadline_ms, 20_000)
 
   @doc """
+  How long a sign-in or refresh may run, in milliseconds: as long as the
+  Spaces helper may take to answer one (its call timeout, and the grace
+  around it), never less than a call's deadline. Each call waiting on it
+  still gives up at its own deadline; the work goes on, so a refresh the
+  helper finishes late is the account's session, not one its server
+  took while at_mcp had stopped waiting (production write journey,
+  2026-12-06 and 2026-12-07).
+  """
+  def session_deadline,
+    do:
+      Application.get_env(
+        :at_mcp,
+        :session_deadline_ms,
+        max(call_deadline(), AtMcp.Spaces.Helper.call_timeout() + 5_000)
+      )
+
+  @doc """
   The longest a caller waits for an account call's answer, in milliseconds:
   the deadline, then the owner's grace for its answer, then, if the owner
   stopped, the same grace for the call's task to be seen to stop. Anything that
@@ -4565,7 +4582,7 @@ defmodule AtMcp.Effects do
         guarded(fn -> session_result(work, backend, credentials, can_login?) end)
       end)
 
-    Process.send_after(self(), {@call, :session_deadline, ref}, call_deadline())
+    Process.send_after(self(), {@call, :session_deadline, ref}, session_deadline())
     %{state | session_task: %{pid: pid, ref: ref, work: work, waiters: [waiter]}}
   end
 
@@ -4577,13 +4594,24 @@ defmodule AtMcp.Effects do
 
   defp session_result({:recover, stale}, backend, credentials, can_login?) do
     case backend.refresh(stale) do
-      {:ok, fresh} -> {:refreshed, fresh}
+      {:ok, fresh} ->
+        {:refreshed, fresh}
+
       # Paused (its principal's account deactivated): signing in again would
       # be refused the same way, and says nothing more. The session is kept:
       # a pause revokes nothing, so it works again once that account is
       # reactivated, and no signed authorize is spent meanwhile.
-      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused -> {:paused, paused}
-      {:error, _} -> {:relogin, relogin(backend, credentials, can_login?)}
+      {:error, %AtMcp.Effects.Failure{detail: "AgentPaused"}} = paused ->
+        {:paused, paused}
+
+      # What the refresh said rides along: a refresh no one refused (no
+      # answer in time, a helper that timed out) doesn't end the session
+      # even when signing in again fails too (`finish_session`).
+      {:error, refresh_error} ->
+        case relogin(backend, credentials, can_login?) do
+          {:error, _} = failed -> {:relogin, failed, refresh_error}
+          signed_in -> {:relogin, signed_in}
+        end
     end
   end
 
@@ -4624,6 +4652,18 @@ defmodule AtMcp.Effects do
         {_, {:ok, session, credentials}} ->
           accept_session(state, session, credentials, true)
 
+        # A recovery of a session nobody refused (its refresh got no
+        # answer or failed for now, and signing in again couldn't be done
+        # either) keeps it: the account is still signed in, the call gets
+        # what went wrong, and the next call tries again. Only a refusal
+        # of the session or of the sign-in ends it (production write
+        # journey, 2026-12-06 and 2026-12-07: "not logged in" while the
+        # session worked).
+        {:relogin, {:error, reason}, refresh_error} ->
+          if session_refused?(refresh_error) or session_refused?(reason),
+            do: {%{state | logged_in?: false, backend_state: nil}, {:error, reason}},
+            else: {state, {:error, reason}}
+
         {:relogin, {:error, reason}} ->
           {%{state | logged_in?: false, backend_state: nil}, {:error, reason}}
 
@@ -4634,11 +4674,16 @@ defmodule AtMcp.Effects do
         {:login, {:error, reason}} ->
           {state, {:error, reason}}
 
+        # No answer from the work at all (its deadline passed, or it
+        # crashed): nothing refused the session, so a recovery keeps it.
+        # The helper may well finish the refresh after the deadline; the
+        # next call's recovery picks that up.
         {:error, reason} ->
-          {forget_session_on_recover(state, work), {:error, reason}}
+          {forget_session_on_recover(state, work, reason), {:error, reason}}
 
         {@call, :exit, reason} ->
-          {forget_session_on_recover(state, work), {:error, {:login_failed, {:exit, reason}}}}
+          {forget_session_on_recover(state, work, reason),
+           {:error, {:login_failed, {:exit, reason}}}}
       end
 
     state = note_stopped(state, answer)
@@ -4686,11 +4731,21 @@ defmodule AtMcp.Effects do
 
   defp note_stopped_by_call(state, _answer), do: state
 
-  # A recovery that ended without a session has already given up the old one.
-  defp forget_session_on_recover(state, {:recover, _}),
-    do: %{state | logged_in?: false, backend_state: nil}
+  # A recovery that ended in a refusal has given up the old session; one
+  # that ended with no answer keeps it.
+  defp forget_session_on_recover(state, {:recover, _}, reason) do
+    if session_refused?(reason),
+      do: %{state | logged_in?: false, backend_state: nil},
+      else: state
+  end
 
-  defp forget_session_on_recover(state, _work), do: state
+  defp forget_session_on_recover(state, _work, _reason), do: state
+
+  # The service turned the session or the sign-in down: it answered, and
+  # said no. Anything else (no answer, a deadline, a helper that timed out,
+  # a reason no backend classified) says nothing about the session.
+  defp session_refused?(reason),
+    do: AtMcp.Effects.Failure.kind(reason) in [:refused, :auth_refused]
 
   defp accept_session(state, session, credentials, new_login?) do
     if identity_matches?(state, session) do
