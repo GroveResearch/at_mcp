@@ -267,6 +267,13 @@ credential, so keep it offline. A later change or reset of the password ends
 the key; run `add-key` again then. `own-key` below is the same for an agent,
 with the option of retiring its password.
 
+`add-key` takes the account's password only, its root credential: never a
+stored app password, and never an OAuth session, which it refuses before
+anything is sent (`root_password_needed`, `app_password_needed`). An account
+that already has a key signs in with it and doesn't need `add-key`; a lost
+key is replaced through its principal's Replace key (`request-key`). A second
+key from the current one, for a second machine, isn't built yet.
+
 ### An agent created with a password takes its own key
 
 An agent whose account a person made with a password (Grovebot, and most

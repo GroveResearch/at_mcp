@@ -3369,7 +3369,9 @@ defmodule AtMcp.AccountSetup do
       key NAME --key-file ABSOLUTE_PATH
       add-key NAME [--password-stdin] [--keep-password]
                  (gives any account, a person's included, a login key of its
-                 own, from its password; it then signs in with the key)
+                 own, from its password only; it then signs in with the key.
+                 An account with a key already signs in with it; a lost key
+                 is replaced through its principal's Replace key)
       own-key NAME [--password-stdin] [--retire-password [--keep-app-passwords]]
                              (the account's password holder gives the agent its
                               own root key, once: then the agent owns itself)
