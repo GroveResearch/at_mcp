@@ -1918,6 +1918,12 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "When the inbox doesn't exist yet: that it will be made shortly, and that no group can invite this account until then"
           ),
+        "unread_writers" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many of the inbox's writers couldn't be read (a host that refused or didn't answer, or past the 50 newest one listing reads); their invites, if any, aren't listed. Absent when every writer was read"
+        },
+        "unread_note" => nullable_string("When unread_writers is set: what that means, in words"),
         "notice" =>
           nullable_string(
             "Said once, after at_mcp made this account's inbox: how the town AppView reads it, read-only, through the grant this account approves, or the tokens at_mcp hands it while it runs, when invites reach get_notifications only while at_mcp runs and up to about 8 minutes late; or, where the installation lists it as a reader, that it is one and how to remove it"

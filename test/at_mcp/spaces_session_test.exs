@@ -6371,6 +6371,57 @@ defmodule AtMcp.SpacesSessionTest do
       assert inspect(failure) =~ "does not resolve"
     end
 
+    # muse's inbox, 2026-12-07: one writer whose host refused failed the
+    # whole read as upstream_rejected. The inbox is read as untrusted, and
+    # what couldn't be read is said, beside the invites that could.
+    test "a writer the helper couldn't read is said beside the invites it could, never failing the list",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      write_fixture(ctx, %{
+        all: %{@inbox => [inbox_invite("did:plc:groupxxxxxxxxxxxxxxxxxxx")]},
+        all_gaps: %{
+          @inbox => %{
+            writers: 73,
+            skipped: [
+              %{
+                repo: "did:plc:spamxxxxxxxxxxxxxxxxxxxx",
+                host: "https://elsewhere.example",
+                error: "400 InvalidRequest"
+              }
+            ],
+            unread: 22
+          }
+        }
+      })
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+          send(self(), {:listed, listed})
+        end)
+
+      assert_received {:listed, listed}
+      assert [%{group: %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx"}}] = listed.invites
+      assert listed.unread_writers == 23
+      assert listed.unread_note =~ "23 of the inbox's writers couldn't be read"
+      assert listed.unread_note =~ "1 whose host refused or didn't answer"
+      assert listed.unread_note =~ "22 past the 50 newest"
+
+      assert log =~
+               "skipped writer did:plc:spamxxxxxxxxxxxxxxxxxxxx at https://elsewhere.example (400 InvalidRequest)"
+
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond({:ok, listed}, %{}, :invites)
+
+      assert text =~ "couldn't be read"
+
+      # Asked as untrusted: the helper reads each writer on its own.
+      write_fixture(ctx, %{all_gaps: %{}})
+      assert {:ok, clean} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+      refute Map.has_key?(clean, :unread_writers)
+    end
+
     test "an invite's group is named as the group host names it", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 

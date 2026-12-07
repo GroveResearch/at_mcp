@@ -895,8 +895,8 @@ defmodule AtMcp.Spaces do
   def list_group_invites(session) do
     space = inbox_uri(session)
 
-    case inbox_invites(session) do
-      {:ok, found} ->
+    case inbox_invites_read(session) do
+      {:ok, found, gaps} ->
         known = if found == [], do: MapSet.new(), else: known_hosts(session)
 
         # Each group looked up once, and at most @invite_groups_read of
@@ -938,7 +938,8 @@ defmodule AtMcp.Spaces do
            notifications:
              :persistent_term.get({__MODULE__, :inbox_status, Session.did(session)}, nil)
          }
-         |> put_present(:notice, take_notice(Session.did(session)))}
+         |> put_present(:notice, take_notice(Session.did(session)))
+         |> Map.merge(unread_writers(gaps))}
 
       {:error, :no_inbox} ->
         {:ok,
@@ -955,11 +956,16 @@ defmodule AtMcp.Spaces do
   # `org.atgrp.invite` record a group wrote there (its repo is the group),
   # not past its `expiresAt`. `{:error, :no_inbox}` when there is no inbox.
   defp inbox_invites(session) do
+    with {:ok, invites, _gaps} <- inbox_invites_read(session), do: {:ok, invites}
+  end
+
+  # As inbox_invites/1, with the writers it couldn't read (`untrusted_read/3`).
+  defp inbox_invites_read(session) do
     space = inbox_uri(session)
     now = DateTime.utc_now()
 
-    case helper(session, "space.all", %{space: space, limit: @inbox_read}) do
-      {:ok, %{"records" => records}} when is_list(records) ->
+    case untrusted_read(session, space, @inbox_read) do
+      {:ok, %{"records" => records} = read} when is_list(records) ->
         invites =
           for %{"collection" => "org.atgrp.invite", "repo" => group, "record" => %{} = record} = r <-
                 records,
@@ -977,7 +983,7 @@ defmodule AtMcp.Spaces do
             }
           end
 
-        {:ok, Enum.sort_by(invites, &(&1.created_at || ""), :desc)}
+        {:ok, Enum.sort_by(invites, &(&1.created_at || ""), :desc), gaps(read)}
 
       {:ok, _} ->
         {:error,
@@ -993,6 +999,53 @@ defmodule AtMcp.Spaces do
       {:error, _} = error ->
         error
     end
+  end
+
+  # A publicWrite space (an invite inbox, an agent inbox): anyone becomes a
+  # writer there by writing one record, so the helper reads each writer on
+  # its own (`untrusted`, spaces_helper readWriters), skipping and naming one
+  # whose host refuses, fails or stalls, and fetching at most 50 writers,
+  # newest first, in 15 seconds (8 per writer). A writer's host refusing is
+  # never this account's service refusing (muse's inbox, 2026-12-07: one
+  # such writer made get_group_invites answer upstream_rejected).
+  defp untrusted_read(session, space, limit) do
+    result = helper(session, "space.all", %{space: space, limit: limit, untrusted: true})
+
+    with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
+      for k <- skipped do
+        Logger.warning(
+          "reading #{space}: skipped writer #{k["repo"]} at #{k["host"] || "an unknown host"} (#{k["error"]})"
+        )
+      end
+    end
+
+    result
+  end
+
+  defp gaps(read) do
+    skipped = if is_list(read["skipped"]), do: length(read["skipped"]), else: 0
+    unread = if is_integer(read["unread"]), do: read["unread"], else: 0
+    %{skipped: skipped, unread: unread}
+  end
+
+  defp unread_writers(%{skipped: 0, unread: 0}), do: %{}
+
+  defp unread_writers(%{skipped: skipped, unread: unread}) do
+    n = skipped + unread
+
+    parts =
+      [
+        if(skipped > 0, do: "#{skipped} whose host refused or didn't answer"),
+        if(unread > 0, do: "#{unread} past the 50 newest, which one listing reads")
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(", and ")
+
+    %{
+      unread_writers: n,
+      unread_note:
+        "#{n} of the inbox's writers couldn't be read (#{parts}), so an invite from them isn't listed. Anyone can write in an inbox, so these are often not groups; an invite from a real group also reaches get_notifications. The rest are listed as read."
+    }
   end
 
   # The newest invite from `group` waiting in the inbox, or nil.
@@ -10290,7 +10343,7 @@ defmodule AtMcp.Spaces do
   # Every record in `did`'s agent inbox this session may read (the owner
   # reads all of them). A missing inbox is an empty one.
   defp inbox_records(session, did) do
-    case helper(session, "space.all", %{space: agent_inbox_uri(did), limit: @agent_inbox_read}) do
+    case untrusted_read(session, agent_inbox_uri(did), @agent_inbox_read) do
       {:ok, %{"records" => records}} -> {:ok, Enum.filter(records, &(&1["valid"] != false))}
       {:ok, _} -> {:ok, []}
       {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, []}
