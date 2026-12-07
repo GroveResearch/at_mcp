@@ -829,6 +829,9 @@ defmodule AtMcp.AccountSetup do
 
   defp sign_up_locked(id, opts, dependencies) do
     pending_key = join_key_file(id)
+    # A key kept from an earlier try: this one is its retry.
+    had_key = File.exists?(pending_key)
+    first_invite = is_binary(opts[:invite]) and not had_key
 
     with :ok <- node_ready(dependencies, :always),
          :ok <- if(opts[:force], do: {:error, :force_without_cancel}, else: :ok),
@@ -879,9 +882,12 @@ defmodule AtMcp.AccountSetup do
                )
              end
            end),
-         # An --invite's account is active by design (`joined_active/4`).
+         # An --invite's account is active by design (`joined_active/4`); a
+         # join naming a principal answered active was approved while a lost
+         # answer was retried (`joined_approved/6`). Only a code sent alone
+         # and answered active is a plain invite here.
          :ok <-
-           if(is_binary(opts[:invite]),
+           if(is_binary(opts[:invite]) or is_binary(principal),
              do: :ok,
              else: not_active_at_once(id, joined, service, pending_key)
            ),
@@ -897,10 +903,11 @@ defmodule AtMcp.AccountSetup do
          # Only an invite's account is active with no one to ask (any other
          # active answer stopped at `not_active_at_once/4` above).
          :wait <-
-           if(is_binary(opts[:invite]) and joined.status == "active",
-             do: {:active, account},
-             else: :wait
-           ),
+           (cond do
+              joined.status != "active" -> :wait
+              is_binary(opts[:invite]) -> {:active, account}
+              true -> {:approved, account, principal, joined, service}
+            end),
          entry = %{
            "id" => id,
            "principal" => joined.principal,
@@ -979,9 +986,97 @@ defmodule AtMcp.AccountSetup do
       end)
       |> then(&{:ok, &1})
     else
-      {:active, account} -> joined_active(account, pending_key, opts, dependencies)
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :usage}
+      {:active, account} ->
+        joined_active(account, pending_key, opts, dependencies)
+
+      {:approved, account, principal, joined, service} ->
+        joined_approved(
+          id,
+          account,
+          principal,
+          {joined, service},
+          pending_key,
+          opts,
+          dependencies
+        )
+
+      # A first --invite try the PDS refused: nothing was made, so its key
+      # and note go, and a corrected invite starts afresh (not as a retry).
+      {:error, %AtMcp.Effects.Failure{kind: :refused}} = refused
+      when first_invite ->
+        File.rm(pending_key)
+        File.rm(invite_file(pending_key))
+        refused
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _ ->
+        {:error, :usage}
+    end
+  end
+
+  # A join naming a principal that the PDS answered active: approved while
+  # an earlier answer was lost and this retry asked with the same key, if
+  # the PDS names a principal for it (getJoinStatus). Then it is saved as
+  # --resume saves an approved join (its key in place, the account with its
+  # wake and connection), nothing recorded as waiting, and who approved it
+  # is said. An account the PDS names no principal for, or one this NAME's
+  # earlier try found active from a plain invite (its .active note), is a
+  # plain invite's account: nobody approved it (`not_active_at_once/4`).
+  defp joined_approved(id, account, principal, {joined, service}, pending_key, opts, dependencies) do
+    named =
+      if File.exists?(plain_made_file(id)) do
+        :plain
+      else
+        case join_status(dependencies, account) do
+          {:ok, %{principal: "did:" <> _ = p}} -> {:read, p}
+          {:ok, %{status: "active"}} -> :plain
+          _ -> :unread
+        end
+      end
+
+    if named == :plain,
+      do: not_active_at_once(id, joined, service, pending_key),
+      else: save_approved(account, principal, named, pending_key, opts, dependencies)
+  end
+
+  defp save_approved(account, principal, named, pending_key, opts, dependencies) do
+    with {:ok, saved} <- save_active(account, pending_key, opts) do
+      checked =
+        case named do
+          {:read, p} when p == principal ->
+            " The PDS names #{p} as its principal, as asked."
+
+          {:read, p} ->
+            if String.starts_with?(principal, "did:"),
+              do:
+                " The PDS names #{p} as its principal, not #{principal} as asked: check with them which account approved it.",
+              else: " The PDS names #{p} as its principal (asked as #{principal})."
+
+          :unread ->
+            " Who the PDS names as its principal couldn't be read now: get_principals says it once the agent runs."
+        end
+
+      %{
+        account: public(saved),
+        status: "active",
+        principal: with({:read, p} <- named, do: p, else: (_ -> principal)),
+        invited: is_binary(opts[:code]),
+        file: path(opts),
+        key_file: account["key_file"],
+        message:
+          if(named == :unread,
+            do:
+              "The PDS answered @#{account["handle"]}'s account, active, to this try with the same key as an earlier one whose answer was lost: most likely #{principal} approved it meanwhile. Its key signs it in.",
+            else:
+              "Approved: #{principal} let @#{account["handle"]} in while the answer to an earlier try was lost; this try asked with the same key, and the PDS answered its account, active. Its key signs it in."
+          ) <>
+            checked
+      }
+      |> Map.merge(finish_setup(saved, opts, dependencies))
+      |> Map.put(:status, "active")
+      |> then(&{:ok, &1})
     end
   end
 
@@ -989,19 +1084,7 @@ defmodule AtMcp.AccountSetup do
   # to approve it, so nothing is recorded as waiting; its key goes in its
   # place and the account is saved and started as any key account.
   defp joined_active(account, pending_key, opts, dependencies) do
-    with {:ok, saved} <-
-           install_key(
-             pending_key,
-             account["key_file"],
-             account["did"],
-             false,
-             fn -> save_paired(path(opts), account) end,
-             fn -> saved_with(path(opts), account["did"], account["key_file"]) end
-           ) do
-      File.rm(pending_key)
-      File.rm(invite_file(pending_key))
-      File.rm(plain_made_file_for(pending_key))
-
+    with {:ok, saved} <- save_active(account, pending_key, opts) do
       %{
         account: public(saved),
         status: "active",
@@ -1040,6 +1123,25 @@ defmodule AtMcp.AccountSetup do
 
   defp not_active_at_once(_id, _joined, _service, _pending_key), do: :ok
 
+  # An active account's key into its place and the account saved; the kept
+  # key, and the notes beside it, go.
+  defp save_active(account, pending_key, opts) do
+    with {:ok, saved} <-
+           install_key(
+             pending_key,
+             account["key_file"],
+             account["did"],
+             false,
+             fn -> save_paired(path(opts), account) end,
+             fn -> saved_with(path(opts), account["did"], account["key_file"]) end
+           ) do
+      File.rm(pending_key)
+      File.rm(invite_file(pending_key))
+      File.rm(plain_made_file_for(pending_key))
+      {:ok, saved}
+    end
+  end
+
   defp plain_made_file(id), do: join_key_file(id) <> ".active"
   defp plain_made_file_for(pending_key), do: pending_key <> ".active"
 
@@ -1061,10 +1163,19 @@ defmodule AtMcp.AccountSetup do
         _ -> {:error, {:join_not_recorded, :invite_marker, join_key_file(id)}}
       end
     else
-      # A signup by --code or --principal under this NAME: an earlier
-      # --invite's note no longer describes the key kept here.
-      _ = File.rm(invite_file(join_key_file(id)))
-      :ok
+      marker = invite_file(join_key_file(id))
+
+      cond do
+        # An --invite signup whose outcome isn't known keeps its key: it may
+        # be an active account's only one, which another signup would
+        # refuse (KeyInUse) or lead to discarding. Finished with --invite.
+        File.exists?(marker) and File.exists?(join_key_file(id)) ->
+          {:error, {:invite_key_kept, id, join_key_file(id)}}
+
+        true ->
+          _ = File.rm(marker)
+          :ok
+      end
     end
   end
 
