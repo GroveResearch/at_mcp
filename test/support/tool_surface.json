@@ -905,6 +905,13 @@
       },
       "required": []
     },
+    "list_invites": {
+      "arguments": {
+        "include_spent": "boolean",
+        "format": "string"
+      },
+      "required": []
+    },
     "list_requests": {
       "arguments": {
         "format": "string"

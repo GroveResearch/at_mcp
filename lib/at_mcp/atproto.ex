@@ -1020,24 +1020,46 @@ defmodule AtMcp.ATProto do
   served by the PDS itself, so the call carries no `atproto-proxy`:
   `execute/4` would forward anything under the application namespace to the
   AppView. Answers the decoded body.
+
+  `raw: true` answers the JSON body with its keys as the service sent them:
+  proto_rune's client renames them to snake_case, into atoms only where the
+  atom already exists, so one answer can mix atom and string keys.
   """
-  def agent_route(session, method, body, params \\ %{}) when is_binary(method) do
+  def agent_route(session, method, body, params \\ %{}, opts \\ []) when is_binary(method) do
     with %{agent: agent} <- Network.spaces(),
          true <- String.starts_with?(method, agent <> ".") do
       url = Path.join(base_url(session), method)
       http_method = if is_nil(body), do: "GET", else: "POST"
+      raw = Keyword.get(opts, :raw, false)
+
+      new_opts =
+        if raw,
+          do: [base_url: base_url(session), response: :binary],
+          else: [base_url: base_url(session)]
 
       request =
         if is_nil(body),
           do:
-            Query.new(method, base_url: base_url(session))
+            Query.new(method, new_opts)
             |> Map.put(:params, flatten_query(params)),
-          else: Procedure.new(method, base_url: base_url(session)) |> Map.put(:body, body)
+          else: Procedure.new(method, new_opts) |> Map.put(:body, body)
 
       with {:ok, headers, session} <- Session.authorization_headers(session, http_method, url) do
-        Client.execute(%{request | headers: Map.merge(request.headers, headers)},
-          session: session
-        )
+        result =
+          Client.execute(%{request | headers: Map.merge(request.headers, headers)},
+            session: session
+          )
+
+        case result do
+          {:ok, %{body: bytes}} when raw and is_binary(bytes) ->
+            case Jason.decode(bytes) do
+              {:ok, decoded} -> {:ok, decoded}
+              _ -> {:error, :unreadable_answer}
+            end
+
+          other ->
+            other
+        end
       end
     else
       _ -> raise ArgumentError, "#{method} isn't one of this network's agent routes"
