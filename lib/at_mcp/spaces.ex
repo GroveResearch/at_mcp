@@ -9481,7 +9481,7 @@ defmodule AtMcp.Spaces do
          {:ok, own} <- privileged_session(session, method) do
       body =
         %{"kind" => "addPrincipal", "principal" => candidate}
-        |> put_present("code", code && AtMcp.Join.normalize_code(code))
+        |> put_present("code", code && AtMcp.Join.code_to_send(code))
         |> put_present("note", note)
 
       # Its own session at its own PDS (DPoP for an OAuth session), never
