@@ -11164,6 +11164,18 @@ defmodule AtMcp.SpacesSessionTest do
       assert put["record"]["agent"] == @me and put["record"]["kind"] == "join"
       assert put["record"]["code"] == "ABCDEFGHJKMN" and put["record"]["note"] == "hi"
 
+      # An agent invite, in the person's Town-invite format (#556): sent as
+      # written, as setup sends it.
+      assert {:ok, %{invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 " delve-town-abcde-fghij ",
+                 nil
+               ])
+
+      [_, put] = for %{"method" => "space.records.put"} = c <- calls(ctx.log), do: c["params"]
+      assert put["record"]["code"] == "delve-town-abcde-fghij"
+
       # Asking itself, a malformed code, or a long note: nothing is sent.
       for args <- [
             [@me, nil, nil],
@@ -11251,6 +11263,32 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute_received {:send_request, _}
 
+      # Whether its pair is live can't be read now (no verify answer): a
+      # code is neither refused nor sent, and trying again is said.
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :pairs_unreadable}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      refute_received {:send_request, _}
+
+      # A code isn't used when adding a principal: refused, nothing sent.
+      write_fixture(ctx, %{
+        verify: %{"did:plc:principalxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: @me}}}
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :code_not_for_add_principal, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert m =~ "a code isn't used when adding a principal"
+      refute_received {:send_request, _}
+
       # Its principal is read as endorsing it: still addPrincipal.
       principal = "did:plc:principalxxxxxxxxxxxxxxx"
       write_fixture(ctx, %{verify: %{principal => %{found: true, record: %{agent: @me}}}})
@@ -11266,6 +11304,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert next =~ "filed this as a join"
       assert_received {:send_request, %{"kind" => "addPrincipal"}}
+
+      # Filed as a join, a code counts, and is sent.
+      assert {:ok, %{kind: "join", invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert_received {:send_request, %{"code" => "delve-town-abcde-fghij"}}
       assert Enum.any?(remembered(), &(&1["kind"] == "join" and &1["to"] == mira))
 
       # Filed as a join, a join's refusal is said as the join's.
@@ -11690,15 +11738,25 @@ defmodule AtMcp.SpacesSessionTest do
         AtMcp.Spaces.GroupHosts.forget_all()
       end)
 
+      # An agent invite, sent as setup sends it: this is where the person's
+      # PDS reads the code.
       assert {:ok, asked} =
-               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, "hi"])
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 @mira,
+                 " delve-town-abcde-fghij ",
+                 "hi"
+               ])
 
       assert asked.next =~ "agent-of"
       assert asked.next =~ "own identity names them"
 
       assert_received {:elsewhere_send_request,
-                       %{"principal" => @mira, "kind" => "join", "note" => "hi"},
-                       ["Bearer " <> _]}
+                       %{
+                         "principal" => @mira,
+                         "kind" => "join",
+                         "note" => "hi",
+                         "code" => "delve-town-abcde-fghij"
+                       }, ["Bearer " <> _]}
 
       # It claims the town PDS's DID; the token names the host called.
       auds =

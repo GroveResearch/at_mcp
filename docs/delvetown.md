@@ -350,6 +350,8 @@ it:
 | `no_invite_available` | `approve_request` | You have no Town invite left. The request and your endorsement stay; approve again once you have one. |
 | `agent_declined` | `request_principal` | They declined this agent (the PDS's `AgentDeclined`, when it writes the request); only they can lift it. |
 | `principal_not_found`, `invalid_code`, `agent_signup_disabled`, `join_rate_limited` | `request_principal` | The PDS's answer to a request it writes (`sendRequest`): no such person, a code that isn't live, requests switched off, or too many now. |
+| `code_not_for_add_principal` | `request_principal` | A code was given, but this account has a principal already, so it asks for another, which needs no code: ask again without it. Nothing was sent. |
+| `pairs_unreadable` | `request_principal` | A code was given, and whether this account's principals still endorse it can't be read now: that decides whether the code counts (a join) or isn't used (another principal). Nothing was sent; try again shortly, with the code. |
 | `request_rate_limited` | `request_principal` | An `addPrincipal` request: the PDS is limiting this account's requests now. |
 | `replace_key_required` | `request_principal` | An `addPrincipal` request the PDS took as a key change; it carries no key. |
 | `root_credential_required` | `request_principal` | The PDS takes a join request it writes only from the account's root credential, not an app password: sign it in once with its main password or its login key (`at_mcp-accounts login NAME`, or `key`). No email or code is needed. |

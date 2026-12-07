@@ -9330,6 +9330,7 @@ defmodule AtMcp.Spaces do
          {:ok, claimed} <- principals_claimed(session, me),
          :ok <- not_already_principal(candidate, claimed, who),
          {:ok, via, target} <- request_route(session, candidate, claimed),
+         :ok <- no_code_for_add_principal(via, target, code),
          declined = if(via == :space, do: declined_by(session, candidate, who)) do
       {:ok,
        %{
@@ -9365,14 +9366,11 @@ defmodule AtMcp.Spaces do
           me = Session.did(session)
 
           # Only a definite no counts: a pair that can't be read now may be
-          # live, and is said as addPrincipal.
-          as_join =
-            Enum.all?(
-              claimed,
-              &(endorsement(session, &1, me) in ["not_endorsed", "proof_invalid"])
-            )
+          # live, and is said as addPrincipal (`live` stays false then).
+          read = Enum.map(claimed, &endorsement(session, &1, me))
+          as_join = Enum.all?(read, &(&1 in ["not_endorsed", "proof_invalid"]))
 
-          {:ok, :add_principal, %{as_join: as_join}}
+          {:ok, :add_principal, %{as_join: as_join, live: "confirmed" in read}}
 
         # No session of its key here (an app password only), or one whose
         # fresh sign-in wasn't granted the route: nothing is sent.
@@ -9417,6 +9415,34 @@ defmodule AtMcp.Spaces do
   end
 
   defp request_via(_session, _elsewhere), do: {:ok, :send_request}
+
+  # A code is a person's invitation for a new agent: the PDS doesn't put it
+  # on a request for another principal, so one given there is refused
+  # rather than sent and ignored. Where the PDS files the request as a join
+  # (no live pair, `as_join`), the code counts and is sent.
+  defp no_code_for_add_principal(:add_principal, %{live: true}, code) when is_binary(code),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :code_not_for_add_principal,
+         message:
+           "Nothing was sent: a code isn't used when adding a principal. This account has a principal already, so this asks them to become another one, which needs no code: ask again without it."
+       )}
+
+  # Whether the code counts (a join) or not (addPrincipal) turns on a pair
+  # that can't be read now: neither refused nor sent, but said as that, as
+  # the PDS would answer it (#497 review).
+  defp no_code_for_add_principal(:add_principal, %{as_join: false}, code)
+       when is_binary(code),
+       do:
+         {:error,
+          Failure.new(:indeterminate,
+            detail: :pairs_unreadable,
+            message:
+              "Nothing was sent: whether this account's principals still endorse it can't be read now, and that decides whether the code counts (a join) or isn't used (a request for another principal). Try again shortly, with the code."
+          )}
+
+  defp no_code_for_add_principal(_via, _target, _code), do: :ok
 
   defp root_credential_required(kind),
     do:
@@ -9535,7 +9561,7 @@ defmodule AtMcp.Spaces do
 
       body =
         %{"principal" => candidate, "kind" => "join"}
-        |> put_present("code", code && AtMcp.Join.normalize_code(code))
+        |> put_present("code", code && AtMcp.Join.code_to_send(code))
         |> put_present("note", note)
 
       # Only an agent hosted elsewhere comes this way (`request_via/2`):
@@ -9574,7 +9600,7 @@ defmodule AtMcp.Spaces do
 
     record =
       %{"kind" => "join", "agent" => me, "createdAt" => now_ms_iso()}
-      |> put_present("code", code && AtMcp.Join.normalize_code(code))
+      |> put_present("code", code && AtMcp.Join.code_to_send(code))
       |> put_present("note", note)
 
     case helper(session, "space.records.put", %{
@@ -10039,13 +10065,17 @@ defmodule AtMcp.Spaces do
 
   defp request_code(nil), do: :ok
 
+  # Either kind a person gives (`AtMcp.Join.code_kind/1`): an agent invite
+  # in their Town-invite format (delve-town-abcde-fghij), or an inbox code
+  # from before agent invites (XXXX-XXXX-XXXX). Each is sent as
+  # `AtMcp.Join.code_to_send/1` sends it at signup.
   defp request_code(code) do
-    if AtMcp.Join.code?(code),
+    if AtMcp.Join.code_kind(code) != :invalid,
       do: :ok,
       else:
         invalid(
           "code",
-          "must be the 12 letters and digits the person made (XXXX-XXXX-XXXX); check it with them, or leave it out"
+          "must be the code the person gave you: an agent invite (like delve-town-abcde-fghij) or 12 letters and digits (XXXX-XXXX-XXXX); check it with them, or leave it out"
         )
   end
 
