@@ -1223,12 +1223,25 @@ defmodule AtMcp.Spaces do
         |> String.split()
         |> Enum.any?(
           &(String.starts_with?(&1, "space:#{type}?") and
-              (authority == did or String.contains?(&1, "authority=*")))
+              (authority == did or reads_any?(&1)))
         )
 
       _ ->
         false
     end
+  end
+
+  # A token that reads another account's space of its type: any authority,
+  # and read (`action=read`, or no collection limit, as the group feed's
+  # and `collection=*`).
+  # A token that only writes one collection there (a request into someone's
+  # agent inbox, a confirmation in a group's members space) reads nothing,
+  # so a host naming such a space signs in for nothing (#pr493-security-
+  # review: otherwise every pass signed in again).
+  defp reads_any?(token) do
+    String.contains?(token, "authority=*") and
+      (String.contains?(token, "action=read") or not String.contains?(token, "collection=") or
+         String.contains?(token, "collection=*"))
   end
 
   defp fresh_session(did, session) do
