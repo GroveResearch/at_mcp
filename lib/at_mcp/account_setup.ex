@@ -2351,7 +2351,7 @@ defmodule AtMcp.AccountSetup do
         do: accounts ++ [%{"service" => opts[:service]}],
         else: accounts
 
-    fetch = Keyword.get(dependencies, :fetch_json, &AtMcp.Network.AppView.fetch_json/1)
+    fetch = Keyword.get_lazy(dependencies, :fetch_json, &AtMcp.Network.AppView.default_fetch/0)
 
     case AtMcp.Network.Detect.ensure(accounts, resolve) do
       :ok ->

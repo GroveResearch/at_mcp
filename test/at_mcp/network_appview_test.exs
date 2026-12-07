@@ -446,6 +446,15 @@ defmodule AtMcp.NetworkAppViewTest do
     test "the service's start stops rather than run a test PDS on production's AppView", %{
       path: path
     } do
+      # The PDS doesn't answer, and was never seen.
+      previous = Application.get_env(:at_mcp, :appview_fetch)
+
+      Application.put_env(:at_mcp, :appview_fetch, fn _ ->
+        {:error, "couldn't be reached (nxdomain)"}
+      end)
+
+      on_exit(fn -> Application.put_env(:at_mcp, :appview_fetch, previous) end)
+
       {:ok, _} =
         AtMcp.AccountConfig.add(path, %{
           "id" => "moss",
