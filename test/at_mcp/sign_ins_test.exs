@@ -304,6 +304,52 @@ defmodule AtMcp.SignInsTest do
     assert ended =~ "its sign-in ended at 2026-01-15T00:00:00Z"
   end
 
+  # #476: the helper lost the session (its refresh was refused) hours after
+  # the sign-in, well before its end: said as lost, when and why, never as
+  # an account that has none and can't get one with its app password.
+  test "a session the helper lost is said as ended, with when and why, not as never had", %{
+    path: path
+  } do
+    add_elsewhere(path)
+    previous = Application.get_env(:at_mcp, :accounts_file)
+    Application.put_env(:at_mcp, :accounts_file, path)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :accounts_file, previous),
+        else: Application.delete_env(:at_mcp, :accounts_file)
+    end)
+
+    SignIns.record("did:plc:remote", "remote.example", DateTime.utc_now())
+    session = %ProtoRune.Atproto.Session{did: "did:plc:remote", handle: "remote.example"}
+    helper_said = AtMcp.Effects.Failure.new(:auth_refused, detail: "no_session", message: "none")
+
+    lost = fn "did:plc:remote" ->
+      {:ok,
+       %{
+         "did" => "did:plc:remote",
+         "held" => false,
+         "lost" => %{
+           "at" => "2026-12-04T03:45:40.640Z",
+           "cause" => "TokenRefreshError: Refresh token replayed"
+         }
+       }}
+    end
+
+    assert %AtMcp.Effects.Failure{detail: :sign_in_ended, message: said} =
+             AtMcp.Spaces.sign_in_needed(session, helper_said, lost)
+
+    assert said =~ "its session ended at 2026-12-04T03:45:40.640Z"
+    assert said =~ "Refresh token replayed"
+    refute said =~ "it has none"
+
+    # Nothing lost (or the helper can't be asked): as before.
+    none = fn _ -> {:ok, %{"held" => false}} end
+
+    assert %AtMcp.Effects.Failure{detail: :sign_in_needed} =
+             AtMcp.Spaces.sign_in_needed(session, helper_said, none)
+  end
+
   test "every Spaces tool result carries the notice from two days before the end; others don't" do
     {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
     assert {:ok, _} = AtMcp.Effects.login(effects)
