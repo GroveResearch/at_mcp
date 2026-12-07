@@ -156,7 +156,7 @@ defmodule AtMcp.SpacesGuardTest do
           "https://[::ffff:127.0.0.1]/x",
           "https://[64:ff9b::808:808]/x"
         ] do
-      assert {:error, %AtMcp.Effects.Failure{detail: :address_refused}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :host_refused}} =
                Guard.connect_address(url),
              url
     end
@@ -183,7 +183,7 @@ defmodule AtMcp.SpacesGuardTest do
           "https://user:pw@example.org/xrpc/x",
           "ftp://example.org/x"
         ] do
-      assert {:error, %AtMcp.Effects.Failure{detail: :address_refused}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :host_refused}} =
                Guard.request(method: :get, url: url),
              url
     end
@@ -378,7 +378,7 @@ defmodule AtMcp.SpacesGuardTest do
       }
     })
 
-    assert {:error, %AtMcp.Effects.Failure{detail: :address_refused}} = GroupHosts.of(group)
+    assert {:error, %AtMcp.Effects.Failure{detail: :host_refused}} = GroupHosts.of(group)
   end
 
   test "a host's answer that says the group may have left is the one that resolves again" do

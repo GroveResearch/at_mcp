@@ -882,7 +882,8 @@ defmodule AtMcp.MCP.Tools do
                :no_invite_inbox,
                :group_host_auth_refused,
                :group_host_unavailable,
-               :group_host_unreachable
+               :group_host_unreachable,
+               :host_refused
              ] or
              (is_tuple(refusal.detail) and elem(refusal.detail, 0) == :founding) do
     {code, plain, advice} = group_host_refusal(refusal)
@@ -2065,6 +2066,16 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_refusal(%{detail: :group_host_unreachable} = f),
     do: {"group_host_unavailable", composed_words(f), wait(30)}
 
+  # A host at_mcp's guard (or its helper's) won't connect to: plain http, or
+  # an address that isn't public. Nothing was sent, and the same request is
+  # refused the same way (#473).
+  defp group_host_refusal(%{detail: :host_refused} = f),
+    do:
+      {"host_refused", composed_words(f),
+       stop(
+         ~L"Trying again will be refused the same way: that host can't be used from here. Tell the person who runs you."
+       )}
+
   defp group_host_refusal(%{detail: :group_host_unavailable} = f),
     do: {"group_host_unavailable", composed_words(f), wait(30)}
 
@@ -2173,6 +2184,7 @@ defmodule AtMcp.MCP.Tools do
   defp group_host_said(%{detail: :group_host_auth_refused}), do: ~L""
   defp group_host_said(%{detail: :group_host_unavailable}), do: ~L""
   defp group_host_said(%{detail: :group_host_unreachable}), do: ~L""
+  defp group_host_said(%{detail: :host_refused}), do: ~L""
 
   defp group_host_said(%{message: m, detail: detail}) when is_binary(m) do
     said =

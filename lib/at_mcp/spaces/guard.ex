@@ -49,7 +49,7 @@ defmodule AtMcp.Spaces.Guard do
   default `cap(:document)`) and `:trusted`. Answers as Req does,
   `{:ok, %Req.Response{}}` with the body decoded from JSON where it is
   JSON, or `{:error, reason}`; a refused address is
-  `{:error, %AtMcp.Effects.Failure{detail: :address_refused}}`.
+  `{:error, %AtMcp.Effects.Failure{detail: :host_refused}}`.
   """
   def request(options, opts \\ []) do
     url = Keyword.fetch!(options, :url)
@@ -355,7 +355,7 @@ defmodule AtMcp.Spaces.Guard do
     do:
       {:error,
        Failure.new(:refused,
-         detail: :address_refused,
+         detail: :host_refused,
          message:
            "at_mcp doesn't fetch #{origin(url)}: #{why}. Group hosts and DID documents are fetched over https from public addresses only."
        )}

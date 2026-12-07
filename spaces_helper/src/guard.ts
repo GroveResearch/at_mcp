@@ -15,13 +15,22 @@
 //
 // `allowPrivate` (AT_MCP_SPACES_ALLOW_HTTP: a local test network or a
 // staging lane) also allows http and private addresses; the rest holds.
-// `trusted` origins are the operator's own (its group host, its PLC
-// directory), not ones a DID document named: the address checks are
-// skipped for them, and no redirect is followed there either.
+// `trusted` origins are the operator's own, not ones a stranger's DID
+// document named: this installation's group host and PLC directory, and the
+// PDS of each account the helper holds a session for (#473). They are
+// trusted by name: the address checks are skipped, so a PDS behind a
+// transparent proxy whose DNS answers 198.18.0.0/15 is reached; but they
+// still go over https only (unless `allowPrivate`), and no redirect is
+// followed there either. Every other host keeps the whole guard.
+//
+// A refusal by the guard (http, or an address that isn't public) happens
+// before anything is sent: it is thrown as `host_refused`, a refusal naming
+// the host, never as a failure whose outcome is unknown.
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import { isIPv6 } from 'node:net'
 import { safeFetchWrap } from '@atproto-labs/fetch-node'
 import ipaddr from 'ipaddr.js'
+import { HelperError, refused } from './errors.ts'
 
 /**
  * An IPv4 address carried in IPv6 as itself: IPv4-mapped (`::ffff:a.b.c.d`,
@@ -70,6 +79,9 @@ export const unmappedLookup = unmappedLookupWith(((...a: unknown[]) => (dnsLooku
 export const SPACES_MAX_ANSWER = 8 * 1024 * 1024
 export const SPACES_TIMEOUT_MS = 10_000
 
+/** The operator's own origins: a list, or asked per origin (`https://host[:port]`). */
+export type Trusted = string[] | ((origin: string) => boolean | Promise<boolean>)
+
 export function guardedFetch(
   fetch: typeof globalThis.fetch,
   {
@@ -77,7 +89,8 @@ export function guardedFetch(
     trusted = [],
     maxAnswer = SPACES_MAX_ANSWER,
     timeout = SPACES_TIMEOUT_MS,
-  }: { allowPrivate?: boolean; trusted?: string[]; maxAnswer?: number; timeout?: number } = {},
+    lookup = unmappedLookup,
+  }: { allowPrivate?: boolean; trusted?: Trusted; maxAnswer?: number; timeout?: number; lookup?: typeof unmappedLookup } = {},
 ): typeof globalThis.fetch {
   const safe = safeFetchWrap({
     fetch: fetch as never,
@@ -87,18 +100,60 @@ export function guardedFetch(
     allowCustomPort: true,
     allowIpHost: true,
     responseMaxSize: maxAnswer,
-    lookup: unmappedLookup,
+    lookup,
     timeout,
     // The redirect mode is always given here: manual, so none is followed.
     allowImplicitRedirect: true,
   })
-  const own = new Set(trusted.map((o) => new URL(o).origin))
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : String(input)
+  const listed = Array.isArray(trusted) ? new Set(trusted.map((o) => new URL(o).origin)) : undefined
+  const isTrusted = async (url: URL) => {
+    // By name, and over https only, unless http is allowed for a lane.
+    if (url.protocol !== 'https:' && !allowPrivate) return false
+    return listed ? listed.has(url.origin) : !!(await (trusted as Exclude<Trusted, string[]>)(url.origin))
+  }
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
     const sent = { ...(init ?? {}), redirect: 'manual' as const }
-    if (own.has(new URL(url).origin)) {
+    if (await isTrusted(url)) {
       return fetch(input as never, { ...sent, signal: init?.signal ?? AbortSignal.timeout(timeout) } as never)
     }
-    return safe(input as never, sent as never)
+    try {
+      return await safe(input as never, sent as never)
+    } catch (err) {
+      const reason = guardRefusal(err)
+      if (reason == null) throw err
+      throw refused(
+        'host_refused',
+        `at_mcp didn't connect to ${url.host}: ${reason}. A host named by a DID document is reached only over https at a public address; nothing was sent. ` +
+          `This installation's own group host, PLC directory and its accounts' own PDS are trusted by name; AT_MCP_SPACES_ALLOW_HTTP lifts the guard for a test network or staging lane.`,
+        { host: url.host },
+      )
+    }
   }) as typeof globalThis.fetch
+}
+
+// The guard's own refusal among an error's causes, as its reason: a
+// FetchRequestError of 400 or 403 is a policy check (the protocol, the
+// address the name resolved to), made before any connection. Null for
+// anything else (a timeout, a reset, an answer too big).
+export function guardRefusal(err: unknown): string | null {
+  for (let e: unknown = err, i = 0; e && i < 6; e = (e as { cause?: unknown }).cause, i++) {
+    if (e instanceof HelperError) return null
+    const x = e as { constructor?: { name?: string }; statusCode?: unknown; message?: unknown }
+    // The connect-time lookup's refusal of what a name resolved to: a plain
+    // Error, which the fetch layer labels 500.
+    if (/^Hostname (resolved to non-unicast address|is not a public domain)$/.test(String(x.message ?? ''))) {
+      return String(x.message)
+    }
+    // A literal address, refused as the connection is dispatched.
+    const blocked = /^Blocked by url policy \([^)]*\): (.*)$/.exec(String(x.message ?? ''))
+    if (blocked) return blocked[1]
+    if (x.constructor?.name === 'FetchRequestError' && (x.statusCode === 400 || x.statusCode === 403)) {
+      // undici's own failures it labels 400 aren't the guard's: a name DNS
+      // doesn't know stays what it was.
+      if (/^(Invalid hostname|failed to fetch the data URL)$/.test(String(x.message))) return null
+      return String(x.message)
+    }
+  }
+  return null
 }

@@ -47,6 +47,11 @@ export class FileStore<V> {
     })
   }
 
+  /** Every value, in one locked read. */
+  values(): Promise<V[]> {
+    return this.#serial(async () => Object.values(await this.#read()))
+  }
+
   keys(): Promise<string[]> {
     return this.#serial(async () => Object.keys(await this.#read()))
   }

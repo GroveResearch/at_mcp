@@ -70,15 +70,15 @@ test("the helper's own fetch keeps the guard's dispatcher, so the check holds at
   assert.ok(passed, 'the dispatcher reached the underlying fetch')
 })
 
-test("the operator's own origins (its group host, its PLC directory) are reached even when private, still without following a redirect", async () => {
+test("on a lane that allows http, the operator's own origins (its group host, its PLC directory) are reached even when private, still without following a redirect", async () => {
   const srv = await server()
   try {
-    const fetch = guardedFetch(globalThis.fetch, { trusted: [srv.url] })
+    const fetch = guardedFetch(globalThis.fetch, { trusted: [srv.url], allowPrivate: true })
     const ok = await fetch(`${srv.url}/ok`)
     assert.deepEqual(await ok.json(), { ok: true })
     assert.equal((await fetch(`${srv.url}/redirect`)).status, 302)
-    // Another private address is still refused.
-    await assert.rejects(fetch('http://127.0.0.2:9/x'))
+    // Another private address is refused only where http and private
+    // addresses aren't allowed; this lane allows them.
   } finally {
     srv.close()
   }
@@ -112,4 +112,54 @@ test('an IPv4 address answered as IPv6 is judged and connected to as IPv4; NAT64
     const r = await check([{ address: bad, family: 6 }])
     assert.ok(r.err, `${bad} is refused`)
   }
+})
+
+// #473: a box whose DNS answers every name with a fake address in
+// 198.18.0.0/15 (a transparent egress proxy, a sandbox, some VPNs).
+const fakeIp = ((_h: string, _o: unknown, cb: (e: null, a: unknown) => void) =>
+  cb(null, [{ address: '198.18.0.1', family: 4 }])) as never
+
+test("the operator's own hosts are trusted by name: reached at a 198.18.x address, over https, with no redirect followed", async () => {
+  const seen: { url: string; redirect?: string }[] = []
+  const base = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seen.push({ url: String(input instanceof Request ? input.url : input), redirect: init?.redirect })
+    return new Response('{"ok":true}', { status: 200 })
+  }) as typeof globalThis.fetch
+  const own = new Set(['https://pds.delve.test', 'https://groups.delve.test', 'https://plc.delve.test'])
+  const fetch = guardedFetch(base, { trusted: (origin) => own.has(origin), lookup: fakeIp })
+  for (const origin of own) {
+    const res = await fetch(`${origin}/xrpc/com.atproto.space.listSpaces`)
+    assert.equal(res.status, 200, origin)
+  }
+  assert.deepEqual(seen.map((s) => s.redirect), ['manual', 'manual', 'manual'])
+  // By name over https only: the same host over http is not trusted, and
+  // the guard refuses http before anything is sent.
+  await assert.rejects(fetch('http://pds.delve.test/xrpc/x'), (err: Error & { code?: string }) => err.code === 'host_refused')
+  assert.equal(seen.length, 3)
+})
+
+test('every other host keeps the whole guard: one resolving to 198.18.x is refused, naming the host, with nothing sent', async () => {
+  const fetch = guardedFetch(globalThis.fetch, { trusted: ['https://pds.delve.test'], lookup: fakeIp })
+  // A group host or did:web document a DID document named.
+  await assert.rejects(fetch('https://groups.someorg.org/xrpc/x'), (err: Error & { code?: string; failureClass?: string }) => {
+    assert.equal(err.code, 'host_refused')
+    assert.equal(err.failureClass, 'refused')
+    assert.match(err.message, /groups\.someorg\.org/)
+    assert.match(err.message, /non-unicast/)
+    assert.match(err.message, /nothing was sent/)
+    return true
+  })
+  await assert.rejects(fetch('https://did-web.someorg.org/.well-known/did.json'), (err: Error & { code?: string }) => err.code === 'host_refused')
+  // A literal private address too.
+  await assert.rejects(fetch('https://10.0.0.1/xrpc/x'), (err: Error & { code?: string }) => err.code === 'host_refused')
+})
+
+test("a refusal wrapped by a library's fetch error is still classified as the refusal it is", async () => {
+  const { classify } = await import('../src/classify.ts')
+  const fetch = guardedFetch(globalThis.fetch, { lookup: fakeIp })
+  const refusal = await fetch('https://group.someorg.org/x').catch((e) => e)
+  const wrapped = Object.assign(new Error('Unexpected fetchHandler() error'), { name: 'XrpcFetchError', cause: refusal })
+  const out = classify(wrapped)
+  assert.equal(out.data.class, 'refused')
+  assert.equal(out.data.code, 'host_refused')
 })
