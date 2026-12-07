@@ -10527,7 +10527,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert made.expires_at == "2026-12-14T06:00:00.000Z"
       assert made.uri == nil
       # No --principal: the invite names this account.
-      assert made.next =~ "at_mcp-accounts setup NAME --code delve-town-abcd2-efgh3 "
+      assert made.next =~ "at_mcp-accounts setup NAME --code-stdin"
+      assert made.next =~ "--code delve-town-abcd2-efgh3,"
       refute made.next =~ "--principal"
 
       # The account's own session (DPoP), never service auth from getServiceAuth.
@@ -10602,14 +10603,18 @@ defmodule AtMcp.SpacesSessionTest do
       assert Enum.at(invites, 1).agent == @newcomer
       # A code only for an open invite; the others by their last group.
       assert Enum.map(invites, & &1.code) == ["delve-town-aaaa2-bbbb3", nil, nil, nil]
-      assert Enum.at(invites, 1).code_hint == "…dddd3"
+      # The hint is 4 characters of the code's hash, never part of the code.
+      assert Enum.at(invites, 1).code_hint ==
+               "#" <> binary_part(AtMcp.Join.code_hash("delve-town-cccc2-dddd3"), 0, 4)
+
+      refute Enum.any?(invites, &(&1.code_hint =~ ~r/dddd3|cccc2|bbbb3|aaaa2/))
 
       # A read-scope grant never sees a code (show_codes false).
       assert {:ok, %{invites: hidden}} =
                AtMcp.Effects.spaces(ctx.effects, :list_invites, [false, false])
 
       assert Enum.all?(hidden, &is_nil(&1.code))
-      assert hd(hidden).code_hint == "…bbbb3"
+      assert hd(hidden).code_hint == hd(invites).code_hint
       assert_received {:agent_invite_route, :list, params, "DPoP"}
       refute Map.has_key?(params, "includeSpent")
 

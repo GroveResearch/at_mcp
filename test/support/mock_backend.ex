@@ -649,7 +649,7 @@ defmodule AtMcp.Test.MockBackend do
       invites: [
         %{
           code: if(show_codes, do: "delve-town-abcde-fghij"),
-          code_hint: "…fghij",
+          code_hint: "#abcd",
           principal: "did:plc:mock",
           created_at: "2026-12-04T00:00:00Z",
           expires_at: "2026-12-11T00:00:00Z",

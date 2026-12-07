@@ -4605,11 +4605,13 @@ defmodule AtMcp.MCP.Server do
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        # A code is a bearer credential: a read-scope grant sees where each
-        # invite stands, never the code itself.
+        # A code is a bearer credential: only a connection that may write
+        # (a write or manage grant, or a local one, which has no scope) sees
+        # it; a read grant (`AtMcp.Grants` gives the scope as an atom) sees
+        # where each invite stands.
         AtMcp.Effects.spaces(state.effects, :list_invites, [
           a[:include_spent] == true,
-          state[:scope] != "read"
+          state[:scope] in [nil, :write, :manage]
         ]),
         state,
         :agent_invites

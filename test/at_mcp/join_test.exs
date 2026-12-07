@@ -93,7 +93,8 @@ defmodule AtMcp.JoinTest do
         send(test, {:described, URI.decode_www_form(repo)})
 
         if URI.decode_www_form(repo) == @principal,
-          do: {:ok, %{"did" => @principal, "handle" => "boss.example"}},
+          do:
+            {:ok, %{"did" => @principal, "handle" => "boss.example", "handleIsCorrect" => true}},
           else: {:error, {:http, 400}}
 
       @service <> "/xrpc/town.delve.agent.getJoinStatus?" <> query ->
@@ -419,6 +420,40 @@ defmodule AtMcp.JoinTest do
     # Nothing resolved: no principal was given.
     refute Enum.any?(msgs, &match?({:looked, _}, &1))
     assert Enum.any?(msgs, &match?({:join_status, %{"did" => @agent}}, &1))
+  end
+
+  test "a handle its PDS doesn't say is correct isn't shown: the DID alone names the principal" do
+    status = {:ok, %{"status" => "pendingApproval", "principal" => @principal}}
+    deps = fakes(status: status)
+    plain = deps.get_json
+
+    get_json = fn url ->
+      if url =~ "describeRepo",
+        do: {:ok, %{"did" => @principal, "handle" => "boss.example", "handleIsCorrect" => false}},
+        else: plain.(url)
+    end
+
+    assert {:ok, joined} =
+             signup(%{principal: nil, code: @invite}, %{deps | get_json: get_json})
+
+    assert joined.principal == @principal
+    refute Map.has_key?(joined, :principal_handle)
+  end
+
+  test "an active account whose note can't be written says not to --cancel", %{path: path} do
+    answer =
+      {:ok, %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-07T00:00:00Z"}}
+
+    marker = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json.active")
+    # A directory where the note would go: it can't be written.
+    File.mkdir_p!(marker)
+    on_exit(fn -> File.rm_rf(marker) end)
+    args = ["--file", path, "setup", "scout", "--service", @service, "--code", @invite]
+
+    assert {:error, {:plain_invite_made_unmarked, "scout", @agent, _, _} = reason} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(answer: answer), release_root: nil)
+
+    assert AtMcp.AccountSetup.said(reason) =~ "don't run setup scout --cancel"
   end
 
   test "an agent invite with --principal sends both, and a mismatch is said plainly" do

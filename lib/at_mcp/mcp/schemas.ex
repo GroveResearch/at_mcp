@@ -2427,7 +2427,10 @@ defmodule AtMcp.MCP.Schemas do
                 nullable_string(
                   "The Town invite code: only for an open invite, and never to a read-only grant"
                 ),
-              "code_hint" => nullable_string("The code's last group, to tell invites apart"),
+              "code_hint" =>
+                nullable_string(
+                  "4 characters of the code's hash, to tell invites apart without the code"
+                ),
               "principal" =>
                 nullable_string("Who it names as the agent's principal: this account"),
               "created_at" => nullable_string(),

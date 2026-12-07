@@ -925,11 +925,16 @@ defmodule AtMcp.AccountSetup do
   defp not_active_at_once(id, %{status: "active"} = joined, service, pending_key) do
     made = %{"did" => joined.did, "handle" => joined.handle, "service" => service}
     # No secret in it, and written under the signup's lock; kept private as
-    # the key beside it is.
-    with :ok <- File.write(plain_made_file(id), Jason.encode!(made)),
-         do: File.chmod(plain_made_file(id), 0o600)
+    # the key beside it is. Unwritten, --cancel couldn't tell the key is an
+    # active account's: said, so the operator keeps it by hand.
+    case File.write(plain_made_file(id), Jason.encode!(made)) do
+      :ok ->
+        _ = File.chmod(plain_made_file(id), 0o600)
+        {:error, {:plain_invite_made, id, joined.did, joined.handle, pending_key}}
 
-    {:error, {:plain_invite_made, id, joined.did, joined.handle, pending_key}}
+      {:error, _} ->
+        {:error, {:plain_invite_made_unmarked, id, joined.did, joined.handle, pending_key}}
+    end
   end
 
   defp not_active_at_once(_id, _joined, _service, _pending_key), do: :ok
@@ -3390,6 +3395,14 @@ defmodule AtMcp.AccountSetup do
   defp message(:code_stdin_empty),
     do:
       "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin."
+
+  defp message({:plain_invite_made_unmarked, id, did, handle, key_file}),
+    do:
+      message({:plain_invite_made, id, did, handle, key_file})
+      |> String.replace(
+        "(setup #{id} --cancel won't discard it)",
+        "(at_mcp couldn't note beside it that its account exists, so don't run setup #{id} --cancel: it would discard the key)"
+      )
 
   defp message({:join_key_discarded, id}),
     do:

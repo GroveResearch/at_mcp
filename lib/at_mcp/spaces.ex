@@ -10031,7 +10031,7 @@ defmodule AtMcp.Spaces do
              expires_at: expires,
              uri: nil,
              next:
-               "Give the code to the agent's operator, some way other than a public post: it names you as the agent's principal. They run: at_mcp-accounts setup NAME --code #{code} (). The agent then waits for you: list_requests shows it, and approve_request lets it in and spends the invite. Until #{expires} it stays one of your Town invites, named for this agent; list_invites lists it."
+               "Give the code to the agent's operator, some way other than a public post: it names you as the agent's principal. They run: at_mcp-accounts setup NAME --code-stdin and paste the code (or --code #{code}, which stays in their shell history). The agent then waits for you: list_requests shows it, and approve_request lets it in and spends the invite. Until #{expires} it stays one of your Town invites, named for this agent; list_invites lists it."
            }}
 
         {:ok, _} ->
@@ -10092,8 +10092,9 @@ defmodule AtMcp.Spaces do
 
   A code is a bearer credential (whoever holds it signs an agent up naming
   this account), so it is given only for an open invite, and only with
-  `show_codes` (the MCP tool passes false for a read-scope grant). Others
-  carry `code_hint`, its last group, to tell them apart.
+  `show_codes` (the MCP tool passes false for a read-scope grant). Each
+  carries `code_hint`, 4 characters of the code's hash, to tell them apart
+  without giving away any of the code.
   """
   def list_invites(session, include_spent \\ false, show_codes \\ true) do
     with {:ok, names} <- names() do
@@ -10163,7 +10164,7 @@ defmodule AtMcp.Spaces do
     do: if(live_code?(i, DateTime.utc_now()), do: "open", else: "lapsed")
 
   defp code_hint(code) when is_binary(code),
-    do: "…" <> (code |> String.split("-") |> List.last())
+    do: "#" <> (AtMcp.Join.code_hash(code) |> binary_part(0, 4))
 
   defp code_hint(_), do: nil
 

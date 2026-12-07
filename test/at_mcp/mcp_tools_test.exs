@@ -850,9 +850,12 @@ defmodule AtMcp.MCP.ToolsTest do
       text
     end
 
-    refute text.("read") =~ "delve-town-abcde-fghij"
-    assert text.("read") =~ "…fghij"
-    assert text.("manage") =~ "delve-town-abcde-fghij"
+    # The scope as a grant gives it: an atom (`AtMcp.Grants`).
+    refute text.(:read) =~ "delve-town-abcde-fghij"
+    assert text.(:read) =~ "#abcd"
+    assert text.(:write) =~ "delve-town-abcde-fghij"
+    assert text.(:manage) =~ "delve-town-abcde-fghij"
+    # A local connection (stdio) has no grant and no scope.
     assert text.(nil) =~ "delve-town-abcde-fghij"
   end
 
