@@ -936,7 +936,7 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
     already_principal: ~L"Don't ask again: they are on this account's identity already.",
     add_principal_not_open:
-      ~L"Trying again will not help until the agent's PDS opens adding a principal to an agent that has one.",
+      ~L"Trying again will not help until the agent's PDS serves adding a principal to an agent that has one (its agent model on, its agent routes up).",
     add_principal_lapsed:
       ~L"Trying again will not help: the agent asks again (its request_principal).",
     key_request_pending:

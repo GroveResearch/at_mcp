@@ -9505,6 +9505,12 @@ defmodule AtMcp.Spaces do
                "#{who} sees it on their Agents page and in their notifications, and accepts it there (or with approve_request). Then one of this account's principals approves too: its PDS asks them. Once one does, #{who} is on this account's identity as another principal, and a principalAdded notice arrives (list_notices). Unaccepted after 7 days, it lapses. Asking someone else replaces it; get_account_context lists it while it waits."
            }}
 
+        # Filed as a join, its refusals are the join's.
+        {:error, reason} when checked.target.as_join ->
+          f = to_failure(reason)
+          said = send_request_refusal(f, who)
+          {:error, if(said.detail != f.detail, do: said, else: add_principal_refusal(f, who))}
+
         {:error, reason} ->
           {:error, add_principal_refusal(to_failure(reason), who)}
       end
@@ -10357,7 +10363,13 @@ defmodule AtMcp.Spaces do
          {:ok, records} <- inbox_records(session, me),
          {requests, declined, codes} = inbox_parts(records, me),
          requests = Enum.filter(requests, &hand_on_from_principal?(session, &1)),
-         {:ok, request} <- request_for(requests, agent, candidate),
+         {:ok, request} <-
+           request_for(
+             requests,
+             agent,
+             candidate,
+             &(endorsement(session, &1, agent) != "not_endorsed")
+           ),
          :ok <- not_declined(declined, agent) do
       {:ok,
        %{
@@ -10425,33 +10437,29 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
           final_refusal(session, f, agent, candidate, endorsed, kind)
 
-        # With the agent model off the agent's PDS doesn't serve
-        # acceptRequest at all (MethodNotImplemented, #pds-add-principal):
-        # for an addPrincipal request that is "not open there yet", and
-        # final. For a join it stays unsettled, as before.
-        {:error, %Failure{} = f} when kind == "addPrincipal" ->
-          if not_served?(f),
-            do:
-              final_refusal(
-                session,
-                %{f | detail: "NotYetSupported"},
-                agent,
-                candidate,
-                endorsed,
-                kind
-              ),
-            else: other_accept_error(f, agent)
+        # With the agent model off, or its agent routes switched off for a
+        # while (an operator's switch, a configuration problem), the agent's
+        # PDS doesn't serve acceptRequest at all (MethodNotImplemented,
+        # #pds-add-principal). For an addPrincipal request that is "not
+        # open there now", and not final: the request stays in the inbox,
+        # so the endorsement is kept for approving again. A bare 404 (a
+        # proxy, say) is said as unsettled. A join's stays as before.
+        {:error, %Failure{detail: d} = f}
+        when kind == "addPrincipal" and d in ["MethodNotImplemented", "XrpcNotSupported"] ->
+          {:error,
+           %{
+             f
+             | kind: :refused,
+               detail: :add_principal_not_open,
+               message:
+                 "Not approved: the agent's PDS doesn't serve acceptRequest now, so adding a principal to an agent that has one isn't open there (its agent model is off, or its agent routes are switched off for now). The request stays in your inbox and your endorsement is kept: approve_request again once it is open."
+           }}
 
         {:error, f} ->
           other_accept_error(f, agent)
       end
     end
   end
-
-  defp not_served?(%Failure{detail: d, status: status}),
-    do:
-      d in ["MethodNotImplemented", "XrpcNotSupported", :method_not_implemented] or
-        status in [404, 501]
 
   defp other_accept_error(f, agent) do
     case to_failure(f) do
@@ -10533,14 +10541,24 @@ defmodule AtMcp.Spaces do
   # A principal's handOn and the agent's own request can share the record
   # key in the newcomer's inbox (each in its writer's repo); the PDS then
   # acts on the handOn, so that is the one said to be approved.
-  defp request_for(requests, agent, candidate) do
+  # The PDS prefers the handOn only while its writer is a live principal:
+  # one whose endorsement of the agent is read as gone (`paired?`) leaves
+  # the agent's own request to act on. One that can't be read now may be
+  # live, and the result says which the PDS does (`shadowed_note/1`).
+  defp request_for(requests, agent, candidate, paired?) do
     matching = Enum.filter(requests, &(&1.agent == agent and &1[:candidate] == candidate))
 
     hand_on = Enum.find(matching, &(&1.kind == "handOn"))
-    shadowed = if hand_on, do: Enum.find(matching, &(&1.kind != "handOn"))
+    own = Enum.find(matching, &(&1.kind != "handOn"))
 
-    case (hand_on && put_present(hand_on, :shadowed, shadowed && shadowed.kind)) ||
-           List.first(matching) do
+    chosen =
+      cond do
+        hand_on && own && not paired?.(hand_on.writer) -> own
+        hand_on -> put_present(hand_on, :shadowed, own && own.kind)
+        true -> List.first(matching)
+      end
+
+    case chosen do
       nil ->
         {:error,
          Failure.new(:refused,

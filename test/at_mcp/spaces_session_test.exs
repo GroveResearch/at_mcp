@@ -10997,6 +10997,43 @@ defmodule AtMcp.SpacesSessionTest do
       assert next =~ "filed this as a join"
       assert_received {:send_request, %{"kind" => "addPrincipal"}}
       assert Enum.any?(remembered(), &(&1["kind"] == "join" and &1["to"] == mira))
+
+      # Filed as a join, a join's refusal is said as the join's.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_send_request,
+        {400, "AgentSignupDisabled"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_signup_disabled}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+    end
+
+    test "an addPrincipal request settles once the person is on the identity; an unknown answer isn't remembered",
+         ctx do
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      principal = "did:plc:principalxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@me => [principal]})
+
+      # A server error: its outcome unknown, so nothing is remembered.
+      Application.put_env(:at_mcp, :spaces_session_test_send_request, {503, "Unavailable"})
+
+      assert {:error, {:write_outcome_unknown, %AtMcp.Effects.Failure{kind: :indeterminate}}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert remembered() == []
+
+      Application.delete_env(:at_mcp, :spaces_session_test_send_request)
+
+      assert {:ok, %{kind: "addPrincipal"}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert [%{"kind" => "addPrincipal"}] = remembered()
+
+      # Approved: mira is on this account's identity, and it is settled.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@me => [principal, mira]})
+      assert outgoing_items(ctx) == []
+      assert remembered() == []
     end
 
     test "each of sendRequest's refusals of an addPrincipal request has its own code, and nothing is remembered",
@@ -11096,9 +11133,13 @@ defmodule AtMcp.SpacesSessionTest do
 
       for {answer, code, final?} <- [
             {{400, "RequestLapsed"}, :add_principal_lapsed, true},
-            {{501, "MethodNotImplemented"}, :add_principal_not_open, true},
             {{400, "NotYetSupported"}, :add_principal_not_open, true},
-            {{400, "KeyRequestPending"}, :key_request_pending, false}
+            # Not served: the agent model off, or its routes switched off for
+            # now. The request stays, so the endorsement does too.
+            {{501, "MethodNotImplemented"}, :add_principal_not_open, false},
+            {{400, "KeyRequestPending"}, :key_request_pending, false},
+            # A bare 404 (a proxy, say): unsettled, not "not open".
+            {{404, nil}, :accept_not_done, false}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_accept, answer)
         receive_all()
@@ -11111,6 +11152,24 @@ defmodule AtMcp.SpacesSessionTest do
         assert deleted? == final?, inspect(answer)
         if final?, do: assert(m =~ "deleted again"), else: assert(m =~ "endorsement is kept")
       end
+
+      # A principal approving the candidate: a lapse names who was to be added.
+      candidate = "did:plc:candidatexxxxxxxxxxxxxxx"
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"kind" => "addPrincipal", "candidate" => candidate})
+          ]
+        }
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :add_principal_lapsed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, candidate, nil])
+
+      assert m =~ "to add #{candidate}"
 
       # A join's lapse is still the join's: its account is being deleted.
       write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
@@ -11149,6 +11208,18 @@ defmodule AtMcp.SpacesSessionTest do
         assert_received {:agent_route, :accept, %{"agent" => @newcomer} = body}
         refute Map.has_key?(body, "candidate")
       end
+
+      # The principal offering it no longer endorses the agent: the PDS acts
+      # on the agent's own request, and so is it said.
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [hand_on, own]},
+        verify: %{principal => %{found: false}, @me => %{found: false}}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, %{status: "awaitingApproval"})
+
+      assert {:ok, %{kind: "addPrincipal", status: "awaitingApproval"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
     end
 
     test "acceptRequest's NotYetSupported and RemoteHandOnUnsupported are final: each has its code, and the endorsement this call wrote goes",
