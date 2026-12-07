@@ -258,6 +258,15 @@ defmodule AtMcp.Pairing do
   end
 
   @doc """
+  A join request's key code (`town.delve.agent.requestAgent` naming a
+  principal): the same form over `"<agent DID>|<did:key>"`, as the web
+  computes it from `getJoinStatus`. The DID is made by the server after the
+  key is fixed, so the 40-bit code can't be ground offline from the public
+  key alone, as the key-only form can once `getJoinStatus` shows the key.
+  """
+  def join_code(did, did_key), do: fingerprint(did <> "|" <> did_key)
+
+  @doc """
   A short fingerprint of a login key, for a person to compare on two
   screens: the first 8 characters of the base32 (RFC 4648, no padding) of
   the SHA-256 of its did:key string, as `XXXX-XXXX`. The web page computes

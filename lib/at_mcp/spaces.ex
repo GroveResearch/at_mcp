@@ -3319,11 +3319,25 @@ defmodule AtMcp.Spaces do
   # space:town.delve.space.feed?authority=self&action=read`, as the AppView
   # asks it), whatever space types it names.
 
-  @doc "The town AppView's OAuth client_id, whose read grants at_mcp approves."
-  def appview_client_id,
-    do:
-      Application.get_env(:at_mcp, :appview_client_id) ||
-        "https://api.delve.town/oauth/client-metadata.json"
+  @doc """
+  The town AppView's OAuth client_id, whose read grants at_mcp approves:
+  `AT_MCP_APPVIEW_CLIENT_ID`, else that of the AppView at_mcp runs with
+  when it isn't Delvetown's own (`AtMcp.Network.AppView`), else Delvetown's.
+  """
+  def appview_client_id do
+    case Application.get_env(:at_mcp, :appview_client_id) do
+      id when is_binary(id) and id != "" ->
+        id
+
+      _ ->
+        # The AppView at_mcp runs with, however it was named (the setting,
+        # derived, or the application configuration of the e2e suite and
+        # the staging harness).
+        %URI{scheme: s, host: h, port: p} = URI.parse(AtMcp.Network.appview_url())
+        port = if p == URI.default_port(s), do: "", else: ":#{p}"
+        "#{s}://#{h}#{port}/oauth/client-metadata.json"
+    end
+  end
 
   defp register_space(session, %{space: space} = params) do
     case AtMcp.ATProto.register_space(session, params) do
@@ -10100,6 +10114,25 @@ defmodule AtMcp.Spaces do
   end
 
   def signing_did_key(_method), do: {:error, :key_unreadable}
+
+  @doc """
+  A P-256 JWK's public key as a did:key (`did:key:zDna…`): its point
+  compressed, after the P-256 multicodec (`0x80 0x24`), in base58btc. The
+  key a login key file holds, made by at_mcp or elsewhere. `{:error,
+  :key_unreadable}` for anything else.
+  """
+  def jwk_did_key(%{"kty" => "EC", "crv" => "P-256", "x" => x, "y" => y})
+      when is_binary(x) and is_binary(y) do
+    with {:ok, <<x::binary-32>>} <- Base.url_decode64(x, padding: false),
+         {:ok, <<_::binary-31, last>>} <- Base.url_decode64(y, padding: false) do
+      prefix = if rem(last, 2) == 0, do: 2, else: 3
+      {:ok, "did:key:z" <> base58_encode(<<0x80, 0x24, prefix>> <> x)}
+    else
+      _ -> {:error, :key_unreadable}
+    end
+  end
+
+  def jwk_did_key(_), do: {:error, :key_unreadable}
 
   # The point compressed: `02` or `03` (y's parity) and x, from an
   # uncompressed point that is on its curve. A point already carrying its
