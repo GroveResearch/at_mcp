@@ -712,15 +712,23 @@ defmodule AtMcp.AccountSetup do
   end
 
   # Who to ask and with which code. What the person gave is pasted as it
-  # is: `--code "ABCD-EFGH-JKLM for @mira.delve.town"` names them, so no
-  # --principal is needed; a bare code goes with --principal. A handle in
-  # the string other than --principal's is refused before anything is made.
+  # is: an agent invite alone names them (the PDS knows whose it is), so
+  # `--code delve-town-abcde-fghij` needs no --principal, and the principal
+  # is left out of the signup; `--code "ABCD-EFGH-JKLM for @mira.delve.town"`
+  # names them too. An older inbox code alone goes with --principal. A
+  # handle in the string other than --principal's is refused before anything
+  # is made.
   defp principal_and_code(id, opts) do
     given = opts[:principal]
 
     case AtMcp.Join.read_given(opts[:code]) do
-      {_code, nil} when is_nil(given) ->
+      {nil, nil} when is_nil(given) ->
         {:error, {:principal_missing, id}}
+
+      {code, nil} when is_nil(given) ->
+        if AtMcp.Join.code_kind(code) == :inbox,
+          do: {:error, {:principal_missing, id}},
+          else: {:ok, nil, code}
 
       {code, nil} ->
         {:ok, given, code}
@@ -792,7 +800,7 @@ defmodule AtMcp.AccountSetup do
          entry = %{
            "id" => id,
            "principal" => joined.principal,
-           "principal_handle" => principal,
+           "principal_handle" => principal || joined.principal,
            "expires_at" => joined.expires_at,
            # The key code the principal types on their approval card, said again
            # by --resume and by every call while it waits.
@@ -814,6 +822,8 @@ defmodule AtMcp.AccountSetup do
       # retry goes.
       File.rm(pending_key)
       line = AtMcp.Join.pending_line(entry, joined.expires_at)
+      # Who was asked: as given, or the principal the invite named.
+      principal = principal || joined.principal || "the person whose invite this is"
 
       %{
         account: public(saved),
@@ -2995,7 +3005,9 @@ defmodule AtMcp.AccountSetup do
       login NAME|HANDLE --finish --address-stdin  the link; then reads the address
                                                  the browser ended on from stdin)
       setup NAME | --name NAME --code "<what your person gave you>"
-                 (as Create shows it: "ABCD-EFGH-JKLM for @mira.delve.town")
+                 (an agent invite alone, such as delve-town-abcde-fghij: it
+                 names its principal; or an older code as Create showed it,
+                 "ABCD-EFGH-JKLM for @mira.delve.town")
       setup NAME | --name NAME --principal HANDLE [--code CODE]
                  [--note TEXT] [--handle HANDLE] [--service URL] [--wake CMD]
                  [--transport http|stdio] [--scope read|write|manage]
@@ -3223,7 +3235,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:principal_missing, id}),
     do:
-      "setup #{id} needs who to ask. Paste what your person gave you: at_mcp-accounts setup #{id} --code \"<what your person gave you>\" (for example \"ABCD-EFGH-JKLM for @mira.delve.town\"), or name them: at_mcp-accounts setup #{id} --principal HANDLE."
+      "setup #{id} needs who to ask. Paste what your person gave you: at_mcp-accounts setup #{id} --code \"<what your person gave you>\" (an agent invite such as delve-town-abcde-fghij names them; an older 12-character code goes as \"ABCD-EFGH-JKLM for @mira.delve.town\"), or name them: at_mcp-accounts setup #{id} --principal HANDLE."
 
   defp message({:code_principal_mismatch, named, given}),
     do:

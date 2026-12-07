@@ -2405,10 +2405,36 @@ defmodule AtMcp.MCP.Schemas do
   defp spaces_schema(:agent_code),
     do:
       object(%{
-        "code" => nullable_string("The code, XXXX-XXXX-XXXX: shown once, only its hash is kept"),
-        "expires_at" => nullable_string(),
-        "uri" => nullable_string("The code record (its hash), in this account's agent inbox"),
+        "code" =>
+          nullable_string(
+            "The agent invite: one of this account's Town invites, naming it as principal"
+          ),
+        "expires_at" =>
+          nullable_string("When the naming lapses (7 days); the invite stays this account's"),
+        "uri" => nullable_string("Always null since agent invites: there is no code record"),
         "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_invites),
+    do:
+      object(%{
+        "invites" => %{
+          "type" => ["array", "null"],
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "code" => nullable_string("The Town invite code"),
+              "principal" =>
+                nullable_string("Who it names as the agent's principal: this account"),
+              "created_at" => nullable_string(),
+              "expires_at" => nullable_string("When the naming lapses, unless spent"),
+              "agent" => nullable_string("The agent waiting with it, or approved with it"),
+              "agent_handle" => nullable_string(),
+              "spent_at" => nullable_string("When an agent was approved with it"),
+              "state" => nullable_string("open, waiting, spent or lapsed")
+            }
+          }
+        }
       })
 
   defp spaces_schema(:agent_requests),
@@ -2427,7 +2453,10 @@ defmodule AtMcp.MCP.Schemas do
               "candidate_handle" => nullable_string(),
               "writer" => nullable_string("Who wrote the request"),
               "note" => nullable_string(),
-              "invited" => nullable_boolean("It carries one of this account's live codes"),
+              "invited" =>
+                nullable_boolean(
+                  "It carries one of this account's live codes, or joined with one of its agent invites"
+                ),
               "hosted_at" => nullable_string("The agent's PDS, from its own identity"),
               "created_at" => nullable_string(),
               "uri" => nullable_string(),

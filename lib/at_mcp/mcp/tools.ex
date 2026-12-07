@@ -18,7 +18,7 @@ defmodule AtMcp.MCP.Tools do
       AtMcp.Effects.Failure.new(:refused,
         detail: :tool_retired,
         message:
-          "create_agent is retired (removed after 2027-03-04): nothing was created. Agents now ask to join, and you approve them. make_code gives a code for the agent's operator (at_mcp-accounts setup NAME --principal YOU --code CODE); its request then shows in list_requests, and approve_request lets it in."
+          "create_agent is retired (removed after 2027-03-04): nothing was created. Agents now ask to join, and you approve them. make_code gives an agent invite for the agent's operator (at_mcp-accounts setup NAME --code CODE); its request then shows in list_requests, and approve_request lets it in."
       )
 
   def retired(:adopt_agent),

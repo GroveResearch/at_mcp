@@ -1459,7 +1459,9 @@ defmodule AtMcp.Reading do
                     :space
                   ),
                   agent_request_kind(q),
-                  if(q["invited"] == true, do: ~L"invited (it carries one of your codes)"),
+                  if(q["invited"] == true,
+                    do: ~L"invited (with one of your codes or agent invites)"
+                  ),
                   if(is_binary(q["hosted_at"]),
                     do: cat([~L"its account is at ", ident(q["hosted_at"])])
                   ),
@@ -1514,6 +1516,56 @@ defmodule AtMcp.Reading do
     do: cat([~L"a principal of it (", ident(q["writer"]), ~L") offers you its place"])
 
   defp agent_request_kind(_q), do: nil
+
+  @doc """
+  `list_invites`: this account's Town invites named for agents, one line
+  each, newest first.
+  """
+  def agent_invites(%{"invites" => invites}) when is_list(invites) do
+    lines =
+      case invites do
+        [] ->
+          [~L"No invite is named for an agent: make_code names one."]
+
+        _ ->
+          Enum.map(invites, fn i ->
+            join(
+              [
+                ident(i["code"]),
+                invite_state_line(i),
+                if(is_binary(i["created_at"]), do: cat([~L"made ", time(i["created_at"])]))
+              ],
+              :dot
+            )
+          end)
+      end
+
+    to_text(join(lines, :line))
+  end
+
+  def agent_invites(_other), do: nil
+
+  defp invite_state_line(%{"state" => "spent"} = i),
+    do: cat([~L"spent: ", invite_agent(i), ~L" was let in with it ", time(i["spent_at"])])
+
+  defp invite_state_line(%{"state" => "waiting"} = i),
+    do:
+      cat([
+        invite_agent(i),
+        ~L" signed up with it and waits for you (list_requests; approve_request spends it)"
+      ])
+
+  defp invite_state_line(%{"state" => "lapsed"} = i),
+    do: cat([~L"lapsed unused ", time(i["expires_at"]), ~L": the invite is yours again"])
+
+  defp invite_state_line(i),
+    do: cat([~L"open: no agent has used it yet; named until ", time(i["expires_at"])])
+
+  defp invite_agent(%{"agent_handle" => h} = i) when is_binary(h),
+    do: cat([~L"@", ident(h), ~L" (", ident(i["agent"]), ~L")"])
+
+  defp invite_agent(%{"agent" => a}) when is_binary(a), do: ident(a)
+  defp invite_agent(_), do: ~L"an agent"
 
   @doc """
   `list_notices`: what principals did to this account, one line each,

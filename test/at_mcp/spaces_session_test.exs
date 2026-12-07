@@ -122,10 +122,55 @@ defmodule AtMcp.SpacesSessionTest do
           end
         end
 
+      # createAgentInvite and listAgentInvites at this account's own PDS,
+      # through its own session: what was sent (the body, or the query) and
+      # the authorization scheme are told to the test; the answer is the one
+      # a test gives (:spaces_session_test_agent_invite, _invites: a map, or
+      # {status, error}); none is a PDS with its agent model off.
+      agent_invite =
+        Enum.find_value(
+          [
+            {"/xrpc/town.delve.agent.createAgentInvite", :create,
+             :spaces_session_test_agent_invite},
+            {"/xrpc/town.delve.agent.listAgentInvites", :list, :spaces_session_test_agent_invites}
+          ],
+          fn {path, what, key} ->
+            if String.contains?(url, path) do
+              raw = opts[:body] || opts[:json]
+
+              sent =
+                cond do
+                  what == :list -> URI.decode_query(URI.parse(url).query || "")
+                  is_binary(raw) or is_list(raw) -> Jason.decode!(IO.iodata_to_binary(raw))
+                  true -> Map.new(raw || %{}, fn {k, v} -> {to_string(k), v} end)
+                end
+
+              scheme = (headers["authorization"] || "") |> String.split(" ") |> hd()
+              send(owner, {:agent_invite_route, what, sent, scheme})
+
+              case Application.get_env(:at_mcp, key) do
+                nil -> {501, %{error: "MethodNotImplemented", message: "Method Not Implemented"}}
+                {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
+                %{} = answer -> {200, answer}
+              end
+            end
+          end
+        )
+
       case headers["authorization"] do
         _ when is_tuple(send_request) ->
           {status, body} = send_request
           {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
+        _ when is_tuple(agent_invite) ->
+          {status, body} = agent_invite
+
+          {:ok,
+           %{
+             status: status,
+             headers: [{"content-type", "application/json"}],
+             body: Jason.encode!(body)
+           }}
 
         _ when is_tuple(resolve_refusal) or is_tuple(profile_refusal) ->
           {status, body} = resolve_refusal || profile_refusal
@@ -8646,7 +8691,9 @@ defmodule AtMcp.SpacesSessionTest do
                [
                  "rpc:town.delve.agent.acceptRequest?aud=#{own}",
                  "rpc:town.delve.agent.sendRequest?aud=#{own}",
-                 "rpc:town.delve.agent.startAgent?aud=#{own}"
+                 "rpc:town.delve.agent.startAgent?aud=#{own}",
+                 "rpc:town.delve.agent.createAgentInvite?aud=#{own}",
+                 "rpc:town.delve.agent.listAgentInvites?aud=#{own}"
                ]
 
       refute plain =~ "aud=*"
@@ -8686,7 +8733,9 @@ defmodule AtMcp.SpacesSessionTest do
                [
                  "rpc:town.delve.agent.acceptRequest?aud=#{aud}",
                  "rpc:town.delve.agent.sendRequest?aud=#{aud}",
-                 "rpc:town.delve.agent.startAgent?aud=#{aud}"
+                 "rpc:town.delve.agent.startAgent?aud=#{aud}",
+                 "rpc:town.delve.agent.createAgentInvite?aud=#{aud}",
+                 "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
                ]
 
       # The agent inbox: its own (read, made, its reader set), its codes and
@@ -8707,7 +8756,7 @@ defmodule AtMcp.SpacesSessionTest do
       for m <- ~w(enrollKey revokeSessions deleteAgent rotatePassword),
           do: assert(scope =~ "rpc:town.delve.agent.#{m}?aud=#{aud}")
 
-      for m <- ~w(createAgent adoptAgent), do: refute(scope =~ "town.delve.agent.#{m}")
+      for m <- ~w(createAgent adoptAgent), do: refute(scope =~ "town.delve.agent.#{m}?")
       refute scope =~ "include:"
       assert scope =~ "transition:generic"
     end
@@ -10422,27 +10471,136 @@ defmodule AtMcp.SpacesSessionTest do
     defp future, do: DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
     defp past, do: DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
 
-    test "make_code makes the inbox, open to writes by anyone, and keeps only the code's hash, for 24 hours",
+    test "make_code names one of the account's Town invites for an agent with createAgentInvite, with its own session, and writes nothing in the inbox",
          ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invite, %{
+        code: "delve-town-abcd2-efgh3",
+        expiresAt: "2026-12-14T06:00:00.000Z"
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
       assert {:ok, made} = AtMcp.Effects.spaces(ctx.effects, :make_code, [])
+      assert made.code == "delve-town-abcd2-efgh3"
+      assert made.expires_at == "2026-12-14T06:00:00.000Z"
+      assert made.uri == nil
+      # No --principal: the invite names this account.
+      assert made.next =~ "at_mcp-accounts setup NAME --code delve-town-abcd2-efgh3 "
+      refute made.next =~ "--principal"
 
-      assert made.code =~
-               ~r/\A[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\z/
+      # The account's own session (DPoP), never service auth from getServiceAuth.
+      assert_received {:agent_invite_route, :create, sent, "DPoP"}
+      assert sent == %{}
+      refute Enum.any?(receive_requests(), &(&1 =~ "lxm=town.delve.agent.createAgentInvite"))
 
-      [create] = for %{"method" => "space.create"} = c <- calls(ctx.log), do: c["params"]
-      assert create["type"] == "town.delve.agent.inbox"
-      assert create["publicWrite"] == true and create["policy"] == "member"
+      # Nothing of its own in the agent inbox.
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
 
-      [write] = for %{"method" => "space.records.create"} = c <- calls(ctx.log), do: c["params"]
-      assert write["space"] == @my_inbox
-      assert write["collection"] == "town.delve.agent.code"
-      assert write["record"]["codeHash"] == AtMcp.Join.code_hash(made.code)
-      refute inspect(write) =~ String.replace(made.code, "-", "")
+    test "make_code's refusals each have their own code and words; nothing is written",
+         ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
 
-      {:ok, created, _} = DateTime.from_iso8601(write["record"]["createdAt"])
-      {:ok, expires, _} = DateTime.from_iso8601(write["record"]["expiresAt"])
-      assert DateTime.diff(expires, created) == 24 * 3600
-      assert made.next =~ "--code #{made.code}"
+      for {answer, code, words} <- [
+            {{400, "NoInviteAvailable"}, :no_invite_available, "no Town invite free"},
+            {{403, "RootCredentialRequired"}, :root_credential_required, "never an app password"},
+            {{429, "RateLimitExceeded"}, :rate_limited, "limiting agent invites"},
+            {nil, :agent_invites_not_served, "agent model is off"}
+          ] do
+        if answer,
+          do: Application.put_env(:at_mcp, :spaces_session_test_agent_invite, answer),
+          else: Application.delete_env(:at_mcp, :spaces_session_test_agent_invite)
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :make_code, []),
+               inspect(answer)
+
+        assert m =~ "No invite was named: "
+        assert m =~ words
+      end
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
+
+    test "list_invites lists the agent invites with where each stands, spent ones when asked",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
+        invites: [
+          %{
+            code: "delve-town-aaaa2-bbbb3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future()
+          },
+          %{
+            code: "delve-town-cccc2-dddd3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: @newcomer
+          },
+          %{
+            code: "delve-town-eeee2-ffff3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: "did:plc:approvedxxxxxxxxxxxxxxxx",
+            spentAt: past()
+          },
+          %{code: "delve-town-gggg2-hhhh3", principal: @me, createdAt: past(), expiresAt: past()}
+        ]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+
+      assert {:ok, %{invites: invites}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+
+      assert Enum.map(invites, & &1.state) == ["open", "waiting", "spent", "lapsed"]
+      assert Enum.at(invites, 1).agent == @newcomer
+      assert_received {:agent_invite_route, :list, params, "DPoP"}
+      refute Map.has_key?(params, "includeSpent")
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [true])
+      assert_received {:agent_invite_route, :list, %{"includeSpent" => "true"}, _}
+    end
+
+    test "list_requests marks a join made with one of this account's agent invites as invited",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
+        invites: [
+          %{
+            code: "delve-town-cccc2-dddd3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: @newcomer
+          },
+          %{
+            code: "delve-town-aaaa2-bbbb3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future()
+          }
+        ]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+      other = "did:plc:uninvitedagentxxxxxxxxxx"
+
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer), join_request(other)]}})
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      by_agent = Map.new(listed.requests, &{&1.agent, &1})
+      assert by_agent[@newcomer].invited == true
+      assert by_agent[other].invited == false
+      # One invite open, besides the one the newcomer waits with.
+      assert listed.codes_live == 1
+
+      # A PDS without agent invites: listed from the inbox alone.
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_invites)
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert Enum.all?(listed.requests, &(&1.invited == false))
     end
 
     test "list_requests believes a request only from the agent it names, leaves out declined agents, and marks those with a live code of this account's",

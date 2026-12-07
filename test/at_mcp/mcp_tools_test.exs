@@ -468,6 +468,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"list_notices", %{}},
     {"make_code", %{}},
     {"list_requests", %{}},
+    {"list_invites", %{}},
     {"approve_request", %{"agent" => "did:plc:agent"}},
     {"decline_request", %{"agent" => "did:plc:agent"}},
     {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
@@ -668,6 +669,7 @@ defmodule AtMcp.MCP.ToolsTest do
     "get_principals" => :principals,
     "list_notices" => :agent_notices,
     "list_requests" => :agent_requests,
+    "list_invites" => :agent_invites,
     "get_my_agents" => :my_agents,
     "get_account_context" => :account_context,
     "get_agent_handoff_offers" => :agent_handoff_offers

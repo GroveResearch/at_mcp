@@ -1,7 +1,8 @@
 defmodule AtMcp.JoinTest do
   @moduledoc """
   An agent joining by asking its principal (`AtMcp.Join`, `at_mcp-accounts
-  setup NAME --principal HANDLE [--code CODE]`, `--resume`, `--cancel`): the
+  setup NAME --code INVITE` or `setup NAME --principal HANDLE [--code
+  CODE]`, `--resume`, `--cancel`): the
   code's format and hash, the signup's body and proof, every named refusal,
   the account saved as waiting, and the gate that keeps a waiting account
   from signing in. The helper, the PDS's reads and the signup's POST are
@@ -337,6 +338,8 @@ defmodule AtMcp.JoinTest do
           {400, "InvalidTosSignature", :invalid_tos_signature},
           {400, "AgentDeclined", :agent_declined},
           {400, "AgentSignupDisabled", :agent_signup_disabled},
+          {400, "PrincipalMismatch", :principal_mismatch},
+          {400, "InviteRequired", :invite_required},
           {503, "ReplayCheckUnavailable", :replay_check_unavailable},
           {429, "RateLimitExceeded", :rate_limited},
           {429, nil, :rate_limited},
@@ -360,6 +363,103 @@ defmodule AtMcp.JoinTest do
 
       assert m =~ "Run the same setup command again"
     end
+  end
+
+  # --- agent invites (createAgentInvite) ---
+
+  @invite "delve-town-abcd2-efgh3"
+
+  test "codes are told apart: an inbox code, a Town invite, or neither" do
+    assert Join.code_kind("ABCD-EFGH-JKMN") == :inbox
+    assert Join.code_kind("abcdefghjkmn") == :inbox
+    assert Join.code_kind(@invite) == :invite
+    assert Join.code_kind("  " <> @invite <> " ") == :invite
+    assert Join.code_kind("bsky-app-abc23-567xy") == :invite
+
+    for not_one <- ["not-a-code", "delve-town-abcd1-efgh3", "abcde-fghij x", "", nil] do
+      assert Join.code_kind(not_one) == :invalid, inspect(not_one)
+    end
+
+    # An invite goes as written (the PDS matches Town invites as issued); an
+    # inbox code normalized. The hash is over the normalized code either way.
+    assert Join.code_to_send(" " <> @invite) == @invite
+    assert Join.code_to_send("abcd-efgh-jkmn") == "ABCDEFGHJKMN"
+
+    assert Join.code_hash(@invite) ==
+             Base.url_encode64(:crypto.hash(:sha256, "DELVETOWNABCD2EFGH3"), padding: false)
+  end
+
+  test "an agent invite alone: no principal in the body or the proof, the invite as written, its hash in the proof; the principal read back from the join status" do
+    status = {:ok, %{"status" => "pendingApproval", "principal" => @principal}}
+
+    assert {:ok, joined} =
+             signup(%{principal: nil, code: @invite}, fakes(status: status))
+
+    assert joined.principal == @principal
+    assert joined.status == "pendingApproval"
+    msgs = drain()
+    assert {:proved, proof} = Enum.find(msgs, &match?({:proved, _}, &1))
+    refute Map.has_key?(proof, :principal)
+    assert proof.codeHash == Join.code_hash(@invite)
+    assert {:posted, _, body} = Enum.find(msgs, &match?({:posted, _, _}, &1))
+    refute Map.has_key?(body, "principal")
+    assert body["code"] == @invite
+    # Nothing resolved: no principal was given.
+    refute Enum.any?(msgs, &match?({:looked, _}, &1))
+    assert Enum.any?(msgs, &match?({:join_status, %{"did" => @agent}}, &1))
+  end
+
+  test "an agent invite with --principal sends both, and a mismatch is said plainly" do
+    assert {:ok, _} = signup(%{code: @invite}, fakes())
+    assert {:posted, _, body} = Enum.find(drain(), &match?({:posted, _, _}, &1))
+    assert body["principal"] == @principal and body["code"] == @invite
+
+    assert {:error, %Failure{detail: :principal_mismatch, message: m}} =
+             signup(
+               %{code: @invite},
+               fakes(answer: {:error, {:http, 400, %{"error" => "PrincipalMismatch"}}})
+             )
+
+    assert m =~ "Leave --principal"
+  end
+
+  test "a plain Town invite (the PDS answers active) isn't taken as a join: said, and the key kept" do
+    answer =
+      {:ok, %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-07T00:00:00Z"}}
+
+    key_file = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+
+    assert {:error, %Failure{kind: :refused, detail: :plain_invite_signup, message: m}} =
+             signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+
+    assert m =~ "plain Town invite"
+    assert m =~ key_file
+    assert File.exists?(key_file)
+  end
+
+  test "setup --code with an agent invite alone needs no --principal and says who was asked",
+       %{path: path} do
+    status = {:ok, %{"status" => "pendingApproval", "principal" => @principal}}
+
+    args = ["--file", path, "setup", "scout", "--service", @service, "--code", @invite]
+
+    assert {:ok, result} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(status: status), release_root: nil)
+
+    assert result.principal == @principal
+    assert result.message =~ "Asked #{@principal} to let @scout.example in, with their code"
+    assert_received {:posted, _url, %{"code" => @invite} = body}
+    refute Map.has_key?(body, "principal")
+    assert %{"principal" => @principal} = AtMcp.Join.Pending.get(@agent)
+  end
+
+  test "setup --code with an older inbox code alone still needs --principal", %{path: path} do
+    args = ["--file", path, "setup", "scout", "--service", @service, "--code", "ABCD-EFGH-JKMN"]
+
+    assert {:error, {:principal_missing, "scout"}} =
+             AtMcp.AccountSetup.execute(args, pairing: fakes(), release_root: nil)
+
+    refute Enum.any?(drain(), &match?({:posted, _, _}, &1))
   end
 
   test "a principal's handle the PDS can't resolve is looked up at the AppView" do
