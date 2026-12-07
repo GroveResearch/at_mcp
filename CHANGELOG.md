@@ -7,6 +7,18 @@ itself.
 
 ## Unreleased
 
+## 0.4.13
+
+- A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
+  - It is `refresh_unknown` (`retry: after`, the request not sent), the session stays on disk, and the helper logs why.
+  - For 15 seconds after one, this process sends no other refresh of that account, so a burst of calls doesn't present the same token again. The next call after that shows whether the session goes on.
+  - A forced refresh sends one refresh, not two.
+  - The refresh lock's owner keeps it fresh while it works. A live owner's lock is no longer taken over because the wall clock jumped across a pause, nor while its owner is paused (up to 10 minutes), and two waiters can't both take over one lock.
+  - With a login key, the next refresh after three in a row with no answer logs in again instead, at most once per 10 minutes.
+  - A refresh the server really refused (its token spent) still ends the session, but now the helper logs it with why, including an earlier refresh that got no answer. `oauth.status` keeps when and why (`lost`), and the account is told its session ended, when and why, instead of "it has none".
+  - If a refresh's answer is lost after the PDS rotated the token, the new token can't be recovered: that session still ends at the next refresh. Only a replay window at the PDS would prevent that.
+- `at_mcp-accounts login` while the service runs no longer gives a session the service spoils. The service's open spaces kept the old session's DPoP key, the PDS refused it, and the OAuth client then deleted the new session. Open spaces are now dropped when the account's session changes on disk.
+
 ## 0.4.12
 
 - **at_mcp pointed at a test or staging copy of Delvetown no longer sends that copy's AppView calls to Delvetown's production AppView.**
