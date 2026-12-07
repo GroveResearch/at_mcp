@@ -16,13 +16,21 @@
 // whole pause on resume and every held lock looks old, while its owner (a
 // refresh still waiting for its answer) touches it again within
 // HEARTBEAT_MS. Waiting is timed on the monotonic clock for the same reason.
+// STALE_MS is long (10 minutes) because a live owner that has stopped
+// touching its lock is far more often paused (SIGSTOP, a suspended
+// container, a debugger) than a reused pid: a paused owner resumes and
+// finishes its refresh, and a waiter that took its lock over meanwhile
+// would present the same refresh token again, which the PDS answers as a
+// replay by ending the session (story 479 case 4, run 47764026631: every
+// at_mcp process paused 70 s). A reused pid only delays a takeover by that
+// long; a dead owner's lock is taken over at once.
 // A lock that can't be read (left by an older helper that wrote its lock in
 // place) is taken over once UNREADABLE_MS have passed.
 import { randomBytes } from 'node:crypto'
 import { link, mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const STALE_MS = 60_000
+const STALE_MS = 10 * 60_000
 const HEARTBEAT_MS = 5_000
 const QUIET_MS = 3 * HEARTBEAT_MS
 const WAIT_MS = 30_000

@@ -124,6 +124,22 @@ test("a live owner's lock that looks old by the wall clock (a paused machine) is
   assert.equal(JSON.parse(await readFile(file, 'utf8')).token, 'owner')
 })
 
+test('a live owner paused for 70 s keeps its lock: no takeover before STALE_MS (10 minutes), whatever a waiter watches', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lock-'))
+  const name = 'oauth:paused'
+  const file = join(dir, lockFileName(name))
+  // Held by this live process, untouched for 70 s: its owner is paused.
+  await writeFile(file, JSON.stringify({ pid: process.pid, token: 'paused', at: Date.now() - 70_000 }))
+  const then = new Date(Date.now() - 70_000)
+  await utimes(file, then, then)
+  // The default STALE_MS; a short quiet watch and wait, so the test is quick.
+  await assert.rejects(
+    withFileLock(dir, name, async () => 'taken', { heartbeatMs: 20, quietMs: 100, waitMs: 600 }),
+    (err: Error) => err.name === 'LockTimeout',
+  )
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).token, 'paused')
+})
+
 test("a live pid's lock nobody touches (a pid reused after its owner died) is taken over once it has stayed quiet", async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lock-'))
   const name = 'oauth:z'
