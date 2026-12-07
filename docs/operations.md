@@ -1069,7 +1069,24 @@ To run at_mcp against a staging or test copy of Delvetown (its own PDS, web
 app, AppView, group host and PLC directory) without anything reaching
 production, use a separate installation (its own environment file, accounts
 file and state folder, as in [Run a second installation](#run-a-second-installation)),
-and in its environment file:
+and in its environment file. All of it at once, with the copy's hosts in
+place of the capitals:
+
+```sh
+AT_MCP_NETWORK=delve
+AT_MCP_WEB_ORIGIN=https://WEB
+AT_MCP_GROUP_HOST=https://GROUPS
+AT_MCP_PLC_URL=https://PLC
+# Only if WEB serves no settings.json naming the copy's AppView:
+# AT_MCP_APPVIEW=did:web:APPVIEW-HOST
+# Optional, to check afterwards that nothing reached production:
+# AT_MCP_REQUEST_LOG=/path/requests.jsonl
+```
+
+and the account's PDS on the command that adds it: `setup NAME --principal
+HANDLE --service https://PDS`, `add NAME --service https://PDS`, or, for
+`at_mcp-stdio`, `AT_MCP_SERVICE=https://PDS`. Leave out any of the others and that
+part goes to production's (an AppView it can't find stops the start instead). Each, with why:
 
 1. `AT_MCP_NETWORK=delve`: only `pds.delve.town` is detected as delve, so a
    test copy's PDS needs it said.

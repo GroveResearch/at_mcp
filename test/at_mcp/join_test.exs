@@ -1237,7 +1237,7 @@ defmodule AtMcp.JoinTest do
     {:ok, held} = AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false)
 
     try do
-      assert {:error, :pairing_busy} =
+      assert {:error, {:pairing_busy, "scout", nil}} =
                AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes())
 
       refute Enum.any?(drain(), &match?({:generated, _}, &1))
@@ -1247,5 +1247,37 @@ defmodule AtMcp.JoinTest do
 
     assert {:ok, _} =
              AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
+  end
+
+  # #491: a setup whose caller gave up on it (a tool's timeout that ended
+  # only the shell) keeps waiting; the next one names it and how to stop it.
+  test "a second setup names the process still waiting, and how to stop it", %{path: path} do
+    lock = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json.lock")
+    File.mkdir_p!(Path.dirname(lock))
+    {:ok, held} = AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false)
+    File.write!(lock, "4242 2026-12-07T22:30:00Z\n")
+
+    try do
+      assert {:error,
+              {:pairing_busy, "scout", %{pid: "4242", since: "2026-12-07T22:30:00Z"}} = reason} =
+               AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes())
+
+      said = AtMcp.AccountSetup.message_for(reason)
+      assert said =~ "setup scout is already running, as process 4242"
+      assert said =~ "kill 4242"
+      refute said =~ "Try again"
+    after
+      AtMcp.NativeLock.unflock(held)
+    end
+  end
+
+  test "a running setup writes its own process into the signup's lock", %{path: path} do
+    lock = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json.lock")
+
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
+
+    assert [pid, _since] = lock |> File.read!() |> String.trim() |> String.split(" ")
+    assert pid == System.pid()
   end
 end

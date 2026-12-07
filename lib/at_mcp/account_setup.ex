@@ -732,13 +732,14 @@ defmodule AtMcp.AccountSetup do
       {:ok, held} ->
         try do
           File.chmod(lock, 0o600)
+          mark_holder(lock)
           sign_up_locked(id, opts, dependencies)
         after
           AtMcp.NativeLock.unflock(held)
         end
 
       {:error, :eagain} ->
-        {:error, :pairing_busy}
+        {:error, {:pairing_busy, id, holder(lock)}}
 
       _ ->
         {:error, :pairing_state_unreadable}
@@ -1112,10 +1113,31 @@ defmodule AtMcp.AccountSetup do
         end
 
       {:error, :eagain} ->
-        {:error, :pairing_busy}
+        {:error, {:pairing_busy, id, holder(lock)}}
 
       _ ->
         {:error, :pairing_state_unreadable}
+    end
+  end
+
+  # Who holds a signup's lock: the OS process of the at_mcp-accounts command
+  # waiting for its principal, written in the lock file once it holds it.
+  # A command whose caller gave up on it (a tool's timeout that ended only
+  # the shell, #491) keeps waiting, up to its whole wait; a second setup
+  # names it, so the operator can wait for it or stop it, instead of being
+  # told only to try again.
+  defp mark_holder(lock) do
+    since = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    File.write(lock, "#{System.pid()} #{since}\n")
+  end
+
+  defp holder(lock) do
+    with {:ok, text} <- File.read(lock),
+         [pid, since] <- String.split(String.trim(text), " ", parts: 2),
+         {_, ""} <- Integer.parse(pid) do
+      %{pid: pid, since: since}
+    else
+      _ -> nil
     end
   end
 
@@ -3240,6 +3262,12 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_busy),
     do: "Another at_mcp-accounts command is working on this pairing. Try again."
+
+  defp message({:pairing_busy, id, %{pid: pid, since: since}}),
+    do:
+      "setup #{id} is already running, as process #{pid} since #{since}, waiting for the principal; a command whose terminal or tool gave up on it keeps running. Its link and code still work. Wait for it, or stop it (kill #{pid}) and run the same setup again, which takes up the same key."
+
+  defp message({:pairing_busy, _id, nil}), do: message(:pairing_busy)
 
   defp message({:found_but_stopped, "setup", id, handle, did, key_file}),
     do:
