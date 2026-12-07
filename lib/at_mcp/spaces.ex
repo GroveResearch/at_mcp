@@ -1014,7 +1014,7 @@ defmodule AtMcp.Spaces do
     with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
       for k <- skipped do
         Logger.warning(
-          "reading #{space}: skipped writer #{k["repo"]} at #{k["host"] || "an unknown host"} (#{k["error"]})"
+          "reading #{space}: skipped writer #{one_line(k["repo"])} at #{one_line(k["host"] || "an unknown host")} (#{one_line(k["error"])})"
         )
       end
     end
@@ -1022,30 +1022,58 @@ defmodule AtMcp.Spaces do
     result
   end
 
+  # A writer's DID, host and error are anyone's: kept to one bounded line
+  # (the helper bounds them too).
+  defp one_line(text) when is_binary(text),
+    do:
+      text
+      |> String.replace(
+        ~r/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]+/u,
+        " "
+      )
+      |> String.slice(0, 200)
+
+  defp one_line(other), do: one_line(inspect(other))
+
   defp gaps(read) do
+    count = fn key -> if is_integer(read[key]), do: read[key], else: 0 end
     skipped = if is_list(read["skipped"]), do: length(read["skipped"]), else: 0
-    unread = if is_integer(read["unread"]), do: read["unread"], else: 0
-    %{skipped: skipped, unread: unread}
+    %{skipped: skipped, unread: count.("unread"), capped: count.("capped")}
   end
 
-  defp unread_writers(%{skipped: 0, unread: 0}), do: %{}
+  defp unread_writers(%{skipped: 0, unread: 0, capped: 0}), do: %{}
 
-  defp unread_writers(%{skipped: skipped, unread: unread}) do
+  defp unread_writers(%{skipped: skipped, unread: unread, capped: capped}) do
     n = skipped + unread
 
     parts =
       [
-        if(skipped > 0, do: "#{skipped} whose host refused or didn't answer"),
+        if(skipped > 0,
+          do:
+            "#{skipped} that couldn't be read (an identity that doesn't resolve, a host that refused or didn't answer, or a repository that didn't verify)"
+        ),
         if(unread > 0, do: "#{unread} past the 50 newest, which one listing reads")
       ]
       |> Enum.reject(&is_nil/1)
       |> Enum.join(", and ")
 
-    %{
-      unread_writers: n,
-      unread_note:
-        "#{n} of the inbox's writers couldn't be read (#{parts}), so an invite from them isn't listed. Anyone can write in an inbox, so these are often not groups; an invite from a real group also reaches get_notifications. The rest are listed as read."
-    }
+    note =
+      [
+        if(n > 0,
+          do:
+            "#{n} of the inbox's writers weren't read (#{parts}), so an invite from them isn't listed."
+        ),
+        if(capped > 0,
+          do:
+            "#{capped} #{if capped == 1, do: "writer has", else: "writers have"} more records than one listing takes from a writer (5), so only its first are listed."
+        ),
+        "Anyone can write in an inbox, so these are often not groups; an invite from a real group also reaches get_notifications. The rest are listed as read."
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    %{unread_writers: n, unread_note: note}
+    |> then(&if(capped > 0, do: Map.put(&1, :capped_writers, capped), else: &1))
   end
 
   # The newest invite from `group` waiting in the inbox, or nil.

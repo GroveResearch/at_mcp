@@ -14,6 +14,7 @@ import {
   personalspace,
   type SpaceReader,
 } from '@atproto/lex-space'
+import { XrpcResponseError } from '@atproto/lex-client'
 import { createDidResolver, DidCacheMemory } from '@atproto-labs/did-resolver'
 import { createHash } from 'node:crypto'
 import { classify } from './classify.ts'
@@ -315,6 +316,7 @@ export class Spaces {
         ? await readWriters(s as unknown as WriterSource, {
             maxWriters,
             timeoutMs,
+            limit,
             hostOf: (repo) => this.#hostOf(repo, false),
           })
         : undefined
@@ -339,7 +341,7 @@ export class Spaces {
         })
       }
       if (!read) return { records, more }
-      return { records, more, writers: read.writers, skipped: read.skipped, unread: read.unread }
+      return { records, more: more || read.capped > 0, writers: read.writers, skipped: read.skipped, unread: read.unread, capped: read.capped }
     })
   }
 
@@ -503,10 +505,17 @@ export type WriterSource = {
  * (#at-mcp-cold-path, muse's inbox, 2026-12-07). The newest writers come
  * first; the rest are counted (`unread`), not fetched.
  */
-export const UNTRUSTED_READ = { maxWriters: 50, perWriterMs: 8_000, timeoutMs: 15_000, concurrency: 4 }
+export const UNTRUSTED_READ = { maxWriters: 50, perWriter: 5, perWriterMs: 8_000, hostLookupMs: 2_000, timeoutMs: 15_000, concurrency: 4 }
 
 // A writer lex-space's allRecords skips too: its repo holds nothing readable.
 const GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated']
+
+// Only valid records are kept, at most `perWriter` of each writer: a writer
+// is anyone, and the newest are read first, so one writer serving hundreds of
+// records must not fill the read's `limit` and push real groups' invites out
+// (security review of #508). A writer with more is counted (`capped`), and
+// the read says so (`more`). Each repo is dropped once its records are taken,
+// so at most `concurrency` repos are held at once.
 
 /**
  * Reads each writer of a space on its own, as lex-space's allRecords does
@@ -524,9 +533,21 @@ export async function readWriters(
     maxWriters = UNTRUSTED_READ.maxWriters,
     timeoutMs = UNTRUSTED_READ.timeoutMs,
     perWriterMs = UNTRUSTED_READ.perWriterMs,
+    perWriter = UNTRUSTED_READ.perWriter,
+    hostLookupMs = UNTRUSTED_READ.hostLookupMs,
     concurrency = UNTRUSTED_READ.concurrency,
+    limit = Infinity,
     hostOf = async () => undefined,
-  }: { maxWriters?: number; timeoutMs?: number; perWriterMs?: number; concurrency?: number; hostOf?: (repo: string) => Promise<string | undefined> } = {},
+  }: {
+    maxWriters?: number
+    timeoutMs?: number
+    perWriterMs?: number
+    perWriter?: number
+    hostLookupMs?: number
+    concurrency?: number
+    limit?: number
+    hostOf?: (repo: string) => Promise<string | undefined>
+  } = {},
 ) {
   const deadline = AbortSignal.timeout(timeoutMs)
   // A repo listed again was updated while listing: its last entry is current.
@@ -540,6 +561,7 @@ export async function readWriters(
   const queue = all.reverse().slice(0, maxWriters)
   const skipped: { repo: string; host?: string; error: string }[] = []
   const records: ReadRecord[] = []
+  let capped = 0
   let unread = all.length - queue.length
   while (queue.length) {
     if (deadline.aborted) {
@@ -551,11 +573,29 @@ export async function readWriters(
       batch.map(async (repo) => {
         try {
           const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
-          for (const r of snap.records) records.push({ ...r, repo, ...classifyRecord(s, r.collection, r.record) })
+          let kept = 0
+          for (const r of snap.records) {
+            const c = classifyRecord(s, r.collection, r.record)
+            if (!c.valid) continue
+            if (kept === perWriter) {
+              capped++
+              break
+            }
+            kept++
+            records.push({ ...r, repo, ...c })
+          }
         } catch (err) {
           const code = (err as { error?: unknown }).error
-          if (typeof code === 'string' && GONE.includes(code)) return
-          const host = await hostOf(repo).catch(() => undefined)
+          if (err instanceof XrpcResponseError && typeof code === 'string' && GONE.includes(code)) return
+          // A DID that didn't resolve has no host to look up; any other
+          // lookup is held to its own short wait and the read's deadline.
+          const didFailed = typeof (err as { code?: unknown }).code === 'string' && String((err as { code: string }).code).startsWith('did-')
+          const host = didFailed || deadline.aborted
+            ? undefined
+            : await Promise.race([
+                hostOf(repo).catch(() => undefined),
+                new Promise<undefined>((done) => setTimeout(done, hostLookupMs, undefined)),
+              ])
           // A writer's DID document and host are anyone's to write: what
           // they say is bounded and kept to one line before it is logged.
           skipped.push({ repo, host: host === undefined ? undefined : oneLine(host), error: oneLine(describe(err)) })
@@ -563,7 +603,9 @@ export async function readWriters(
       }),
     )
   }
-  return { records, writers: all.length, skipped, unread }
+  // Newest writers first; within the cap of valid records per writer, the
+  // read's limit can be reached only by maxWriters × perWriter records.
+  return { records: records.slice(0, limit), writers: all.length, skipped, unread, capped: capped + Math.max(0, records.length - limit) }
 }
 
 function classifyRecord(s: WriterSource, collection: string, value: unknown): { valid: boolean; record: unknown; error?: unknown } {
@@ -579,8 +621,11 @@ function classifyRecord(s: WriterSource, collection: string, value: unknown): { 
   return r.success ? { valid: true, record: r.value } : { valid: false, record: value, error: r.reason }
 }
 
+// Control characters (C0, DEL, C1), line and paragraph separators, and
+// bidirectional overrides and isolates: what could split a log line or make
+// it read other than it is.
 function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 200)
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').slice(0, 200)
 }
 
 // What a writer's host said, short: its XRPC error and status, or the kind of failure.
