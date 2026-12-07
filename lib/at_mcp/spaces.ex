@@ -1535,7 +1535,7 @@ defmodule AtMcp.Spaces do
           else: :not_member
 
       {:error, %Failure{detail: detail}} = error
-      when detail in [:no_group_host, :group_host_unreachable, :group_unresolvable] ->
+      when detail in [:no_group_host, :group_host_unreachable, :host_refused, :group_unresolvable] ->
         error
 
       _ ->
@@ -1816,7 +1816,7 @@ defmodule AtMcp.Spaces do
         end
 
       {:error, %Failure{detail: detail}} = error
-      when detail in [:group_host_unreachable, :group_unresolvable] ->
+      when detail in [:group_host_unreachable, :host_refused, :group_unresolvable] ->
         error
 
       _ ->
@@ -1966,9 +1966,10 @@ defmodule AtMcp.Spaces do
       end
 
     # A refusal (an address the guard won't fetch, a name DNS doesn't have)
-    # stays one: trying again won't change it.
+    # stays one: trying again won't change it. The guard's refusal keeps its
+    # own code, `host_refused`, whichever guard made it (#473).
     Failure.new(if(f.kind == :refused, do: :refused, else: :indeterminate),
-      detail: :group_host_unreachable,
+      detail: if(f.detail == :host_refused, do: :host_refused, else: :group_host_unreachable),
       message:
         "at_mcp couldn't reach the group host of #{group}#{where}: #{String.trim_trailing(f.message || "it didn't answer", ".")}. Nothing was sent, and this says nothing about whether this account is a member." <>
           if(f.kind == :refused, do: "", else: " Trying again is safe."),
@@ -3360,7 +3361,16 @@ defmodule AtMcp.Spaces do
   # the AppView's client asking for exactly the read scope. Until grants are
   # on in the AppView, it never answers `grantNeeded`, and nothing changes.
 
-  @inbox_grant "atproto space:org.atgrp.inbox?authority=self&action=read"
+  # The inbox grants at_mcp approves for the AppView: the invite inbox's
+  # read alone, or one grant for both of an agent's inboxes (AppView
+  # #520/#528). The helper compares each as a set of scopes, in any order,
+  # and approves only a request asking exactly one of them, from the
+  # AppView's own client: never a superset, never other parameters.
+  @inbox_grants [
+    "atproto space:org.atgrp.inbox?authority=self&action=read",
+    "atproto space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read"
+  ]
+
   # A group's grant is checked as it is asked (getAuthorization): read alone
   # (`atproto space:org.atgrp.members?authority=self&action=read
   # space:town.delve.space.feed?authority=self&action=read`, as the AppView
@@ -3504,7 +3514,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :no_login_key,
            message:
-             "The town AppView asks to read this account's invite inbox, and only the account's login key can approve it here; it has none in at_mcp."
+             "The town AppView asks to read this account's inboxes (its invite inbox, and an agent's own inbox), and only the account's login key can approve it here; it has none in at_mcp."
          )}
 
       key_file ->
@@ -3514,7 +3524,7 @@ defmodule AtMcp.Spaces do
                  account: did,
                  authorizationUrl: url,
                  clientId: appview_client_id(),
-                 scope: @inbox_grant
+                 scopes: @inbox_grants
                }) do
           # The AppView reads the inbox through the grant from now on,
           # also while at_mcp isn't running: get_group_invites says so.
@@ -5402,7 +5412,7 @@ defmodule AtMcp.Spaces do
 
           # The group's host can't be found or reached: said as that.
           {:error, %Failure{detail: detail}} = error
-          when detail in [:group_host_unreachable, :group_unresolvable] ->
+          when detail in [:group_host_unreachable, :host_refused, :group_unresolvable] ->
             error
 
           other ->
@@ -7073,7 +7083,7 @@ defmodule AtMcp.Spaces do
               :transport,
               :no_such_host,
               :connection_refused,
-              :address_refused,
+              :host_refused,
               :answer_too_large,
               :dns_unavailable
             ],

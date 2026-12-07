@@ -373,6 +373,11 @@ export class OAuthSessions {
     expected: {
       clientId: string
       scope: string
+      /**
+       * Other scopes the request may ask instead of `scope`, each compared
+       * as a set (`sameScopes`): exactly one of them, never a superset.
+       */
+      orScopes?: string[]
       account: string
       /** The exact redirect, for this helper's own client. */
       redirectUri?: string
@@ -420,7 +425,8 @@ export class OAuthSessions {
       } catch {}
       if (origin !== expected.redirectOrigin) mismatches.push('redirect_uri')
     }
-    if (typeof req.scope !== 'string' || !sameScopes(req.scope, expected.scope)) mismatches.push('scope')
+    const allowed = [expected.scope, ...(expected.orScopes ?? [])]
+    if (typeof req.scope !== 'string' || !allowed.some((s) => sameScopes(req.scope as string, s))) mismatches.push('scope')
     // Signing in by key alone (`account` is the PDS's URL, as pairing does
     // before the account's DID is known): the PDS finds the account from the
     // key, so the request must name no account at all.
@@ -486,7 +492,8 @@ export class OAuthSessions {
    * app's read grant, such as the town AppView's on the account's inbox)
    * with the account's login key: the same preview, check and signed
    * fetch as its own sign-in. Nothing is signed unless the preview names
-   * exactly `clientId`, exactly `scope`, this account, and a redirect on
+   * exactly `clientId`, exactly one of `scope` / `scopes` (each compared
+   * as a set, never a superset), this account, and a redirect on
    * `clientId`'s own origin. Then the redirect is fetched, so the app's
    * callback gets its code.
    */
@@ -496,7 +503,15 @@ export class OAuthSessions {
     authorizationUrl,
     clientId,
     scope,
-  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope: string }) {
+    scopes,
+  }: { keyFile: string; account: string; authorizationUrl: string; clientId: string; scope?: string; scopes?: string[] }) {
+    // The scopes at_mcp approves for this app: `scope`, or any one of
+    // `scopes`, each exactly (as a set, in any order). An empty one would
+    // match an empty preview: never taken.
+    const allowed = [scope, ...(Array.isArray(scopes) ? scopes : [])].filter(
+      (s): s is string => typeof s === 'string' && s.trim() !== '',
+    )
+    if (allowed.length === 0) throw refused('preview_mismatch', 'no scope to approve was given; nothing was signed', { mismatches: ['scope'] })
     const url = new URL(authorizationUrl)
     if (url.searchParams.get('client_id') !== clientId) {
       throw refused('preview_mismatch', 'the request is not from the app at_mcp approves; nothing was signed', {
@@ -506,7 +521,8 @@ export class OAuthSessions {
     const key = await loadKey(keyFile)
     const location = await this.approve(url, key, {
       clientId,
-      scope,
+      scope: allowed[0],
+      orScopes: allowed.slice(1),
       account,
       redirectOrigin: new URL(clientId).origin,
     })
@@ -842,6 +858,20 @@ export class OAuthSessions {
       this.config.log('warning', 'whether the session was revoked could not be checked', { did, cause: (err as Error).message })
       return 'unknown'
     }
+  }
+
+  /**
+   * Whether `origin` is the PDS of an account this helper holds a session
+   * for: its own PDS, resolved from its DID when it signed in (the session's
+   * `aud`), so the operator's, not one a stranger's DID document named.
+   */
+  async isOwnService(origin: string): Promise<boolean> {
+    for (const saved of await this.sessions.values()) {
+      try {
+        if (new URL(saved.tokenSet.aud).origin === origin) return true
+      } catch {}
+    }
+    return false
   }
 
   /** The session itself, for the Spaces calls. */
