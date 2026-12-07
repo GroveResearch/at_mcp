@@ -95,7 +95,8 @@ defmodule AtMcp.Join do
 
   @doc """
   What a person gave their agent to join with, as Create shows it: a code
-  and their handle, `"ABCD-EFGH-JKLM for @mira.delve.town"`; or a bare code.
+  and their handle, `"Code ABCD-EFGH-JKLM for @mira.delve.town"` (the word
+  "Code" optional); or a bare code.
   Lenient about case, extra spaces and a missing `@`. Answers `{code,
   handle}` (the handle lowercased, without `@`), `{code, nil}` for a bare
   code, or `{nil, nil}` for none. The code is checked where it is sent.
@@ -103,7 +104,9 @@ defmodule AtMcp.Join do
   def read_given(nil), do: {nil, nil}
 
   def read_given(text) when is_binary(text) do
-    flat = text |> String.split() |> Enum.join(" ")
+    # The web's line may start with the word "Code", as Replace key's does
+    # ("Code <code> for @handle"): it is no part of the code.
+    flat = text |> String.split() |> Enum.join(" ") |> String.replace(~r/^code\s+/iu, "")
 
     case Regex.run(~r/^(.+?) for @?([^\s@]+?)\.?$/iu, flat) do
       [_, code, handle] -> {code, String.downcase(handle)}
