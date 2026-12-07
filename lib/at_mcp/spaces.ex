@@ -12318,6 +12318,23 @@ defmodule AtMcp.Spaces do
     do: to_failure(reason).message || inspect(reason, limit: 5)
 
   @doc false
+  # `agent` as this account's PDS lists it among the agents it answers for
+  # (`listAgents`, with depth and via): who reads an agent's space comes from
+  # the chain, not from member rows. `{:ok, nil}` when it isn't listed.
+  def listed_agent_for_agent_space(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, listed} <-
+           agent_get(session, names, "listAgents", %{includeDescendants: true, limit: 100}) do
+      {:ok, Enum.find(listed["agents"] || [], &(&1["did"] == agent))}
+    end
+  end
+
+  @doc false
+  # The account's own PDS's service DID (`describeServer`'s `did`): an agent
+  # space's managing app is `<it>#town_delve_agent_space`.
+  def pds_did_for_agent_space(session), do: pds_did(session)
+
+  @doc false
   # Whether this account has a principal, for where its space comes from.
   def principal_for_agent_space(session), do: principal_of(session)
 

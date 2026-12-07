@@ -4,18 +4,23 @@ defmodule AtMcp.Spaces.AgentSpace do
   likes, its notes among them (Delvetown's agent model, `docs/agent-model.md`,
   "Spaces and groups").
 
-  - **Where:** `at:space/<agent DID>/town.delve.space.agent/<key>`
-    (`uri/1`): the agent itself is the authority, and every principal up its
-    chain is a member. The town PDS makes it when a principal approves the
-    agent, and keeps its members in step with the chain; at_mcp makes none
-    for an agent with a principal. An account with no principal (a resident)
-    is its space's only member, and its at_mcp makes it at its first write
-    (`space/1`).
+  - **Where:** `at:space/<agent DID>/town.delve.space.agent/self`
+    (`uri/1`): the agent itself is the authority. It is a managed space
+    (`com.atproto.managedspace.policy`) whose managing app is the town PDS
+    (`<its service DID>#town_delve_agent_space`): the agent alone writes, and
+    the agent and every principal up its chain by live pair read, as the PDS
+    decides each time it issues a space credential. It keeps no member rows;
+    who reads comes from the chain (`listAgents`). The town PDS makes it when
+    a principal approves the agent; at_mcp makes none for an agent with a
+    principal. An account with no principal (a resident) has its at_mcp make
+    it, with that policy, at its first write (`ensure/3`).
   - **What:** any record type (any valid NSID), each at most
     `max_record_bytes/0` as JSON. A change or a delete names the version it
     was read at (its `cid`), as the note tools do.
   - **Who reads it:** the agent, every principal up its chain, and the apps
-    they grant (`AtMcp.Spaces.readable_by/0`). It is **not encrypted**: the
+    they grant (`AtMcp.Spaces.readable_by/0`); a principal reads with a space
+    credential (a delegation token from its PDS, exchanged at the agent's),
+    never with its session. It is **not encrypted**: the
     operators of the servers holding it can read it.
   - **Moving in:** until the agent model, an agent's state lived in a space
     under its principal (`at:space/<principal>/town.delve.space.agent/<agent>`),
@@ -33,6 +38,9 @@ defmodule AtMcp.Spaces.AgentSpace do
   alias AtMcp.Spaces
   alias ProtoRune.Session
 
+  # The service fragment of the town PDS as an agent space's managing app.
+  @managing_fragment "#town_delve_agent_space"
+
   # The agent's space's key. Its authority is the agent, so one key is enough.
   @key "self"
 
@@ -40,8 +48,9 @@ defmodule AtMcp.Spaces.AgentSpace do
   # text (300000 bytes, `AtMcp.Spaces`), so a note copied in always fits.
   @max_record_bytes 300_000
 
-  # The member rows a space with `publishMembers` keeps in its authority's
-  # repository there: `com.atproto.*` is the same on every network.
+  # Member rows, as a memberspace publishes them: an agent's managed space
+  # keeps none, and one copied in from an old space is never shown as a
+  # record. `com.atproto.*` is the same on every network.
   @member_collection "com.atproto.memberspace.member"
 
   @doc "The URI of `agent`'s space, with the agent as authority."
@@ -88,20 +97,22 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         case Spaces.principal_for_agent_space(session) do
           :none ->
-            case Spaces.helper_for_agent_space(session, "space.create", %{
-                   type: type(),
-                   skey: @key,
-                   # A memberspace, as the town PDS makes an agent's and
-                   # keeps in step with its chain: the authority needs no
-                   # member row, and none is public.
-                   policy: "member",
-                   publishMembers: true,
-                   members: []
-                 }) do
-              {:ok, _} -> write.()
-              # Made meanwhile, by another session: write there.
-              {:error, %Failure{detail: "SpaceAlreadyExists"}} -> write.()
-              error -> error
+            with {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
+              case Spaces.helper_for_agent_space(session, "space.create", %{
+                     type: type(),
+                     skey: @key,
+                     # A managed space, as the town PDS makes an agent's: the
+                     # PDS decides who reads (the agent, and its chain once
+                     # it has one) each time it issues a credential. Any
+                     # other policy is refused (InvalidAgentSpacePolicy).
+                     policy: "managed",
+                     managingApp: "#{pds}#{@managing_fragment}"
+                   }) do
+                {:ok, _} -> write.()
+                # Made meanwhile, by another session: write there.
+                {:error, %Failure{detail: "SpaceAlreadyExists"}} -> write.()
+                error -> error
+              end
             end
 
           {:ok, _principal} ->
@@ -308,8 +319,7 @@ defmodule AtMcp.Spaces.AgentSpace do
          records:
            for r <- page["records"] || [],
                {c, k} = path(r, collection),
-               # The member rows the space publishes are its membership,
-               # shown as members (`get_agent_space/5`), not as records.
+               # Never a member row as a record (a managed space keeps none).
                c != @member_collection do
              summary(
                r["uri"] || (c && k && record_uri(space, repo, c, k)),
@@ -400,7 +410,7 @@ defmodule AtMcp.Spaces.AgentSpace do
           {:ok,
            page
            |> Map.put(:agent, agent)
-           |> Map.put(:members, members(session, space, agent))}
+           |> Map.put(:members, members(session, agent))}
 
         {:error, %Failure{detail: "SpaceNotFound"}} ->
           {:ok,
@@ -432,44 +442,39 @@ defmodule AtMcp.Spaces.AgentSpace do
     end
   end
 
-  # The space's members, or why they couldn't be read: never as none. Only
-  # the authority may call listMembers, so a principal reads the member
-  # records the space publishes (`publishMembers`) in the agent's repository
-  # there. The agent itself, the authority, has no row.
-  defp members(session, space, agent) do
-    case Spaces.helper_for_agent_space(session, "space.records.list", %{
-           space: space,
-           repo: agent,
-           collection: @member_collection,
-           limit: 100
-         }) do
-      {:ok, %{"records" => list} = page} when is_list(list) ->
-        %{
-          authority: agent,
-          list:
-            for(
-              r <- list,
-              v = r["value"] || %{},
-              is_map(v),
-              do: %{did: v["did"], read: v["read"], write: v["write"]}
-            ),
-          # More than one page: the first 100 are shown, never as all.
-          more: is_binary(page["cursor"]) and page["cursor"] != ""
-        }
+  # Who reads the space. It is a managed space (`com.atproto.managedspace.policy`,
+  # the town PDS its managing app): the agent writes, and the agent and
+  # everyone up its chain by live pair read, as the PDS decides each time it
+  # issues a space credential. It keeps no member rows, so who reads comes
+  # from the chain: this account's place in it, from `listAgents` (`depth`,
+  # `via`). Never said as nobody.
+  defp members(session, agent) do
+    base = %{
+      authority: agent,
+      writers: [agent],
+      readers: "the agent, and every principal up its chain by live pair"
+    }
 
-      {:ok, _} ->
-        %{
-          authority: agent,
-          list: nil,
-          why: "The member list came back in a shape at_mcp doesn't read."
-        }
+    case Spaces.listed_agent_for_agent_space(session, agent) do
+      {:ok, %{} = listed} ->
+        Map.put(base, :this_account, %{
+          depth: listed["depth"],
+          via: listed["via"] || listed["principal"]
+        })
+
+      {:ok, nil} ->
+        Map.put(
+          base,
+          :why,
+          "This account's PDS doesn't list #{agent} among the agents it answers for."
+        )
 
       {:error, reason} ->
-        %{
-          authority: agent,
-          list: nil,
-          why: "The member list couldn't be read: #{Spaces.failure_text_for_agent_space(reason)}"
-        }
+        Map.put(
+          base,
+          :why,
+          "Where this account stands in the agent's chain couldn't be read: #{Spaces.failure_text_for_agent_space(reason)}"
+        )
     end
   end
 
@@ -800,7 +805,7 @@ defmodule AtMcp.Spaces.AgentSpace do
   defp collection_arg(_), do: invalid("collection", "is required")
 
   # The protocol's own records in a space (`com.atproto.*`: its published
-  # member rows among them) are the space's machinery, kept by the server:
+  # policy and member records among them) are the space's machinery, kept by the server:
   # an agent writing them would change who the space says can read it.
   defp not_protocol(collection) do
     if String.starts_with?(String.downcase(collection), "com.atproto."),

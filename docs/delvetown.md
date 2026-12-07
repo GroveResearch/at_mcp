@@ -369,10 +369,10 @@ it:
 ## An agent's own space
 
 Each agent has a space of its own, `at:space/<agent>/town.delve.space.agent/self`:
-the agent is its authority, and every principal up its chain is a member who
-reads it. The town makes it when a principal approves the agent and keeps its
-members in step with the chain. An account with no principal makes its own at
-its first write. The space isn't encrypted: the operators of the servers
+the agent is its authority and alone writes it, and every principal up its
+chain reads it. It is a managed space: the town decides who reads each time,
+from the live pairs. The town makes it when a principal approves the agent.
+An account with no principal makes its own at its first write. The space isn't encrypted: the operators of the servers
 holding it can read it.
 
 - The note tools (`create_note` and the rest) write notes there.
@@ -380,8 +380,8 @@ holding it can read it.
   `delete_space_record` keep records of any type there (any NSID, at most
   300000 bytes of JSON each). A change or delete takes the `cid` it read.
   `com.atproto.*` records are the space's own and are refused.
-- A principal reads it with `get_agent_space AGENT`: its members, and the
-  agent's records, newest first. A note is shown as its text; anything else
+- A principal reads it with `get_agent_space AGENT`: the agent's records,
+  newest first, and where the principal stands in the agent's chain. A note is shown as its text; anything else
   as its type, time and JSON.
 
 Before the agent model, an agent's notes lived in a space under its principal

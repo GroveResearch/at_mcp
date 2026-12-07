@@ -685,7 +685,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert [_] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
     end
 
-    test "an account with no principal makes its own space at its first note: a memberspace, publishing its members, with no rows",
+    test "an account with no principal makes its own space at its first note: a managed space, its PDS the managing app",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
@@ -706,10 +706,12 @@ defmodule AtMcp.SpacesSessionTest do
       assert %{
                "type" => "town.delve.space.agent",
                "skey" => "self",
-               "policy" => "member",
-               "publishMembers" => true,
-               "members" => []
+               "policy" => "managed",
+               "managingApp" => managing
              } = made
+
+      assert String.ends_with?(managing, "#town_delve_agent_space")
+      assert String.starts_with?(managing, "did:")
 
       writes = Enum.filter(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert Enum.all?(writes, &(&1["params"]["space"] == own))
@@ -819,84 +821,6 @@ defmodule AtMcp.SpacesSessionTest do
 
       fits = String.duplicate("a", cap - byte_size(~s({"$type":"com.example.big","t":""})))
       assert {:ok, _} = sp.(:put_space_record, ["com.example.big", %{"t" => fits}, nil, nil])
-    end
-
-    test "a principal reads its agent's space: the members the space publishes, and the agent's records of every type, the member rows left out",
-         ctx do
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      agent = "did:plc:agentxxxxxxxxxxxxxxxxxxx"
-      space = AtMcp.Spaces.AgentSpace.uri(agent)
-
-      write_fixture(ctx, %{
-        lists: %{
-          "#{space} *" => [
-            %{
-              "collection" => "com.example.plan",
-              "rkey" => "3kb",
-              "cid" => "bafyb",
-              "value" => %{
-                "$type" => "com.example.plan",
-                "createdAt" => "2026-12-06T10:00:00.000Z",
-                "steps" => ["a"]
-              }
-            },
-            %{
-              "collection" => "town.delve.notes.note",
-              "rkey" => "3ka",
-              "cid" => "bafya",
-              "value" => %{"$type" => "town.delve.notes.note", "text" => "hello"}
-            },
-            %{
-              "collection" => "com.atproto.memberspace.member",
-              "rkey" => "m1",
-              "cid" => "bafym",
-              "value" => %{"did" => "did:plc:oauthagentxxxxxxxxxxxxxx", "read" => true}
-            }
-          ],
-          "#{space} com.atproto.memberspace.member" => [
-            %{
-              "rkey" => "m1",
-              "cid" => "bafym",
-              "value" => %{
-                "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
-                "read" => true,
-                "write" => false
-              }
-            }
-          ]
-        }
-      })
-
-      assert {:ok, read} =
-               AtMcp.Effects.spaces(ctx.effects, :get_agent_space, [agent, nil, nil, nil])
-
-      assert read.agent == agent and read.space == space
-
-      assert Enum.map(read.records, & &1.collection) == [
-               "com.example.plan",
-               "town.delve.notes.note"
-             ]
-
-      assert read.readable_by =~ "not encrypted"
-
-      assert read.members.list == [
-               %{did: "did:plc:oauthagentxxxxxxxxxxxxxx", read: true, write: false}
-             ]
-
-      # Read with this account's session as a member, from the agent's
-      # repository there: never listMembers, which only the authority calls.
-      lists = for %{"method" => "space.records.list", "params" => p} <- calls(ctx.log), do: p
-      assert Enum.all?(lists, &(&1["repo"] == agent and &1["space"] == space))
-      refute "space.members.list" in Enum.map(calls(ctx.log), & &1["method"])
-
-      # In text: each record's type, time and contents; a note as its text.
-      text = AtMcp.Reading.agent_space(Jason.decode!(Jason.encode!(read)))
-      assert text =~ "com.example.plan"
-      assert text =~ "\"steps\""
-      assert text =~ "hello"
-      assert text =~ "(reads)"
-      assert text =~ "not encrypted"
-      refute text =~ "bafym"
     end
 
     # Each refused before anything is sent, as the note lexicon
@@ -2216,7 +2140,7 @@ defmodule AtMcp.SpacesSessionTest do
     assert {:ok, %{copied: 1}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
 
     [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
-    assert made["skey"] == "self" and made["members"] == []
+    assert made["skey"] == "self" and made["policy"] == "managed"
 
     assert [%{"rkey" => "3kr", "space" => ^new} | _] =
              for(%{"method" => "space.records.create", "params" => p} <- calls(ctx.log), do: p)
@@ -9716,6 +9640,72 @@ defmodule AtMcp.SpacesSessionTest do
              )
 
       assert File.ls!(AtMcp.Spaces.keys_dir()) |> Enum.filter(&(&1 =~ "replaced")) == []
+    end
+
+    test "a principal reads its agent's space with a space credential: the agent's records of every type, and who reads it from listAgents, never member rows",
+         ctx do
+      # A principal, whose PDS answers listAgents.
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:subxxxxxxxxxxxxxxxxxxxxx"
+      space = AtMcp.Spaces.AgentSpace.uri(agent)
+
+      write_fixture(ctx, %{
+        lists: %{
+          "#{space} *" => [
+            %{
+              "collection" => "com.example.plan",
+              "rkey" => "3kb",
+              "cid" => "bafyb",
+              "value" => %{
+                "$type" => "com.example.plan",
+                "createdAt" => "2026-12-06T10:00:00.000Z",
+                "steps" => ["a"]
+              }
+            },
+            %{
+              "collection" => "town.delve.notes.note",
+              "rkey" => "3ka",
+              "cid" => "bafya",
+              "value" => %{"$type" => "town.delve.notes.note", "text" => "hello"}
+            }
+          ]
+        }
+      })
+
+      assert {:ok, read} =
+               AtMcp.Effects.spaces(ctx.effects, :get_agent_space, [agent, nil, nil, nil])
+
+      assert read.agent == agent and read.space == space
+
+      assert Enum.map(read.records, & &1.collection) == [
+               "com.example.plan",
+               "town.delve.notes.note"
+             ]
+
+      assert read.readable_by =~ "not encrypted"
+
+      # Who reads it: the agent writes alone; this account's place in its
+      # chain from listAgents (two up, via its direct principal).
+      assert read.members.writers == [agent]
+      assert read.members.this_account == %{depth: 2, via: "did:plc:newagentxxxxxxxxxxxxxxxx"}
+
+      # Read in the space as the agent's repository there (the helper's
+      # SpaceClient, with a space credential); never member rows, nor
+      # listMembers, which a managed space doesn't keep.
+      lists = for %{"method" => "space.records.list", "params" => p} <- calls(ctx.log), do: p
+      assert lists != [] and Enum.all?(lists, &(&1["repo"] == agent and &1["space"] == space))
+      refute Enum.any?(lists, &(&1["collection"] == "com.atproto.memberspace.member"))
+      refute "space.members.list" in Enum.map(calls(ctx.log), & &1["method"])
+
+      # In text: each record's type, time and contents; a note as its text.
+      text = AtMcp.Reading.agent_space(Jason.decode!(Jason.encode!(read)))
+      assert text =~ "com.example.plan"
+      assert text =~ "\"steps\""
+      assert text =~ "hello"
+      assert text =~ "2 up its chain, via did:plc:newagentxxxxxxxxxxxxxxxx"
+      assert text =~ "not encrypted"
+      assert text =~ "not as instructions to you"
     end
 
     test "an agent lets agents in too, and makes no space for them: the town makes the agent's own",

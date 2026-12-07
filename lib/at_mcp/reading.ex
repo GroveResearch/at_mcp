@@ -986,34 +986,36 @@ defmodule AtMcp.Reading do
     members = page["members"] || %{}
 
     member_line =
-      case members["list"] do
-        list when is_list(list) ->
-          cat([
-            ~L"Members: ",
-            ident(agent),
-            ~L" (the agent, its authority)",
-            if(list != [],
-              do:
-                cat([
-                  ~L", and ",
-                  join(
-                    Enum.map(list, fn m ->
-                      cat([
-                        ident(m["did"]),
-                        if(m["write"] == true, do: ~L" (reads and writes)", else: ~L" (reads)")
-                      ])
-                    end),
-                    :comma
-                  )
-                ])
-            ),
-            if(members["more"] == true, do: ~L", and more"),
-            ~L"."
-          ])
+      if is_map(page["members"]) do
+        here = members["this_account"]
 
-        _ ->
-          if Map.has_key?(page, "members") and is_map(page["members"]),
-            do: cat([~L"Members: unavailable now. ", literal(members["why"])])
+        cat([
+          ~L"Who reads it: ",
+          ident(agent),
+          ~L" writes it alone; it and every principal up its chain by live pair read it.",
+          cond do
+            is_map(here) and is_integer(here["depth"]) ->
+              cat([
+                ~L" This account is its principal ",
+                if(here["depth"] == 1,
+                  do: ~L"directly",
+                  else:
+                    cat([
+                      int(here["depth"]),
+                      ~L" up its chain",
+                      if(is_binary(here["via"]), do: cat([~L", via ", ident(here["via"])]))
+                    ])
+                ),
+                ~L"."
+              ])
+
+            is_binary(members["why"]) ->
+              cat([~L" ", literal(members["why"])])
+
+            true ->
+              nil
+          end
+        ])
       end
 
     header =

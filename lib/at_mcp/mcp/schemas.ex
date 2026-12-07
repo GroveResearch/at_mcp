@@ -1929,11 +1929,18 @@ defmodule AtMcp.MCP.Schemas do
           "members" => %{
             "type" => ["object", "null"],
             "description" =>
-              "Its members, as the space publishes them: every principal up the agent's chain, reading. The agent is its authority and has no row. list is null, with why, when they couldn't be read",
+              "Who reads and writes it: the agent alone writes; the agent and every principal up its chain by live pair read (a managed space: the town decides each time). this_account is where this account stands in the agent's chain (listAgents: depth, via); why says why that couldn't be read",
             "properties" => %{
               "authority" => nullable_string(),
-              "list" => %{"type" => ["array", "null"], "items" => any_object()},
-              "more" => nullable_boolean("true when there are more than those listed"),
+              "writers" => %{"type" => ["array", "null"], "items" => %{"type" => "string"}},
+              "readers" => nullable_string(),
+              "this_account" => %{
+                "type" => ["object", "null"],
+                "properties" => %{
+                  "depth" => %{"type" => ["integer", "null"]},
+                  "via" => nullable_string()
+                }
+              },
               "why" => nullable_string()
             }
           }

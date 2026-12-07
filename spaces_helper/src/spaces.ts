@@ -10,6 +10,7 @@ import {
   SpaceClient,
   SpaceManager,
   listSpaces,
+  managedspace,
   memberspace,
   personalspace,
   type SpaceReader,
@@ -146,26 +147,25 @@ export class Spaces {
    */
   async create(
     did: string,
-    { type, skey, policy = 'personal', members = [], publicWrite, publishMembers }: {
+    { type, skey, policy = 'personal', members = [], publicWrite, managingApp }: {
       type: string
       skey?: string
-      policy?: 'personal' | 'member'
+      policy?: 'personal' | 'member' | 'managed'
       members?: { did: string; read?: boolean; write?: boolean }[]
       publicWrite?: boolean
-      /** Members listed as `com.atproto.memberspace.member` records, readable by members (an agent's space). */
-      publishMembers?: boolean
+      /** For a managed space (an agent's own): the app that decides access, e.g. `<PDS DID>#town_delve_agent_space`. */
+      managingApp?: string
     },
   ) {
     const client = await this.client(did)
     const inbox = type === 'org.atgrp.inbox'
     const built = inbox
       ? memberspace.policy.$build({ publicWrite: true })
-      : policy === 'member'
-        ? memberspace.policy.$build({
-            ...(publicWrite ? { publicWrite: true } : {}),
-            ...(publishMembers ? { publishMembers: true } : {}),
-          })
-        : personalspace.policy.$build({})
+      : policy === 'managed'
+        ? managedspace.policy.$build({ managingApp: String(managingApp ?? '') })
+        : policy === 'member'
+          ? memberspace.policy.$build(publicWrite ? { publicWrite: true } : {})
+          : personalspace.policy.$build({})
     const space = await SpaceClient.createSpace(
       client.agent,
       spaceSchema(type),

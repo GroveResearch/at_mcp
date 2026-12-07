@@ -1065,7 +1065,7 @@ Structured content:
 - `cursor` (string): Pass back for the next page
 - `exists` (boolean): false when the space isn't made yet
 - `later_page` (boolean): true for a page reached with a cursor
-- `members` (object): Its members, as the space publishes them: every principal up the agent's chain, reading. The agent is its authority and has no row. list is null, with why, when they couldn't be read Fields: `authority`, `list`, `more`, `why`.
+- `members` (object): Who reads and writes it: the agent alone writes; the agent and every principal up its chain by live pair read (a managed space: the town decides each time). this_account is where this account stands in the agent's chain (listAgents: depth, via); why says why that couldn't be read Fields: `authority`, `readers`, `this_account`, `why`, `writers`.
 - `readable_by` (string): Who can read this space, and that it is not encrypted
 - `records` (array) Fields: `cid`, `collection`, `created_at`, `readable_by`, `record`, `rkey`, `space`, `updated_at`, `uri`.
 - `space` (string): The agent's space

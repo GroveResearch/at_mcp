@@ -403,7 +403,12 @@ defmodule AtMcp.Test.MockBackend do
       records: [space_record("com.example.plan")],
       cursor: nil,
       space: "at:space/#{agent}/town.delve.space.agent/self",
-      members: %{authority: agent, list: [%{did: "did:plc:mock", read: true, write: false}]},
+      members: %{
+        authority: agent,
+        writers: [agent],
+        readers: "the agent, and every principal up its chain by live pair",
+        this_account: %{depth: 1, via: "did:plc:mock"}
+      },
       readable_by: AtMcp.Spaces.readable_by()
     }
 
