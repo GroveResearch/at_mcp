@@ -14,6 +14,7 @@ let pds: MockPds
 let dir: string
 let helper: Helper
 const logs: string[] = []
+const logged: { message: string; meta?: Record<string, unknown> }[] = []
 
 async function call(method: string, params: Record<string, unknown>) {
   const out = JSON.parse((await helper.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
@@ -23,7 +24,10 @@ async function call(method: string, params: Record<string, unknown>) {
 before(async () => {
   pds = await startMockPds()
   dir = await mkdtemp(join(tmpdir(), 'spaces-helper-'))
-  helper = new Helper((level, message) => logs.push(`${level} ${message}`))
+  helper = new Helper((level, message, meta) => {
+    logs.push(`${level} ${message}`)
+    logged.push({ message, meta: meta as Record<string, unknown> | undefined })
+  })
   const init = await call('init', {
     stateDir: dir,
     userAgent: 'at_mcp/9.9.9',
@@ -138,6 +142,9 @@ test('a sign-in for a new scope that is refused keeps the session it has, says w
     assert.ok(out.result.widenRefused.length <= 400)
     assert.doesNotMatch(out.result.widenRefused, /[\u0000-\u001f]/)
     assert.ok(logs.some((l) => l.startsWith('info oauth session not widened for this release')))
+    // Its log line carries the PDS's text capped too.
+    const line = logged.find((l) => l.message.startsWith('oauth session not widened for this release'))
+    assert.ok(line && String(line.meta?.cause).length <= 400 && !/[\u0000-\u001f]/.test(String(line.meta?.cause)))
 
     // Not tried again at the next call: an hour first.
     const tries = pds.previews

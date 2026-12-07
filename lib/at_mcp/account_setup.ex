@@ -675,12 +675,33 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Who to ask and with which code. What the person gave is pasted as it
+  # is: `--code "ABCD-EFGH-JKLM for @mira.delve.town"` names them, so no
+  # --principal is needed; a bare code goes with --principal. A handle in
+  # the string other than --principal's is refused before anything is made.
+  defp principal_and_code(id, opts) do
+    given = opts[:principal]
+
+    case AtMcp.Join.read_given(opts[:code]) do
+      {_code, nil} when is_nil(given) ->
+        {:error, {:principal_missing, id}}
+
+      {code, nil} ->
+        {:ok, given, code}
+
+      {code, named} ->
+        if is_nil(given) or AtMcp.Join.same_principal?(named, given),
+          do: {:ok, named, code},
+          else: {:error, {:code_principal_mismatch, named, given}}
+    end
+  end
+
   defp sign_up_locked(id, opts, dependencies) do
     pending_key = join_key_file(id)
 
     with :ok <- node_ready(dependencies, :always),
          :ok <- if(opts[:force], do: {:error, :force_without_cancel}, else: :ok),
-         principal when is_binary(principal) <- opts[:principal] || :usage,
+         {:ok, principal, code} <- principal_and_code(id, opts),
          # The connection it ends with, checked before anything is sent.
          {:ok, _} <- scope(opts),
          {:ok, _} <- format(opts),
@@ -715,7 +736,7 @@ defmodule AtMcp.AccountSetup do
                  %{
                    handle: handle,
                    principal: principal,
-                   code: opts[:code],
+                   code: code,
                    note: opts[:note],
                    key_file: pending_key
                  },
@@ -764,7 +785,7 @@ defmodule AtMcp.AccountSetup do
         file: path(opts),
         key_file: key_file,
         message:
-          "Asked #{principal} to let @#{joined.handle} in#{if opts[:code], do: ", with their code", else: ""}. The account exists, switched off until they approve it in the app (their Agents page, or approve_request if they are an agent). " <>
+          "Asked #{principal} to let @#{joined.handle} in#{if code, do: ", with their code", else: ""}. The account exists, switched off until they approve it in the app (their Agents page, or approve_request if they are an agent). " <>
             line
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
@@ -2623,13 +2644,15 @@ defmodule AtMcp.AccountSetup do
       login NAME|HANDLE --begin                  (the same, in two steps: prints
       login NAME|HANDLE --finish --address-stdin  the link; then reads the address
                                                  the browser ended on from stdin)
-      setup NAME | --name NAME --principal HANDLE [--code CODE] [--note TEXT] [--handle HANDLE]
-                 [--service URL] [--wake CMD]
+      setup NAME | --name NAME --code "<what your person gave you>"
+                 (as Create shows it: "ABCD-EFGH-JKLM for @mira.delve.town")
+      setup NAME | --name NAME --principal HANDLE [--code CODE]
+                 [--note TEXT] [--handle HANDLE] [--service URL] [--wake CMD]
                  [--transport http|stdio] [--scope read|write|manage]
                  [--format text|json] [--tools default|full] [--expires-in DAYS]
                  [--show-secret]
-                 (signs the agent up with its own key and asks HANDLE to let it
-                 in, with the code they made if any; saves it as waiting, with
+                 (signs the agent up with its own key and asks its person to
+                 let it in, with the code they made if any; saves it as waiting, with
                  its wake command and connection)
       setup NAME --resume    (finishes it once the principal has approved it)
       setup NAME --cancel    (forgets a signup still waiting)
@@ -2840,6 +2863,14 @@ defmodule AtMcp.AccountSetup do
   defp message({:saved_as, other}),
     do:
       "This network account is already saved here as #{other}. Run repair #{other} (without --did): an account saved without a login key gets its first one that way."
+
+  defp message({:principal_missing, id}),
+    do:
+      "setup #{id} needs who to ask. Paste what your person gave you: at_mcp-accounts setup #{id} --code \"<what your person gave you>\" (for example \"ABCD-EFGH-JKLM for @mira.delve.town\"), or name them: at_mcp-accounts setup #{id} --principal HANDLE."
+
+  defp message({:code_principal_mismatch, named, given}),
+    do:
+      "The code is for @#{named}, but --principal names #{given}. Paste what your person gave you as it is, without --principal, or ask them for a code of their own."
 
   defp message({:join_waiting, id}),
     do:

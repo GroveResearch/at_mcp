@@ -765,13 +765,13 @@ export class OAuthSessions {
         e instanceof HelperError && e.failureClass !== 'indeterminate' && (e.code !== 'authorize_failed' || (status >= 400 && status < 500))
       if (refusal) {
         this.#widenFailed.set(did, { until: Date.now() + WIDEN_RETRY_MS, refusal: said(e.message) })
-        this.config.log('info', 'oauth session not widened for this release: the PDS refused the sign-in; keeping the session it has', { did, cause: e.message })
+        this.config.log('info', 'oauth session not widened for this release: the PDS refused the sign-in; keeping the session it has', { did, cause: said(e.message) })
       } else {
         const wait = Number(e.details?.retryAfter) > 0 ? Number(e.details?.retryAfter) * 1000 : WIDEN_SOON_MS
         this.#widenFailed.set(did, { until: Date.now() + wait })
         this.config.log('info', 'oauth session not widened yet: the sign-in could not be made now; keeping the session it has, and trying again soon', {
           did,
-          cause: (err as Error).message,
+          cause: said((err as Error).message),
         })
       }
       return
@@ -788,7 +788,7 @@ export class OAuthSessions {
         if (token) await server.request('revocation', { token })
       }
     } catch (err) {
-      this.config.log('warning', 'the session replaced by a new sign-in could not be revoked at its server', { did, cause: (err as Error).message })
+      this.config.log('warning', 'the session replaced by a new sign-in could not be revoked at its server', { did, cause: said((err as Error).message) })
     }
   }
 

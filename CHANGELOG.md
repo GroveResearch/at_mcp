@@ -7,6 +7,13 @@ itself.
 
 ## Unreleased
 
+- `setup NAME --code "ABCD-EFGH-JKMN for @mira.delve.town"` takes what the person gave the agent as it is, as Create shows it: the code and their handle, so `--principal` isn't needed. Case, extra spaces and a missing `@` don't matter. A bare code with `--principal` still works; a string naming someone else than `--principal` is refused before anything is made (`code_principal_mismatch`). The guide now says "paste what your person gave you".
+- `setup NAME` with neither `--code` nor `--principal` prints the exact command to run (`principal_missing`), not the whole usage.
+- The helper's log lines about a sign-in for new permissions carry the PDS's text capped, as the agent sees it (one line, at most 400 characters).
+
+- `request_principal` says `root_credential_required` only for an account with no session of its key here (an app password alone). A Spaces helper that is restarting, or a token refresh that timed out, is said as itself and is safe to retry; before, both were said as a missing root credential (code review of #475).
+- An approver hosted on another PDS asks for `acceptRequest` with the town PDS as audience too, as it does for `sendRequest`, so `approve_request` works from there where its host grants it.
+
 ## 0.5.0
 
 - **Upgrade** (do these in order):

@@ -217,11 +217,16 @@ defmodule AtMcp.Spaces do
             []
           end ++
             if(is_binary(town) and is_binary(own_pds) and own_pds != town,
-              # An agent hosted elsewhere asks a Delvetown person through the
-              # town PDS: service auth from its own host, for that audience.
-              # Whether its host grants it is the host's; a refusal is said
-              # (`send_request_refusal/2`).
-              do: ["rpc:#{agent}.sendRequest?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"],
+              # An account hosted elsewhere reaches the town PDS with service
+              # auth from its own host, for that audience: an agent asking a
+              # Delvetown person (sendRequest), and an approver letting in an
+              # agent there (acceptRequest). Whether its host grants it is the
+              # host's; a refusal is said (`remote_auth_refused`).
+              do:
+                Enum.map(
+                  ["acceptRequest", "sendRequest"],
+                  &"rpc:#{agent}.#{&1}?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"
+                ),
               else: []
             )
 
@@ -9480,7 +9485,14 @@ defmodule AtMcp.Spaces do
          {:ok, _} <- agent_inbox_session(session) do
       {:ok, :space}
     else
-      _ -> {:error, root_credential_required()}
+      # No session of its key here: what an account with only an app
+      # password has. Anything else (the helper restarting, a refresh that
+      # timed out) is said as it is, nothing having been sent.
+      {:error, %Failure{detail: d}} when d in [:no_login_key, "no_session", "session_lost"] ->
+        {:error, root_credential_required()}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
     end
   end
 
@@ -9564,7 +9576,7 @@ defmodule AtMcp.Spaces do
           {:error, reason} ->
             f = to_failure(reason)
 
-            if f.kind == :indeterminate,
+            if f.kind in [:indeterminate, :auth_refused],
               do: {:error, f},
               else: {:error, remote_auth_refused(f, who)}
         end
@@ -10396,6 +10408,11 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
           final_refusal(session, f, agent, candidate, endorsed)
 
+        # Its own host refused the service auth: nothing was decided, and the
+        # endorsement stays.
+        {:error, %Failure{detail: :remote_auth_refused} = f} ->
+          {:error, f}
+
         {:error, %Failure{kind: :auth_refused} = f} ->
           {:error,
            %{
@@ -10543,15 +10560,30 @@ defmodule AtMcp.Spaces do
         url = target.origin <> "/xrpc/" <> method
 
         call = fn ->
-          with {:ok, token} <-
-                 AtMcp.ATProto.ServiceAuth.issue_for(
-                   minting,
-                   target.did <> "#atproto_pds",
-                   method
-                 ) do
-            if target.ours,
-              do: http(:post, url, token, body),
-              else: host_http(:post, url, token, body, false)
+          case AtMcp.ATProto.ServiceAuth.issue_for(minting, target.did <> "#atproto_pds", method) do
+            {:ok, token} ->
+              if target.ours,
+                do: http(:post, url, token, body),
+                else: host_http(:post, url, token, body, false)
+
+            # This account's own host wouldn't give it service auth for the
+            # agent's PDS: nothing reached that PDS, and approving again won't
+            # help until its host does (as `request_write/2` says it). A stale
+            # session of its own (auth_refused) goes back as it is, so it is
+            # recovered and tried once more.
+            {:error, reason} ->
+              f = to_failure(reason)
+
+              if f.kind in [:indeterminate, :auth_refused],
+                do: {:error, f},
+                else:
+                  {:error,
+                   Failure.new(:refused,
+                     status: f.status,
+                     detail: :remote_auth_refused,
+                     message:
+                       "Not approved: this account's own host didn't give it service auth for the agent's PDS (#{failure_text(f)}), so nothing reached it. Your endorsement is kept. Its host decides that: sign the account in again so its session asks for it (at_mcp-accounts login NAME), or approve from an account on the agent's PDS."
+                   )}
           end
         end
 

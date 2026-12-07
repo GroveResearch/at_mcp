@@ -55,6 +55,9 @@ const methods = {
   'oauth.credentials': (p) => {
     // A helper whose saved sign-in can't be read now, where a test says so.
     if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
+    // An account with no session of its key here (an app password alone),
+    // where a test says so: the helper's own answer for it.
+    if ((fixture().no_session_dids ?? []).includes(p.did)) throw { class: 'refused', code: 'no_session', message: 'no OAuth session for this account' }
     // An agent whose key the PDS refuses (stopped), where a test says so.
     if ((fixture().refused_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', message: "the PDS refused this account's login key (invalid_token)" }
     if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = withholdMethods(p.relogin.scope)
