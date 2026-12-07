@@ -68,19 +68,28 @@ start, takes only app passwords.)
 
 The service reads its settings from an environment file. The smallest one
 holds a secret, `RELEASE_COOKIE`, that lets `at_mcp-accounts` reach the
-running service. Create it readable by you alone, and point your terminal at
-it:
+running service, and `AT_MCP_ACCOUNTS_FILE`, the accounts file the service
+reads again at each `at_mcp-accounts reload`. Create it readable by you
+alone, and point your terminal at it:
 
 ```sh
 test -e ~/at_mcp/at_mcp.env || {
   install -m 600 /dev/null ~/at_mcp/at_mcp.env &&
-    echo "RELEASE_COOKIE=$(openssl rand -hex 32)" >> ~/at_mcp/at_mcp.env
+    echo "RELEASE_COOKIE=$(openssl rand -hex 32)" >> ~/at_mcp/at_mcp.env &&
+    echo "AT_MCP_ACCOUNTS_FILE=$HOME/at_mcp/accounts.json" >> ~/at_mcp/at_mcp.env
 }
 export AT_MCP_ENV_FILE="$HOME/at_mcp/at_mcp.env"
 ```
 
 If the file already exists (from an earlier run, or a service set up from
-operations.md), the block keeps it as it is, cookie included.
+operations.md), the block keeps it as it is, cookie included. A file with no
+`AT_MCP_ACCOUNTS_FILE` line still starts the service, but its `reload`
+answers `named_configuration_required`: add the line, as above, and restart
+the service.
+
+To point at_mcp at a staging or test copy of Delvetown rather than
+Delvetown itself, add that copy's settings to the file first
+([operations.md](operations.md#point-at_mcp-at-a-test-copy)).
 
 Then, in a second terminal, start the service:
 

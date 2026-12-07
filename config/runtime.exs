@@ -109,6 +109,14 @@ if config_env() != :test do
 
   text = fn _name, value -> value end
 
+  # A did:web DID, with its service id or #bsky_appview (AtMcp.Network.AppView).
+  appview_did = fn name, value ->
+    case AtMcp.Network.AppView.parse(value) do
+      {:ok, _service, _url} -> String.trim(value)
+      {:error, why} -> invalid.(name, value, String.replace_prefix(why, "must be ", ""))
+    end
+  end
+
   # {variable, check, default}. A nil default means unset, which the module
   # that uses the setting explains (a per-user path, no listener, no delivery).
   # Secrets are printed only as set or unset.
@@ -120,6 +128,9 @@ if config_env() != :test do
     {"AT_MCP_NETWORK", one_of.(AtMcp.Network.names()), nil},
     # The web app's origin, in place of the network's own (AtMcp.Network.web_origin/0).
     {"AT_MCP_WEB_ORIGIN", origin, nil},
+    # The AppView, in place of the network's own; unset on delve, derived
+    # for a test copy of the PDS, never production's (AtMcp.Network.AppView).
+    {"AT_MCP_APPVIEW", appview_did, nil},
     {"AT_MCP_APPVIEW_READS", one_of.([:proxy, :direct]), :proxy},
     {"AT_MCP_ACCOUNTS_FILE", text, nil},
     {"AT_MCP_STATE_DIR", text, nil},
@@ -290,6 +301,7 @@ if config_env() != :test do
     control_port: value["AT_MCP_CONTROL_PORT"],
     network: value["AT_MCP_NETWORK"],
     web_origin: value["AT_MCP_WEB_ORIGIN"],
+    appview_setting: value["AT_MCP_APPVIEW"],
     appview_reads: value["AT_MCP_APPVIEW_READS"],
     accounts_file: value["AT_MCP_ACCOUNTS_FILE"],
     inbound_state_dir: value["AT_MCP_STATE_DIR"],

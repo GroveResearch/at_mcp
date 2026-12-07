@@ -80,6 +80,18 @@ defmodule AtMcp.SettingsTest do
     assert AtMcp.Network.web_origin() == "https://staging.app.example"
   end
 
+  test "AT_MCP_APPVIEW takes a did:web DID; unset, it is decided at start" do
+    assert boot(%{})[:appview_setting] == nil
+
+    assert boot(%{"AT_MCP_APPVIEW" => "did:web:api.staging.example"})[:appview_setting] ==
+             "did:web:api.staging.example"
+
+    for bad <- ["https://api.staging.example", "did:plc:abc", "api.staging.example"] do
+      error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_APPVIEW" => bad}) end
+      assert error.message =~ "AT_MCP_APPVIEW must be a did:web DID"
+    end
+  end
+
   test "a bad value refuses to start, naming the variable" do
     error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WRITE_LIMIT" => "ten"}) end
     assert error.message =~ "AT_MCP_WRITE_LIMIT must be a positive integer"
