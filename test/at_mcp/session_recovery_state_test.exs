@@ -66,6 +66,8 @@ defmodule AtMcp.SessionRecoveryStateTest do
       for k <- [
             :recovery_test_refresh,
             :recovery_test_login,
+            :recovery_test_ttl,
+            :recovery_test_write,
             :call_deadline_ms,
             :session_deadline_ms
           ],
