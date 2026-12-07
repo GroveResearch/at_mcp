@@ -334,7 +334,7 @@ it:
 | `request_lapsed` | `approve_request` | The request is over 7 days old; the agent's account is being deleted. |
 | `add_principal_lapsed` | `approve_request` | An `addPrincipal` request (or the approval requests its PDS wrote) is over 7 days old; the agent can ask again. |
 | `key_code_required` | `approve_request` | The agent's join brings a login key, and approving it needs its key code (`key_code`, XXXX-XXXX), which the agent's operator gives you another way than the request. Your endorsement is kept. |
-| `key_code_mismatch` | `approve_request` | The key code typed isn't the code of the key the join brings: check it with the operator by another channel. Nothing was approved; your endorsement is kept. |
+| `key_code_mismatch` | `approve_request` | The key code typed isn't the code of the key the join brings: check it with the operator by another channel. Nothing was approved, and the endorsement this call wrote is deleted again, since the request may not be from the agent they set up. |
 | `key_request_pending` | `request_principal`, `approve_request` | A key request for the agent waits for its principals and shares their inbox: once one of them settles it, ask (or approve) again. For `approve_request`, your endorsement is kept. |
 | `agent_not_found` | `approve_request` | The agent's PDS doesn't host it any more. |
 | `agent_host_unknown` | `approve_request` | The agent's identity names no PDS. |

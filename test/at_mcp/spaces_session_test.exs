@@ -10572,9 +10572,9 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Without one: none is sent, and the PDS's FingerprintRequired is said
       # with what to do; a wrong one plainly. The endorsement stays for both.
-      for {error, code, words} <- [
-            {"FingerprintRequired", :key_code_required, "Ask the agent's operator"},
-            {"FingerprintMismatch", :key_code_mismatch, "isn't the code of the key"}
+      for {error, code, words, withdrawn?} <- [
+            {"FingerprintRequired", :key_code_required, "Ask the agent's operator", false},
+            {"FingerprintMismatch", :key_code_mismatch, "isn't the code of the key", true}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_accept, {400, error})
         receive_all()
@@ -10582,10 +10582,13 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
                  AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil, nil])
 
-        assert m =~ words and m =~ "endorsement is kept"
+        assert m =~ words
         assert_received {:agent_route, :accept, body}
         refute Map.has_key?(body, "fingerprint")
-        refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+        # A wrong code may mean it isn't their agent: the endorsement goes.
+        deleted? = Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+        assert deleted? == withdrawn?, error
+        if withdrawn?, do: assert(m =~ "deleted again"), else: assert(m =~ "endorsement is kept")
       end
 
       # Not a key code, or one for a request that brings no key: nothing sent.

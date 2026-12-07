@@ -10467,8 +10467,7 @@ defmodule AtMcp.Spaces do
         when d in [
                "NotEndorsed",
                "KeyRequestPending",
-               "FingerprintRequired",
-               "FingerprintMismatch"
+               "FingerprintRequired"
              ] ->
           {:error, accept_refusal(f, agent, candidate, nil, kind)}
 
@@ -10479,6 +10478,14 @@ defmodule AtMcp.Spaces do
           if names_principal?(session, agent, candidate || me),
             do: approved(session, me, checked, "accepted", endorsed),
             else: final_refusal(session, f, agent, candidate, endorsed, kind)
+
+        # A key code that doesn't match may mean the request isn't from the
+        # agent its operator set up: the endorsement this call wrote goes, so
+        # an account able to add agent-of itself (a rotation key above the
+        # town's) can't complete the pair without the code (code review of
+        # #496). Approving again with the right code writes it again.
+        {:error, %Failure{detail: "FingerprintMismatch"} = f} ->
+          final_refusal(session, f, agent, candidate, endorsed, kind)
 
         {:error, %Failure{detail: d} = f} when d in @final_refusals or d == :agent_host_unknown ->
           final_refusal(session, f, agent, candidate, endorsed, kind)
@@ -10861,7 +10868,7 @@ defmodule AtMcp.Spaces do
 
         "FingerprintMismatch" ->
           {:key_code_mismatch,
-           "the key code you typed isn't the code of the key #{agent}'s join brings, so nothing was approved. Check it with the agent's operator by another channel: a code that doesn't match may mean the request isn't from the agent they set up. Your endorsement is kept."}
+           "the key code you typed isn't the code of the key #{agent}'s join brings (or the join brings no key), so nothing was approved. Check it with the agent's operator by another channel: a code that doesn't match may mean the request isn't from the agent they set up. Approving again with the right code endorses it again."}
 
         "KeyRequestPending" ->
           {:key_request_pending,
