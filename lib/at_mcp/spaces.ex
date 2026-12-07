@@ -1244,9 +1244,17 @@ defmodule AtMcp.Spaces do
   # so a host naming such a space signs in for nothing (#pr493-security-
   # review: otherwise every pass signed in again).
   defp reads_any?(token) do
-    String.contains?(token, "authority=*") and
-      (String.contains?(token, "action=read") or not String.contains?(token, "collection=") or
-         String.contains?(token, "collection=*"))
+    params =
+      case String.split(token, "?", parts: 2) do
+        [_, query] -> query |> String.split("&") |> Enum.map(&String.split(&1, "=", parts: 2))
+        _ -> []
+      end
+
+    has = fn key, value -> [key, value] in params end
+    collections = for [k, v] <- params, k == "collection", do: v
+
+    has.("authority", "*") and
+      (has.("action", "read") or collections == [] or "*" in collections)
   end
 
   defp fresh_session(did, session) do
