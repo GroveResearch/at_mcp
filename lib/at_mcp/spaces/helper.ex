@@ -438,7 +438,10 @@ defmodule AtMcp.Spaces.Helper do
     |> put_present(:plcDirectoryUrl, plc)
     # This installation's own group host and PLC directory are the
     # operator's addresses, not ones a DID document named: the helper's
-    # guard lets them be http or private, as at_mcp's does.
+    # guard trusts them by name (no address check, so a transparent proxy's
+    # 198.18.0.0/15 answers reach them), over https unless
+    # AT_MCP_SPACES_ALLOW_HTTP. The helper trusts each signed-in account's
+    # own PDS the same way, from its session (spaces_helper/src/guard.ts).
     |> Map.put(
       :trustedOrigins,
       Enum.reject(
@@ -534,12 +537,16 @@ defmodule AtMcp.Spaces.Helper do
       # is kept as it came: how much went through is then unknown. No count
       # at all is an ordinary failure.
       detail:
-        if(Map.has_key?(data, "completed"),
-          do: {:after_completed, data["code"], data["completed"]},
-          else: data["code"]
-        ),
+        cond do
+          Map.has_key?(data, "completed") -> {:after_completed, data["code"], data["completed"]}
+          # The helper's guard refused a host before sending anything
+          # (#473): at_mcp's own refusal, the same as its own guard's.
+          data["code"] == "host_refused" -> :host_refused
+          true -> data["code"]
+        end,
       status: data["status"],
       message: error["message"],
+      service: if(data["code"] == "host_refused", do: :group_host),
       # A sign-in that was limited: the seconds to wait before the next.
       retry_after:
         if(is_integer(data["retryAfter"]) and data["retryAfter"] > 0, do: data["retryAfter"])

@@ -2574,6 +2574,80 @@ defmodule AtMcp.SpacesSessionTest do
       assert tokens.() == given + 2
     end
 
+    # The AppView after #528 reads an inbox only with its owner's grant (or
+    # a client token), never as a listed member, and asks one grant for
+    # both of an agent's inboxes. at_mcp registers the inbox, and so meets
+    # the grant request and approves it, at every start (a reload is a
+    # start), on every new session and at the 30-minute keep-alive: not
+    # only when the inbox is made.
+    test "the inbox is registered again, and the AppView's grant asked and approved again, at every start, new session and keep-alive",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      alias AtMcp.Spaces.InboxTokens
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_register_status) end)
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      key = AtMcp.Spaces.key_path(did)
+      File.mkdir_p!(Path.dirname(key))
+      File.write!(key, "{}")
+      on_exit(fn -> File.rm(key) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_register_status, [
+        %{
+          status: "grantNeeded",
+          requestUri: "urn:req:inbox",
+          authorizationUrl:
+            "https://pds.invalid/oauth/authorize?client_id=x&request_uri=urn:req:inbox"
+        }
+      ])
+
+      accounts = [{:agent, ctx.effects}]
+
+      approvals = fn ->
+        calls(ctx.log)
+        |> Enum.filter(&(&1["method"] == "oauth.approveFor"))
+        |> Enum.map(& &1["params"]["scopes"])
+      end
+
+      both = [
+        "atproto space:org.atgrp.inbox?authority=self&action=read",
+        "atproto space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read"
+      ]
+
+      registered = fn -> receive_all_registers(0) end
+
+      # A start.
+      {_, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
+      assert registered.() >= 1
+      after_start = approvals.()
+      assert after_start != []
+      assert Enum.all?(after_start, &(&1 == both))
+
+      # A pass within the keep-alive asks nothing.
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+      assert registered.() == 0
+      assert length(approvals.()) == length(after_start)
+
+      # A session established anew.
+      state = %{state | renewed: MapSet.put(state.renewed, did)}
+      {_, state} = InboxTokens.vouch_all(state, accounts)
+      assert registered.() >= 1
+      after_renewal = approvals.()
+      assert length(after_renewal) > length(after_start)
+
+      # The keep-alive, 30 minutes on.
+      state = put_in(state.modes.agent.at, state.modes.agent.at - InboxTokens.keepalive_ms())
+      {_, _state} = InboxTokens.vouch_all(state, accounts)
+      assert registered.() >= 1
+      after_keepalive = approvals.()
+      assert length(after_keepalive) > length(after_renewal)
+
+      # A reload: at_mcp starts again with the same state.
+      {_, _} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
+      assert registered.() >= 1
+      assert length(approvals.()) > length(after_keepalive)
+      assert Enum.all?(approvals.(), &(&1 == both))
+    end
+
     test "an inbox whose owner removed the AppView gets tokens, and the reader isn't added again",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -2721,7 +2795,10 @@ defmodule AtMcp.SpacesSessionTest do
       assert %{
                "account" => "did:plc:oauthagentxxxxxxxxxxxxxx",
                "clientId" => ^appview,
-               "scope" => "atproto space:org.atgrp.inbox?authority=self&action=read",
+               "scopes" => [
+                 "atproto space:org.atgrp.inbox?authority=self&action=read",
+                 "atproto space:org.atgrp.inbox?authority=self&action=read space:town.delve.agent.inbox?authority=self&action=read"
+               ],
                "authorizationUrl" =>
                  "https://pds.invalid/oauth/authorize?client_id=x&request_uri=urn:req:inbox"
              } = approve["params"]
@@ -11572,6 +11649,34 @@ defmodule AtMcp.SpacesSessionTest do
         |> send_resp(status, Jason.encode!(body))
   end
 
+  # #473, staging rd-20261205-0831-l9 case 2: get_space_feed on a group
+  # whose host the helper's guard refuses. A read answers in text unless
+  # asked for json (AtMcp.MCP.Output), so its code rides in the json
+  # result; the text says it as a refusal, never as the service's answer.
+  test "get_space_feed refused by the helper's guard is host_refused, retry no", ctx do
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    feed = "at:space/did:web:private.example.org/town.delve.space.feed/general"
+    write_fixture(ctx, %{host_refused: [feed]})
+    state = %{effects: ctx.effects, tools: "full"}
+
+    assert {:ok, %{isError: true} = json, _} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "get_space_feed",
+               %{"space" => feed, "format" => "json"},
+               state
+             )
+
+    assert %{code: "host_refused", retry: "no"} = json.structuredContent
+
+    assert {:ok, %{isError: true} = text, _} =
+             AtMcp.MCP.Server.handle_call_tool("get_space_feed", %{"space" => feed}, state)
+
+    [%{text: said} | _] = text.content
+    assert said =~ "private.example.org"
+    assert said =~ "refused the same way"
+    refute said =~ "the account's service answered"
+  end
+
   describe "a group on another spec host" do
     @foreign "did:plc:foreignbxxxxxxxxxxxxxxxxx"
     @foreign_members "at:space/did:plc:foreignbxxxxxxxxxxxxxxxxx/org.atgrp.members/self"
@@ -12198,13 +12303,21 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error,
               %AtMcp.Effects.Failure{
                 kind: :refused,
-                detail: :group_host_unreachable,
+                detail: :host_refused,
                 message: message
-              }} =
-               AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
+              }} = refused = AtMcp.Effects.spaces(ctx.effects, :join_group, [@foreign, nil, nil])
 
       assert message =~ "https from public addresses only"
       assert spec_calls() == []
+
+      # Said with the guard's own code, never as the account's service's
+      # answer, and not to be retried (#473).
+      {:ok, %{structuredContent: said, content: [%{text: text} | _]}, _} =
+        AtMcp.MCP.Tools.respond(refused, %{})
+
+      assert said.code == "host_refused"
+      assert said.retry == "no"
+      refute text =~ "the account's service answered"
 
       # Its invite is still listed, as a request whose host couldn't be used.
       assert {:ok, %{invites: [invite]}} =
