@@ -7820,7 +7820,9 @@ defmodule AtMcp.Spaces do
            :last_admin_unchecked,
            "Nothing was deleted: #{agent}'s PDS couldn't check whether it is the only admin of a group, and asks for no deletion until it can. Try again later."
          )
-         | kind: :refused
+         | kind: :refused,
+           # at_mcp's own code, said as its refusal.
+           status: nil
        }}
 
   defp deleted_agent({:error, %Failure{detail: "HasAgents"} = f}, agent) do

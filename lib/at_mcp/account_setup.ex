@@ -3178,7 +3178,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:not_saved_repair, :not_found}),
     do:
-      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept; repair is retired, so a new key comes from a principal presses Replace key on its profile, then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
+      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept; repair is retired, so for a new key, a principal presses Replace key on its profile, then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message({:not_saved_repair, :key_added_meanwhile}),
     do:

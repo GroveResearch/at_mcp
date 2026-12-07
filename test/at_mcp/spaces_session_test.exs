@@ -10034,12 +10034,16 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_delete, {503, "GroupCheckUnavailable"})
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_delete) end)
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked}} =
+      assert {:error, %AtMcp.Effects.Failure{detail: :last_admin_unchecked} = unchecked} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [
                  "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
                  true,
                  nil
                ])
+
+      # Said to the client under at_mcp's own code.
+      assert {:ok, %{structuredContent: %{code: "refused_before_sending"}}, :state} =
+               AtMcp.MCP.Tools.respond({:error, unchecked}, :state)
     end
 
     # A DID that is no agent of this account's: refused, and said without
