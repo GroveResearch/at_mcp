@@ -2317,7 +2317,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "state_space_ready" =>
           nullable_boolean(
-            "accept_agent_handoff: the agent's state space under this account exists"
+            "accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read"
           ),
         "pairing_required" =>
           nullable_boolean(
@@ -2325,7 +2325,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "records_carried" =>
           nullable_boolean(
-            "accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them"
+            "accept_agent_handoff: null: the agent's notes stay in its own space, and any from before the agent model are copied by its own at_mcp, which this can't see"
           ),
         "next_steps" => %{
           "type" => ["array", "null"],

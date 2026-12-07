@@ -2045,7 +2045,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     own = fn rkey ->
       %{
-        "uri" => "#{old}/#{agent}/town.delve.notes.note/#{rkey}",
+        "uri" => "#{older}/#{agent}/town.delve.notes.note/#{rkey}",
         "cid" => "bafy#{rkey}",
         "value" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
       }
@@ -2067,26 +2067,27 @@ defmodule AtMcp.SpacesSessionTest do
         record: %{"text" => "mine"}
       })
 
-    # The older principal's space refuses it now, and the host can't take
-    # 3kc now: this pass is cut short.
+    # The current principal's old space (tried first) refuses it now; the
+    # notes are in a former principal's; and the host can't take 3kc now:
+    # this pass is cut short.
     write_fixture(ctx, %{
       existing: [old, older, new],
-      refuse_list: [older],
+      refuse_list: [old],
       unavailable_keys: ["3kc"],
-      own: %{old => [own.("3ka"), own.("3kb"), own.("3kc")]}
+      own: %{older => [own.("3ka"), own.("3kb"), own.("3kc")]}
     })
 
     before = length(created.())
     assert {:error, _} = migrate.()
 
-    # 3ka copied, though the older space refused; 3kb, there already, never
-    # written over (not even tried); 3kc tried, not done.
+    # 3ka copied, though the space tried first refused; 3kb, there already,
+    # never written over (not even tried); 3kc tried, not done.
     assert Enum.drop(created.(), before) == ["3ka", "3kc"]
-    refute old in AtMcp.Spaces.StateHome.migrated(agent)
+    refute older in AtMcp.Spaces.StateHome.migrated(agent)
 
     # The agent deletes the copied 3ka; the host is back: 3kc is copied, 3ka
-    # isn't brought back, and the current principal's space is done. The
-    # older one still refuses and waits.
+    # isn't brought back, and the former principal's space is done in the
+    # same pass as the refusing one waits.
     {:ok, %{"cid" => cid}} =
       AtMcp.Spaces.Helper.call("space.records.get", %{
         did: agent,
@@ -2104,17 +2105,80 @@ defmodule AtMcp.SpacesSessionTest do
 
     write_fixture(ctx, %{
       existing: [old, older, new],
-      refuse_list: [older],
+      refuse_list: [old],
       unavailable_keys: [],
-      own: %{old => [own.("3ka"), own.("3kb"), own.("3kc")]}
+      own: %{older => [own.("3ka"), own.("3kb"), own.("3kc")]}
     })
 
     before = length(created.())
     assert {:error, second} = migrate.()
     assert %AtMcp.Effects.Failure{detail: "Forbidden"} = second
     assert Enum.drop(created.(), before) == ["3kc"]
+    assert older in AtMcp.Spaces.StateHome.migrated(agent)
+    refute old in AtMcp.Spaces.StateHome.migrated(agent)
+  end
+
+  test "the move skips for good only what is wrong with the record, never a refusal of the session or the space",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagentxxxxxxxxxxxxxx"
+    principal = "did:plc:principalxxxxxxxxxxxxxxx"
+    old = AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
+    new = AtMcp.Spaces.AgentSpace.uri(agent)
+
+    rec = fn rkey, collection, value ->
+      %{
+        "uri" => "#{old}/#{agent}/#{collection}/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => value
+      }
+    end
+
+    records = [
+      rec.("3ka", "town.delve.notes.note", %{"text" => "a"}),
+      # The protocol's own, and one past the cap: skipped before sending.
+      rec.("3kp", "com.atproto.memberspace.member", %{"did" => "did:plc:x"}),
+      rec.("3kz", "com.example.big", %{"t" => String.duplicate("a", 300_001)})
+    ]
+
+    of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
+    created = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
+
+    # Its space not made, and who its principal is can't be read now (a
+    # refusal, not about any record): nothing is marked copied, nor the
+    # source done.
+    AtMcp.Spaces.StateHome.bind(agent, principal)
+    write_fixture(ctx, %{existing: [old], agent_space_missing: true, own: %{old => records}})
+
+    :persistent_term.put(
+      {AtMcp.Spaces, :principal_of, agent},
+      {:error,
+       %AtMcp.Effects.Failure{kind: :refused, detail: :principal_unavailable, message: "x"}}
+    )
+
+    assert {:error, _} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    assert AtMcp.Spaces.StateHome.copied(agent, old) == MapSet.new()
+    refute old in AtMcp.Spaces.StateHome.migrated(agent)
+
+    # The space made and the principal known: 3ka copied, the other two
+    # skipped without being sent, and the source done.
+    :persistent_term.put({AtMcp.Spaces, :principal_of, agent}, {:ok, principal})
+
+    write_fixture(ctx, %{existing: [old, new], agent_space_missing: false, own: %{old => records}})
+
+    before = length(created.())
+    assert {:ok, %{copied: 1}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    assert Enum.drop(created.(), before) == ["3ka"]
     assert old in AtMcp.Spaces.StateHome.migrated(agent)
-    refute older in AtMcp.Spaces.StateHome.migrated(agent)
   end
 
   test "a resident's notes move from its own DID-keyed space into its own space",
@@ -9526,8 +9590,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert accepted.next =~ "get_agent_space"
 
       # Each step as it is, and who acts next on each that's left.
-      assert accepted.principal_changed and accepted.state_space_ready
-      assert accepted.pairing_required and accepted.records_carried
+      assert accepted.principal_changed and accepted.state_space_ready in [true, false, nil]
+      assert accepted.pairing_required and is_nil(accepted.records_carried)
       assert accepted.endorsement_confirmed in ["confirmed", "unconfirmed", "unavailable"]
       who = Enum.map(accepted.next_steps, & &1.who)
       assert "the agent's operator" in who and "the agent" not in who
@@ -9537,7 +9601,10 @@ defmodule AtMcp.SpacesSessionTest do
         AtMcp.Reading.written("accept_agent_handoff", Jason.decode!(Jason.encode!(accepted)))
 
       assert text =~ "This account is now the principal of did:plc:offeredxxxxxxxxxxxxxxxxx."
-      assert text =~ "The agent's notes stay in its own space, which this account reads with get_agent_space."
+
+      assert text =~
+               "The agent's notes stay in its own space, which this account reads with get_agent_space."
+
       assert text =~ ~s("the agent's operator": "pair it again where it runs)
     end
 

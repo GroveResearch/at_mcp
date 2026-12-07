@@ -418,7 +418,7 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         # Not a member: said as what it is. Any other refusal passes as it is.
         {:error, %Failure{kind: :refused, detail: d} = f}
-        when d in ["Forbidden", "NotAMember", "AuthRequired", "ScopeMissingError"] ->
+        when d in ["Forbidden", "NotAMember"] ->
           {:error,
            %{
              f
@@ -533,8 +533,19 @@ defmodule AtMcp.Spaces.AgentSpace do
   end
 
   # Pages read of one old space, at most: past it, the source isn't done.
-  @max_pages 200
+  @max_pages 100
 
+  # Refusals about the record itself (its shape, its size): the only ones a
+  # record is skipped for, for good. Anything else (the session, the space,
+  # the principal lookup, a rate limit) leaves the source for the next pass.
+  @record_refusals [
+    "InvalidRecord",
+    "RecordTooLarge",
+    "PayloadTooLarge",
+    "LexiconValidationError",
+    "InvalidType",
+    :invalid_argument
+  ]
   defp copy(session, from, to) do
     did = Session.did(session)
 
@@ -600,8 +611,12 @@ defmodule AtMcp.Spaces.AgentSpace do
                     {:error, %Failure{detail: "SpaceNotFound"} = f} ->
                       {:halt, {:error, f}}
 
-                    # The server refuses this record for good: skipped, said.
-                    {:error, %Failure{kind: :refused} = f} ->
+                    # The server refuses this record for good (its shape, its
+                    # size): skipped, said. A refusal of the session or the
+                    # space (scope, auth, rate) isn't about the record, and
+                    # the source waits for the next pass.
+                    {:error, %Failure{kind: :refused, detail: d} = f}
+                    when d in @record_refusals ->
                       Logger.warning(
                         "notes migration for #{did}: skipped #{key} from #{from}: refused (#{Spaces.failure_text_for_agent_space(f)})"
                       )
@@ -646,7 +661,9 @@ defmodule AtMcp.Spaces.AgentSpace do
 
   # The new space not made yet holds nothing; a write there says why.
   defp own_records_or_none(session, space) do
+    # Only which keys are there: never the records' contents.
     case own_records(session, space) do
+      {:ok, records} -> {:ok, Enum.map(records, &Map.delete(&1, :value))}
       {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, []}
       other -> other
     end
@@ -661,12 +678,16 @@ defmodule AtMcp.Spaces.AgentSpace do
            cursor: cursor
          }) do
       {:ok, %{"records" => records} = page} ->
-        acc =
-          acc ++
-            for r <- records,
-                {collection, rkey} = path(r, nil),
-                is_binary(collection) and is_binary(rkey),
-                do: %{collection: collection, rkey: rkey, value: r["value"]}
+        # Newest pages first in `acc`, each in its order: reversed once at the end.
+        acc = [
+          for(
+            r <- records,
+            {collection, rkey} = path(r, nil),
+            is_binary(collection) and is_binary(rkey),
+            do: %{collection: collection, rkey: rkey, value: r["value"]}
+          )
+          | acc
+        ]
 
         case page["cursor"] do
           c when is_binary(c) and c != "" and records != [] ->
@@ -680,7 +701,7 @@ defmodule AtMcp.Spaces.AgentSpace do
               else: own_records(session, space, c, acc, pages + 1)
 
           _ ->
-            {:ok, acc}
+            {:ok, acc |> Enum.reverse() |> Enum.concat()}
         end
 
       {:error, _} = error ->

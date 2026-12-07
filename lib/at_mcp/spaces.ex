@@ -8413,12 +8413,20 @@ defmodule AtMcp.Spaces do
       # its chain: nothing is made or moved here.
       state = AtMcp.Spaces.AgentSpace.uri(agent)
       old = old_principal(accepted["oldEndorsement"])
+
+      # Whether the town has made it yet, read as a member: not assumed.
+      space_ready =
+        case helper(session, "space.records.list", %{space: state, repo: agent, limit: 1}) do
+          {:ok, _} -> true
+          {:error, %Failure{detail: "SpaceNotFound"}} -> false
+          _ -> nil
+        end
+
       # Its key is suspended: started again here, it gets a new one.
       AtMcp.Spaces.AgentRevocations.mark(principal, agent)
 
       # Each step as it is, read back rather than assumed, and who acts next.
       confirmed = endorsement(session, principal, agent)
-      space_ready = true
 
       {:ok,
        %{
@@ -8427,7 +8435,9 @@ defmodule AtMcp.Spaces do
          endorsement_confirmed: confirmed,
          state_space_ready: space_ready,
          pairing_required: true,
-         records_carried: true,
+         # Its notes stay in its own space; any from before the agent
+         # model are copied by the agent's at_mcp, which this can't see.
+         records_carried: nil,
          next_steps: handoff_next_steps(agent, confirmed, space_ready, old),
          principal: principal,
          rotation_key: rotation_key,
@@ -8461,8 +8471,11 @@ defmodule AtMcp.Spaces do
             )
         }
       ),
-      if(not space_ready,
-        do: %{who: "this account", step: "accept_agent_handoff again (safe to retry)"}
+      if(space_ready == false,
+        do: %{
+          who: "the town",
+          step: "make the agent's own space, as it does for every approved agent"
+        }
       ),
       %{
         who: "the agent's operator",
