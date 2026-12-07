@@ -465,6 +465,7 @@ defmodule AtMcp.OwnKeyTest do
 
       # Signing in uses the key: the stored app password is gone from the file.
       assert result.password_forgotten
+      assert result.message =~ "Reload first"
       {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
       refute Map.has_key?(saved, "password")
       assert saved["key_file"] == Spaces.key_path(@me)

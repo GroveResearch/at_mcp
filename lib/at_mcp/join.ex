@@ -158,7 +158,10 @@ defmodule AtMcp.Join do
                lxm: method
              }
              |> put_present(:principal, principal)
-             |> put_present(:codeHash, sent_code && hash(sent_code))
+             # The PDS compares the hash of the code normalized, a plain
+             # invite's too (inboxCodeHash: upper-cased, spaces and dashes
+             # gone); the invite itself is sent as given.
+             |> put_present(:codeHash, sent_code && code_hash(sent_code))
            ) do
       body =
         %{
@@ -570,6 +573,22 @@ defmodule AtMcp.Join do
   # `requestAgent`'s refusals, each with what would change it. A refusal
   # made nothing; an unknown outcome keeps the key, and the same command
   # asks again with it.
+  # A retry of an invite signup (its key kept from a try whose answer was
+  # lost) that the PDS answers InvalidCode: the first try may have made the
+  # account and spent the invite, so the outcome isn't known, and the kept
+  # key, maybe the account's only one, stays.
+  defp signup_refusal(
+         {:http, status, %{"error" => "InvalidCode"}},
+         %{invite: true, retry: true} = opts
+       ) do
+    Failure.new(:indeterminate,
+      status: status,
+      detail: :signup_unknown,
+      message:
+        "The PDS says the invite is spent, and an earlier try with this key may be what spent it: whether the account was made isn't known. The key is kept at #{opts.key_file}; don't delete it: if the account was made, it is the account's only credential. Ask the PDS's operator whether an account was made for this handle; a new invite with the same key would be refused as KeyInUse if it was."
+    )
+  end
+
   defp signup_refusal({:http, status, %{} = body}, opts) do
     name = body["error"]
     said = said(name, status, opts)

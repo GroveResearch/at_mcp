@@ -753,6 +753,13 @@ defmodule AtMcp.AccountSetup do
       is_binary(opts[:invite]) and (is_binary(given) or is_binary(opts[:code])) ->
         {:error, :invite_with_principal}
 
+      # A note is for a principal, and an invite has none to read it.
+      is_binary(opts[:invite]) and is_binary(opts[:note]) ->
+        {:error, :invite_with_note}
+
+      is_binary(opts[:invite]) and String.trim(opts[:invite]) == "" ->
+        {:error, :invite_blank}
+
       is_binary(opts[:invite]) ->
         {:ok, nil, String.trim(opts[:invite])}
 
@@ -818,6 +825,8 @@ defmodule AtMcp.AccountSetup do
                    principal: principal,
                    code: code,
                    invite: is_binary(opts[:invite]),
+                   # A key kept from an earlier try: its answer was lost.
+                   retry: File.exists?(pending_key),
                    note: opts[:note],
                    key_file: pending_key
                  },
@@ -834,7 +843,14 @@ defmodule AtMcp.AccountSetup do
            "key_file" => key_file
          },
          :ok <- AccountConfig.validate(account),
-         :wait <- if(joined.status == "active", do: {:active, account}, else: :wait),
+         # Only an invite's account is active with no one to ask; a join
+         # with a principal answered active (approved while a lost answer was
+         # retried) is recorded as waiting, and the first start clears it.
+         :wait <-
+           if(is_binary(opts[:invite]) and joined.status == "active",
+             do: {:active, account},
+             else: :wait
+           ),
          entry = %{
            "id" => id,
            "principal" => joined.principal,
@@ -3064,7 +3080,7 @@ defmodule AtMcp.AccountSetup do
     "@#{current["handle"]} now holds a login key of its own, made on this machine and kept at key_file, enrolled at its PDS. The key is a root credential, as the account's password is: keep key_file safe and backed up. The password still works and wasn't stored here; keep it offline." <>
       cond do
         forgot? ->
-          " The account signs in with the key from now on: the stored app password is removed from the accounts file. Revoke it at the host too, if nothing else uses it."
+          " The account signs in with the key from now on: the stored app password is removed from the accounts file. Reload first (the running service still uses it until then), then revoke it at the host, if nothing else uses it."
 
         not result.signs_in_with_key ->
           " The key didn't sign in yet here, so the stored credentials are left as they are; the running service tries the key at its next sign-in, and forget-password #{id} drops the app password once it does."
@@ -3350,6 +3366,13 @@ defmodule AtMcp.AccountSetup do
   defp message(:add_key_retire),
     do:
       "add-key keeps the account's password: it is a person's account too. To retire an agent's password, use own-key NAME --retire-password."
+
+  defp message(:invite_with_note),
+    do:
+      "--note is a few words for a principal, and an account from an invite has none to read them: leave --note out, or ask a person with --code or --principal."
+
+  defp message(:invite_blank),
+    do: "--invite needs the invite itself: setup NAME --invite CODE."
 
   defp message(:invite_with_principal),
     do:
