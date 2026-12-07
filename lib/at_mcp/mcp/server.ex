@@ -4521,7 +4521,7 @@ defmodule AtMcp.MCP.Server do
   tool "request_principal",
        write_description(
          :request_principal,
-         "Ask an account to become this account's principal, for an account with none yet: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). Asking again replaces the request. Adding a principal to an account that has one isn't open yet, and is refused before anything is sent. Only on delve.town."
+         "Ask an account to become this account's principal: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). With no principal it asks to join; with one, for another (addPrincipal), which a principal approves too. Asking again replaces it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:request_principal, %{
@@ -4595,7 +4595,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "list_invites",
-       "Read this account's Town invites named for agents (make_code), newest first: whether each is open (with its code, except to a read-only grant), used by an agent that signed up with it, spent letting an agent in, or lapsed after 7 days. Spent ones only with include_spent. Only on delve.town." do
+       "Read this account's Town invites named for agents (make_code), newest first: whether each is open (with its code, except to a read-only grant), used by an agent that signed up with it, spent letting an agent in, or lapsed after 7 days. Spent ones only with include_spent. Needs the account's own sign-in with its login key (at_mcp-accounts login NAME), not an app password. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_invites))
 
@@ -4605,11 +4605,13 @@ defmodule AtMcp.MCP.Server do
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        # A code is a bearer credential: a read-scope grant sees where each
-        # invite stands, never the code itself.
+        # A code is a bearer credential: only a connection that may write
+        # (a write or manage grant, or a local one, which has no scope) sees
+        # it; a read grant (`AtMcp.Grants` gives the scope as an atom) sees
+        # where each invite stands.
         AtMcp.Effects.spaces(state.effects, :list_invites, [
           a[:include_spent] == true,
-          state[:scope] != "read"
+          state[:scope] in [nil, :write, :manage]
         ]),
         state,
         :agent_invites
@@ -4658,12 +4660,17 @@ defmodule AtMcp.MCP.Server do
         "Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)"
     )
 
+    param(:key_code, :string,
+      description: "A new agent's key code (XXXX-XXXX), told by its operator"
+    )
+
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
         AtMcp.Effects.spaces(state.effects, :approve_request, [
           Map.fetch!(a, :agent),
           a[:candidate],
-          a[:invite_code]
+          a[:invite_code],
+          a[:key_code]
         ]),
         state
       )

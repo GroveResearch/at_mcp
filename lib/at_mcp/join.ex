@@ -299,8 +299,14 @@ defmodule AtMcp.Join do
     case deps.get_json.(
            base <> "/xrpc/com.atproto.repo.describeRepo?" <> URI.encode_query(repo: did)
          ) do
-      {:ok, %{"did" => ^did, "handle" => handle}} when is_binary(handle) -> handle
-      _ -> nil
+      # Only a handle its PDS says is correct (it resolves back to the DID):
+      # otherwise the DID alone names them.
+      {:ok, %{"did" => ^did, "handle" => handle, "handleIsCorrect" => true}}
+      when is_binary(handle) ->
+        handle
+
+      _ ->
+        nil
     end
   end
 

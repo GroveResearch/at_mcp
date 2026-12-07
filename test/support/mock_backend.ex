@@ -592,7 +592,7 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:request_write, [%{candidate: who}]),
     do: spaces_summary(:request_principal, [who])
 
-  defp spaces_summary(:approve_check, [agent, candidate, invite_code]),
+  defp spaces_summary(:approve_check, [agent, candidate, invite_code | _key_code]),
     do: %{
       agent: agent,
       candidate: candidate,
@@ -649,7 +649,7 @@ defmodule AtMcp.Test.MockBackend do
       invites: [
         %{
           code: if(show_codes, do: "delve-town-abcde-fghij"),
-          code_hint: "…fghij",
+          code_hint: "#abcd",
           principal: "did:plc:mock",
           created_at: "2026-12-04T00:00:00Z",
           expires_at: "2026-12-11T00:00:00Z",
