@@ -325,7 +325,7 @@ defmodule AtMcp.AccountsTest do
     {:ok, rows} = Accounts.status(wake: wake)
     row = Enum.find(rows, &(&1.id == id))
     assert row.ready == false
-    assert row.stopped =~ "its principal stopped it"
+    assert row.stopped =~ "a principal stopped it"
     assert row.wake =~ "Wake handler failing"
     assert Jason.encode!(rows) =~ ~s("ready":false)
   end

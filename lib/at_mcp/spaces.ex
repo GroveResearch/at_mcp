@@ -163,9 +163,11 @@ defmodule AtMcp.Spaces do
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            # And startAgent, by name: the permission set may not carry it,
-            # and a principal starts its agent with it (`start_agent/2`).
-            for m <- ["acceptRequest", "sendRequest", "startAgent"],
+            # And startAgent and cancelDeleteAgent, by name: the permission
+            # set doesn't carry them, and a principal starts its agent
+            # (`start_agent/2`) and cancels a deletion (`cancel_delete/2`)
+            # with them.
+            for m <- ["acceptRequest", "sendRequest", "startAgent", "cancelDeleteAgent"],
                 do: "rpc:#{agent}.#{m}?aud=#{own}"
           else
             []

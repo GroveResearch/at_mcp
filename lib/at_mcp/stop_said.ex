@@ -50,4 +50,28 @@ defmodule AtMcp.StopSaid do
 
   defp named(did, handle) when is_binary(handle), do: "@#{handle} (#{did})"
   defp named(did, _handle), do: did
+
+  @doc """
+  A stopped agent's line in get_account_context and at_mcp-accounts
+  status: who stopped it and since when, where its PDS said, and who can
+  start it again.
+  """
+  def sentence(%{stopper: stopper, at: at}) do
+    since = if is_binary(at), do: " since #{at}", else: ""
+
+    case stopper do
+      "replaceKey:" <> principal ->
+        "This agent is stopped while its key is replaced (started by #{principal})#{since}: it can't act until a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)."
+
+      "operator" <> _ ->
+        "This agent is stopped by Grove#{since}: it can't act until Grove starts it again."
+
+      _ ->
+        "This agent is stopped by #{who(stopper)}#{since}: it can't act until they, someone above them in its chain, or Grove start it again."
+    end
+  end
+
+  def sentence(_none),
+    do:
+      "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until a principal starts it again."
 end

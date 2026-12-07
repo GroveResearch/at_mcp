@@ -3061,7 +3061,7 @@ defmodule AtMcp.MCP.Tools do
       detail when detail in ["key_refused", "AgentStopped"] ->
         stop = AtMcp.Effects.stopped_by(effects)
 
-        Map.merge(status, %{can_act: false, stopped: stopped_sentence(stop)})
+        Map.merge(status, %{can_act: false, stopped: AtMcp.StopSaid.sentence(stop)})
         |> then(fn s ->
           if stop, do: Map.merge(s, %{stopper: stop.stopper, stopped_at: stop.at}), else: s
         end)
@@ -3090,29 +3090,6 @@ defmodule AtMcp.MCP.Tools do
   end
 
   defp standing(status, _effects), do: status
-
-  @doc false
-  # A stopped agent's line in get_account_context and at_mcp-accounts
-  # status: who stopped it and since when, where its PDS said, and who can
-  # start it again.
-  def stopped_sentence(%{stopper: stopper, at: at}) do
-    since = if is_binary(at), do: " since #{at}", else: ""
-
-    case stopper do
-      "replaceKey:" <> _ ->
-        "This agent is stopped while its key is replaced (#{AtMcp.StopSaid.who(stopper)})#{since}: it can't act until a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)."
-
-      s when s == "operator" or binary_part(s, 0, min(byte_size(s), 9)) == "operator:" ->
-        "This agent is stopped by Grove#{since}: it can't act until Grove starts it again."
-
-      _ ->
-        "This agent is stopped by #{AtMcp.StopSaid.who(stopper)}#{since}: it can't act until they, someone above them in its chain, or Grove start it again."
-    end
-  end
-
-  def stopped_sentence(_none),
-    do:
-      "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until a principal starts it again."
 
   # Said plainly when the account is logged out, beside logged_in: false.
   defp logged_out(%{stopped: _} = status), do: status

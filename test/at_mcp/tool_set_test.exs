@@ -96,7 +96,12 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-04: +1,000 for hand_on, a principal's hand-off for an agent that
   # joined by asking (#at-mcp-lead's 07:28 additions), and the older
   # hand-off saying which agents it is for; full set only.
-  @full_bound 143_800
+  # 2026-12-07: +500 for the agent model's principal actions: cancel_delete,
+  # and stop_agent, start_agent, delete_agent and get_my_agents saying the
+  # chain, who stopped an agent and the delete window; less the retired
+  # enroll_agent_key's, set_agent_status's and the old hand-off tools'
+  # descriptions, which now only say what replaced them; full set only.
+  @full_bound 144_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

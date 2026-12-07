@@ -8396,7 +8396,37 @@ defmodule AtMcp.SpacesSessionTest do
           })
         )
       else
-        json(conn, %{})
+        case Application.get_env(:at_mcp, :spaces_session_test_delete) do
+          {status, error} ->
+            conn
+            |> put_resp_content_type("application/json")
+            |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+          %{} = answer ->
+            json(conn, answer)
+
+          nil ->
+            json(conn, %{})
+        end
+      end
+    end
+
+    # cancelDeleteAgent: {} or the refusal a test gives
+    # (:spaces_session_test_cancel_delete, {status, error}).
+    post "/xrpc/town.delve.agent.cancelDeleteAgent" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:agent_route, :cancel_delete, conn.body_params}
+      )
+
+      case Application.get_env(:at_mcp, :spaces_session_test_cancel_delete) do
+        {status, error} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        _ ->
+          json(conn, %{})
       end
     end
 
@@ -8459,7 +8489,8 @@ defmodule AtMcp.SpacesSessionTest do
             oauthSessionCount: 1,
             appPasswordCount: 0,
             lastActiveAt: "2026-11-28T18:30:00.000Z"
-          },
+          }
+          |> Map.merge(Application.get_env(:at_mcp, :spaces_session_test_agent_extra, %{})),
           %{
             did: "did:plc:subxxxxxxxxxxxxxxxxxxxxx",
             handle: "sub.test",
@@ -8555,6 +8586,20 @@ defmodule AtMcp.SpacesSessionTest do
           conn
           |> put_resp_content_type("application/json")
           |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        # A refusal whose body carries more (OtherStopsStand's stoppedBy).
+        {status, error, extra} ->
+          send(
+            Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+            {:agent_route, :start, conn.body_params}
+          )
+
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(
+            status,
+            Jason.encode!(Map.merge(%{error: error, message: "refused: #{error}"}, extra))
+          )
 
         %{} = answer ->
           send(
@@ -8849,6 +8894,219 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert m =~ "doesn't host it"
       refute_received {:agent_route, :enroll, _}
+    end
+
+    # The agent model: a stop is lifted by whoever placed it or anyone above
+    # them; a peer's, an operator's or a Replace key's stays, and the
+    # refusal names each, with its own code.
+    test "start_agent's refusal names who stopped it and when, a peer's apart from someone above",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:joinedagentxxxxxxxxxxxxx"
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      peer = "did:plc:peerxxxxxxxxxxxxxxxxxxxxx"
+      above = "did:plc:abovexxxxxxxxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{me => [above]})
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_start_agent)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+      end)
+
+      stands = fn stops ->
+        Application.put_env(
+          :at_mcp,
+          :spaces_session_test_start_agent,
+          {400, "OtherStopsStand", %{stoppedBy: stops}}
+        )
+
+        AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+      end
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :start_peer_stop, message: m} = f} =
+               stands.([%{stopper: peer, at: "2026-12-07T06:00:00.000Z"}])
+
+      assert m =~ "a peer's stop stands"
+      assert m =~ "#{peer} since 2026-12-07T06:00:00.000Z"
+      assert [%{stopper: ^peer, kind: "principal"}] = f.said["stoppedBy"]
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :start_stop_above, message: m}} =
+               stands.([
+                 %{stopper: peer, at: "2026-12-07T06:00:00.000Z"},
+                 %{stopper: above, at: "2026-12-07T05:00:00.000Z"}
+               ])
+
+      assert m =~ "someone above this account"
+      assert m =~ "#{above} (above this account) since 2026-12-07T05:00:00.000Z"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :start_operator_stop}} =
+               stands.([%{stopper: "operator", at: "2026-12-07T06:00:00.000Z"}])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :start_key_replacement, message: m}} =
+               stands.([%{stopper: "replaceKey:#{peer}", at: "2026-12-07T06:00:00.000Z"}])
+
+      assert m =~ "replacing its key (started by #{peer})"
+
+      # Said to the client under its own code, with the stops as fields.
+      {:error, refusal} = stands.([%{stopper: peer, at: "2026-12-07T06:00:00.000Z"}])
+
+      assert {:ok, %{structuredContent: %{code: "start_peer_stop", stopped_by: [stop]}}, :state} =
+               AtMcp.MCP.Tools.respond({:error, refusal}, :state)
+
+      assert stop["stopper"] == peer
+
+      # Some lifted, others standing: it stays stopped, and the result says whose.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, %{
+        did: agent,
+        restoredLoginKey: false,
+        stillStoppedBy: [%{stopper: peer, at: "2026-12-07T06:00:00.000Z"}]
+      })
+
+      assert {:ok, %{state: "stopped", still_stopped_by: [%{stopper: ^peer, kind: "principal"}]}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      # Not up its chain: its own code.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {403, "NotPrincipal"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :start_not_principal}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+    end
+
+    test "delete_agent asks for the deletion and says when it takes effect, keeping what a cancel needs",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # One of this account's agents, as listAgents names it.
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      key = AtMcp.Spaces.key_path(agent)
+      File.mkdir_p!(Path.dirname(key))
+      File.write!(key, "{}")
+
+      Application.put_env(:at_mcp, :spaces_session_test_delete, %{
+        effectiveAt: "2026-12-10T06:00:00.000Z"
+      })
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_delete)
+        File.rm(key)
+      end)
+
+      assert {:ok,
+              %{
+                deletion_scheduled: true,
+                deleted: false,
+                effective_at: "2026-12-10T06:00:00.000Z",
+                state: "deletion_pending"
+              } = r} = AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+      # It can still be cancelled: its key here and the endorsement stay.
+      assert File.exists?(key)
+      refute Map.has_key?(r, :endorsement)
+
+      text = AtMcp.Reading.written("delete_agent", Jason.decode!(Jason.encode!(r)))
+      assert text =~ "deleted, with its repository, at 2026-12-10T06:00:00.000Z"
+      assert text =~ "cancel_delete"
+
+      # HasAgents and NotPrincipal, each its own code.
+      Application.put_env(:at_mcp, :spaces_session_test_delete, {400, "HasAgents"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :has_agents}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      Application.put_env(:at_mcp, :spaces_session_test_delete, {403, "NotPrincipal"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_up_chain}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+    end
+
+    test "cancel_delete cancels a pending deletion and says what still stops the agent", ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      # After the cancel, the delete's stop (this account's) still stands.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{
+        stoppedBy: [%{stopper: me, at: "2026-12-07T06:00:00.000Z"}]
+      })
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_extra)
+        Application.delete_env(:at_mcp, :spaces_session_test_cancel_delete)
+      end)
+
+      assert {:ok,
+              %{
+                deletion_cancelled: true,
+                state: "stopped",
+                stopped_by: [%{stopper: ^me, kind: "you"}]
+              } = r} = AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
+
+      assert_received {:agent_route, :cancel_delete, %{"did" => ^agent}}
+      text = AtMcp.Reading.written("cancel_delete", Jason.decode!(Jason.encode!(r)))
+      assert text =~ "It is still stopped: by this account since 2026-12-07T06:00:00.000Z"
+
+      Application.put_env(:at_mcp, :spaces_session_test_cancel_delete, {400, "NoDeletePending"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_delete_pending}} =
+               AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
+
+      Application.put_env(:at_mcp, :spaces_session_test_cancel_delete, {403, "NotPrincipal"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_up_chain}} =
+               AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
+    end
+
+    test "get_my_agents says who stopped each agent, a pending deletion, and what each waits on",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      peer = "did:plc:peerxxxxxxxxxxxxxxxxxxxxx"
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_extra) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{
+        stoppedBy: [
+          %{stopper: peer, at: "2026-12-07T06:00:00.000Z"},
+          %{stopper: me, at: "2026-12-07T05:00:00.000Z"}
+        ]
+      })
+
+      assert {:ok, %{agents: [a]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert_received {:agent_route, :list, %{"includeDescendants" => "true"}}
+      assert a.state == "stopped"
+      # Oldest first, each with its kind.
+      assert [%{stopper: ^me, kind: "you"}, %{stopper: ^peer, kind: "principal"}] = a.stopped_by
+      assert a.waiting_on == peer
+      assert a.next =~ "start_agent lifts yours"
+      # Its own agent, at depth 2, nested under it.
+      assert [%{depth: 2, via: []}] = a.agents
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [a], count: 2})))
+      assert text =~ "stopped by this account since 2026-12-07T05:00:00.000Z; by #{peer} since"
+      assert text =~ "Next: waiting on #{peer}, who stopped it"
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{
+        status: "deactivated",
+        stoppedBy: [%{stopper: me, at: "2026-12-07T05:00:00.000Z"}],
+        deletion: %{
+          requestedBy: me,
+          requestedAt: "2026-12-07T05:00:00.000Z",
+          effectiveAt: "2026-12-10T05:00:00.000Z"
+        }
+      })
+
+      assert {:ok, %{agents: [a]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert a.state == "deletion_pending"
+      assert a.deletion.effective_at == "2026-12-10T05:00:00.000Z" and a.deletion.by_you
+      assert a.next =~ "cancel_delete"
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [a], count: 2})))
+      assert text =~ "deletion pending: deleted at 2026-12-10T05:00:00.000Z, asked by this account"
     end
 
     test "an agent is offered to another principal, withdrawn, and one offered here is listed and accepted",
@@ -11411,6 +11669,49 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, %{notices: [only]}} = AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
       assert only.action == "principalAdded" and only.actor == "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+    end
+
+    # A notice its agent's repo wrote about it (its PDS writes each
+    # principal a copy) counts only when the agent is among this account's
+    # agents: one that writes about itself, unlisted, is left out, and when
+    # the list can't be read that is said, not taken for none.
+    test "list_notices shows a deletion's time, and keeps notices about other agents only when listed",
+         ctx do
+      agent = "did:plc:otheragentxxxxxxxxxxxxxx"
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            inbox_record(@me, "notice", "3knoticedel", %{
+              "action" => "deleteScheduled",
+              "agent" => @me,
+              "actor" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+              "effectiveAt" => "2026-12-10T02:00:00.000Z",
+              "createdAt" => "2026-12-07T02:00:00.000Z"
+            }),
+            inbox_record(agent, "notice", "3knoticestop", %{
+              "action" => "stopped",
+              "agent" => agent,
+              "actor" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+              "createdAt" => "2026-12-07T03:00:00.000Z"
+            })
+          ]
+        }
+      })
+
+      assert {:ok, %{notices: [deletion], notices_unchecked: unchecked}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
+
+      assert deletion.effective_at == "2026-12-10T02:00:00.000Z" and deletion.about_self
+      # Not among this account's agents, or the list unreadable here: left out either way.
+      assert unchecked in [0, 1]
+
+      text =
+        AtMcp.Reading.agent_notices(
+          Jason.decode!(Jason.encode!(%{notices: [deletion], notices_unchecked: 0}))
+        )
+
+      assert text =~ "asked for this account's deletion: it takes effect at 2026-12-10T02:00:00.000Z"
     end
   end
 

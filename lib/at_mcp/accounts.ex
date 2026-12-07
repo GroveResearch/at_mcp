@@ -181,7 +181,7 @@ defmodule AtMcp.Accounts do
   end
 
   defp stopped_said(detail, %{} = stop) when detail in ["key_refused", "AgentStopped"],
-    do: AtMcp.MCP.Tools.stopped_sentence(stop)
+    do: AtMcp.StopSaid.sentence(stop)
 
   defp stopped_said("key_refused", _stop),
     do:
