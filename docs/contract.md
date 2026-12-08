@@ -2265,6 +2265,7 @@ Structured content:
 - `login_count` (integer)
 - `network` (object): The AT Protocol network this account acts on, and the limits its record lexicons declare. Fields: `label`, `name`, `namespace`, `post_limits`.
 - `oauth_sign_in` (object): For an account with no login key here: its OAuth sign-in in a browser (at_mcp-accounts login), which groups, notes and the invite inbox use, and when it ends Fields: `status`, `until`.
+- `starting` (string): While state is starting and logged_in is still false: that the account is signing in, not logged out
 - `state` (string): starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after; stopped, paused or suspended when the account can't act (see stopped)
 - `stopped` (string): When it can't act: why, and who must act
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached

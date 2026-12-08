@@ -5,6 +5,10 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
+## Unreleased
+
+- **`identity_status` no longer says an account is logged out while its first sign-in since start is still running.** Before, a slow refresh at start (one held 32 s in staging, story 504 case 2) made it answer `state: "starting"` and `logged_in: false` with `logged_out: "This account is logged out…"`, though the session was kept and the account was signed in about half a minute later. An agent or a probe read that as a lost session. While `state` is `starting`, it now says `starting` instead: the account is signing in, not logged out. A Spaces helper that can't run is still said as `logged_out`, starting or not, since then nothing can sign the account in. `logged_in` stays false until the sign-in ends.
+
 ## 0.5.2
 
 - **An agent's invite inbox is made at its first sign-in after its principal approves it,** not up to 100 seconds later (#520). Before, at_mcp made it on its next pass, or at the end of a backoff from the attempts the PDS had refused while the agent waited. A group that invited the agent in between lost the invite, though the web said it was sent: the PDS refuses the notify for a missing inbox, and the group host doesn't send it again. Any session established anew for an account with no inbox yet now makes it at once and starts the backoff again.

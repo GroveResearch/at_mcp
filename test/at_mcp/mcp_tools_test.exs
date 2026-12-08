@@ -41,13 +41,20 @@ defmodule AtMcp.MCP.ToolsTest do
     login = Task.async(fn -> AtMcp.Effects.login(effects) end)
     Process.sleep(100)
 
-    assert {:ok, %{state: "starting", did: "did:plc:mock", logged_in: false}} =
+    assert {:ok, %{state: "starting", did: "did:plc:mock", logged_in: false} = starting} =
              AtMcp.MCP.Tools.identity_status(effects)
+
+    # Starting isn't logged out, and isn't said so (story 504 case 2, staging
+    # rd-20261208-1833-pr970-1: a refresh held 32 s at start).
+    refute Map.has_key?(starting, :logged_out)
+    assert starting.starting =~ "isn't logged out"
 
     assert {:ok, _} = Task.await(login)
 
-    assert {:ok, %{state: "running", did: "did:plc:mock", logged_in: true}} =
+    assert {:ok, %{state: "running", did: "did:plc:mock", logged_in: true} = running} =
              AtMcp.MCP.Tools.identity_status(effects)
+
+    refute Map.has_key?(running, :starting)
   end
 
   test "identity_status reports the write quota reset as one ISO8601 time" do
