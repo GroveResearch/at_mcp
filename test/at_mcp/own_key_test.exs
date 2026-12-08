@@ -138,9 +138,15 @@ defmodule AtMcp.OwnKeyTest do
       {501, "MethodNotImplemented", nil, "own_key_not_served", "hasn't been upgraded"},
       # A PDS without #451 refuses a full session on an account with a principal.
       {403, "NotPrincipal", "not the principal", "own_key_not_served", "hasn't been upgraded"},
-      {403, "RootCredentialRequired",
-       "Changing this account's own key needs this account's root credential (its password or own key); an app password can't change identity",
-       "root_credential_required", "needs its root credential"}
+      {
+        403,
+        "RootCredentialRequired",
+        "Changing this account's own key needs this account's root credential (its password or own key); an app password can't change identity",
+        # Sent without the password (enroll/2 here gives none): an at_mcp
+        # too old for a PDS that takes it in the enrollment.
+        "root_credential_required",
+        "needs a newer at_mcp to add a key"
+      }
     ]
 
     for {status, name, message, code, said} <- cases do
@@ -430,6 +436,99 @@ defmodule AtMcp.OwnKeyTest do
       {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
       refute Jason.encode!(saved) =~ "the-account-password"
       assert saved["password"] == "app-password"
+    end
+
+    test "own-key sends the password it just signed in with in enrollKey, and never says, logs or stores it",
+         ctx do
+      answer(200, %{
+        "did" => @me,
+        "loginKey" => "did:key:zDnaeScoutKey",
+        "enrolledAt" => "2026-12-08T01:00:00.000Z"
+      })
+
+      full = %{ctx.session | access_jwt: jwt("com.atproto.access")}
+
+      request_log =
+        Path.join(System.tmp_dir!(), "own-key-log-#{System.unique_integer([:positive])}")
+
+      Application.put_env(:at_mcp, :request_log, request_log)
+      AtMcp.RequestLog.attach()
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :request_log)
+        File.rm(request_log)
+      end)
+
+      logged =
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          assert {:ok, result} =
+                   AtMcp.AccountSetup.execute(["--file", ctx.accounts, "own-key", "scout"],
+                     node_check: fn -> :ok end,
+                     password: fn -> "s3cret-root pw\n" end,
+                     login: fn _, _, _ -> {:ok, full} end,
+                     pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+                     key_login: fn did, _ -> {:ok, %{did: did}} end
+                   )
+
+          send(self(), {:result, result})
+        end)
+
+      # In the same request as the key, as typed (only the line's end goes).
+      assert [{:request, :post, _, _, body}] = sent()
+      body = Jason.decode!(Jason.encode!(body))
+      assert body["password"] == "s3cret-root pw"
+      assert body["loginKey"] =~ "did:key:"
+      assert is_binary(body["loginKeyProof"])
+
+      # Nowhere else: not the result, the log, the request log, or a file.
+      assert_received {:result, result}
+      refute inspect(result) =~ "s3cret"
+      refute logged =~ "s3cret"
+      refute File.read(request_log) |> elem(1) |> to_string() =~ "s3cret"
+      refute File.read!(ctx.accounts) =~ "s3cret"
+      refute File.read!(Spaces.key_path(@me)) =~ "s3cret"
+    end
+
+    test "a PDS that wants the password says, to a call that didn't send it, to upgrade at_mcp",
+         ctx do
+      answer(401, %{"error" => "RootCredentialRequired", "message" => "password required"})
+      full = %{ctx.session | access_jwt: jwt("com.atproto.access")}
+
+      # Without the password (as an at_mcp before this sent it): upgrade.
+      assert {:error, %Failure{detail: :root_credential_required, message: m}} =
+               Spaces.enroll_root_key(full, helper: helper(), accounts_file: ctx.accounts)
+
+      assert m =~ "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"
+      refute File.exists?(Spaces.key_path(@me) <> ".next")
+
+      # With it, refused all the same: the password itself, said so.
+      assert {:error, %Failure{detail: :root_credential_required, message: m}} =
+               Spaces.enroll_root_key(full,
+                 helper: helper(),
+                 accounts_file: ctx.accounts,
+                 password: "s3cret-root pw"
+               )
+
+      assert m =~ "check it is the account's own password"
+      refute m =~ "upgrade"
+      refute m =~ "s3cret"
+
+      # An empty one counts as not sent, in the body and in what is said.
+      assert {:error, %Failure{message: empty}} =
+               Spaces.enroll_root_key(full,
+                 helper: helper(),
+                 accounts_file: ctx.accounts,
+                 password: AtMcp.Secret.new("")
+               )
+
+      assert empty =~ "upgrade to 0.5.1"
+    end
+
+    test "a password on its way to enrollKey never inspects as itself" do
+      secret = AtMcp.Secret.new("s3cret-root pw")
+      refute inspect(secret) =~ "s3cret"
+      refute inspect(password: secret, helper: :h) =~ "s3cret"
+      assert AtMcp.Secret.reveal(secret) == "s3cret-root pw"
     end
   end
 end

@@ -442,6 +442,10 @@ defmodule AtMcp.AccountSetup do
 
              enroll.(session,
                helper: deps.helper,
+               # The password just typed, in the enrollment itself: the PDS
+               # takes a self-enrollment only with it (the production
+               # hotfix of 2026-12-08). In memory only, never stored or said.
+               password: AtMcp.Secret.new(password),
                accounts_file: path(opts),
                retire_password: opts[:retire_password] == true,
                keep_app_passwords: opts[:keep_app_passwords] == true

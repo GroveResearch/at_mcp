@@ -11653,6 +11653,17 @@ defmodule AtMcp.Spaces do
   the accounts file to update.
   """
   def enroll_root_key(session, opts \\ []) do
+    # The password (an `AtMcp.Secret`, which never inspects as itself) leaves
+    # `opts` here, so nothing after this, crash reports included, holds it
+    # but the enrollKey body.
+    {secret, opts} = Keyword.pop(opts, :password)
+
+    password =
+      case AtMcp.Secret.reveal(secret) do
+        p when is_binary(p) and p != "" -> AtMcp.Secret.new(p)
+        _ -> nil
+      end
+
     helper = Keyword.get(opts, :helper, &Helper.call/2)
     did = Session.did(session)
 
@@ -11681,6 +11692,16 @@ defmodule AtMcp.Spaces do
                }) do
           body = %{"did" => did, "loginKey" => did_key, "loginKeyProof" => proof}
 
+          # The account's password, typed for this sign-in, alongside the
+          # key: the PDS takes a self-enrollment from a full session only
+          # with it in the same request (#pds-agent-keys, 2026-12-08).
+          # Sent once over TLS, never logged (`AtMcp.RequestLog` records no
+          # body), stored or said back.
+          body =
+            if password,
+              do: Map.put(body, "password", AtMcp.Secret.reveal(password)),
+              else: body
+
           body =
             cond do
               not Keyword.get(opts, :retire_password, false) ->
@@ -11699,7 +11720,8 @@ defmodule AtMcp.Spaces do
 
             {:error, reason} ->
               failure = to_failure(reason)
-              {:sent, {:error, own_key_refusal(failure) || failure}}
+
+              {:sent, {:error, own_key_refusal(failure, not is_nil(password)) || failure}}
           end
         else
           {:error, _} = error ->
@@ -11836,8 +11858,21 @@ defmodule AtMcp.Spaces do
 
   # The PDS's refusals of a self enrollKey, by name, each with what would
   # change it. Nothing changes on any of them.
-  defp own_key_refusal(%Failure{detail: detail, status: status, message: message} = f) do
-    case own_key_said(own_key_error(error_name(detail), message), status) do
+  defp own_key_refusal(
+         %Failure{detail: detail, status: status, message: message} = f,
+         sent_password
+       ) do
+    name = own_key_error(error_name(detail), message)
+
+    # A PDS that wants the password in the enrollment refuses one without it
+    # (RootCredentialRequired): only an at_mcp that didn't send it can be
+    # told to upgrade.
+    name =
+      if name == "RootCredentialRequired" and not sent_password,
+        do: "PasswordRequired",
+        else: name
+
+    case own_key_said(name, status) do
       nil ->
         nil
 
@@ -11891,10 +11926,15 @@ defmodule AtMcp.Spaces do
 
   # #448's refusal of a delegated credential on an identity route, in the
   # PDS's own words (which name the credential needed and why).
+  defp own_key_said("PasswordRequired", _),
+    do:
+      {:root_credential_required,
+       "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1. It now takes the account's password in the enrollment itself, which this call didn't send."}
+
   defp own_key_said("RootCredentialRequired", _),
     do:
       {:root_credential_required,
-       "changing this account's own key needs its root credential (its password or own key); this sign-in is delegated and can't change identity."}
+       "changing this account's own key needs its root credential: a full sign-in with the account's own password, and that password sent with the key. The PDS didn't take them: check it is the account's own password (not an app password), and run the command again."}
 
   defp own_key_said(_name, 429),
     do:
