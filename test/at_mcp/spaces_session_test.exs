@@ -398,6 +398,15 @@ defmodule AtMcp.SpacesSessionTest do
       :persistent_term.erase({AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"})
     end)
 
+    # The stand-in PDS has agents' own spaces, and says so (the switch's
+    # tests say otherwise).
+    Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+      "agentModel" => true,
+      "agentFeatures" => %{"managedSpace" => true}
+    })
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_town_delve) end)
+
     home = Path.join(System.tmp_dir!(), "state-home-#{System.unique_integer([:positive])}.json")
     Application.put_env(:at_mcp, :state_home_path, home)
 
@@ -605,30 +614,66 @@ defmodule AtMcp.SpacesSessionTest do
       end)
     end
 
-    test "an agent's note is written in its state space, under its principal, and says it is not encrypted",
+    test "an agent's note is written in its own space, the agent its authority, and says it is not encrypted",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      # The town made it when its principal approved it.
+      write_fixture(ctx, %{existing: [own]})
 
       assert {:ok, note} =
                AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember", tags: ["a"]}])
 
       assert note.text == "remember"
       assert note.readable_by =~ "not encrypted"
-      assert note.readable_by =~ "its principal"
+      assert note.readable_by =~ "every principal up its chain"
 
       [written] = Enum.filter(calls(ctx.log), &(&1["method"] == "space.records.create"))
+      assert written["params"]["space"] == own
+      assert written["params"]["collection"] == "town.delve.notes.note"
 
-      assert written["params"]["space"] ==
-               "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
-
-      # The agent makes no space of its own: its principal holds it.
+      # The agent makes no space of its own: the town makes it at approval.
       refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
 
       # Notes do not spend the write quota.
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
     end
 
-    test "an account with no principal keeps its state in a space of its own, made at its first note",
+    test "an agent with a principal whose space the town hasn't made yet writes nothing, and makes none",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound", message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert message =~ "the town makes it when the agent's principal approves it"
+      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound"}} =
+               AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
+                 "com.example.plan",
+                 %{"step" => 1},
+                 nil,
+                 nil
+               ])
+
+      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+
+      # At a key of its choosing too: said the same way, nothing made.
+      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound", message: keyed}} =
+               AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
+                 "com.example.plan",
+                 %{"step" => 1},
+                 "today",
+                 nil
+               ])
+
+      assert keyed =~ "the town makes it when the agent's principal approves it"
+      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    test "an account with no principal makes its own space at its first write, a keyed one too",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
@@ -637,15 +682,155 @@ defmodule AtMcp.SpacesSessionTest do
         :none
       )
 
-      own =
-        "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:ok, %{rkey: "today"}} =
+               AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
+                 "com.example.plan",
+                 %{"step" => 1},
+                 "today",
+                 nil
+               ])
+
+      assert [_] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+    end
+
+    test "an account with no principal makes its own space at its first note: a managed space, its PDS the managing app",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        :none
+      )
+
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      write_fixture(ctx, %{agent_space_missing: true})
 
       # The fake helper says no such space for one the account hasn't made.
       assert {:ok, note} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "mine"}])
       assert note.uri =~ own
 
+      [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
+
+      assert %{
+               "type" => "town.delve.space.agent",
+               "skey" => "self",
+               "policy" => "managed",
+               "managingApp" => managing
+             } = made
+
+      assert String.ends_with?(managing, "#town_delve_agent_space")
+      assert String.starts_with?(managing, "did:")
+
       writes = Enum.filter(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert Enum.all?(writes, &(&1["params"]["space"] == own))
+    end
+
+    test "an agent writes, reads, replaces and deletes records of any type in its own space, each change at the cid it read",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      write_fixture(ctx, %{existing: [own]})
+      sp = fn op, args -> AtMcp.Effects.spaces(ctx.effects, op, args) end
+
+      # A type at_mcp knows nothing of, written as given, $type set.
+      assert {:ok, made} = sp.(:put_space_record, ["com.example.plan", %{"step" => 1}, nil, nil])
+      assert made.collection == "com.example.plan"
+      assert made.record == %{"$type" => "com.example.plan", "step" => 1}
+      assert made.readable_by =~ "not encrypted"
+      assert made.uri =~ own
+
+      [sent] = for %{"method" => "space.records.create", "params" => p} <- calls(ctx.log), do: p
+      assert sent["space"] == own and sent["collection"] == "com.example.plan"
+
+      # At a key of its choosing, then read back and listed.
+      assert {:ok, keyed} =
+               sp.(:put_space_record, ["com.example.plan", %{"step" => 2}, "today", nil])
+
+      assert keyed.rkey == "today"
+      assert {:ok, got} = sp.(:get_space_record, ["com.example.plan", "today"])
+      assert got.record["step"] == 2 and is_binary(got.cid)
+
+      assert {:ok, page} = sp.(:list_space_records, ["com.example.plan", nil, nil])
+      assert Enum.map(page.records, & &1.rkey) |> Enum.sort() == Enum.sort([made.rkey, "today"])
+      assert page.readable_by =~ "not encrypted"
+
+      # A key taken, without its cid: refused, nothing replaced.
+      assert {:error, %AtMcp.Effects.Failure{detail: :record_exists}} =
+               sp.(:put_space_record, ["com.example.plan", %{"step" => 9}, "today", nil])
+
+      # A stale cid: refused; the current one: replaced.
+      assert {:error, %AtMcp.Effects.Failure{detail: :record_changed}} =
+               sp.(:put_space_record, ["com.example.plan", %{"step" => 3}, "today", "bafyold"])
+
+      assert {:ok, _} =
+               sp.(:put_space_record, ["com.example.plan", %{"step" => 3}, "today", got.cid])
+
+      assert {:ok, %{record: %{"step" => 3}} = now} =
+               sp.(:get_space_record, ["com.example.plan", "today"])
+
+      # A delete takes the cid too: the old one refused, the current one deletes.
+      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+               sp.(:delete_space_record, ["com.example.plan", "today", nil])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :record_changed}} =
+               sp.(:delete_space_record, ["com.example.plan", "today", got.cid])
+
+      assert {:ok, %{deleted: true}} =
+               sp.(:delete_space_record, ["com.example.plan", "today", now.cid])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :record_not_found}} =
+               sp.(:get_space_record, ["com.example.plan", "today"])
+
+      # Private writes spend no quota.
+      assert AtMcp.Effects.quota_status(ctx.effects).used == 0
+    end
+
+    test "the space record tools refuse, before anything is sent, a bad NSID, the protocol's own records, notes, and a record past the cap",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      before = length(calls(ctx.log))
+      sp = fn op, args -> AtMcp.Effects.spaces(ctx.effects, op, args) end
+      cap = AtMcp.Spaces.AgentSpace.max_record_bytes()
+
+      for {op, args, says} <- [
+            {:put_space_record, ["not an nsid", %{}, nil, nil], "collection must be an NSID"},
+            {:put_space_record, ["plan", %{}, nil, nil], "collection must be an NSID"},
+            {:put_space_record,
+             ["com.atproto.memberspace.member", %{"did" => "did:plc:x"}, nil, nil],
+             "the protocol's own"},
+            {:delete_space_record, ["com.atproto.memberspace.member", "x", "bafy"],
+             "the protocol's own"},
+            {:put_space_record, ["town.delve.notes.note", %{"text" => "x"}, nil, nil],
+             "create_note"},
+            {:put_space_record,
+             ["com.example.big", %{"t" => String.duplicate("a", cap)}, nil, nil],
+             "at most #{cap} bytes"},
+            {:put_space_record, ["com.example.a", %{"$type" => "com.example.b"}, nil, nil],
+             "$type"},
+            {:put_space_record, ["com.example.a", %{}, nil, "bafy"], "give rkey"},
+            {:put_space_record, ["com.example.a", %{}, "../x", nil], "rkey must be a record key"},
+            {:get_space_record, ["com.example.a", nil], "rkey is required"},
+            {:get_agent_space, ["did:plc:agentxxxxxxxxxxxxxxxxxxx", "nope", nil, nil],
+             "collection must be an NSID"}
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
+                 sp.(op, args),
+               "#{op} #{inspect(args, limit: 3)}"
+
+        assert message =~ says
+      end
+
+      assert length(calls(ctx.log)) == before
+
+      # Just under the cap is written.
+      write_fixture(ctx, %{
+        existing: ["at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"]
+      })
+
+      fits = String.duplicate("a", cap - byte_size(~s({"$type":"com.example.big","t":""})))
+      assert {:ok, _} = sp.(:put_space_record, ["com.example.big", %{"t" => fits}, nil, nil])
     end
 
     # Each refused before anything is sent, as the note lexicon
@@ -684,11 +869,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "update_note and delete_note with the cid they read refuse a note changed since", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
-      space =
-        AtMcp.Spaces.agent_space_uri(
-          "did:plc:principalxxxxxxxxxxxxxxx",
-          "did:plc:oauthagentxxxxxxxxxxxxxx"
-        )
+      space = AtMcp.Spaces.AgentSpace.uri("did:plc:oauthagentxxxxxxxxxxxxxx")
 
       {:ok, _} =
         AtMcp.Spaces.Helper.call("space.records.put", %{
@@ -730,11 +911,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "an interleaved second change with the same cid is refused; cut text is refused", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
-      space =
-        AtMcp.Spaces.agent_space_uri(
-          "did:plc:principalxxxxxxxxxxxxxxx",
-          "did:plc:oauthagentxxxxxxxxxxxxxx"
-        )
+      space = AtMcp.Spaces.AgentSpace.uri("did:plc:oauthagentxxxxxxxxxxxxxx")
 
       {:ok, _} =
         AtMcp.Spaces.Helper.call("space.records.put", %{
@@ -779,11 +956,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "update_note and delete_note need the cid, and a missing note says so", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
-      space =
-        AtMcp.Spaces.agent_space_uri(
-          "did:plc:principalxxxxxxxxxxxxxxx",
-          "did:plc:oauthagentxxxxxxxxxxxxxx"
-        )
+      space = AtMcp.Spaces.AgentSpace.uri("did:plc:oauthagentxxxxxxxxxxxxxx")
 
       {:ok, _} =
         AtMcp.Spaces.Helper.call("space.records.put", %{
@@ -847,7 +1020,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert listed.rkey == created.rkey and is_binary(listed.rkey)
 
       assert listed.uri ==
-               "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.notes.note/" <>
+               "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.notes.note/" <>
                  listed.rkey
     end
 
@@ -862,8 +1035,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message =~ "No such space, or not one this account can read or write: #{elsewhere}"
 
-      assert message =~
-               "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+      assert message =~ "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
 
       refute message =~ "scope"
     end
@@ -963,6 +1135,358 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.post(ctx.effects, "hello group", space: group)
       assert AtMcp.Effects.quota_status(ctx.effects).used == 1
     end
+  end
+
+  # Until the PDS has agents' own spaces (`PDS_AGENT_MANAGED_SPACE`), the
+  # notes stay where 0.5.x keeps them (`AtMcp.Spaces.AgentSpace.managed?/1`):
+  # a release can reach residents before the PDS has them, and no note is
+  # written to, or looked for in, a space that isn't there.
+  describe "the switch: an agent's own space only where its PDS has them" do
+    setup do
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+      Application.put_env(:at_mcp, :agent_space_switch, :detect)
+      AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+      # A PDS without town.delve unless a test gives one.
+      Application.delete_env(:at_mcp, :spaces_session_test_town_delve)
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :agent_space_switch, :own)
+        Application.delete_env(:at_mcp, :spaces_session_test_town_delve)
+        Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
+        AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+    end
+
+    @own "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+    @old "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+
+    defp town(managed),
+      do:
+        Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+          "agentModel" => true,
+          "agentFeatures" => %{"managedSpace" => managed, "legacyRoutes" => true}
+        })
+
+    defp created_in(ctx),
+      do:
+        for(
+          %{"method" => "space.records.create", "params" => p} <- calls(ctx.log),
+          do: p["space"]
+        )
+
+    test "managedSpace false: a note goes to its state space under its principal, as 0.5.x, and nothing is made",
+         ctx do
+      town(false)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, note} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+      assert note.text == "remember"
+      assert note.readable_by =~ "not encrypted"
+      assert created_in(ctx) == [@old]
+
+      # Its own space is neither made nor looked for.
+      methods = Enum.map(calls(ctx.log), & &1["method"])
+      refute "space.create" in methods
+      refute Enum.any?(calls(ctx.log), &(&1["params"]["space"] == @own))
+    end
+
+    test "managedSpace false: the space record tools write nothing, and say the note tools work as before",
+         ctx do
+      town(false)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_not_served, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
+                 "com.example.thing",
+                 %{"a" => 1},
+                 nil,
+                 nil
+               ])
+
+      assert m =~ "Nothing was written"
+      assert m =~ "note tools work as before"
+
+      refute Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] in ["space.create", "space.records.create", "space.records.put"])
+             )
+    end
+
+    test "managedSpace false, no principal: a resident keeps its DID-keyed space, made at its first note as 0.5.x, never a managed one",
+         ctx do
+      town(false)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        :none
+      )
+
+      resident =
+        "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      assert {:ok, note} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "mine"}])
+      assert note.uri =~ resident
+      assert Enum.all?(created_in(ctx), &(&1 == resident))
+
+      for %{"method" => "space.create", "params" => p} <- calls(ctx.log) do
+        assert p["skey"] == "did:plc:oauthagentxxxxxxxxxxxxxx"
+        refute p["policy"] == "managed"
+      end
+    end
+
+    test "managedSpace true: a note goes to the agent's own space", ctx do
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      write_fixture(ctx, %{existing: [@own]})
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+      assert created_in(ctx) == [@own]
+    end
+
+    test "no town.delve in describeServer: its own space, managed by its PDS, switches it; otherwise 0.5.x",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # Not there: 0.5.x.
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "one"}])
+      assert List.last(created_in(ctx)) == @old
+
+      # There, but under another policy: still 0.5.x.
+      AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+      write_fixture(ctx, %{
+        existing: [@own, @old],
+        policies: %{@own => %{"$type" => "com.atproto.memberspace.policy"}}
+      })
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "two"}])
+      assert List.last(created_in(ctx)) == @old
+
+      # Managed by its PDS: its own space.
+      AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+      write_fixture(ctx, %{
+        policies: %{
+          @own => %{
+            "$type" => "com.atproto.managedspace.policy",
+            "managingApp" => "did:web:pds.test#town_delve_agent_space"
+          }
+        }
+      })
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "three"}])
+      assert List.last(created_in(ctx)) == @own
+    end
+
+    test "a town.delve without managedSpace is asked as one with none: its own space, managed by its PDS, switches it",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{"agentModel" => true})
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "one"}])
+      assert List.last(created_in(ctx)) == @old
+
+      AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+      write_fixture(ctx, %{
+        existing: [@own, @old],
+        policies: %{
+          @own => %{
+            "$type" => "com.atproto.managedspace.policy",
+            "managingApp" => "did:web:pds.test#town_delve_agent_space"
+          }
+        }
+      })
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "two"}])
+      assert List.last(created_in(ctx)) == @own
+    end
+
+    test "a yes is for good: notes stay in its own space when the PDS later says no, across restarts",
+         ctx do
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      write_fixture(ctx, %{existing: [@own, @old]})
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "one"}])
+      assert List.last(created_in(ctx)) == @own
+      assert AtMcp.Spaces.StateHome.own_space?("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+      # The PDS turns it off, and at_mcp restarts (nothing kept in memory).
+      town(false)
+      AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "two"}])
+      assert List.last(created_in(ctx)) == @own
+      refute @old in created_in(ctx)
+    end
+
+    test "a resident makes its managed space only on the PDS's word read now: a kept yes, then a no, makes nothing",
+         ctx do
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        :none
+      )
+
+      # Seen once (a kept yes), then the PDS turns agents' own spaces off
+      # before the resident's first write.
+      assert {:ok, true} = AtMcp.Spaces.AgentSpace.managed?(session_of())
+      assert AtMcp.Spaces.StateHome.own_space?("did:plc:oauthagentxxxxxxxxxxxxxx")
+      town(false)
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_not_served, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "first"}])
+
+      assert m =~ "Nothing was written"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.create"))
+
+      # The PDS says yes again: made, managed by it.
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "first"}])
+      [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
+      assert made["policy"] == "managed"
+      assert made["managingApp"] == "did:web:pds.test#town_delve_agent_space"
+    end
+
+    test "a describeServer that can't be read writes nothing anywhere: never the old place on a guess",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_switch_unread, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert m =~ "nothing was written"
+      assert created_in(ctx) == []
+    end
+
+    test "carry_agent_state on managedSpace false copies nothing into its own space", ctx do
+      town(false)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # 0.5.x's answer: the binding (no hand-off here), nothing moved.
+      assert {:ok, %{principal: _}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+      refute Enum.any?(calls(ctx.log), &(&1["params"]["space"] == @own))
+    end
+  end
+
+  # 0.5.x's hand-off carry, kept while the PDS has no agents' own spaces.
+  test "managedSpace false: after a hand-off the agent copies its own records to its new principal's space, clears the old, then moves its binding",
+       ctx do
+    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+    Application.put_env(:at_mcp, :agent_space_switch, :old)
+
+    on_exit(fn ->
+      Application.put_env(:at_mcp, :agent_space_switch, :own)
+      Application.delete_env(:at_mcp, :plc_url)
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagentxxxxxxxxxxxxxx"
+    old = AtMcp.Spaces.agent_space_uri("did:plc:oldpxxxxxxxxxxxxxxxxxxxx", agent)
+    new = AtMcp.Spaces.agent_space_uri("did:plc:newpxxxxxxxxxxxxxxxxxxxx", agent)
+
+    # Bound to its old principal; its identity now names the new one, whose
+    # endorsement its repository proves.
+    AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldpxxxxxxxxxxxxxxxxxxxx")
+
+    Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+      agent => ["did:plc:newpxxxxxxxxxxxxxxxxxxxx"]
+    })
+
+    # Its own records in the old space, as its own PDS lists them: they stay
+    # readable after the old principal's account and space are gone.
+    own = fn rkey ->
+      %{
+        "uri" => "#{old}/#{agent}/town.delve.notes.note/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
+      }
+    end
+
+    fixture = fn existing, extra ->
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(
+          Map.merge(
+            %{
+              existing: existing,
+              verify: %{
+                "did:plc:newpxxxxxxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: agent}}
+              },
+              own: %{old => [own.("3k1"), own.("3k2")]}
+            },
+            extra
+          )
+        )
+      )
+    end
+
+    of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
+    made_in_new = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
+    carry = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
+
+    # The new principal hasn't made its space yet: nothing is made there,
+    # nothing deleted, and the binding stays, to try again.
+    fixture.([old], %{})
+    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
+    assert of.("space.records.delete") == []
+    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:oldpxxxxxxxxxxxxxxxxxxxx"
+    # Not kept: the next note's look tries the copy again.
+    assert :persistent_term.get({AtMcp.Spaces, :principal_of, agent}, nil) == nil
+
+    # Q's space made, but the old space's host is down: each record is made
+    # in the new space once (created, never put) and the copy stays under way.
+    # (The stand-in logs each call, refused ones too: count from here.)
+    tried = length(made_in_new.())
+    fixture.([old, new], %{refuse_delete: true})
+    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
+    refute Enum.any?(of.("space.records.put"), &(&1["space"] == new))
+
+    # Meanwhile the agent edits a note there and deletes another: the next
+    # looks neither overwrite the edit nor bring the deleted one back.
+    assert {:error, _} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
+
+    # The old host back: what was carried is deleted from the old space, the
+    # rest copied once, and the binding moves. Nothing is cleared wholesale.
+    fixture.([old, new], %{})
+    assert {:ok, %{principal: "did:plc:newpxxxxxxxxxxxxxxxxxxxx"}} = carry.()
+    assert Enum.drop(made_in_new.(), tried) == ["3k1", "3k2"]
+
+    assert Enum.map(Enum.filter(of.("space.records.delete"), &(&1["space"] == old)), & &1["rkey"])
+           |> Enum.uniq() == ["3k1", "3k2"]
+
+    assert of.("space.records.clear") == []
+    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:newpxxxxxxxxxxxxxxxxxxxx"
+    # Read as its own repository, never through the old space's credential.
+    refute Enum.any?(of.("space.all"), &(&1["space"] == old))
+
+    # Done once; new notes go to the new space.
+    made = length(made_in_new.())
+    assert {:ok, _} = carry.()
+    assert length(made_in_new.()) == made
+    _ = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "after"}])
+    assert List.last(of.("space.records.create"))["space"] == new
   end
 
   describe "an inbox without a standing reader" do
@@ -1542,7 +2066,7 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
-  test "notes go to the one principal whose endorsement its repository proves; a lookup that fails keeps the binding, or writes nothing",
+  test "notes go to the agent's own space whatever its identity says; the binding follows the one principal proved, and holds through a failed lookup",
        ctx do
     Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
     previous = Application.get_env(:at_mcp, :network)
@@ -1564,7 +2088,10 @@ defmodule AtMcp.SpacesSessionTest do
     :persistent_term.erase(key)
 
     verify = fn by ->
-      File.write!(ctx.fixture, Jason.encode!(%{verify: by}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{verify: by, existing: [AtMcp.Spaces.AgentSpace.uri(agent)]})
+      )
     end
 
     names = fn principals ->
@@ -1576,9 +2103,11 @@ defmodule AtMcp.SpacesSessionTest do
       for %{"method" => "space.records.create", "params" => p} <- calls(ctx.log), do: p["space"]
     end
 
+    own = AtMcp.Spaces.AgentSpace.uri(agent)
     note = fn -> AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}]) end
+    look = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
 
-    # Two claimed, one proved: the proved one.
+    # Two claimed, one proved: bound to the proved one; the note in its own space.
     names.(["did:plc:claimsxxxxxxxxxxxxxxxxxx", "did:plc:realxxxxxxxxxxxxxxxxxxxx"])
 
     verify.(%{
@@ -1586,34 +2115,22 @@ defmodule AtMcp.SpacesSessionTest do
       "did:plc:realxxxxxxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: agent}}
     })
 
-    _ = note.()
-
-    assert List.last(writes.()) ==
-             AtMcp.Spaces.agent_space_uri("did:plc:realxxxxxxxxxxxxxxxxxxxx", agent)
-
+    assert {:ok, _} = note.()
+    assert List.last(writes.()) == own
+    _ = look.()
     assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:realxxxxxxxxxxxxxxxxxxxx"
 
-    # The directory unreachable: the binding holds, and the failure isn't kept.
+    # The directory unreachable: the binding holds, and notes still go home.
     Application.put_env(:at_mcp, :plc_url, "http://127.0.0.1:9/plc")
     :persistent_term.erase(key)
-    _ = note.()
-
-    assert List.last(writes.()) ==
-             AtMcp.Spaces.agent_space_uri("did:plc:realxxxxxxxxxxxxxxxxxxxx", agent)
-
-    # With no binding either, nothing is written, and it says why: never the
-    # account's own space instead.
-    File.rm(Application.get_env(:at_mcp, :state_home_path))
-    :persistent_term.erase(key)
-    count = length(writes.())
-
-    assert {:error, %AtMcp.Effects.Failure{detail: :principal_unavailable}} = note.()
-    assert length(writes.()) == count
-    assert :persistent_term.get(key, nil) == nil
-
+    _ = look.()
+    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:realxxxxxxxxxxxxxxxxxxxx"
+    assert {:ok, _} = note.()
+    assert List.last(writes.()) == own
     Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
 
-    # Two proved: a conflict, said, and nothing written.
+    # Two proved, or none: the note is the agent's own either way, and its
+    # space's members are the town's to keep in step with its chain.
     names.(["did:plc:realxxxxxxxxxxxxxxxxxxxx", "did:plc:alsoxxxxxxxxxxxxxxxxxxxx"])
 
     verify.(%{
@@ -1621,18 +2138,15 @@ defmodule AtMcp.SpacesSessionTest do
       "did:plc:alsoxxxxxxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: agent}}
     })
 
-    assert {:error, %AtMcp.Effects.Failure{detail: :principal_conflict}} = note.()
-
-    # Claimed, none proved: refused, not sent to its own space.
-    names.(["did:plc:claimsxxxxxxxxxxxxxxxxxx"])
-    verify.(%{"did:plc:claimsxxxxxxxxxxxxxxxxxx" => "ProofInvalid"})
-    assert {:error, %AtMcp.Effects.Failure{detail: :principal_unconfirmed}} = note.()
-    assert length(writes.()) == count
+    assert {:ok, _} = note.()
+    assert List.last(writes.()) == own
+    assert Enum.uniq(writes.()) == [own]
 
     # None claimed: it governs itself.
     names.([])
-    _ = note.()
+    _ = look.()
     assert AtMcp.Spaces.StateHome.principal(agent) == agent
+    assert "did:plc:realxxxxxxxxxxxxxxxxxxxx" in AtMcp.Spaces.StateHome.former(agent)
   end
 
   test "the first view of the account reads each part on its own, and marks nothing seen",
@@ -1648,17 +2162,18 @@ defmodule AtMcp.SpacesSessionTest do
 
     assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
+    write_fixture(ctx, %{
+      existing: [AtMcp.Spaces.AgentSpace.uri("did:plc:oauthagentxxxxxxxxxxxxxx")]
+    })
+
     assert {:ok, c} = AtMcp.Effects.spaces(ctx.effects, :account_context, [])
 
     # Its principal, as the setup pins it, and its agent state space there.
     assert c.principal.status == "confirmed" and
              c.principal.did == "did:plc:principalxxxxxxxxxxxxxxx"
 
-    assert c.notes.space ==
-             AtMcp.Spaces.agent_space_uri(
-               "did:plc:principalxxxxxxxxxxxxxxx",
-               "did:plc:oauthagentxxxxxxxxxxxxxx"
-             )
+    # Its own space, the agent its authority, made by the town at approval.
+    assert c.notes.space == AtMcp.Spaces.AgentSpace.uri("did:plc:oauthagentxxxxxxxxxxxxxx")
 
     assert c.notes.ready == true
     assert c.notes.readable_by =~ "not encrypted"
@@ -1681,16 +2196,12 @@ defmodule AtMcp.SpacesSessionTest do
     end
   end
 
-  test "after a hand-off the agent copies its own records to its new principal's space, clears the old, then moves its binding",
+  test "an agent's notes move into its own space once: copied from its old principal's space and its own, never overwritten, the old kept",
        ctx do
-    Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
     previous = Application.get_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
 
     on_exit(fn ->
-      Application.delete_env(:at_mcp, :plc_url)
-      Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
-
       if previous,
         do: Application.put_env(:at_mcp, :network, previous),
         else: Application.delete_env(:at_mcp, :network)
@@ -1698,92 +2209,330 @@ defmodule AtMcp.SpacesSessionTest do
 
     assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
     agent = "did:plc:oauthagentxxxxxxxxxxxxxx"
-    old = AtMcp.Spaces.agent_space_uri("did:plc:oldpxxxxxxxxxxxxxxxxxxxx", agent)
-    new = AtMcp.Spaces.agent_space_uri("did:plc:newpxxxxxxxxxxxxxxxxxxxx", agent)
+    principal = "did:plc:principalxxxxxxxxxxxxxxx"
+    # Its log line per account is at info, as an operator reads it.
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+    # As 0.4.x kept it: under its principal, keyed by its DID; and an older
+    # principal's, from before a hand-off.
+    old = AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
+    older = AtMcp.Spaces.AgentSpace.old_uri("did:plc:oldpxxxxxxxxxxxxxxxxxxxx", agent)
+    new = AtMcp.Spaces.AgentSpace.uri(agent)
+    assert new == "at:space/#{agent}/town.delve.space.agent/self"
 
-    # Bound to its old principal; its identity now names the new one, whose
-    # endorsement its repository proves.
     AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldpxxxxxxxxxxxxxxxxxxxx")
+    AtMcp.Spaces.StateHome.bind(agent, principal)
+    assert AtMcp.Spaces.StateHome.former(agent) == ["did:plc:oldpxxxxxxxxxxxxxxxxxxxx"]
 
-    Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
-      agent => ["did:plc:newpxxxxxxxxxxxxxxxxxxxx"]
+    own = fn space, rkey, collection ->
+      %{
+        "uri" => "#{space}/#{agent}/#{collection}/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => %{"$type" => collection, "text" => "remember #{rkey}"}
+      }
+    end
+
+    fixture = fn existing ->
+      write_fixture(ctx, %{
+        existing: existing,
+        agent_space_missing: true,
+        own: %{
+          old => [
+            own.(old, "3k1", "town.delve.notes.note"),
+            own.(old, "3k2", "com.example.plan")
+          ],
+          older => [own.(older, "3k0", "town.delve.notes.note")]
+        }
+      })
+    end
+
+    of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
+    made_in_new = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
+    migrate = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
+
+    # The town hasn't made its space yet: nothing is made (by at_mcp
+    # either), and the next pass tries again.
+    fixture.([old, older])
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound"}} = migrate.()
+      end)
+
+    assert log =~ "notes migration for #{agent}"
+    # Only its own DID-keyed space, which held nothing, is done.
+    assert AtMcp.Spaces.StateHome.migrated(agent) == [
+             AtMcp.Spaces.AgentSpace.old_uri(agent, agent)
+           ]
+
+    refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+
+    # Made: each record copied once, under its own collection and key, of
+    # every type; nothing deleted or cleared in the old spaces.
+    fixture.([old, older, new])
+    tried = length(made_in_new.())
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{copied: 3}} = migrate.()
+      end)
+
+    assert log =~ "notes migration for #{agent}: copied"
+    assert log =~ "the old ones are kept"
+    assert Enum.sort(Enum.drop(made_in_new.(), tried)) == ["3k0", "3k1", "3k2"]
+
+    assert Enum.sort(
+             Enum.drop(
+               for(p <- of.("space.records.create"), p["space"] == new, do: p["collection"]),
+               tried
+             )
+           ) ==
+             ["com.example.plan", "town.delve.notes.note", "town.delve.notes.note"]
+
+    assert of.("space.records.delete") == []
+    assert of.("space.records.clear") == []
+
+    assert MapSet.new(AtMcp.Spaces.StateHome.migrated(agent)) ==
+             MapSet.new([old, older, AtMcp.Spaces.AgentSpace.old_uri(agent, agent)])
+
+    # Each record once: the agent deletes a moved note; the next passes read
+    # the old spaces again but bring nothing back, and, with nothing new
+    # there, don't read its own space at all.
+    made = length(made_in_new.())
+    listed = length(of.("space.records.list"))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{copied: 0}} = migrate.()
+      end)
+
+    assert length(made_in_new.()) == made
+    refute Enum.any?(Enum.drop(of.("space.records.list"), listed), &(&1["space"] == new))
+    # Quiet when there is nothing new.
+    refute log =~ "notes migration for #{agent}"
+
+    # A note written in an old space after it was copied (another at_mcp of
+    # the agent still on the old place, or a PDS that turned agents' own
+    # spaces off and on) moves at the next pass, alone.
+    write_fixture(ctx, %{
+      own: %{
+        old => [
+          own.(old, "3k1", "town.delve.notes.note"),
+          own.(old, "3k2", "com.example.plan"),
+          own.(old, "3k9", "town.delve.notes.note")
+        ],
+        older => [own.(older, "3k0", "town.delve.notes.note")]
+      }
     })
 
-    # Its own records in the old space, as its own PDS lists them: they stay
-    # readable after the old principal's account and space are gone.
+    assert {:ok, %{copied: 1}} = migrate.()
+    assert Enum.drop(made_in_new.(), made) == ["3k9"]
+
+    # New notes go to its own space.
+    assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "after"}])
+    assert List.last(of.("space.records.create"))["space"] == new
+  end
+
+  test "the move goes on past an old space that refuses, never overwrites what is there, and never brings back a note deleted after a pass cut short",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagentxxxxxxxxxxxxxx"
+    principal = "did:plc:principalxxxxxxxxxxxxxxx"
+    old = AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
+    older = AtMcp.Spaces.AgentSpace.old_uri("did:plc:oldpxxxxxxxxxxxxxxxxxxxx", agent)
+    new = AtMcp.Spaces.AgentSpace.uri(agent)
+    AtMcp.Spaces.StateHome.bind(agent, "did:plc:oldpxxxxxxxxxxxxxxxxxxxx")
+    AtMcp.Spaces.StateHome.bind(agent, principal)
+
     own = fn rkey ->
       %{
-        "uri" => "#{old}/#{agent}/town.delve.notes.note/#{rkey}",
+        "uri" => "#{older}/#{agent}/town.delve.notes.note/#{rkey}",
         "cid" => "bafy#{rkey}",
         "value" => %{"$type" => "town.delve.notes.note", "text" => "remember #{rkey}"}
       }
     end
 
-    fixture = fn existing, extra ->
-      File.write!(
-        ctx.fixture,
-        Jason.encode!(
-          Map.merge(
-            %{
-              existing: existing,
-              verify: %{
-                "did:plc:newpxxxxxxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: agent}}
-              },
-              own: %{old => [own.("3k1"), own.("3k2")]}
-            },
-            extra
-          )
-        )
-      )
+    of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
+    created = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
+    migrate = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
+
+    # The agent already wrote 3kb in its own space (an earlier copy, say).
+    write_fixture(ctx, %{existing: [new]})
+
+    {:ok, _} =
+      AtMcp.Spaces.Helper.call("space.records.create", %{
+        did: agent,
+        space: new,
+        collection: "town.delve.notes.note",
+        rkey: "3kb",
+        record: %{"text" => "mine"}
+      })
+
+    # The current principal's old space (tried first) refuses it now; the
+    # notes are in a former principal's; and the host can't take 3kc now:
+    # this pass is cut short.
+    write_fixture(ctx, %{
+      existing: [old, older, new],
+      refuse_list: [old],
+      unavailable_keys: ["3kc"],
+      own: %{older => [own.("3ka"), own.("3kb"), own.("3kc")]}
+    })
+
+    before = length(created.())
+    assert {:error, _} = migrate.()
+
+    # 3ka copied, though the space tried first refused; 3kb, there already,
+    # never written over (not even tried); 3kc tried, not done.
+    assert Enum.drop(created.(), before) == ["3ka", "3kc"]
+    refute older in AtMcp.Spaces.StateHome.migrated(agent)
+
+    # The agent deletes the copied 3ka; the host is back: 3kc is copied, 3ka
+    # isn't brought back, and the former principal's space is done in the
+    # same pass as the refusing one waits.
+    {:ok, %{"cid" => cid}} =
+      AtMcp.Spaces.Helper.call("space.records.get", %{
+        did: agent,
+        space: new,
+        collection: "town.delve.notes.note",
+        rkey: "3ka"
+      })
+
+    assert {:ok, _} =
+             AtMcp.Effects.spaces(ctx.effects, :delete_space_record, [
+               "town.delve.notes.note",
+               "3ka",
+               cid
+             ])
+
+    write_fixture(ctx, %{
+      existing: [old, older, new],
+      refuse_list: [old],
+      unavailable_keys: [],
+      own: %{older => [own.("3ka"), own.("3kb"), own.("3kc")]}
+    })
+
+    before = length(created.())
+    assert {:error, second} = migrate.()
+    assert %AtMcp.Effects.Failure{detail: "Forbidden"} = second
+    assert Enum.drop(created.(), before) == ["3kc"]
+    assert older in AtMcp.Spaces.StateHome.migrated(agent)
+    refute old in AtMcp.Spaces.StateHome.migrated(agent)
+  end
+
+  test "the move skips for good only what is wrong with the record, never a refusal of the session or the space",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    agent = "did:plc:oauthagentxxxxxxxxxxxxxx"
+    principal = "did:plc:principalxxxxxxxxxxxxxxx"
+    old = AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
+    new = AtMcp.Spaces.AgentSpace.uri(agent)
+
+    rec = fn rkey, collection, value ->
+      %{
+        "uri" => "#{old}/#{agent}/#{collection}/#{rkey}",
+        "cid" => "bafy#{rkey}",
+        "value" => value
+      }
     end
 
+    records = [
+      rec.("3ka", "town.delve.notes.note", %{"text" => "a"}),
+      # The protocol's own, and one past the cap: skipped before sending.
+      rec.("3kp", "com.atproto.memberspace.member", %{"did" => "did:plc:x"}),
+      rec.("3kz", "com.example.big", %{"t" => String.duplicate("a", 300_001)})
+    ]
+
     of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
-    made_in_new = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
-    carry = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
+    created = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
 
-    # The new principal hasn't made its space yet: nothing is made there,
-    # nothing deleted, and the binding stays, to try again.
-    fixture.([old], %{})
-    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
-    assert of.("space.records.delete") == []
-    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:oldpxxxxxxxxxxxxxxxxxxxx"
-    # Not kept: the next note's look tries the copy again.
-    assert :persistent_term.get({AtMcp.Spaces, :principal_of, agent}, nil) == nil
+    # Its space not made, and who its principal is can't be read now (a
+    # refusal, not about any record): nothing is marked copied, nor the
+    # source done.
+    AtMcp.Spaces.StateHome.bind(agent, principal)
+    write_fixture(ctx, %{existing: [old], agent_space_missing: true, own: %{old => records}})
 
-    # Q's space made, but the old space's host is down: each record is made
-    # in the new space once (created, never put) and the copy stays under way.
-    # (The stand-in logs each call, refused ones too: count from here.)
-    tried = length(made_in_new.())
-    fixture.([old, new], %{refuse_delete: true})
-    assert {:error, %AtMcp.Effects.Failure{detail: :not_carried}} = carry.()
-    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
-    refute Enum.any?(of.("space.records.put"), &(&1["space"] == new))
+    :persistent_term.put(
+      {AtMcp.Spaces, :principal_of, agent},
+      {:error,
+       %AtMcp.Effects.Failure{kind: :refused, detail: :principal_unavailable, message: "x"}}
+    )
 
-    # Meanwhile the agent edits a note there and deletes another: the next
-    # looks neither overwrite the edit nor bring the deleted one back.
-    assert {:error, _} = carry.()
-    assert Enum.drop(made_in_new.(), tried) == ["3k1"]
+    assert {:error, _} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    assert AtMcp.Spaces.StateHome.copied(agent, old) == MapSet.new()
+    refute old in AtMcp.Spaces.StateHome.migrated(agent)
 
-    # The old host back: what was carried is deleted from the old space, the
-    # rest copied once, and the binding moves. Nothing is cleared wholesale.
-    fixture.([old, new], %{})
-    assert {:ok, %{principal: "did:plc:newpxxxxxxxxxxxxxxxxxxxx"}} = carry.()
-    assert Enum.drop(made_in_new.(), tried) == ["3k1", "3k2"]
+    # The space made and the principal known: 3ka copied, the other two
+    # skipped without being sent, and the source done.
+    :persistent_term.put({AtMcp.Spaces, :principal_of, agent}, {:ok, principal})
 
-    assert Enum.map(Enum.filter(of.("space.records.delete"), &(&1["space"] == old)), & &1["rkey"])
-           |> Enum.uniq() == ["3k1", "3k2"]
+    write_fixture(ctx, %{existing: [old, new], agent_space_missing: false, own: %{old => records}})
 
-    assert of.("space.records.clear") == []
-    assert AtMcp.Spaces.StateHome.principal(agent) == "did:plc:newpxxxxxxxxxxxxxxxxxxxx"
-    # Read as its own repository, never through the old space's credential.
-    refute Enum.any?(of.("space.all"), &(&1["space"] == old))
+    before = length(created.())
+    assert {:ok, %{copied: 1}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    assert Enum.drop(created.(), before) == ["3ka"]
+    assert old in AtMcp.Spaces.StateHome.migrated(agent)
+  end
 
-    # Done once; new notes go to the new space.
-    made = length(made_in_new.())
-    assert {:ok, _} = carry.()
-    assert length(made_in_new.()) == made
-    _ = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "after"}])
-    assert List.last(of.("space.records.create"))["space"] == new
+  test "a resident's notes move from its own DID-keyed space into its own space",
+       ctx do
+    previous = Application.get_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:at_mcp, :network, previous),
+        else: Application.delete_env(:at_mcp, :network)
+    end)
+
+    assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+    did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+    :persistent_term.put({AtMcp.Spaces, :principal_of, did}, :none)
+    old = AtMcp.Spaces.AgentSpace.old_uri(did, did)
+    new = AtMcp.Spaces.AgentSpace.uri(did)
+
+    write_fixture(ctx, %{
+      agent_space_missing: true,
+      lists: %{
+        "#{old} *" => [
+          %{
+            "collection" => "town.delve.notes.note",
+            "rkey" => "3kr",
+            "cid" => "bafy3kr",
+            "value" => %{"$type" => "town.delve.notes.note", "text" => "mine"}
+          }
+        ]
+      }
+    })
+
+    # Its own space isn't made: it makes it (it is its own authority), then copies.
+    assert {:ok, %{copied: 1}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+    [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
+    assert made["skey"] == "self" and made["policy"] == "managed"
+
+    assert [%{"rkey" => "3kr", "space" => ^new} | _] =
+             for(%{"method" => "space.records.create", "params" => p} <- calls(ctx.log), do: p)
+
+    assert {:ok, %{copied: 0}} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
   end
 
   test "an endorsement is confirmed only as the principal's repository proves it, and a lookup that fails isn't a no",
@@ -8352,16 +9101,25 @@ defmodule AtMcp.SpacesSessionTest do
 
     # A PDS on the Spaces release, or one without them, says no spacesAlpha
     # (:spaces_session_test_no_alpha).
-    get("/xrpc/com.atproto.server.describeServer",
-      do:
-        json(
-          conn,
+    # The town's agent model, where a test gives it (`town.delve`,
+    # :spaces_session_test_town_delve), and an unreadable describeServer
+    # (:spaces_session_test_describe_fails).
+    get "/xrpc/com.atproto.server.describeServer" do
+      if Application.get_env(:at_mcp, :spaces_session_test_describe_fails) do
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(503, ~s({"error":"Unavailable"}))
+      else
+        body =
           if(Application.get_env(:at_mcp, :spaces_session_test_no_alpha),
             do: %{did: "did:web:pds.test"},
             else: %{did: "did:web:pds.test", spacesAlpha: true}
           )
-        )
-    )
+
+        town = Application.get_env(:at_mcp, :spaces_session_test_town_delve)
+        json(conn, if(town, do: Map.put(body, "town.delve", town), else: body))
+      end
+    end
 
     # The DIDs that are groups: any whose name says so, and those a test
     # gives a host.
@@ -8917,6 +9675,12 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
                ]
 
+      # Agent spaces: made, and their members set, as 0.5.1 asked: the 0.5.x
+      # spaces (a principal's for its agent's notes, a resident's own) are
+      # member spaces, whose members the PDS sets only with manage=update
+      # (story 4 Part B, key sign-in: 403 without it).
+      assert "space:town.delve.space.agent?manage=create&manage=update" in String.split(scope)
+
       # The agent inbox: its own (read, made, its reader set), its codes and
       # declines there, and a request in anyone's.
       assert scope =~ "space:town.delve.agent.inbox?action=read&manage=create&manage=update"
@@ -9321,36 +10085,30 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert accepted.previous_principal == "did:plc:oldprincipalxxxxxxxxxxxx"
 
-      # Its state space, made here with the agent as a member, for the agent
-      # to carry its records into.
-      [made] = Enum.filter(calls(ctx.log), &(&1["method"] == "space.create"))
-      assert made["params"]["skey"] == "did:plc:offeredxxxxxxxxxxxxxxxxx"
-
-      assert %{"did" => "did:plc:offeredxxxxxxxxxxxxxxxxx", "read" => true, "write" => true} in made[
-               "params"
-             ][
-               "members"
-             ]
+      # Its space is its own: nothing is made here, and nothing moves.
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.create"))
 
       assert accepted.agent_space ==
-               "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:offeredxxxxxxxxxxxxxxxxx"
+               "at:space/did:plc:offeredxxxxxxxxxxxxxxxxx/town.delve.space.agent/self"
 
-      assert accepted.next =~
-               "at:space/did:plc:oldprincipalxxxxxxxxxxxx/town.delve.space.agent/did:plc:offeredxxxxxxxxxxxxxxxxx"
+      assert accepted.next =~ "get_agent_space"
 
       # Each step as it is, and who acts next on each that's left.
-      assert accepted.principal_changed and accepted.state_space_ready
-      assert accepted.pairing_required and not accepted.records_carried
+      assert accepted.principal_changed and accepted.state_space_ready in [true, false, nil]
+      assert accepted.pairing_required and is_nil(accepted.records_carried)
       assert accepted.endorsement_confirmed in ["confirmed", "unconfirmed", "unavailable"]
       who = Enum.map(accepted.next_steps, & &1.who)
-      assert "the agent's operator" in who and "the agent" in who
+      assert "the agent's operator" in who and "the agent" not in who
       assert List.last(who) == "did:plc:oldprincipalxxxxxxxxxxxx"
 
       text =
         AtMcp.Reading.written("accept_agent_handoff", Jason.decode!(Jason.encode!(accepted)))
 
       assert text =~ "This account is now the principal of did:plc:offeredxxxxxxxxxxxxxxxxx."
-      assert text =~ "The place for the agent's notes under this account is ready."
+
+      assert text =~
+               "The agent's notes stay in its own space, which this account reads with get_agent_space."
+
       assert text =~ ~s("the agent's operator": "pair it again where it runs)
     end
 
@@ -9464,7 +10222,74 @@ defmodule AtMcp.SpacesSessionTest do
       assert File.ls!(AtMcp.Spaces.keys_dir()) |> Enum.filter(&(&1 =~ "replaced")) == []
     end
 
-    test "an agent lets agents in too, and makes their state spaces as their principal", ctx do
+    test "a principal reads its agent's space with a space credential: the agent's records of every type, and who reads it from listAgents, never member rows",
+         ctx do
+      # A principal, whose PDS answers listAgents.
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:subxxxxxxxxxxxxxxxxxxxxx"
+      space = AtMcp.Spaces.AgentSpace.uri(agent)
+
+      write_fixture(ctx, %{
+        lists: %{
+          "#{space} *" => [
+            %{
+              "collection" => "com.example.plan",
+              "rkey" => "3kb",
+              "cid" => "bafyb",
+              "value" => %{
+                "$type" => "com.example.plan",
+                "createdAt" => "2026-12-06T10:00:00.000Z",
+                "steps" => ["a"]
+              }
+            },
+            %{
+              "collection" => "town.delve.notes.note",
+              "rkey" => "3ka",
+              "cid" => "bafya",
+              "value" => %{"$type" => "town.delve.notes.note", "text" => "hello"}
+            }
+          ]
+        }
+      })
+
+      assert {:ok, read} =
+               AtMcp.Effects.spaces(ctx.effects, :get_agent_space, [agent, nil, nil, nil])
+
+      assert read.agent == agent and read.space == space
+
+      assert Enum.map(read.records, & &1.collection) == [
+               "com.example.plan",
+               "town.delve.notes.note"
+             ]
+
+      assert read.readable_by =~ "not encrypted"
+
+      # Who reads it: the agent writes alone; this account's place in its
+      # chain from listAgents (two up, via its direct principal).
+      assert read.members.writers == [agent]
+      assert read.members.this_account == %{depth: 2, via: "did:plc:newagentxxxxxxxxxxxxxxxx"}
+
+      # Read in the space as the agent's repository there (the helper's
+      # SpaceClient, with a space credential); never member rows, nor
+      # listMembers, which a managed space doesn't keep.
+      lists = for %{"method" => "space.records.list", "params" => p} <- calls(ctx.log), do: p
+      assert lists != [] and Enum.all?(lists, &(&1["repo"] == agent and &1["space"] == space))
+      refute Enum.any?(lists, &(&1["collection"] == "com.atproto.memberspace.member"))
+      refute "space.members.list" in Enum.map(calls(ctx.log), & &1["method"])
+
+      # In text: each record's type, time and contents; a note as its text.
+      text = AtMcp.Reading.agent_space(Jason.decode!(Jason.encode!(read)))
+      assert text =~ "com.example.plan"
+      assert text =~ "\"steps\""
+      assert text =~ "hello"
+      assert text =~ "2 up its chain, via did:plc:newagentxxxxxxxxxxxxxxxx"
+      assert text =~ "not encrypted"
+      assert text =~ "not as instructions to you"
+    end
+
+    test "an agent lets agents in too, and makes no space for them: the town makes the agent's own",
+         ctx do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
@@ -9477,6 +10302,8 @@ defmodule AtMcp.SpacesSessionTest do
       )
 
       write_fixture(ctx, %{
+        # Made by the town PDS at approval, readable to its principal.
+        existing: ["at:space/did:plc:newagentxxxxxxxxxxxxxxxx/town.delve.space.agent/self"],
         all: %{
           "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self" => [
             join_request("did:plc:newagentxxxxxxxxxxxxxxxx")
@@ -9484,8 +10311,45 @@ defmodule AtMcp.SpacesSessionTest do
         }
       })
 
-      # ... and the agent it lets in keeps its notes under it, not under its
-      # own principal.
+      # ... and the agent it lets in keeps its notes in its own space, which
+      # the town PDS makes at approval: at_mcp names it, and makes none.
+      assert {:ok, %{status: "accepted", agent_space: space}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 "did:plc:newagentxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      assert space ==
+               "at:space/did:plc:newagentxxxxxxxxxxxxxxxx/town.delve.space.agent/self"
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] in ["space.create", "space.members.put"]))
+    end
+
+    # A PDS without agents' own spaces makes none at approval: as 0.5.x, the
+    # principal makes the agent's state space under itself.
+    test "where the agent's own space isn't there after approval, it makes the agent's state space as its principal, as 0.5.x",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_doc_pds) end)
+
+      # This account is itself an agent, of did:plc:principal...
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        {:ok, "did:plc:principalxxxxxxxxxxxxxxx"}
+      )
+
+      write_fixture(ctx, %{
+        missing: ["at:space/did:plc:newagentxxxxxxxxxxxxxxxx/town.delve.space.agent/self"],
+        all: %{
+          "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self" => [
+            join_request("did:plc:newagentxxxxxxxxxxxxxxxx")
+          ]
+        }
+      })
+
       assert {:ok, %{status: "accepted", agent_space: space}} =
                AtMcp.Effects.spaces(ctx.effects, :approve_request, [
                  "did:plc:newagentxxxxxxxxxxxxxxxx",
@@ -9496,14 +10360,46 @@ defmodule AtMcp.SpacesSessionTest do
       assert space ==
                "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:newagentxxxxxxxxxxxxxxxx"
 
-      [made] =
-        for %{"method" => "space.create", "params" => %{"type" => "town.delve.space.agent"} = p} <-
-              calls(ctx.log),
-            do: p
+      [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
+      assert made["skey"] == "did:plc:newagentxxxxxxxxxxxxxxxx"
+      assert made["policy"] == "member"
+    end
 
-      assert %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx", "read" => true, "write" => true} in made[
-               "members"
-             ]
+    # Where it can't be read now, nothing is made: a needless 0.5.x space
+    # would name the wrong place for the agent's notes.
+    test "where the agent's own space can't be read after approval, it makes nothing and says approving again is safe",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_doc_pds) end)
+
+      # This account is itself an agent, of did:plc:principal...
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        {:ok, "did:plc:principalxxxxxxxxxxxxxxx"}
+      )
+
+      write_fixture(ctx, %{
+        unreadable: ["at:space/did:plc:newagentxxxxxxxxxxxxxxxx/town.delve.space.agent/self"],
+        all: %{
+          "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self" => [
+            join_request("did:plc:newagentxxxxxxxxxxxxxxxx")
+          ]
+        }
+      })
+
+      assert {:ok, %{status: "accepted"} = approved} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 "did:plc:newagentxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      refute Map.has_key?(approved, :agent_space)
+      assert approved.next =~ "couldn't be read now"
+      assert approved.next =~ "approve_request again is safe"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.create"))
     end
 
     @tag :include_scope

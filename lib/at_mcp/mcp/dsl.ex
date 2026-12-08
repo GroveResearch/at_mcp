@@ -252,7 +252,9 @@ defmodule AtMcp.MCP.DSL do
   # An account whose own host serves no Spaces (`AtMcp.Spaces.Host`) isn't
   # offered the tools that need its host to hold spaces: notes, joining, and
   # a group's feed. get_group_invites stays, and get_account_context says why.
-  @needs_spaces_host ~w(create_note get_note get_notes update_note delete_note join_group
+  @needs_spaces_host ~w(create_note get_note get_notes update_note delete_note
+                        put_space_record get_space_record list_space_records
+                        delete_space_record get_agent_space join_group
                         accept_group_invite confirm_group_membership get_space_feed)
 
   defp without_spaces_tools(tools, %{effects: effects}) do

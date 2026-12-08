@@ -24,6 +24,9 @@ test_root =
   end
 
 config :at_mcp,
+  # An agent's own space, as on a PDS that has them (`AtMcp.Spaces.AgentSpace.managed?/1`);
+  # the tests of the switch itself set `:detect` or `:old`.
+  agent_space_switch: :own,
   accounts_file: Path.join(test_root, "accounts.json"),
   inbound_state_dir: Path.join(test_root, "inbound"),
   jetstream_enabled: false,

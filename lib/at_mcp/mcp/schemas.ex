@@ -1744,6 +1744,33 @@ defmodule AtMcp.MCP.Schemas do
     }
   end
 
+  defp space_record_properties do
+    %{
+      "uri" => nullable_string("The record's URI in the agent's space"),
+      "collection" => nullable_string("The record's type, an NSID"),
+      "rkey" => nullable_string("The record's key"),
+      "cid" => nullable_string("CID of the record as written"),
+      "created_at" => nullable_string("Its createdAt, where it has one"),
+      "updated_at" => nullable_string("Its updatedAt, where it has one"),
+      "record" => any_object(),
+      "space" => nullable_string("The agent's space"),
+      "readable_by" => nullable_string("Who can read this space, and that it is not encrypted")
+    }
+  end
+
+  defp space_records_page do
+    %{
+      "records" => %{
+        "type" => ["array", "null"],
+        "items" => %{"type" => "object", "properties" => space_record_properties()}
+      },
+      "cursor" => nullable_string("Pass back for the next page"),
+      "later_page" => nullable_boolean("true for a page reached with a cursor"),
+      "space" => nullable_string("The agent's space"),
+      "readable_by" => nullable_string("Who can read this space, and that it is not encrypted")
+    }
+  end
+
   defp any_object, do: %{"type" => ["object", "null"]}
   defp any_list, do: %{"type" => ["array", "null"]}
   defp nullable_boolean, do: %{"type" => ["boolean", "null"]}
@@ -1877,6 +1904,48 @@ defmodule AtMcp.MCP.Schemas do
       })
 
   defp spaces_schema(:note), do: object(note_properties())
+
+  defp spaces_schema(:space_record), do: object(space_record_properties())
+
+  defp spaces_schema(:space_records),
+    do: object(space_records_page())
+
+  defp spaces_schema(:space_deleted),
+    do:
+      object(%{
+        "deleted" => nullable_boolean(),
+        "collection" => nullable_string(),
+        "rkey" => nullable_string(),
+        "readable_by" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_space),
+    do:
+      object(
+        Map.merge(space_records_page(), %{
+          "agent" => nullable_string("The agent's DID: the space's authority"),
+          "exists" => nullable_boolean("false when the space isn't made yet"),
+          "why" => nullable_string("Why there is nothing to read yet"),
+          "members" => %{
+            "type" => ["object", "null"],
+            "description" =>
+              "Who reads and writes it: the agent alone writes; the agent and every principal up its chain by live pair read (a managed space: the town decides each time). this_account is where this account stands in the agent's chain (listAgents: depth, via); why says why that couldn't be read",
+            "properties" => %{
+              "authority" => nullable_string(),
+              "writers" => %{"type" => ["array", "null"], "items" => %{"type" => "string"}},
+              "readers" => nullable_string(),
+              "this_account" => %{
+                "type" => ["object", "null"],
+                "properties" => %{
+                  "depth" => %{"type" => ["integer", "null"]},
+                  "via" => nullable_string()
+                }
+              },
+              "why" => nullable_string()
+            }
+          }
+        })
+      )
 
   defp spaces_schema(:notes),
     do:
@@ -2269,7 +2338,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "state_space_ready" =>
           nullable_boolean(
-            "accept_agent_handoff: the agent's state space under this account exists"
+            "accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read"
           ),
         "pairing_required" =>
           nullable_boolean(
@@ -2277,7 +2346,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "records_carried" =>
           nullable_boolean(
-            "accept_agent_handoff: the agent's notes are in its new state space; false until the agent runs again and carries them"
+            "accept_agent_handoff: null: the agent's notes stay in its own space, and any from before the agent model are copied by its own at_mcp, which this can't see"
           ),
         "next_steps" => %{
           "type" => ["array", "null"],

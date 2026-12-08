@@ -341,6 +341,20 @@ defmodule AtMcp.Test.MockBackend do
     {:ok, spaces_summary(op, args)}
   end
 
+  defp space_record(collection),
+    do: %{
+      uri:
+        "at:space/did:plc:mock/town.delve.space.agent/self/did:plc:mock/#{collection}/3k3333333333n",
+      collection: collection,
+      rkey: "3k3333333333n",
+      cid: "bafyrecord",
+      created_at: nil,
+      updated_at: nil,
+      record: %{"$type" => collection, "step" => 1},
+      space: "at:space/did:plc:mock/town.delve.space.agent/self",
+      readable_by: AtMcp.Spaces.readable_by()
+    }
+
   @note %{
     uri: "at://did:plc:mock/town.delve.notes.note/3k3333333333n",
     rkey: "3k3333333333n",
@@ -363,6 +377,40 @@ defmodule AtMcp.Test.MockBackend do
     do: %{notes: [@note], cursor: nil, readable_by: AtMcp.Spaces.readable_by()}
 
   defp spaces_summary(:delete_note, [rkey | _]), do: %{deleted: true, rkey: rkey}
+
+  defp spaces_summary(op, [collection | _]) when op in [:put_space_record, :get_space_record],
+    do: space_record(collection)
+
+  defp spaces_summary(:list_space_records, _args),
+    do: %{
+      records: [space_record("com.example.plan")],
+      cursor: nil,
+      space: "at:space/did:plc:mock/town.delve.space.agent/self",
+      readable_by: AtMcp.Spaces.readable_by()
+    }
+
+  defp spaces_summary(:delete_space_record, [collection, rkey | _]),
+    do: %{
+      deleted: true,
+      collection: collection,
+      rkey: rkey,
+      readable_by: AtMcp.Spaces.readable_by()
+    }
+
+  defp spaces_summary(:get_agent_space, [agent | _]),
+    do: %{
+      agent: agent,
+      records: [space_record("com.example.plan")],
+      cursor: nil,
+      space: "at:space/#{agent}/town.delve.space.agent/self",
+      members: %{
+        authority: agent,
+        writers: [agent],
+        readers: "the agent, and every principal up its chain by live pair",
+        this_account: %{depth: 1, via: "did:plc:mock"}
+      },
+      readable_by: AtMcp.Spaces.readable_by()
+    }
 
   defp spaces_summary(:list_group_invites, _),
     do: %{invites: [], inbox: "at:space/did:plc:mock/org.atgrp.inbox/self", notifications: "off"}

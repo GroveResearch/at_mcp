@@ -11,6 +11,16 @@ defmodule AtMcp.OwnNotesGrantTest do
       refute AtMcp.Grants.permits_scope?(:read, tool), tool
     end
 
+    # The agent's own space takes any record type on the same terms: its own
+    # records, in its own space.
+    for tool <- ~w(put_space_record delete_space_record) do
+      assert AtMcp.Grants.permits_scope?(:write, tool), tool
+      refute AtMcp.Grants.permits_scope?(:read, tool), tool
+    end
+
+    for tool <- ~w(get_space_record list_space_records get_agent_space),
+        do: assert(AtMcp.Grants.permits_scope?(:read, tool), tool)
+
     # Other destructive tools stay beyond write.
     refute AtMcp.Grants.permits_scope?(:write, "delete_record")
     refute AtMcp.Grants.permits_scope?(:write, "stop_agent")
