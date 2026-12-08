@@ -1395,11 +1395,16 @@ defmodule AtMcp.AccountSetup do
              key_file,
              did,
              new? == false,
-             fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
+             fn ->
+               save_requested_key(path(opts), Map.put(current, "key_file", key_file), new?)
+             end,
              fn -> saved_with(path(opts), did, key_file) end
            ) do
       File.rm(pending)
       File.rm(pending <> ".did")
+      # The entry as it was read: whether it held an app password, which
+      # the save above removed.
+      dropped? = is_binary(current["password"])
 
       {:ok,
        %{
@@ -1417,11 +1422,35 @@ defmodule AtMcp.AccountSetup do
 
              :stopped ->
                "Approved and saved as its key_file: the PDS holds this key for @#{current["handle"]} and the old one no longer works. The agent is still stopped by another stop, so it signs in only once its principal starts it (Start in the app)."
-           end,
+           end <> if(dropped?, do: app_password_dropped(current["handle"]), else: ""),
+         app_password_removed: dropped?,
          next: reload_message()
        }}
     end
   end
+
+  # A principal-approved key is the account's way in from now on. A saved
+  # app password would outrank it (an account with one signs in with it
+  # first), so it leaves the entry in the same write that saves the key.
+  defp save_requested_key(file, account, true),
+    do: save_repaired(file, Map.delete(account, "password"), true)
+
+  defp save_requested_key(file, account, mode) when mode in [:keyless, false] do
+    case AccountConfig.change(file, account["id"], fn
+           %{"key_file" => k} when mode == :keyless and is_binary(k) ->
+             {:error, :key_added_meanwhile}
+
+           row ->
+             {:ok, row |> Map.put("key_file", account["key_file"]) |> Map.delete("password")}
+         end) do
+      {:ok, _} = saved -> saved
+      {:error, reason} -> {:error, {:not_saved_repair, reason}}
+    end
+  end
+
+  defp app_password_dropped(handle),
+    do:
+      " The app password saved here for @#{handle} is removed from this installation, which now signs in with the key alone. at_mcp never knew the name it was given at the PDS, and the PDS may still accept it: revoke it there (the account's app passwords, in its settings)."
 
   # Forgets the requested key here. The PDS keeps the request until a
   # principal approves or declines it, or 7 days pass; approved after this,

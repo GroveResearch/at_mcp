@@ -648,7 +648,11 @@ of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
   some way other than the request. Once a principal has approved it,
   `at_mcp-accounts request-key scout --resume` signs in with the key, saves
   it as the account's `key_file` in place of the old one, and you run
-  `at_mcp-accounts reload`. Before approval `--resume` says it is still
+  `at_mcp-accounts reload`. If the account was saved with an app password,
+  `--resume` removes it from the account here, so the agent signs in with
+  its key alone, and says so. The PDS may still accept that app password:
+  revoke it in the account's settings (at_mcp never knew the name it was
+  given). Before approval `--resume` says it is still
   waiting: a declined or lapsed request (7 days) looks the same from the
   agent's side. A key already waiting is never replaced by asking again
   (`key_request_pending`): it goes when a principal approves it, starts

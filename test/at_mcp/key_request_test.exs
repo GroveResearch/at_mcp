@@ -517,6 +517,37 @@ defmodule AtMcp.KeyRequestTest do
 
     {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
     assert saved["key_file"] == ctx.old_key
+    assert result.app_password_removed == false
+    refute result.message =~ "app password"
+  end
+
+  test "--resume: an approved key outranks a saved app password, which leaves the entry, and the output says to revoke it at the PDS",
+       ctx do
+    signs_in = fn did, _key_file -> {:ok, %{did: did}} end
+
+    # An entry with a key and an app password, then one with an app
+    # password alone (its first key).
+    for entry <- [
+          &Map.put(&1, "password", "aaaa-bbbb-cccc-dddd"),
+          &(&1 |> Map.delete("key_file") |> Map.put("password", "aaaa-bbbb-cccc-dddd"))
+        ] do
+      {:ok, _} = AtMcp.AccountConfig.change(ctx.accounts, "scout", &{:ok, entry.(&1)})
+      pending_for(ctx)
+
+      assert {:ok, result} =
+               cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: signs_in)
+
+      assert result.status == "approved"
+      assert result.app_password_removed == true
+      assert result.message =~ "The app password saved here for @"
+      assert result.message =~ "revoke it there"
+      refute result.message =~ "aaaa-bbbb-cccc-dddd"
+
+      {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
+      refute Map.has_key?(saved, "password")
+      assert is_binary(saved["key_file"])
+      assert File.read!(saved["key_file"]) == ~s({"new":"key"})
+    end
   end
 
   test "--resume: an approved key on an agent still stopped by another stop is saved, and says so",
