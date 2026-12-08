@@ -9,8 +9,11 @@ refuses every key sign-in (`scope_lexicon_missing`).
 
 The script makes no change anywhere. It sends each route an empty POST with no
 credentials:
-  - a route that is served answers that authentication is missing (or invalid);
-  - a route that is switched off answers MethodNotImplemented.
+  - a route that is switched off answers MethodNotImplemented, from its auth
+    step, before anything else is looked at;
+  - a route that is served answers that authentication is missing (or
+    invalid), or, for a route that takes calls with no session (sendRequest
+    files a key request unauthenticated), that the empty body is invalid.
 It then reads each lexicon from the authority that `_lexicon.<authority
 domain>` names in DNS.
 
@@ -61,6 +64,9 @@ ASKED_BY_NAME = [
 OUTPUT_FIELDS = {"deleteAgent": ["effectiveAt"], "replaceKey": ["code", "expiresAt"]}
 
 SERVED_ERRORS = {"AuthMissing", "AuthRequired", "MissingJwt", "InvalidToken", "BadJwt"}
+# What a served route without a session answers to the empty body.
+INVALID_BODY = {"InvalidRequest"}
+NOT_SERVED = {"MethodNotImplemented", "XRPCNotSupported", "XrpcNotSupported"}
 
 
 def fetch(url, data=None, timeout=15):
@@ -83,10 +89,12 @@ def fetch(url, data=None, timeout=15):
 def route_state(pds, method):
     status, body = fetch(f"{pds}/xrpc/{NS}.{method}", data={})
     error = body.get("error")
-    if error == "MethodNotImplemented":
-        return False, f"not served: {body.get('message', '')}"
+    if error in NOT_SERVED or status in (404, 501):
+        return False, f"not served: {body.get('message', '') or status}"
     if status in (401, 403) or error in SERVED_ERRORS:
         return True, f"served ({error or status})"
+    if status == 400 and error in INVALID_BODY:
+        return True, f"served (the empty body is refused: {body.get('message', '')})"
     return False, f"unexpected answer {status} {error or ''}".rstrip()
 
 

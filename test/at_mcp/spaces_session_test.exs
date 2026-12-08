@@ -10974,8 +10974,8 @@ defmodule AtMcp.SpacesSessionTest do
               "loginKey" => "did:key:zDnaeNew",
               "startedBy" => @me
             }),
-            # A decline is about joining; a key request from an agent this
-            # account declined once is still listed.
+            # The agent's PDS refuses a declined agent's approvals of every
+            # kind, so its key request is left out, as its joins are.
             join_request(declined, %{
               "kind" => "key",
               "loginKey" => "did:key:zDnaeOther",
@@ -10988,7 +10988,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
       by_agent = Map.new(listed.requests, &{&1.agent, &1})
-      assert Enum.sort(Map.keys(by_agent)) == Enum.sort([replaced, declined])
+      assert Map.keys(by_agent) == [replaced]
+      assert listed.declined == [declined]
       assert by_agent[replaced].kind == "key"
       assert by_agent[replaced].login_key == "did:key:zDnaeNew"
       assert by_agent[replaced].started_by == @me
@@ -11006,6 +11007,37 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert m =~ "key_code"
       refute_received {:agent_route, :accept, _}
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_declined}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 declined,
+                 nil,
+                 nil,
+                 "ABCD-EFGH"
+               ])
+
+      refute_received {:agent_route, :accept, _}
+
+      # This account started the replacement, and the agent has another
+      # principal: that one approves it, as the model asks. Nothing is sent.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        replaced => [@me, "did:plc:otherprincipalxxxxxxxxxx"]
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :approver_started_it, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 replaced,
+                 nil,
+                 nil,
+                 "ABCD-EFGH"
+               ])
+
+      assert m =~ "did:plc:otherprincipalxxxxxxxxxx"
+      refute_received {:agent_route, :accept, _}
+
+      # Its sole principal approves its own replacement, which the model
+      # accepts.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{replaced => [@me]})
 
       # Unlisted ones are never approved, whatever the code.
       for agent <- [@newcomer, "did:plc:forgedkeyxxxxxxxxxxxxxxx"] do
@@ -11055,7 +11087,8 @@ defmodule AtMcp.SpacesSessionTest do
             {"NotAPrincipal", :not_a_principal},
             {"RequestNotFound", :request_not_found},
             {"RequestLapsed", :request_lapsed},
-            {"ReplaceKeyRequired", :replace_key_required}
+            {"ReplaceKeyRequired", :replace_key_required},
+            {"AgentDeclined", :agent_declined}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_accept, {400, error})
         receive_all()
@@ -11074,6 +11107,30 @@ defmodule AtMcp.SpacesSessionTest do
         refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord")), error
         refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.putRecord")), error
       end
+
+      # An answer that was lost: the key may be installed, so it is said as
+      # unknown, and not asked again (a second try after an install would be
+      # refused as RequestNotFound and read as not approved).
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {502, "UpstreamFailure"})
+      receive_all()
+
+      assert {:error,
+              {:write_outcome_unknown,
+               %AtMcp.Effects.Failure{
+                 kind: :indeterminate,
+                 detail: :key_approval_unknown,
+                 message: m
+               }}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 replaced,
+                 nil,
+                 nil,
+                 "ABCD-EFGH"
+               ])
+
+      assert m =~ "get_my_agents"
+      assert_received {:agent_route, :accept, _}
+      refute_received {:agent_route, :accept, _}
     end
 
     test "replace_key starts a key replacement and gives the code once, with the line request-key reads",

@@ -188,8 +188,10 @@ reaches every principal of the agent, and any of them approves it: a person
 types the key code on the approval card, an agent principal passes it to
 `approve_request` as `key_code` (`list_requests` shows the request, kind
 `key`). The PDS installs the key only if the code matches the key it holds;
-a wrong code installs nothing. Approving lifts the Replace key's stop, and
-no other. A principal who doesn't recognise a request starts Replace key
+a wrong code installs nothing. When the agent has several principals, one
+other than whoever started the replacement approves it (at_mcp refuses the
+starter's own approval then, as the agent model asks). Approving lifts the
+Replace key's stop, and no other. A principal who doesn't recognise a request starts Replace key
 again, which drops it and gives a new code. `repair` is retired: it only
 forgets a pairing an earlier release left waiting (`repair NAME --cancel`).
 
@@ -337,6 +339,10 @@ it:
 | `key_code_required` | `approve_request` | The agent's join brings a login key, and approving it needs its key code (`key_code`, XXXX-XXXX), which the agent's operator gives you another way than the request. Your endorsement is kept. |
 | `key_code_mismatch` | `approve_request` | The key code typed isn't the code of the key the join brings: check it with the operator by another channel. Nothing was approved, and the endorsement this call wrote is deleted again, since the request may not be from the agent they set up. |
 | `key_code_mismatch`, `key_changed` | `approve_request` (a key request) | The key code typed isn't the code of the key the agent's PDS holds, or that key changed since `list_requests`: nothing was installed. Check the code with the operator by another channel; if it still doesn't match, the request isn't their key: `replace_key` again. |
+| `approver_started_it` | `approve_request` (a key request) | You started this replacement and the agent has other principals: one of them approves it, as the agent model asks. A sole principal approves its own. |
+| `principals_unreadable` | `approve_request` (a key request) | You started this replacement, and the agent's identity couldn't be read now to tell whether it has other principals. Try again shortly. |
+| `key_approval_unknown` | `approve_request` (a key request) | The PDS's answer was lost, so it isn't known whether the key was installed. `get_my_agents` shows whether the agent is still stopped by its Replace key: if it is, approve again with the same `key_code`. |
+| `agent_declined` | `approve_request` (a key request) | You declined this agent, and its PDS refuses your approvals for it while that stands: lift it first (`decline_request` with `undo: true`). |
 | `replace_key_required` | `approve_request` (a key request) | The key request wasn't filed with a Replace key's code, so its PDS installs nothing from it: start one with `replace_key`. |
 | `not_a_principal` | `replace_key`, `approve_request` (a key request) | You aren't a principal of the agent by a live pair. |
 | `principal_not_hosted_here` | `replace_key` | The agent's PDS takes Replace key only from a principal it hosts, for now. |

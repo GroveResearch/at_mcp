@@ -264,7 +264,7 @@ account's `key_file`, and checks it signs in. The password isn't stored.
 **After this, the agent owns itself:** it holds its own root key, a root
 credential as the password is. The key signs the agent in and approves its
 sessions with no browser and no one else. It replaces any key the account
-had, one its principal enrolled included. The password stays a root
+had, one enrolled earlier included. The password stays a root
 credential too: whoever holds it can still replace the agent's key, so keep
 it offline. A principal the PDS records can still stop the agent. If the
 account's old key was kept at another path, reload now and delete it: it no

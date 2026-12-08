@@ -561,7 +561,7 @@ What it can do then depends on its host:
   holds the account's password runs `at_mcp-accounts own-key scout` once
   ([operations.md](operations.md#an-agent-created-with-a-password-takes-its-own-key)).
   After that, the agent owns itself: it holds its own root key, as strong as
-  the password, which replaces any key its principal enrolled. The password
+  the password, which replaces any key it had before. The password
   stays a root too (its holder can still replace the key), so it's kept
   offline.
 

@@ -10731,9 +10731,7 @@ defmodule AtMcp.Spaces do
 
       shown =
         requests
-        # A decline is about who may ask to be this account's agent; a key
-        # request comes from an agent this account answers for already.
-        |> Enum.reject(&(&1.kind != "key" and MapSet.member?(declined, &1.agent)))
+        |> Enum.reject(&MapSet.member?(declined, &1.agent))
         |> Enum.filter(&hand_on_from_principal?(session, &1))
         |> Enum.sort_by(& &1.created_at, :desc)
         |> Enum.take(@requests_listed)
@@ -10950,7 +10948,8 @@ defmodule AtMcp.Spaces do
              &(endorsement(session, &1, agent) != "not_endorsed")
            ),
          :ok <- key_code_for(request, key_code),
-         :ok <- if(request.kind == "key", do: :ok, else: not_declined(declined, agent)) do
+         :ok <- not_declined(declined, agent),
+         :ok <- not_started_here(session, request, me) do
       {:ok,
        %{
          agent: agent,
@@ -11117,8 +11116,13 @@ defmodule AtMcp.Spaces do
       %{"agent" => agent, "fingerprint" => key_code}
       |> put_present("loginKey", request[:login_key])
 
+    # One try: after an answer that was lost, the key may be installed and
+    # the request gone, and a second try would then be refused
+    # (RequestNotFound), which would read as not approved. An unknown answer
+    # is said as unknown instead. loginKey stays in the body so that a
+    # request dropped meanwhile is refused rather than answered accepted.
     with {:ok, names} <- names() do
-      case accept_request(session, names, agent, body, sleep) do
+      case accept_request(session, names, agent, body, sleep, 1) do
         {:ok, %{"status" => "accepted"}} ->
           {:ok,
            %{
@@ -11145,10 +11149,10 @@ defmodule AtMcp.Spaces do
 
   defp key_not_done(agent, why),
     do:
-      Failure.new(:refused,
-        detail: :accept_not_done,
+      Failure.new(:indeterminate,
+        detail: :key_approval_unknown,
         message:
-          "Not approved yet: the agent's PDS didn't settle it (#{why}). Approving again with the same key_code is safe; get_my_agents shows whether #{agent} is still stopped by its Replace key."
+          "It isn't known whether the key was installed: the agent's PDS didn't settle it (#{why}). get_my_agents shows whether #{agent} is still stopped by its Replace key: if it is, approve_request again with the same key_code; if not, the key is installed."
       )
 
   # acceptRequest's refusals of a key approval, each with what would change it.
@@ -11190,6 +11194,10 @@ defmodule AtMcp.Spaces do
         "AccountNotFound" ->
           {:agent_not_found,
            "#{agent}'s PDS doesn't host it (any more). Nothing is left to approve."}
+
+        "AgentDeclined" ->
+          {:agent_declined,
+           "you have declined #{agent}, and its PDS refuses your approvals for it while that stands. Lift it first (decline_request with undo: true), then approve_request again."}
 
         d when d in ["MethodNotImplemented", "XrpcNotSupported"] ->
           {:replace_key_not_served,
@@ -11330,6 +11338,42 @@ defmodule AtMcp.Spaces do
         {:ok, request}
     end
   end
+
+  # A key request this account started (Replace key) is approved by another
+  # of the agent's principals when it has others, as the model asks: "With
+  # several principals, someone other than the one who started the
+  # replacement approves it" (delvetown-atproto docs/agent-model.md; the PDS
+  # doesn't hold anyone to it yet). A sole principal approves its own, which
+  # the model accepts. The other principals are read from the agent's
+  # identity (its agent-of claims, which the agent can't change itself); an
+  # identity that can't be read now is refused as retryable.
+  defp not_started_here(session, %{kind: "key", started_by: me, agent: agent}, me) do
+    case resolve_did_doc(session, agent) do
+      {:ok, doc} ->
+        others =
+          for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], p != me, do: p
+
+        if others == [],
+          do: :ok,
+          else:
+            {:error,
+             Failure.new(:refused,
+               detail: :approver_started_it,
+               message:
+                 "Nothing was approved: this account started this key replacement, and #{agent} has other principals (#{Enum.join(others, ", ")}), so one of them approves it, with the key code its operator gives them."
+             )}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :principals_unreadable,
+           message:
+             "Nothing was approved: this account started this key replacement, and #{agent}'s identity couldn't be read now to tell whether it has other principals, who would approve it instead. Try again shortly."
+         )}
+    end
+  end
+
+  defp not_started_here(_session, _request, _me), do: :ok
 
   defp not_declined(declined, agent) do
     if MapSet.member?(declined, agent),
