@@ -11182,11 +11182,16 @@ defmodule AtMcp.Spaces do
     # and names where it is. Where it isn't there for this account to read,
     # as 0.5.x: its notes' home is the space under this account, with the
     # agent a member (`make_agent_space/2`).
-    notes =
+    {notes, unread} =
       if status == "accepted" and is_nil(candidate) and request.kind == "join" do
-        if AtMcp.Spaces.AgentSpace.readable?(session, agent),
-          do: AtMcp.Spaces.AgentSpace.uri(agent),
-          else: make_agent_space(session, agent)
+        case AtMcp.Spaces.AgentSpace.readable(session, agent) do
+          :yes -> {AtMcp.Spaces.AgentSpace.uri(agent), nil}
+          :no -> {make_agent_space(session, agent), nil}
+          # Not known now: nothing made, said, and approving again is safe.
+          {:error, f} -> {nil, to_failure(f).message}
+        end
+      else
+        {nil, nil}
       end
 
     {:ok,
@@ -11199,7 +11204,16 @@ defmodule AtMcp.Spaces do
      }
      |> put_present(:candidate, candidate)
      |> put_present(:agent_space, notes)
-     |> Map.put(:next, approved_next(status, request, candidate) <> shadowed_note(request))}
+     |> Map.put(
+       :next,
+       approved_next(status, request, candidate) <>
+         shadowed_note(request) <>
+         if(unread,
+           do:
+             " Where the agent's notes go couldn't be read now (#{unread}): approve_request again is safe, and says it.",
+           else: ""
+         )
+     )}
   end
 
   defp final_refusal(session, f, agent, candidate, endorsed, kind) do
@@ -12690,11 +12704,12 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp http(method, url, token, payload) do
+  defp http(method, url, token, payload, extra \\ []) do
     headers = if token, do: [{"authorization", "Bearer " <> token}], else: []
 
     options =
       [method: method, url: url, headers: headers, redirect: false, retry: false]
+      |> Keyword.merge(extra)
       |> then(fn o ->
         case method do
           :get ->
@@ -12845,10 +12860,37 @@ defmodule AtMcp.Spaces do
   # (`listAgents`, with depth and via): who reads an agent's space comes from
   # the chain, not from member rows. `{:ok, nil}` when it isn't listed.
   def listed_agent_for_agent_space(session, agent) do
-    with {:ok, names} <- names(),
-         {:ok, listed} <-
-           agent_get(session, names, "listAgents", %{includeDescendants: true, limit: 100}) do
-      {:ok, Enum.find(listed["agents"] || [], &(&1["did"] == agent))}
+    with {:ok, names} <- names(), do: find_listed(session, names, agent, nil, 0)
+  end
+
+  # Page by page, at most 20 pages (2000 agents): past that, said as not
+  # read, never as not listed.
+  defp find_listed(_session, _names, _agent, _cursor, 20),
+    do:
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :list_cut_off,
+         message: "this account answers for more agents than at_mcp reads (2000)"
+       )}
+
+  defp find_listed(session, names, agent, cursor, pages) do
+    params = %{includeDescendants: true, limit: 100}
+    params = if cursor, do: Map.put(params, :cursor, cursor), else: params
+
+    with {:ok, listed} <- agent_get(session, names, "listAgents", params) do
+      case Enum.find(listed["agents"] || [], &(&1["did"] == agent)) do
+        nil ->
+          case listed["cursor"] do
+            c when is_binary(c) and c != "" and c != cursor ->
+              find_listed(session, names, agent, c, pages + 1)
+
+            _ ->
+              {:ok, nil}
+          end
+
+        found ->
+          {:ok, found}
+      end
     end
   end
 
@@ -12868,7 +12910,12 @@ defmodule AtMcp.Spaces do
       |> String.trim_trailing("/")
       |> String.trim_trailing("/xrpc")
 
-    with {:ok, body} <- http(:get, base <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
+    # Its own deadline: a slow PDS refuses a note in 5 seconds, not 15.
+    with {:ok, body} <-
+           http(:get, base <> "/xrpc/com.atproto.server.describeServer", nil, %{},
+             receive_timeout: 5_000,
+             connect_options: [timeout: 5_000]
+           ) do
       case body["town.delve"] do
         %{} = town -> {:ok, town}
         _ -> {:ok, nil}

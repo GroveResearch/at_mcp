@@ -49,7 +49,7 @@ defmodule AtMcp.Spaces.StateHome do
           data,
           did,
           row
-          |> Map.take(["migrated", "copied"])
+          |> Map.take(["migrated", "copied", "own_space"])
           |> Map.merge(%{"principal" => principal, "at" => now, "former" => former})
         )
       end)
@@ -60,25 +60,44 @@ defmodule AtMcp.Spaces.StateHome do
   def former(did) when is_binary(did), do: row(did)["former"] || []
 
   @doc """
-  The old spaces whose records were copied whole into `did`'s own space:
-  each is read only once, so a record deleted there never comes back.
+  The old spaces whose records were copied whole into `did`'s own space at
+  least once. A record copied from one (`copied/2`) is never copied again,
+  so a record deleted in its own space never comes back.
   """
   def migrated(did) when is_binary(did), do: row(did)["migrated"] || []
 
-  @doc "Records that every record of `from` was copied into `did`'s own space."
+  @doc """
+  Records that every record of `from` was copied into `did`'s own space
+  once. Its copied keys are kept (`copied/2`): the source is read again for
+  records written there since (another at_mcp, or a PDS that turned its
+  agents' own spaces off and on), never for those already copied.
+  """
   def migrated!(did, from) when is_binary(did) and is_binary(from) do
-    change(fn data ->
-      row = Map.get(data, did, %{})
-      copied = Map.delete(row["copied"] || %{}, from)
+    if from in migrated(did) do
+      :ok
+    else
+      change(fn data ->
+        row = Map.get(data, did, %{})
+        Map.put(data, did, Map.put(row, "migrated", Enum.uniq([from | row["migrated"] || []])))
+      end)
+    end
+  end
 
-      Map.put(
-        data,
-        did,
-        row
-        |> Map.put("migrated", Enum.uniq([from | row["migrated"] || []]))
-        |> Map.put("copied", copied)
-      )
-    end)
+  @doc """
+  Whether `did`'s notes have moved into its own space: once they have, they
+  stay there (`AtMcp.Spaces.AgentSpace.managed?/1`).
+  """
+  def own_space?(did) when is_binary(did), do: row(did)["own_space"] == true
+
+  @doc "Records that `did`'s notes live in its own space, for good."
+  def own_space!(did) when is_binary(did) do
+    if own_space?(did) do
+      :ok
+    else
+      change(fn data ->
+        Map.put(data, did, Map.put(Map.get(data, did, %{}), "own_space", true))
+      end)
+    end
   end
 
   @doc """

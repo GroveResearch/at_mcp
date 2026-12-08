@@ -400,7 +400,8 @@ works as 0.5.1 did: notes go to the space under the agent's principal (or
 under its own DID, with none), `approve_request` makes that space, the space
 record tools refuse (`agent_space_not_served`) and write nothing, and an
 account with no principal never makes a managed space. It looks again every
-30 seconds, so notes move soon after the PDS turns its agents' own spaces on.
+30 seconds, so notes move soon after the PDS turns its agents' own spaces on;
+once they have, they stay in the agent's own space.
 
 Before the agent model, an agent's notes lived in a space under its principal
 (`at:space/<principal>/town.delve.space.agent/<agent>`), or, without one,

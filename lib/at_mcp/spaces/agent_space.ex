@@ -100,10 +100,9 @@ defmodule AtMcp.Spaces.AgentSpace do
 
   # --- the switch: an agent's own space, or 0.5.x's place for its notes ---
 
-  # How long an answer is believed. A yes holds for 10 minutes; a no is
-  # looked at again after 30 seconds, so notes move soon after the PDS has
-  # agents' own spaces. Failures aren't kept.
-  @managed_yes_ms 600_000
+  # A no is looked at again after 30 seconds, so notes move soon after the
+  # PDS has agents' own spaces. A yes is for good (`cached_managed/1`).
+  # Failures aren't kept.
   @managed_no_ms 30_000
 
   @doc """
@@ -113,15 +112,19 @@ defmodule AtMcp.Spaces.AgentSpace do
 
   Its own PDS says so: `describeServer`'s
   `town.delve.agentFeatures.managedSpace`, true only where the PDS makes
-  agents' own spaces (`PDS_AGENT_MANAGED_SPACE` on). A PDS whose
-  describeServer has no `town.delve` at all (a release before that field,
-  or the agent model off) is asked instead whether this account's own space
+  agents' own spaces (`PDS_AGENT_MANAGED_SPACE` on); only an explicit
+  false is a no. A PDS whose describeServer doesn't say (no `town.delve`,
+  or one from before that field) is asked instead whether this account's own space
   exists, managed by it (`com.atproto.managedspace.policy`, `managingApp`
   `<its DID>#town_delve_agent_space`): only a PDS with the switch on makes
   one. An account with no principal never makes its own on that guess: a
   managed space made where the PDS doesn't manage it would shut its later
   principals out. An answer that can't be read is an error, never a no, so
   a note is never written to the old place while its own space is in use.
+
+  A yes is for good: once an account's notes are in its own space, they stay
+  there, across restarts (`AtMcp.Spaces.StateHome.own_space?/1`), whatever
+  the PDS says later. A no is asked again after 30 seconds.
   """
   def managed?(session) do
     case Application.get_env(:at_mcp, :agent_space_switch, :detect) do
@@ -137,21 +140,36 @@ defmodule AtMcp.Spaces.AgentSpace do
   def forget_managed(did), do: :persistent_term.erase({__MODULE__, :managed, did})
 
   defp cached_managed(session) do
-    key = {__MODULE__, :managed, Session.did(session)}
+    did = Session.did(session)
+    key = {__MODULE__, :managed, did}
     now = System.monotonic_time(:millisecond)
 
     case :persistent_term.get(key, nil) do
-      {true, at} when now - at < @managed_yes_ms ->
+      {true, _at} ->
         {:ok, true}
 
       {false, at} when now - at < @managed_no_ms ->
         {:ok, false}
 
       _ ->
-        case read_managed(session) do
-          {:ok, managed} ->
-            :persistent_term.put(key, {managed, now})
-            {:ok, managed}
+        # Once this account's notes are in its own space, they stay there,
+        # whatever the PDS says later, kept across restarts
+        # (`AtMcp.Spaces.StateHome.own_space!/1`): no note is written to an
+        # old place after the move has read it.
+        found =
+          if AtMcp.Spaces.StateHome.own_space?(did),
+            do: {:ok, true},
+            else: read_managed(session)
+
+        case found do
+          {:ok, true} ->
+            :ok = AtMcp.Spaces.StateHome.own_space!(did)
+            :persistent_term.put(key, {true, now})
+            {:ok, true}
+
+          {:ok, false} ->
+            :persistent_term.put(key, {false, now})
+            {:ok, false}
 
           # Nothing was written: said as a refusal to try again, not as a
           # write whose outcome is unknown.
@@ -169,17 +187,18 @@ defmodule AtMcp.Spaces.AgentSpace do
   defp read_managed(session) do
     with {:ok, town} <- Spaces.town_features_for_agent_space(session) do
       case town do
-        %{} = town ->
-          features = town["agentFeatures"]
-          {:ok, is_map(features) and features["managedSpace"] == true}
+        # Only an explicit answer counts. Without one (no town.delve, or a
+        # PDS release before the field), its own space is looked for.
+        %{"agentFeatures" => %{"managedSpace" => managed}} when is_boolean(managed) ->
+          {:ok, managed}
 
-        nil ->
+        _ ->
           own_space_managed(session)
       end
     end
   end
 
-  # No `town.delve` in describeServer: whether this account's own space is
+  # No `managedSpace` in describeServer: whether this account's own space is
   # there, managed by its PDS. Only its authority reads its policy.
   defp own_space_managed(session) do
     with {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
@@ -210,18 +229,21 @@ defmodule AtMcp.Spaces.AgentSpace do
   @doc """
   Whether `agent`'s own space is there and this account reads it, for a
   principal approving it: the town PDS makes it at approval where it has
-  agents' own spaces. `true`, or `false` when it isn't (missing, refused, or
-  unreadable now): then the principal makes 0.5.x's space for its notes,
-  which costs nothing if the agent's own space turns up later.
+  agents' own spaces. `:yes`; `:no` when the PDS says it isn't (missing,
+  or refused to this account): then the principal makes 0.5.x's space for
+  its notes, which costs nothing if the agent's own space turns up later;
+  `{:error, _}` when it can't be read now, and nothing is made.
   """
-  def readable?(session, agent) do
+  def readable(session, agent) do
     case Spaces.helper_for_agent_space(session, "space.records.list", %{
            space: uri(agent),
            repo: agent,
            limit: 1
          }) do
-      {:ok, _} -> true
-      _ -> false
+      {:ok, _} -> :yes
+      # Not there, or not for this account: the PDS answered.
+      {:error, %Failure{kind: kind}} when kind in [:refused, :auth_refused] -> :no
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -627,10 +649,13 @@ defmodule AtMcp.Spaces.AgentSpace do
   space (`uri/1`), under the same keys, once.
 
   - A record already there is never overwritten (create-only).
-  - Each record copied is remembered by its source
-    (`AtMcp.Spaces.StateHome.copied!/3`), and a source copied whole is never
-    read again (`migrated/1`), so a record the agent deletes in its space
-    stays deleted, after a pass cut short too.
+  - Each record copied, or found there already, is remembered by its source
+    (`AtMcp.Spaces.StateHome.copied!/3`) and never copied again, so a record
+    the agent deletes in its space stays deleted, after a pass cut short
+    too. A source copied whole (`migrated/1`) is still read at each pass,
+    for records written there since (another at_mcp of the same agent, or a
+    PDS that turned agents' own spaces off and on); it logs only when it
+    copies one.
   - A record the space record tools would refuse (`com.atproto.*`, past
     `max_record_bytes/0`), or one the server refuses, is skipped with a log
     line, never retried forever.
@@ -650,11 +675,11 @@ defmodule AtMcp.Spaces.AgentSpace do
     sources =
       (Enum.map(principals, &old_uri(&1, did)) ++ [old_uri(did, did)])
       |> Enum.uniq()
-      |> Enum.reject(&(&1 == to or &1 in done))
+      |> Enum.reject(&(&1 == to))
 
     results =
       for from <- sources do
-        case copy(session, from, to) do
+        case copy(session, from, to, from in done) do
           {:ok, n} ->
             :ok = AtMcp.Spaces.StateHome.migrated!(did, from)
             {:ok, from, n}
@@ -691,13 +716,18 @@ defmodule AtMcp.Spaces.AgentSpace do
     "InvalidType",
     :invalid_argument
   ]
-  defp copy(session, from, to) do
+  defp copy(session, from, to, again?) do
     did = Session.did(session)
 
     case own_records(session, from) do
       # Nothing there to bring: never made, or gone with its principal.
       {:error, %Failure{detail: "SpaceNotFound"}} ->
-        Logger.info("notes migration for #{did}: nothing to copy from #{from} (no such space)")
+        unless again?,
+          do:
+            Logger.info(
+              "notes migration for #{did}: nothing to copy from #{from} (no such space)"
+            )
+
         {:ok, 0}
 
       {:error, reason} ->
@@ -708,13 +738,18 @@ defmodule AtMcp.Spaces.AgentSpace do
         {:error, reason}
 
       {:ok, []} ->
-        Logger.info("notes migration for #{did}: nothing to copy from #{from}")
+        unless again?, do: Logger.info("notes migration for #{did}: nothing to copy from #{from}")
         {:ok, 0}
 
       {:ok, mine} ->
         copied_before = AtMcp.Spaces.StateHome.copied(did, from)
 
-        with {:ok, there} <- own_records_or_none(session, to) do
+        # Nothing new since a pass that copied it all: its own space isn't
+        # read at all.
+        fresh? =
+          Enum.any?(mine, &(not MapSet.member?(copied_before, "#{&1.collection}/#{&1.rkey}")))
+
+        with {:ok, there} <- if(fresh?, do: own_records_or_none(session, to), else: {:ok, []}) do
           present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
 
           result =
@@ -722,7 +757,13 @@ defmodule AtMcp.Spaces.AgentSpace do
               key = "#{r.collection}/#{r.rkey}"
 
               cond do
-                MapSet.member?(copied_before, key) or MapSet.member?(present, key) ->
+                MapSet.member?(copied_before, key) ->
+                  {:cont, {:ok, n, skipped}}
+
+                # There already: remembered, so deleting it there later
+                # doesn't bring it back from here.
+                MapSet.member?(present, key) ->
+                  :ok = AtMcp.Spaces.StateHome.copied!(did, from, key)
                   {:cont, {:ok, n, skipped}}
 
                 not copyable?(r) ->
@@ -776,6 +817,9 @@ defmodule AtMcp.Spaces.AgentSpace do
             end)
 
           case result do
+            {:ok, 0, 0} when again? ->
+              {:ok, 0}
+
             {:ok, n, skipped} ->
               Logger.info(
                 "notes migration for #{did}: copied #{n} of #{length(mine)} records from #{from} to #{to}#{if skipped > 0, do: " (#{skipped} skipped)", else: ""}; the old ones are kept"

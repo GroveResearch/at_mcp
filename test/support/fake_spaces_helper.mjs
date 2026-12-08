@@ -200,6 +200,8 @@ const methods = {
     // by space and collection.
     const listed = (fixture().lists ?? {})[`${space} ${p.collection ?? "*"}`]
     if (listed) return { records: listed }
+    // A space whose host doesn't answer now, where a test says so.
+    if ((fixture().unreadable ?? []).includes(space)) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     // A space a test says isn't there (an agent's own, on a PDS without them).
     if ((fixture().missing ?? []).includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     // Another authority's state space a test describes: this account's own
