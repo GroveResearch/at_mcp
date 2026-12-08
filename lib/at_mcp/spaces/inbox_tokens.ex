@@ -8,7 +8,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   first pass after AtMcp starts: a group can invite only an account whose
   inbox exists, and only the account's own client can make it. A failed
   attempt is tried again after 5 seconds, then twice as long each time up to
-  the 100-second pass, until the inbox exists.
+  the 100-second pass, until the inbox exists. A session established anew
+  for an account with no inbox yet (`renewed/1`), such as an agent's first
+  sign-in after its principal approved it, makes it at once and starts that
+  backoff again: a group can't invite an agent until it has one, and an
+  invite sent to it before is lost (the group host doesn't send it again).
 
   Then, by how the AppView reads the inbox:
 
@@ -61,6 +65,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   # A missing inbox that could not be made is tried again sooner than the
   # next pass: 5 s, then twice as long each time, up to the pass itself.
   @retry_first_ms 5_000
+  # A new session's account, looked for this often and this many times
+  # while it starts (`{:inbox_now, did, tries}`).
+  @inbox_now_tries 5
+  @inbox_now_again_ms 1_000
   # Where the AppView reads the inbox as a member: a keep-alive registration.
   @keepalive_ms 30 * 60_000
   # Where it doesn't: a delegation token at most this often, as the web app.
@@ -74,7 +82,8 @@ defmodule AtMcp.Spaces.InboxTokens do
 
   @doc """
   The account `did`'s session was established anew: register its inbox with
-  the AppView again at the next pass. A no-op when this isn't running.
+  the AppView again at the next pass, and make it at once if it has none
+  yet. A no-op when this isn't running.
   """
   def renewed(did) when is_binary(did), do: GenServer.cast(__MODULE__, {:renewed, did})
   def renewed(_did), do: :ok
@@ -109,6 +118,8 @@ defmodule AtMcp.Spaces.InboxTokens do
        groups: %{},
        retry_first: Keyword.get(opts, :retry_first_ms, @retry_first_ms),
        retries: %{},
+       # The running accounts, `[{id, effects}]`: tests give their own.
+       running: Keyword.get(opts, :running),
        # DID => when the operator was last told its browser sign-in ends soon
        # or ended, or that it has none
        told: %{},
@@ -120,8 +131,10 @@ defmodule AtMcp.Spaces.InboxTokens do
   end
 
   @impl true
-  def handle_cast({:renewed, did}, state),
-    do: {:noreply, %{state | renewed: MapSet.put(state.renewed, did)}}
+  def handle_cast({:renewed, did}, state) do
+    send(self(), {:inbox_now, did, @inbox_now_tries})
+    {:noreply, %{state | renewed: MapSet.put(state.renewed, did)}}
+  end
 
   @impl true
   def handle_info(:vouch, state) do
@@ -130,11 +143,37 @@ defmodule AtMcp.Spaces.InboxTokens do
     {:noreply, %{state | last: last}}
   end
 
+  # A session established anew for an account with no inbox yet (its first
+  # sign-in after its principal approved it, or after a sign-in that failed
+  # before): its inbox is made now, not at the next pass or at the end of a
+  # backoff that may be 100 s long. The account may not be listed yet while
+  # it starts (`renewed/1` is told from inside its sign-in), so it is looked
+  # for again each second, a few times. Only accounts with no inbox yet are
+  # asked their DID, so a new session elsewhere costs no call to the others.
+  def handle_info({:inbox_now, did, tries}, state) do
+    found =
+      on?() &&
+        Enum.find(accounts(state), fn {id, e} ->
+          state.modes[id] == nil and account_did(e) == did
+        end)
+
+    case found do
+      {id, effects} ->
+        {:noreply, state |> cancel_retry(id) |> prepare_or_retry(id, effects)}
+
+      _ ->
+        if tries > 1,
+          do: Process.send_after(self(), {:inbox_now, did, tries - 1}, @inbox_now_again_ms)
+
+        {:noreply, state}
+    end
+  end
+
   # One account's inbox, tried again after a failure, until it exists.
   def handle_info({:prepare, id}, state) do
     state = %{state | retries: Map.update(state.retries, id, nil, &Map.put(&1, :timer, nil))}
 
-    case on?() && List.keyfind(running(), id, 0) do
+    case on?() && List.keyfind(accounts(state), id, 0) do
       {^id, effects} -> {:noreply, prepare_or_retry(state, id, effects)}
       _ -> {:noreply, %{state | retries: Map.delete(state.retries, id)}}
     end
@@ -156,7 +195,7 @@ defmodule AtMcp.Spaces.InboxTokens do
       now = now_ms(state)
       state = tell_sign_ins(state, now)
 
-      Enum.reduce(accounts || running(), {%{}, state}, fn {id, effects}, {last, state} ->
+      Enum.reduce(accounts || accounts(state), {%{}, state}, fn {id, effects}, {last, state} ->
         {did_now, state} = pass(state, id, effects, now)
         {Map.put(last, id, did_now), state}
       end)
@@ -360,9 +399,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp inbox_pass(state, id, effects, now, renewed?) do
     case state.modes[id] do
       nil ->
-        if pending_retry?(state, id) do
+        # A new session doesn't wait out a backoff (`{:inbox_now, did, tries}`).
+        if pending_retry?(state, id) and not renewed? do
           {:waiting, state}
         else
+          state = if renewed?, do: cancel_retry(state, id), else: state
           state = prepare_or_retry(state, id, effects)
           {if(state.modes[id], do: state.modes[id].mode, else: :no_inbox), state}
         end
@@ -432,6 +473,16 @@ defmodule AtMcp.Spaces.InboxTokens do
           Map.put(state.modes, id, %{mode: mode, at: now, token_at: token_at, listed: listed})
     }
 
+  # Its backoff ends: the next failure waits 5 s again.
+  defp cancel_retry(state, id) do
+    case state.retries[id] do
+      %{timer: timer} when timer != nil -> Process.cancel_timer(timer)
+      _ -> :ok
+    end
+
+    %{state | retries: Map.delete(state.retries, id)}
+  end
+
   defp pending_retry?(state, id), do: match?(%{timer: t} when t != nil, state.retries[id])
 
   # The time, in milliseconds: the clock a test gives, else the monotonic one.
@@ -481,6 +532,9 @@ defmodule AtMcp.Spaces.InboxTokens do
   # How long after a failed attempt to make an inbox the next one comes.
   def next_delay(%{delay: previous}, _first, every), do: min(previous * 2, every)
   def next_delay(_none, first, _every), do: first
+
+  defp accounts(%{running: running}) when is_function(running, 0), do: running.()
+  defp accounts(_state), do: running()
 
   defp running do
     for id <- AtMcp.Identities.list_ids(),
@@ -639,6 +693,14 @@ defmodule AtMcp.Spaces.InboxTokens do
 
   defp did_of(effects) do
     AtMcp.Effects.session_did(effects)
+  catch
+    :exit, _ -> nil
+  end
+
+  # The account's DID before its session is stored too: the one it is bound
+  # to, else its session's.
+  defp account_did(effects) do
+    AtMcp.Effects.expected_did(effects) || AtMcp.Effects.session_did(effects)
   catch
     :exit, _ -> nil
   end

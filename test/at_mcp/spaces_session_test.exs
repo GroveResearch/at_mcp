@@ -2519,6 +2519,63 @@ defmodule AtMcp.SpacesSessionTest do
       end)
     end
 
+    # An agent's first sign-in after its principal approved it: a group can
+    # invite it only once its inbox exists, and the group host doesn't send
+    # an invite again that the PDS refused for a missing inbox. So a session
+    # established anew makes the inbox at once, and doesn't wait out a
+    # backoff from the attempts before it could sign in (staging
+    # rd-20261208-0742-pr970-1: the inbox came 33 s after the sign-in).
+    test "a new session for an account with no inbox makes it at once, not after the backoff",
+         ctx do
+      alias AtMcp.Spaces.InboxTokens
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      accounts = [{:agent, ctx.effects}]
+
+      # Before it can sign in, making the inbox fails, and the next attempt
+      # waits: here 80 s, as after a few failures.
+      File.write!(ctx.fixture, Jason.encode!(%{inbox_ensure_pending: true}))
+      state = InboxTokens.initial(running: fn -> accounts end, retry_first_ms: 80_000)
+      {last, state} = InboxTokens.vouch_all(state)
+      assert last == %{agent: :no_inbox}
+      assert %{delay: 80_000, timer: timer} = state.retries.agent
+      assert is_reference(timer)
+      tried = Enum.count(calls(ctx.log), &(&1["method"] == "inbox.ensure"))
+
+      # Approved, it signs in.
+      File.write!(ctx.fixture, Jason.encode!(%{}))
+      started = System.monotonic_time(:millisecond)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      {:noreply, state} = InboxTokens.handle_cast({:renewed, did}, state)
+      assert_receive {:inbox_now, ^did, tries}, 1_000
+      {:noreply, state} = InboxTokens.handle_info({:inbox_now, did, tries}, state)
+
+      # The inbox is made now, the backoff's timer gone with its delay.
+      assert Enum.count(calls(ctx.log), &(&1["method"] == "inbox.ensure")) == tried + 1
+      assert state.modes.agent.mode in [:reader, :tokens]
+      assert state.retries == %{}
+      assert Process.read_timer(timer) == false
+      assert System.monotonic_time(:millisecond) - started < 5_000
+
+      # A pass after it sends no second inbox.ensure for the made inbox.
+      ensures = Enum.count(calls(ctx.log), &(&1["method"] == "inbox.ensure"))
+      {_, _state} = InboxTokens.vouch_all(state)
+      assert Enum.count(calls(ctx.log), &(&1["method"] == "inbox.ensure")) == ensures
+    end
+
+    # The account may not be listed yet when its sign-in tells of the new
+    # session: it is looked for again, a few times, then left to the pass.
+    test "a new session's account not yet running is looked for again, a few times" do
+      alias AtMcp.Spaces.InboxTokens
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      state = InboxTokens.initial(running: fn -> [] end)
+      {:noreply, state} = InboxTokens.handle_info({:inbox_now, did, 2}, state)
+      assert_receive {:inbox_now, ^did, 1}, 2_000
+      {:noreply, state} = InboxTokens.handle_info({:inbox_now, did, 1}, state)
+      refute_receive {:inbox_now, ^did, _}, 1_500
+      assert state.modes == %{}
+      assert state.retries == %{}
+    end
+
     test "a missing inbox is made with its reader and registered, and its notice waits for get_group_invites",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)

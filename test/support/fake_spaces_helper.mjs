@@ -337,6 +337,10 @@ const methods = {
   // FAKE_FIXTURE's inbox_readers_refused: a sign-in that can make the inbox
   // but not list the reader (its scope can't update the inbox).
   'inbox.ensure': (p) => {
+    // An agent whose principal hasn't approved it yet: its PDS refuses it.
+    if (fixture().inbox_ensure_pending) {
+      throw { class: 'refused', code: 'AccountPendingApproval', status: 403, message: 'account is pending approval' }
+    }
     const uri = `at:space/${did}/org.atgrp.inbox/self`
     const created = !spaces.has(uri)
     spaces.add(uri)
