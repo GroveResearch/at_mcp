@@ -364,7 +364,7 @@ defmodule AtMcp.AccountSetup do
   # (`AtMcp.KeyRequest`): filed with the principal's Replace key code;
   # --resume saves it once a principal approved it; --cancel forgets it.
   defp dispatch(["request-key", id], opts, dependencies) do
-    filing = opts[:code] || opts[:principal]
+    filing = opts[:code] || opts[:principal] || opts[:code_stdin]
 
     cond do
       # NAME names files in the key folder: checked before any path is made.
@@ -382,17 +382,24 @@ defmodule AtMcp.AccountSetup do
       opts[:password_stdin] ->
         {:error, :key_request_flags}
 
-      is_nil(opts[:resume] || opts[:cancel] || opts[:code]) ->
-        {:error, {:key_request_code_required, id}}
-
-      opts[:resume] ->
-        resume_key_request(id, opts, dependencies)
-
-      opts[:cancel] ->
-        cancel_key_request(id)
-
       true ->
-        with_key_request_lock(id, fn -> request_key(id, opts, dependencies) end)
+        # --code-stdin: the Replace key line from one line of standard
+        # input, out of the process list and shell history, as setup's.
+        with {:ok, opts} <- code_from_stdin(opts, dependencies) do
+          cond do
+            is_nil(opts[:resume] || opts[:cancel] || opts[:code]) ->
+              {:error, {:key_request_code_required, id}}
+
+            opts[:resume] ->
+              resume_key_request(id, opts, dependencies)
+
+            opts[:cancel] ->
+              cancel_key_request(id)
+
+            true ->
+              with_key_request_lock(id, fn -> request_key(id, opts, dependencies) end)
+          end
+        end
     end
   end
 
@@ -1236,9 +1243,17 @@ defmodule AtMcp.AccountSetup do
          :ok <- drop_stale_meta(id),
          :ok <- key_request_for(id, current["did"]),
          {:ok, filed} <- file_key_with_code(current, pending, principal, code, dependencies) do
+      # Each principal by the handle their DID document names and that
+      # resolves back to them; the DID where it can't be read.
+      named = fn did ->
+        pairing(dependencies, fn deps ->
+          AtMcp.MCP.PrincipalName.lookup(did, Map.get(deps, :get_json, &AtMcp.Pairing.get_json/1))
+        end)
+      end
+
       who =
         if filed.principals != [],
-          do: Enum.join(filed.principals, ", "),
+          do: Enum.map_join(filed.principals, ", ", &principal_said(&1, named.(&1))),
           else: "its principals"
 
       {:ok,
@@ -2724,6 +2739,9 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  defp principal_said(_did, handle) when is_binary(handle) and handle != "", do: "@" <> handle
+  defp principal_said(did, _handle), do: did
+
   # The handle the DID document names, if the directory answers.
   defp handle_of("did:plc:" <> _ = did) do
     plc = Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
@@ -3196,8 +3214,10 @@ defmodule AtMcp.AccountSetup do
       request-key NAME --code "Code XXXX-XXXX-XXXX for @agent from @principal"
                   [--did DID] (a new login key, after a principal's Replace
                   key: the line its copy button gives, or a bare code with
-                  --principal HANDLE; no session needed; prints the key code
-                  they type to approve it)
+                  --principal HANDLE; --code-stdin reads it from one line of
+                  standard input instead, out of the process list and shell
+                  history; no session needed; prints the key code they type
+                  to approve it)
       request-key NAME --resume [--did DID]   (saves the key once approved)
       request-key NAME --cancel               (forgets the requested key here)
       rotation-key NAME --did-key did:key:...
@@ -3432,11 +3452,11 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:key_request_code_required, id}),
     do:
-      "Nothing was made or sent: a new key starts with a principal's Replace key (in the app, or an agent principal's replace_key), which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"). Once it is filed and approved: request-key #{id} --resume."
+      "Nothing was made or sent: a new key starts with a principal's Replace key (in the app, or an agent principal's replace_key), which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"), or --code-stdin to read it from standard input. Once it is filed and approved: request-key #{id} --resume."
 
   defp message(:key_request_flags),
     do:
-      "Nothing was made or sent: request-key takes --code (with --principal for a bare code, --did if needed), or --resume or --cancel alone (with --did if needed). A key is never asked for with a password: it starts with a principal's Replace key."
+      "Nothing was made or sent: request-key takes --code or --code-stdin (with --principal for a bare code, --did if needed), or --resume or --cancel alone (with --did if needed). A key is never asked for with a password: it starts with a principal's Replace key."
 
   defp message({:key_request_meta_unusable, meta}),
     do:
@@ -3482,7 +3502,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:code_stdin_empty),
     do:
-      "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin."
+      "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin (or request-key NAME --code-stdin, with the line the principal's Replace key gave)."
 
   defp message({:plain_invite_made_unmarked, id, did, handle, key_file}),
     do:

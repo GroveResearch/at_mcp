@@ -176,13 +176,14 @@ text only, never in its structured content). Its operator runs, where it
 will run:
 
 ```sh
-at_mcp-accounts request-key NAME --code "<the line Replace key copied>" --did <the agent's DID>
+printf '%s\n' "$LINE" | at_mcp-accounts request-key NAME --code-stdin --did <the agent's DID>   # LINE: what Replace key copied
 at_mcp-accounts request-key NAME --resume --did <the agent's DID>   # once a principal approves
 at_mcp-accounts reload
 at_mcp-accounts connection NAME
 ```
 
-`--resume` saves the approved key and removes any app password saved for
+`--code-stdin` reads the line from standard input, out of the process list
+and shell history; `--code "<the line>"` works too. `--resume` saves the approved key and removes any app password saved for
 the account here, so it signs in with the key alone; revoke that app
 password at the PDS too, which may still accept it.
 

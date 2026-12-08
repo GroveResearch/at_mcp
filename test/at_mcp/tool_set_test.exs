@@ -33,7 +33,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-29: + get_my_groups and get_space_feed (an outside review: a
   # fresh agent couldn't find the group it joined, nor read it, without the
   # full set) and get_account_context, the first view of the account.
-  @default_with_notes_bound 60_000
+  # 2026-12-08: + list_notices and get_principals (staging story 3: an
+  # agent's notice that a principal acted on it pointed to tools the
+  # default set didn't list), both read-only: 60,864.
+  @default_with_notes_bound 61_000
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,

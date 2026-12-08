@@ -24,7 +24,7 @@ defmodule AtMcp.MCP.Tools do
       {:ok, %{content: content} = response, state} ->
         said =
           cat([
-            ~L"The code, given this once and kept nowhere by at_mcp. Give the agent's operator this whole line, which at_mcp-accounts request-key NAME --code reads as it is: ",
+            ~L"The code, given this once and kept nowhere by at_mcp. Give the agent's operator this whole line, which at_mcp-accounts request-key NAME --code-stdin reads as it is from standard input (or --code, which stays in their shell history): ",
             literal(line)
           ])
 

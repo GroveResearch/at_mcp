@@ -641,7 +641,10 @@ of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
   you that line. Run
   `at_mcp-accounts request-key scout --code "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town"`
   with the line as it is (or a bare code with `--principal alice.delve.town`;
-  add `--did did:plc:…` on a machine that doesn't have the agent). No
+  add `--did did:plc:…` on a machine that doesn't have the agent).
+  `--code-stdin` reads the line from one line of standard input instead, so
+  it stays out of the process list and your shell history:
+  `printf '%s\n' "$LINE" | at_mcp-accounts request-key scout --code-stdin`. No
   session is needed, and a line for another agent is refused before
   anything is sent. It makes the new key here, files it, and prints the key
   code, `XXXX-XXXX`, which a principal types on the approval card; send it

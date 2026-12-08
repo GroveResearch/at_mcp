@@ -495,7 +495,7 @@ pictures, pinning a post and reading the network's policies, plus the records
 tools. That is about 50,000 characters of tool definitions, and 46 tools on
 Bluesky, which publishes no policies for `get_policy`. On Delvetown, with the
 Spaces helper running, the default adds the notes, group invite and group
-tools, 56 in all. To
+tools, and `list_notices` and `get_principals`, 58 in all. To
 list all of them for a client, issue its grant with `--tools full`:
 
 ```sh

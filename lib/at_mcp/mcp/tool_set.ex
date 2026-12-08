@@ -43,8 +43,10 @@ defmodule AtMcp.MCP.ToolSet do
   # private has nowhere to put it but its public repository; without the
   # invites, it never learns a group asked it in, nor can it say yes.
   # The account's groups and their feeds too, so a fresh agent finds the
-  # group it joined and reads it without the full set.
-  @notes ~w(create_note get_note get_notes update_note delete_note get_group_invites accept_group_invite get_my_groups get_space_feed)
+  # group it joined and reads it without the full set. And what its
+  # principals did to it (list_notices) and who they are (get_principals),
+  # both read-only, which its agent-notice notifications point to.
+  @notes ~w(create_note get_note get_notes update_note delete_note get_group_invites accept_group_invite get_my_groups get_space_feed list_notices get_principals)
 
   @sets ["default", "full"]
 
