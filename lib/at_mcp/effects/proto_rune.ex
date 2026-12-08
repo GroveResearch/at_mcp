@@ -33,6 +33,8 @@ defmodule AtMcp.Effects.ProtoRune do
     with {:ok, session} <- result,
          true <- AtMcp.Network.spaces() != nil do
       AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))
+      # Whether the PDS says a newer at_mcp is out, read in the background.
+      AtMcp.UpgradeNotice.check(session)
     end
 
     result
@@ -55,8 +57,11 @@ defmodule AtMcp.Effects.ProtoRune do
   # marked without Spaces comes back into the tool list when the mark lapses
   # (`AtMcp.Spaces.Host`).
   defp recheck_spaces({:ok, session} = result) do
-    if AtMcp.Network.spaces() != nil,
-      do: AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))
+    if AtMcp.Network.spaces() != nil do
+      AtMcp.Spaces.Host.check(ProtoRune.Session.did(session), AtMcp.ATProto.base_url(session))
+      # Read again at most hourly (`AtMcp.UpgradeNotice.check/1`).
+      AtMcp.UpgradeNotice.check(session)
+    end
 
     result
   end

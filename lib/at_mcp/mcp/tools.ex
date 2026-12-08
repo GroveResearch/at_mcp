@@ -2852,6 +2852,9 @@ defmodule AtMcp.MCP.Tools do
        sign_in: sign_in,
        wake: identity[:wake],
        spaces_host: if(no_host, do: "none"),
+       # Where this account's PDS says a newer at_mcp is out
+       # (`AtMcp.UpgradeNotice`): for the agent to tell its operator.
+       upgrade: AtMcp.UpgradeNotice.for_did(identity[:did]),
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
        can: to_string(scope || :manage),

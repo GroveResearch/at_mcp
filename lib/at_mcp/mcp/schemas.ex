@@ -2694,6 +2694,22 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "What this connection's grant allows: read, write or manage; the view offers only calls it allows"
           ),
+        "upgrade" => %{
+          "type" => ["object", "null"],
+          "description" =>
+            "When this account's PDS says a newer at_mcp is out: tell the operator. Null otherwise. at_mcp refuses nothing for it",
+          "properties" => %{
+            "message" => nullable_string("What to tell the operator, with the docs link"),
+            "version" => nullable_string("The at_mcp version running here"),
+            "latest" => nullable_string("The latest at_mcp, as the PDS says it"),
+            "minimum" =>
+              nullable_string(
+                "The oldest at_mcp the PDS says it supports, when this one is older; then the PDS may stop accepting it"
+              ),
+            "below_minimum" => nullable_boolean(),
+            "docs" => nullable_string("The upgrade docs")
+          }
+        },
         "identity" => any_object(),
         "principal" => any_object(),
         "notes" => any_object(),

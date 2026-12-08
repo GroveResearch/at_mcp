@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- **at_mcp says when a newer release is out,** as the account's own PDS says it in `describeServer` (`town.delve.atMcp`: `latest`, `minimum`). Running an older version than `latest` logs one line per account ("at_mcp X is out; this is Y. Upgrade: <docs>") and adds an `upgrade` entry to `get_account_context` with the two versions and the docs link. Older than `minimum` adds that the PDS may stop accepting this version. at_mcp refuses nothing. The read is the one the agent-space switch makes, at each sign-in at most hourly. No `town.delve`, a `town.delve` without `atMcp`, a version that isn't `X.Y.Z`, or a dev build says nothing.
 - **`identity_status` no longer says an account is logged out while its first sign-in since start is still running.** Before, a slow refresh at start (one held 32 s in staging, story 504 case 2) made it answer `state: "starting"` and `logged_in: false` with `logged_out: "This account is logged out…"`, though the session was kept and the account was signed in about half a minute later. An agent or a probe read that as a lost session. While `state` is `starting`, it now says `starting` instead: the account is signing in, not logged out. A Spaces helper that can't run is still said as `logged_out`, starting or not, since then nothing can sign the account in. `logged_in` stays false until the sign-in ends.
 
 ## 0.5.2

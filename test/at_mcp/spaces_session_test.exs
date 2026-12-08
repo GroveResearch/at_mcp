@@ -1284,6 +1284,145 @@ defmodule AtMcp.SpacesSessionTest do
       assert List.last(created_in(ctx)) == @own
     end
 
+    # With the agent model off, the town PDS still says `town.delve`, holding
+    # only `atMcp` (#pds-agent-keys). That isn't the switch's answer.
+    test "a town.delve holding only atMcp: the upgrade notice shows, and the agent space doesn't switch",
+         ctx do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :upgrade_notice, true)
+      Application.put_env(:at_mcp, :upgrade_notice_version, "0.4.9")
+      AtMcp.UpgradeNotice.forget(did)
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :upgrade_notice, false)
+        Application.delete_env(:at_mcp, :upgrade_notice_version)
+        AtMcp.UpgradeNotice.forget(did)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "atMcp" => %{"latest" => "0.5.2", "minimum" => "0.4.0"}
+      })
+
+      # The sign-in reads describeServer in the background.
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+          assert Enum.any?(1..100, fn _ ->
+                   AtMcp.UpgradeNotice.for_did(did) != nil or (Process.sleep(20) && false)
+                 end)
+        end)
+
+      assert log =~ "at_mcp 0.5.2 is out; this is 0.4.9. Upgrade: " <> AtMcp.UpgradeNotice.docs()
+
+      state = %{effects: ctx.effects, tools: "full"}
+
+      assert {:ok, %{content: _} = said, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      said_text = Enum.map_join(said.content, "\n", & &1.text)
+      assert said_text =~ "at_mcp 0.5.2 is out; this is 0.4.9. Upgrade: https://"
+      refute said_text =~ "stop accepting"
+
+      assert {:ok, %{structuredContent: c}, _} =
+               AtMcp.MCP.Server.handle_call_tool(
+                 "get_account_context",
+                 %{"format" => "json"},
+                 state
+               )
+
+      assert %{"latest" => "0.5.2", "version" => "0.4.9", "below_minimum" => false} = c["upgrade"]
+
+      # No managedSpace said, and no own space there: 0.5.x's place.
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "one"}])
+      assert created_in(ctx) == [@old]
+
+      # A second sign-in within the hour doesn't read it again: what the
+      # PDS says now isn't seen yet.
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "atMcp" => %{"latest" => "0.6.0"}
+      })
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Process.sleep(200)
+      assert %{latest: "0.5.2"} = AtMcp.UpgradeNotice.for_did(did)
+    end
+
+    test "the upgrade notice: read again after the interval, at a refresh too; older than minimum warns in get_account_context",
+         ctx do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :upgrade_notice, true)
+      Application.put_env(:at_mcp, :upgrade_notice_version, "0.2.4")
+      Application.put_env(:at_mcp, :upgrade_notice_reread_ms, 0)
+      AtMcp.UpgradeNotice.forget(did)
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :upgrade_notice, false)
+        Application.delete_env(:at_mcp, :upgrade_notice_version)
+        Application.delete_env(:at_mcp, :upgrade_notice_reread_ms)
+        AtMcp.UpgradeNotice.forget(did)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "atMcp" => %{"latest" => "0.5.2", "minimum" => "0.4.0"}
+      })
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+        assert upgrade_notice_becomes(did, &match?(%{latest: "0.5.2"}, &1))
+      end)
+
+      state = %{effects: ctx.effects, tools: "full"}
+
+      assert {:ok, %{content: _} = said, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      text = Enum.map_join(said.content, "\n", & &1.text)
+      assert text =~ "at_mcp 0.5.2 is out; this is 0.2.4."
+      assert text =~ "older than 0.4.0: the PDS may stop accepting this version."
+
+      # The interval past (0 here), a refresh reads it again.
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "atMcp" => %{"latest" => "0.6.0", "minimum" => "0.4.0"}
+      })
+
+      %{backend_state: session} = GenServer.call(ctx.effects, :state)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = AtMcp.Effects.ProtoRune.refresh(session)
+        assert upgrade_notice_becomes(did, &match?(%{latest: "0.6.0"}, &1))
+      end)
+
+      # describeServer unreadable: nothing logged above debug, and what was
+      # said before is kept.
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          assert :error = AtMcp.UpgradeNotice.read(session)
+        end)
+
+      refute log =~ "upgrade notice"
+      assert %{latest: "0.6.0"} = AtMcp.UpgradeNotice.for_did(did)
+
+      # A failed read counts toward the interval: the next sign-in within it
+      # doesn't read again, even once the PDS answers.
+      AtMcp.UpgradeNotice.forget(did)
+      Application.put_env(:at_mcp, :upgrade_notice_reread_ms, 60 * 60_000)
+      AtMcp.UpgradeNotice.check(session)
+      Process.sleep(300)
+      Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
+      AtMcp.UpgradeNotice.check(session)
+      Process.sleep(300)
+      assert AtMcp.UpgradeNotice.for_did(did) == nil
+    end
+
+    defp upgrade_notice_becomes(did, pred),
+      do:
+        Enum.any?(1..100, fn _ ->
+          pred.(AtMcp.UpgradeNotice.for_did(did)) or (Process.sleep(20) && false)
+        end)
+
     test "a town.delve without managedSpace is asked as one with none: its own space, managed by its PDS, switches it",
          ctx do
       Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{"agentModel" => true})

@@ -194,6 +194,8 @@ defmodule AtMcp.Application do
         AtMcp.Spaces.Hearing,
         # What each account's own host showed of Spaces (marks, not a hint).
         AtMcp.Spaces.Host,
+        # Whether each account's PDS says a newer at_mcp is out.
+        AtMcp.UpgradeNotice,
         # Each group's host, from its DID document, cached by the group's DID.
         AtMcp.Spaces.GroupHosts,
         # Why each account last failed to start, for reload and account_unavailable.
