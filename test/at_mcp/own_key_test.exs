@@ -512,6 +512,23 @@ defmodule AtMcp.OwnKeyTest do
       assert m =~ "check it is the account's own password"
       refute m =~ "upgrade"
       refute m =~ "s3cret"
+
+      # An empty one counts as not sent, in the body and in what is said.
+      assert {:error, %Failure{message: empty}} =
+               Spaces.enroll_root_key(full,
+                 helper: helper(),
+                 accounts_file: ctx.accounts,
+                 password: AtMcp.Secret.new("")
+               )
+
+      assert empty =~ "upgrade to 0.5.1"
+    end
+
+    test "a password on its way to enrollKey never inspects as itself" do
+      secret = AtMcp.Secret.new("s3cret-root pw")
+      refute inspect(secret) =~ "s3cret"
+      refute inspect(password: secret, helper: :h) =~ "s3cret"
+      assert AtMcp.Secret.reveal(secret) == "s3cret-root pw"
     end
   end
 end

@@ -9649,6 +9649,17 @@ defmodule AtMcp.Spaces do
   the accounts file to update.
   """
   def enroll_root_key(session, opts \\ []) do
+    # The password (an `AtMcp.Secret`, which never inspects as itself) leaves
+    # `opts` here, so nothing after this, crash reports included, holds it
+    # but the enrollKey body.
+    {secret, opts} = Keyword.pop(opts, :password)
+
+    password =
+      case AtMcp.Secret.reveal(secret) do
+        p when is_binary(p) and p != "" -> AtMcp.Secret.new(p)
+        _ -> nil
+      end
+
     helper = Keyword.get(opts, :helper, &Helper.call/2)
     did = Session.did(session)
 
@@ -9683,13 +9694,9 @@ defmodule AtMcp.Spaces do
           # Sent once over TLS, never logged (`AtMcp.RequestLog` records no
           # body), stored or said back.
           body =
-            case Keyword.get(opts, :password) do
-              password when is_binary(password) and password != "" ->
-                Map.put(body, "password", password)
-
-              _ ->
-                body
-            end
+            if password,
+              do: Map.put(body, "password", AtMcp.Secret.reveal(password)),
+              else: body
 
           body =
             cond do
@@ -9710,9 +9717,7 @@ defmodule AtMcp.Spaces do
             {:error, reason} ->
               failure = to_failure(reason)
 
-              {:sent,
-               {:error,
-                own_key_refusal(failure, is_binary(Keyword.get(opts, :password))) || failure}}
+              {:sent, {:error, own_key_refusal(failure, not is_nil(password)) || failure}}
           end
         else
           {:error, _} = error ->
