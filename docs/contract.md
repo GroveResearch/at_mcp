@@ -966,6 +966,7 @@ Structured content:
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
+- `upgrade` (object): When this account's PDS says a newer at_mcp is out: tell the operator. Null otherwise. at_mcp refuses nothing for it Fields: `below_minimum`, `docs`, `latest`, `minimum`, `version`.
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 
 ## `get_activity_subscriptions`

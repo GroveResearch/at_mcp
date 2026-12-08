@@ -2535,6 +2535,32 @@ defmodule AtMcp.Reading do
           [
             if(is_binary(c["sign_in"]), do: cat([~L"Sign-in: ", literal(c["sign_in"])])),
             if(is_binary(c["wake"]), do: cat([~L"Wake: ", literal(c["wake"])])),
+            # Where the account's PDS says a newer at_mcp is out: for the
+            # operator, whom only the agent may be able to tell.
+            case c["upgrade"] do
+              %{"latest" => latest, "version" => version} = u
+              when is_binary(latest) and is_binary(version) ->
+                cat([
+                  ~L"at_mcp ",
+                  ident(latest),
+                  ~L" is out; this is ",
+                  ident(version),
+                  ~L". Upgrade: ",
+                  url(u["docs"]),
+                  if(u["below_minimum"] == true,
+                    do:
+                      cat([
+                        ~L" This version is older than ",
+                        ident(u["minimum"]),
+                        ~L": the PDS may stop accepting this version."
+                      ])
+                  ),
+                  ~L" Tell this account's operator."
+                ])
+
+              _ ->
+                nil
+            end,
             if(c["spaces_host"] == "none",
               do:
                 cat([

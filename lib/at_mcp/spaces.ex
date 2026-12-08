@@ -12905,9 +12905,10 @@ defmodule AtMcp.Spaces do
 
   @doc false
   # The town's agent model as this account's own PDS describes it
-  # (`describeServer`'s `town.delve`: `agentModel`, `agentFeatures`), read
-  # afresh: `{:ok, map}`, or `{:ok, nil}` where the PDS says nothing of it
-  # (the agent model off, or a release before the field).
+  # (`describeServer`'s `town.delve`: `agentModel`, `agentFeatures`, and
+  # `atMcp`, for `AtMcp.UpgradeNotice`), read afresh: `{:ok, map}`, or
+  # `{:ok, nil}` where the PDS says nothing of it (a release before the
+  # field). A `town.delve` may hold only `atMcp`, with the agent model off.
   def town_features_for_agent_space(session) do
     base =
       AtMcp.ATProto.base_url(session)
@@ -12920,10 +12921,15 @@ defmodule AtMcp.Spaces do
              receive_timeout: 5_000,
              connect_options: [timeout: 5_000]
            ) do
-      case body["town.delve"] do
-        %{} = town -> {:ok, town}
-        _ -> {:ok, nil}
-      end
+      town =
+        case body["town.delve"] do
+          %{} = town -> town
+          _ -> nil
+        end
+
+      # The same read says whether a newer at_mcp is out (`town.delve.atMcp`).
+      AtMcp.UpgradeNotice.observe(Session.did(session), town)
+      {:ok, town}
     end
   end
 
