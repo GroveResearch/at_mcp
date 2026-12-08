@@ -512,7 +512,6 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, [agent | _])
        when op in [
-              :adopt_agent,
               :enroll_agent_key,
               :revoke_agent_sessions,
               :set_agent_status,
@@ -521,14 +520,6 @@ defmodule AtMcp.Test.MockBackend do
               :start_agent
             ],
        do: %{did: agent}
-
-  defp spaces_summary(:create_agent, [handle | _]),
-    do: %{
-      did: "did:plc:newagent",
-      handle: handle,
-      login_key: "did:key:zDn",
-      rotation_key: "did:key:zDn"
-    }
 
   defp spaces_summary(:get_my_agents, []),
     do: %{
@@ -592,6 +583,115 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(:set_group_notifications, [group, level]),
     do: %{group: %{did: group}, level: level}
+
+  # The checks before request_principal's and approve_request's writes, as
+  # endorse_check's: what the write step takes.
+  defp spaces_summary(:request_check, [who, code, note]),
+    do: %{who: who, candidate: who, code: code, note: note}
+
+  defp spaces_summary(:request_write, [%{candidate: who}]),
+    do: spaces_summary(:request_principal, [who])
+
+  defp spaces_summary(:approve_check, [agent, candidate, invite_code | _key_code]),
+    do: %{
+      agent: agent,
+      candidate: candidate,
+      invite_code: invite_code,
+      request: %{kind: "join"},
+      codes: []
+    }
+
+  defp spaces_summary(:approve_write, [%{agent: agent}]),
+    do: spaces_summary(:approve_request, [agent])
+
+  defp spaces_summary(:hand_on_check, [agent, to, note]),
+    do: %{agent: agent, to: to, candidate: to, note: note}
+
+  defp spaces_summary(:hand_on_write, [%{agent: agent, candidate: to}]),
+    do: %{agent: agent, to: to, kind: "handOn", uri: "at:space/x", next: "Offered."}
+
+  defp spaces_summary(:request_principal, [who | _]),
+    do: %{
+      to: who,
+      kind: "join",
+      uri:
+        "at:space/#{who}/town.delve.agent.inbox/self/did:plc:mock/town.delve.agent.request/did:plc:mock",
+      invited: false,
+      next: "Waiting."
+    }
+
+  defp spaces_summary(:list_notices, _),
+    do: %{
+      notices: [
+        %{
+          uri:
+            "at:space/did:plc:mock/town.delve.agent.inbox/self/did:plc:mock/town.delve.agent.notice/3l",
+          action: "principalAdded",
+          agent: "did:plc:mock",
+          actor: "did:plc:principal",
+          actor_handle: "mira.test",
+          subject: "did:plc:principal",
+          created_at: "2026-12-04T00:00:00Z"
+        }
+      ]
+    }
+
+  defp spaces_summary(:make_code, _),
+    do: %{
+      code: "delve-town-abcde-fghij",
+      expires_at: "2026-12-11T00:00:00Z",
+      uri: nil,
+      next: "Give it."
+    }
+
+  defp spaces_summary(:list_invites, [_spent, show_codes]),
+    do: %{
+      invites: [
+        %{
+          code: if(show_codes, do: "delve-town-abcde-fghij"),
+          code_hint: "#abcd",
+          principal: "did:plc:mock",
+          created_at: "2026-12-04T00:00:00Z",
+          expires_at: "2026-12-11T00:00:00Z",
+          state: "open"
+        }
+      ]
+    }
+
+  defp spaces_summary(:list_requests, _),
+    do: %{
+      requests: [
+        %{
+          agent: "did:plc:newagent",
+          agent_handle: "helper.test",
+          kind: "join",
+          writer: "did:plc:newagent",
+          invited: true,
+          hosted_at: "https://pds.test",
+          created_at: "2026-12-04T00:00:00Z",
+          uri: "at:space/x",
+          approve: "approve_request(agent: did:plc:newagent)"
+        }
+      ],
+      declined: [],
+      codes_live: 1
+    }
+
+  defp spaces_summary(:approve_request, [agent | _]),
+    do: %{
+      agent: agent,
+      status: "accepted",
+      kind: "join",
+      endorsement: "written",
+      code_spent: true,
+      next: "Let in."
+    }
+
+  defp spaces_summary(:decline_request, [agent, undo]),
+    do: %{agent: agent, declined: not undo, next: "Declined."}
+
+  defp spaces_summary(:prepare_agent_inbox, _),
+    do: %{space: "at:space/did:plc:mock/town.delve.agent.inbox/self", notifications: "registered"}
 
   defp spaces_summary(:get_principals, [account]),
     do: %{did: account, principals: [%{did: "did:plc:principal", confirmed: true}]}

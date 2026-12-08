@@ -14,6 +14,7 @@ let pds: MockPds
 let dir: string
 let helper: Helper
 const logs: string[] = []
+const logged: { message: string; meta?: Record<string, unknown> }[] = []
 
 async function call(method: string, params: Record<string, unknown>) {
   const out = JSON.parse((await helper.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
@@ -23,7 +24,10 @@ async function call(method: string, params: Record<string, unknown>) {
 before(async () => {
   pds = await startMockPds()
   dir = await mkdtemp(join(tmpdir(), 'spaces-helper-'))
-  helper = new Helper((level, message) => logs.push(`${level} ${message}`))
+  helper = new Helper((level, message, meta) => {
+    logs.push(`${level} ${message}`)
+    logged.push({ message, meta: meta as Record<string, unknown> | undefined })
+  })
   const init = await call('init', {
     stateDir: dir,
     userAgent: 'at_mcp/9.9.9',
@@ -88,6 +92,95 @@ test('credentials asked with refresh get a new token; the old one is not answere
   const fresh = await call('oauth.credentials', { did: pds.did, refresh: true })
   assert.notEqual(fresh.result.accessToken, before)
   assert.equal(fresh.result.accessToken, pds.lastAccessToken)
+})
+
+test('a session asked for another scope than at_mcp asks for now signs in again once, with the key', async () => {
+  // An upgrade that asks for more: at_mcp 0.5.0 after 0.4.9 (staging
+  // rd-20261204-2218-l7). The session at_mcp keeps was asked for SCOPE.
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} transition:chat.bsky`
+  const consents = pds.consents
+  const asked = async () => JSON.parse(await readFile(join(dir, 'oauth-session-scopes.json'), 'utf8'))
+
+  const revoked = pds.revoked
+  // A start asks for several things at once: one sign-in for them all.
+  const [out, other] = await Promise.all([
+    call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } }),
+    call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } }),
+  ])
+  assert.ifError(out.error)
+  assert.ifError(other.error)
+  assert.equal(pds.consents, consents + 1, 'signed in again for the wider scope, once')
+  assert.equal(pds.revoked, revoked + 1, 'and the session it replaced is revoked')
+  assert.ok(logs.some((l) => l.startsWith('info oauth session widened: signed in again for the scope this release asks for')))
+  assert.ok(JSON.stringify(await asked()).includes('transition:chat.bsky'))
+
+  // The same scope again: nothing new.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })).error)
+  assert.equal(pds.consents, consents + 1)
+
+  // Back to SCOPE, for the tests after this one: once more.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: SCOPE } })).error)
+  assert.equal(pds.consents, consents + 2)
+})
+
+test('a sign-in for a new scope that is refused keeps the session it has, says why, and waits before trying again', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} transition:chat.bsky`
+  const { result: key } = await call('key.public', { keyFile })
+  // The PDS refuses the key's sign-in now (as it would a permission whose
+  // lexicon it can't resolve); the session it issued before still works.
+  pds.refuseLogins = true
+  const consents = pds.consents
+  try {
+    const out = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })
+    assert.ifError(out.error)
+    assert.ok(out.result.accessToken, 'still answered with the session it has')
+    assert.ok(out.result.widenRefused, 'and says the new sign-in was refused')
+    // The PDS's text, as one line of at most 400 characters.
+    assert.match(out.result.widenRefused, /Unable to resolve Lexicon schema town\.delve\.agent\.inbox/)
+    assert.ok(out.result.widenRefused.length <= 400)
+    assert.doesNotMatch(out.result.widenRefused, /[\u0000-\u001f]/)
+    assert.ok(logs.some((l) => l.startsWith('info oauth session not widened for this release')))
+    // Its log line carries the PDS's text capped too.
+    const line = logged.find((l) => l.message.startsWith('oauth session not widened for this release'))
+    assert.ok(line && String(line.meta?.cause).length <= 400 && !/[\u0000-\u001f]/.test(String(line.meta?.cause)))
+
+    // Not tried again at the next call: an hour first.
+    const tries = pds.previews
+    const again = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })
+    assert.ifError(again.error)
+    assert.equal(pds.previews, tries)
+    assert.ok(again.result.widenRefused)
+  } finally {
+    pds.refuseLogins = false
+    pds.enroll(key.jkt)
+  }
+  assert.equal(pds.consents, consents)
+
+  // Asked for what it holds: nothing left to say.
+  const same = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: SCOPE } })
+  assert.ifError(same.error)
+  assert.equal(same.result.widenRefused, undefined)
+})
+
+test('a sign-in for a new scope that fails for now (the PDS down a moment) is not said to be refused, and is tried again soon', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} transition:chat.bsky`
+  pds.loginsDown = true
+  const consents = pds.consents
+  try {
+    const out = await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: wider } })
+    assert.ifError(out.error)
+    assert.ok(out.result.accessToken, 'still answered with the session it has')
+    assert.equal(out.result.widenRefused, undefined, 'nothing refused it')
+    assert.ok(logs.some((l) => l.startsWith('info oauth session not widened yet')))
+  } finally {
+    pds.loginsDown = false
+  }
+  assert.equal(pds.consents, consents)
+  // Back to what it holds, for the tests after this one.
+  assert.ifError((await call('oauth.credentials', { did: pds.did, relogin: { account: pds.handle, keyFile, scope: SCOPE } })).error)
 })
 
 test('a preview that is not the request this helper made is never signed', async () => {

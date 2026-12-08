@@ -325,7 +325,10 @@ defmodule AtMcp.MCP.HTTP do
             "This connection's account isn't configured on this at_mcp, so nothing was done."
         }
 
-      AtMcp.Inbound.Store.ready(account) == {:error, :account_disconnected} ->
+      # Only its operator's disconnect says "disconnected": an account whose
+      # start was refused (waiting for its principal, a sign-in refused) is
+      # not running either, and says why (`unavailable_since_start/1`).
+      operator_disconnected?(account) ->
         %{
           error: "account_unavailable",
           reason: "disconnected",
@@ -336,6 +339,23 @@ defmodule AtMcp.MCP.HTTP do
       true ->
         %{error: "account_unavailable", reason: "starting"}
     end
+  end
+
+  defp operator_disconnected?(account) do
+    records = AtMcp.Inbound.Store.accounts()
+
+    case records[account] do
+      %{disabled: true} ->
+        true
+
+      %{did: did} when is_binary(did) ->
+        Enum.any?(records, fn {_, r} -> r.did == did and r.disabled end)
+
+      _ ->
+        false
+    end
+  catch
+    :exit, _ -> false
   end
 
   defp confirmed_binding(conn, effects) do

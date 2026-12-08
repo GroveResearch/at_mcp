@@ -70,7 +70,10 @@ defmodule AtMcp.Wake do
   # without the levels answers every group's posts: those (marked
   # `levels_missing`) wake no one, nor do those where whether it serves
   # them is unknown (`levels_unknown`).
-  @reasons ~w(mention reply quote space-mention space-reply space-invite)
+  # An agent's request to this account and a notice of what a principal did
+  # wake it too: the first asks it to decide, the second tells it what
+  # changed about it (`agent-request`, `agent-notice`).
+  @reasons ~w(mention reply quote space-mention space-reply space-invite agent-request agent-notice)
   @notification_reasons @reasons ++ ~w(space-post)
 
   @interval_ms 60_000

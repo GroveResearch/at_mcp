@@ -62,6 +62,19 @@ defmodule AtMcp.Accounts.Unavailable do
         true -> Atom.to_string(f.kind)
       end
 
+    # A join waiting or lapsed says its own line (`AtMcp.Join.held/3`).
+    message =
+      if f.detail in [
+           "pending_approval",
+           "join_lapsed",
+           "join_account_gone",
+           "join_not_served",
+           :scope_lexicon_missing
+         ] and
+           is_binary(f.message),
+         do: f.message,
+         else: sentence(name, f.status, retry_after, daily?(f)) <> next(retried?)
+
     %{
       reason: name,
       http_status: f.status,
@@ -71,7 +84,7 @@ defmodule AtMcp.Accounts.Unavailable do
     |> Map.reject(fn {_, v} -> is_nil(v) end)
     |> Map.merge(%{
       retried: retried?,
-      message: sentence(name, f.status, retry_after, daily?(f)) <> next(retried?)
+      message: message
     })
   end
 

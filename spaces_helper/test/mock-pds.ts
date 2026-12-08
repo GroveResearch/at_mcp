@@ -38,6 +38,12 @@ export type MockPds = {
   /** The headers a signedLimit 429 carries (default: retry-after 300). */
   signedLimitHeaders?: Record<string, string>
   previewOverride?: (preview: Record<string, unknown>) => Record<string, unknown>
+  /** Refuse every new sign-in at PAR, as a PDS that can't resolve a permission's lexicon does. */
+  refuseLogins?: boolean
+  /** Answer every new sign-in 503 at PAR, as a PDS that is down for a moment does. */
+  loginsDown?: boolean
+  /** Refresh tokens revoked by the client they were issued to. */
+  revoked: number
   accessTokenTtl: number
   /** Answer a revoke 503, as a server that is down does. */
   refuseRevoke?: boolean
@@ -107,6 +113,8 @@ export async function startMockPds(): Promise<MockPds> {
           return send(429, { error: 'rate_limit_exceeded', error_description: 'Too many requests, please try again later' }, { 'retry-after': '42' })
         }
         if (switchedOff) return send(401, { error: 'AgentAuthorizationOff', error_description: 'Agent authorization is off on this server: agent sessions are suspended' })
+        if (state.refuseLogins) return send(400, { error: 'invalid_request', error_description: 'Unable to resolve Lexicon schema town.delve.agent.inbox\n\u0007' + 'x'.repeat(600) })
+        if (state.loginsDown) return send(503, { error: 'temporarily_unavailable' })
         const params = new URLSearchParams(await read(req))
         const requestUri = `urn:ietf:params:oauth:request_uri:req-${randomBytes(8).toString('hex')}`
         requests.set(requestUri, { params, used: false })
@@ -145,7 +153,10 @@ export async function startMockPds(): Promise<MockPds> {
         const refresh = refreshTokens.has(token) ? token : accessTokens.get(token)
         const row = refresh ? refreshTokens.get(refresh) : undefined
         if (row && row.clientId !== params.get('client_id')) state.revokesRefused++
-        else if (refresh) drop(refresh)
+        else if (refresh) {
+          if (refreshTokens.has(refresh)) state.revoked++
+          drop(refresh)
+        }
         return send(200, {})
       }
       send(404, { error: 'NotFound' })
@@ -318,6 +329,7 @@ export async function startMockPds(): Promise<MockPds> {
       accessTokens.clear()
     },
     revokesRefused: 0,
+    revoked: 0,
     liveRefreshTokens: () => refreshTokens.size,
     previews: 0,
     signedAuthorizes: 0,

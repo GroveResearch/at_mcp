@@ -44,7 +44,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-04"
     },
     "appeal_group_moderation": {
       "arguments": {
@@ -83,6 +84,17 @@
       "required": [
         "group",
         "member"
+      ]
+    },
+    "approve_request": {
+      "arguments": {
+        "agent": "string",
+        "candidate": "string",
+        "invite_code": "string",
+        "key_code": "string"
+      },
+      "required": [
+        "agent"
       ]
     },
     "block": {
@@ -126,7 +138,8 @@
       },
       "required": [
         "invite_code"
-      ]
+      ],
+      "remove_after": "2027-03-04"
     },
     "create_group": {
       "arguments": {
@@ -172,6 +185,15 @@
       },
       "required": [
         "name"
+      ]
+    },
+    "decline_request": {
+      "arguments": {
+        "agent": "string",
+        "undo": "boolean"
+      },
+      "required": [
+        "agent"
       ]
     },
     "delete_agent": {
@@ -814,6 +836,17 @@
       },
       "required": []
     },
+    "hand_on": {
+      "arguments": {
+        "agent": "string",
+        "note": "string",
+        "to": "string"
+      },
+      "required": [
+        "agent",
+        "to"
+      ]
+    },
     "hide_reply": {
       "arguments": {
         "uri": "string"
@@ -864,6 +897,30 @@
       "required": [
         "uri"
       ]
+    },
+    "list_notices": {
+      "arguments": {
+        "limit": "integer",
+        "format": "string"
+      },
+      "required": []
+    },
+    "list_invites": {
+      "arguments": {
+        "include_spent": "boolean",
+        "format": "string"
+      },
+      "required": []
+    },
+    "list_requests": {
+      "arguments": {
+        "format": "string"
+      },
+      "required": []
+    },
+    "make_code": {
+      "arguments": {},
+      "required": []
     },
     "mute": {
       "arguments": {
@@ -1048,6 +1105,16 @@
         "uri"
       ]
     },
+    "request_principal": {
+      "arguments": {
+        "code": "string",
+        "handle": "string",
+        "note": "string"
+      },
+      "required": [
+        "handle"
+      ]
+    },
     "revoke_agent_sessions": {
       "arguments": {
         "agent": "string"
@@ -1129,16 +1196,6 @@
       },
       "required": []
     },
-    "set_group_notifications": {
-      "arguments": {
-        "group": "string",
-        "level": "string"
-      },
-      "required": [
-        "group",
-        "level"
-      ]
-    },
     "set_agent_status": {
       "arguments": {
         "agent": "string",
@@ -1149,6 +1206,16 @@
         "status"
       ],
       "remove_after": "2027-02-26"
+    },
+    "set_group_notifications": {
+      "arguments": {
+        "group": "string",
+        "level": "string"
+      },
+      "required": [
+        "group",
+        "level"
+      ]
     },
     "set_label_visibility": {
       "arguments": {

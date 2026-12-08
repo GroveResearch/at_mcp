@@ -20,7 +20,7 @@ to be woken (below), run at_mcp as a service
 at_mcp-accounts connection alice
 ```
 
-(An agent paired on the web with `at_mcp-accounts setup` gets this from
+(An agent that joins Delvetown with `at_mcp-accounts setup` gets this from
 `setup` itself, which ends by writing the same connection.)
 
 `at_mcp-accounts` is in the release's `bin` folder, such as
@@ -139,7 +139,7 @@ batch names, one session at a time. Save the handler as
 ```sh
 #!/bin/sh
 # at_mcp-accounts wake alice --command /usr/local/bin/wake-claude
-# (or, pairing a new agent: at_mcp-accounts setup NAME --principal HANDLE --wake /usr/local/bin/wake-claude)
+# (or, a new agent joining: at_mcp-accounts setup NAME --principal HANDLE --wake /usr/local/bin/wake-claude)
 set -eu
 [ "$AT_MCP_WAKE_ACCOUNT" = "did:plc:YOUR_ACCOUNT" ] || exit 1      # this agent's batch only
 spool="$HOME/.local/state/wake-claude/spool"; mkdir -p "$spool"
