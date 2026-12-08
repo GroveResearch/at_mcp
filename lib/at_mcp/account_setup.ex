@@ -1245,15 +1245,29 @@ defmodule AtMcp.AccountSetup do
          {:ok, filed} <- file_key_with_code(current, pending, principal, code, dependencies) do
       # Each principal by the handle their DID document names and that
       # resolves back to them; the DID where it can't be read.
-      named = fn did ->
-        pairing(dependencies, fn deps ->
-          AtMcp.MCP.PrincipalName.lookup(did, Map.get(deps, :get_json, &AtMcp.Pairing.get_json/1))
-        end)
-      end
+      # The key is filed by now: nothing here may fail the command, and no
+      # helper is started for it. Looked up at once, each within
+      # PrincipalName's 3 s.
+      get_json =
+        case Keyword.get(dependencies, :pairing) do
+          %{get_json: f} when is_function(f, 1) -> f
+          _ -> &AtMcp.Pairing.get_json/1
+        end
 
       who =
         if filed.principals != [],
-          do: Enum.map_join(filed.principals, ", ", &principal_said(&1, named.(&1))),
+          do:
+            filed.principals
+            |> Task.async_stream(
+              &principal_said(&1, AtMcp.MCP.PrincipalName.lookup(&1, get_json)),
+              timeout: 10_000,
+              on_timeout: :kill_task
+            )
+            |> Enum.zip(filed.principals)
+            |> Enum.map_join(", ", fn
+              {{:ok, said}, _did} -> said
+              {_, did} -> did
+            end),
           else: "its principals"
 
       {:ok,

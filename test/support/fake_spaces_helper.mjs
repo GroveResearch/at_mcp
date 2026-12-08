@@ -75,7 +75,9 @@ const methods = {
     const f = fixture()
     if (f.login_delay_ms) await new Promise((r) => setTimeout(r, f.login_delay_ms))
     if (f.login_error) throw { class: 'refused', code: f.login_error, status: 429, message: 'the PDS is limiting sign-ins' }
-    currentScope = expandSets(p.scope ?? currentScope)
+    // A PDS may grant the set unexpanded, where a test says so
+    // (unexpanded_sets): only the methods asked by name show then.
+    currentScope = fixture().unexpanded_sets ? (p.scope ?? currentScope) : expandSets(p.scope ?? currentScope)
     // A PDS that withholds the agent routes asked for, where a test says so.
     if (fixture().withhold_agent_routes) currentScope = currentScope.split(' ').filter((t) => !t.includes('town.delve.agent')).join(' ')
     currentScope = withholdMethods(currentScope)

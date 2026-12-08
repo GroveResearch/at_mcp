@@ -89,7 +89,13 @@ defmodule AtMcp.Spaces do
   # agent's key or password, nor hands the whole agent on (enrollKey,
   # rotatePassword, offerTransfer and acceptTransfer are retired), so a
   # session that leaks can't either.
-  @agent_methods ~w(revokeSessions deleteAgent listAgents)
+  # The set's routes by name, where the PDS can't resolve the set
+  # (AT_MCP_AGENT_SCOPE=rpc); deleteAgent is asked by name either way.
+  @agent_methods ~w(revokeSessions listAgents)
+  # What the PDS's permission set (town.delve.authManageAgents) carries: a
+  # session holding the set is trusted with these only. deleteAgent and
+  # replaceKey are asked for by name (`scope_for/2`).
+  @set_methods ~w(revokeSessions listAgents startAgent acceptRequest)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -214,10 +220,12 @@ defmodule AtMcp.Spaces do
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            # And startAgent and replaceKey, by name: the permission set
-            # doesn't carry them, and a principal starts its agent
-            # (`start_agent/2`) and starts a key replacement
-            # (`replace_key/2`) with them. And createAgentInvite and listAgentInvites, which
+            # And startAgent, replaceKey and deleteAgent, by name: the
+            # permission set doesn't carry the last two, and a principal
+            # starts its agent (`start_agent/2`), starts a key replacement
+            # (`replace_key/2`) and deletes it (`delete_agent/2`) with them
+            # (a session holding the set is trusted with only its own
+            # methods). And createAgentInvite and listAgentInvites, which
             # the PDS takes with the account's own session holding them by
             # name (`make_code/1`, `list_invites/2`).
             for m <- [
@@ -225,6 +233,7 @@ defmodule AtMcp.Spaces do
                   "sendRequest",
                   "startAgent",
                   "replaceKey",
+                  "deleteAgent",
                   "createAgentInvite",
                   "listAgentInvites"
                 ],
@@ -9263,7 +9272,7 @@ defmodule AtMcp.Spaces do
     rpc_methods(scope) |> Enum.member?(method) or
       case String.split(method, ".") |> Enum.split(-1) do
         {ns, [m]} ->
-          m in @agent_methods and
+          m in @set_methods and
             String.contains?(scope, "include:#{agent_set(Enum.join(ns, "."))}")
 
         _ ->

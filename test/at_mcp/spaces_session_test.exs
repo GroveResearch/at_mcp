@@ -8749,6 +8749,7 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.sendRequest?aud=#{own}",
                  "rpc:town.delve.agent.startAgent?aud=#{own}",
                  "rpc:town.delve.agent.replaceKey?aud=#{own}",
+                 "rpc:town.delve.agent.deleteAgent?aud=#{own}",
                  "rpc:town.delve.agent.createAgentInvite?aud=#{own}",
                  "rpc:town.delve.agent.listAgentInvites?aud=#{own}"
                ]
@@ -8792,6 +8793,7 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.sendRequest?aud=#{aud}",
                  "rpc:town.delve.agent.startAgent?aud=#{aud}",
                  "rpc:town.delve.agent.replaceKey?aud=#{aud}",
+                 "rpc:town.delve.agent.deleteAgent?aud=#{aud}",
                  "rpc:town.delve.agent.createAgentInvite?aud=#{aud}",
                  "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
                ]
@@ -9185,6 +9187,41 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{detail: :start_not_principal}} =
                AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+    end
+
+    # The permission set carries only its own methods (revokeSessions,
+    # listAgents, startAgent, acceptRequest): deleteAgent and replaceKey are
+    # asked for by name, so a session holding the set unexpanded calls them
+    # without signing in again, and revokeSessions through the set.
+    test "with the permission set granted unexpanded, delete_agent and replace_key work on their names, revoke through the set, with no fresh sign-in",
+         ctx do
+      ctx.write_accounts.(nil)
+      File.write!(ctx.fixture, Jason.encode!(%{unexpanded_sets: true}))
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_replace_key) end)
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_replace_key,
+        %{"code" => "WXYZ-2345-6789", "expiresAt" => "2026-12-09T03:00:00.000Z"}
+      )
+
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+
+      assert {:ok, %{revoked: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :revoke_agent_sessions, [agent])
+
+      assert {:ok, %{replacement_started: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :replace_key, [agent])
+
+      assert_received {:agent_route, :replace_key, %{"agent" => ^agent}}
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+      assert_received {:agent_route, :delete, %{"did" => ^agent}}
+
+      assert Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) == before
     end
 
     test "delete_agent: a PDS that answers a later effectiveAt hasn't deleted yet, and is said so, with no cancel offered; its refusals each their own code",

@@ -59,19 +59,11 @@ defmodule AtMcp.StopSaid do
 
   @doc "`%{stopper, at}` from the PDS's sentence, or nil."
   def from_text(text) when is_binary(text) do
-    case Regex.run(@sentence, text) do
-      [_, "Grove", at] ->
-        %{stopper: "operator", at: at}
-
-      [_, stopper, at] ->
-        %{stopper: stopper, at: at}
-
-      _ ->
-        case Regex.run(@replacing, text) do
-          [_, at, principal] -> %{stopper: "replaceKey:" <> principal, at: at}
-          _ -> nil
-        end
-    end
+    from_stopped_by(text) ||
+      case Regex.run(@replacing, text) do
+        [_, at, principal] -> %{stopper: "replaceKey:" <> principal, at: at}
+        _ -> nil
+      end
   end
 
   def from_text(_other), do: nil
