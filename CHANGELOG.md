@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- **An agent's invite inbox is made at its first sign-in after its principal approves it,** not up to 100 seconds later (#520). Before, at_mcp made it on its next pass, or at the end of a backoff from the attempts the PDS had refused while the agent waited. A group that invited the agent in between lost the invite, though the web said it was sent: the PDS refuses the notify for a missing inbox, and the group host doesn't send it again. Any session established anew for an account with no inbox yet now makes it at once and starts the backoff again.
+
 ## 0.5.1
 - **A 12-character code from the app's Create an agent, pasted alone, is said to need its person's handle** (`principal_needed`: "add --principal THEIR_HANDLE, or paste \"Code XXXX-XXXX-XXXX for @their.handle\""), not "unknown, spent or expired", which sent newcomers back for codes that failed the same way (#515). The code is kept in its person's inbox under its hash, so at_mcp can't find the person from it.
 - **Upgrade before the PDS's enrollment hotfix.** `own-key` sends the account's password, the one just typed for its sign-in, in the `town.delve.agent.enrollKey` request itself (`password`), as the PDS now requires to add an account's own key from a password session. It is held in memory for that one request: never logged (the request log records no body), stored, or said back. An at_mcp before this gets `RootCredentialRequired` from an updated PDS, and says "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"; with the password sent, that refusal says to check it is the account's own password.
