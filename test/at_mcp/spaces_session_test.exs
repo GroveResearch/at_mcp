@@ -10905,7 +10905,9 @@ defmodule AtMcp.SpacesSessionTest do
                 }} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [false]),
                inspect(answer)
 
-        assert message =~ "Nothing was listed: this PDS doesn't offer agent invites"
+        assert message =~ "Nothing was listed: this PDS doesn't serve agent invites"
+        assert message =~ "make_code makes an inbox code here instead"
+        refute message =~ "agent model is off"
         refute message =~ "Service auth"
 
         assert {:ok,

@@ -330,7 +330,7 @@ it:
 |---|---|---|
 | `no_invite_available` | `make_code` | None of your Town invites is free to name for an agent: each names one agent until spent or lapsed. `list_invites` shows them. |
 | `root_credential_required` | `make_code` | The PDS takes agent invites only with your own sign-in, never an app password: sign in with your login key (`at_mcp-accounts login NAME`). |
-| `agent_invites_not_served` | `make_code`, `list_invites` | The PDS has its agent model off. |
+| `agent_invites_not_served` | `list_invites` | The PDS doesn't serve agent invites (its agent model is off, or it predates them); `make_code` gives an inbox code there instead, which `list_invites` doesn't show. |
 | `no_agent_inbox` | `request_principal` | They have no agent inbox yet. It's made the first time they open their Agents page, or their at_mcp starts with this release. |
 | `already_principal` | `request_principal` | They are on this account's identity as its principal already (or, for `addPrincipal`, its PDS says so: `AlreadyHasPrincipal`). |
 | `request_not_found` | `approve_request` | No request from that agent (naming that candidate) is waiting; `list_requests` shows those that are. |

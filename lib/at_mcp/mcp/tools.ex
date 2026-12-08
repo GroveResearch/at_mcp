@@ -1056,7 +1056,7 @@ defmodule AtMcp.MCP.Tools do
     no_invite_available:
       ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
     agent_invites_not_served:
-      ~L"Trying again will not help until this account's PDS has its agent model on.",
+      ~L"Trying again will not help on this PDS: it doesn't serve agent invites. make_code still gives a code (an inbox code), which list_invites doesn't show.",
     remote_hand_on_unsupported:
       ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
     accept_auth_refused: ~L"Trying again may help once; if it is refused again, it won't.",

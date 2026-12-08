@@ -10644,7 +10644,7 @@ defmodule AtMcp.Spaces do
                 | kind: :refused,
                   detail: :agent_invites_not_served,
                   message:
-                    "No invite was named: this PDS doesn't offer agent invites (no listAgentInvites): its agent model is off."
+                    "No invite was named: this PDS doesn't serve agent invites (no listAgentInvites). make_code makes an inbox code here instead, which isn't listed."
               },
               else: f
 
