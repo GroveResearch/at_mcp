@@ -3001,6 +3001,17 @@ defmodule AtMcp.MCP.Tools do
   # Said plainly when the account is logged out, beside logged_in: false.
   defp logged_out(%{stopped: _} = status), do: status
 
+  # Its first sign-in since at_mcp started is still running (a refresh can
+  # take as long as the Spaces helper's call): not logged out, and not said
+  # so, which an agent or a probe would read as a lost session.
+  defp logged_out(%{state: "starting", logged_in: false} = status),
+    do:
+      Map.put(
+        status,
+        :starting,
+        "This account is still signing in for the first time since at_mcp started. It isn't logged out: calls that need it work once that sign-in ends, and one made before then says the account is starting, with nothing done."
+      )
+
   defp logged_out(%{logged_in: false} = status),
     do:
       Map.put(

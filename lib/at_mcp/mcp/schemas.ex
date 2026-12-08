@@ -1552,6 +1552,10 @@ defmodule AtMcp.MCP.Schemas do
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
         nullable_string("When the account is logged out: that it is, and what happens next"),
+      "starting" =>
+        nullable_string(
+          "While state is starting and logged_in is still false: that the account is signing in, not logged out"
+        ),
       "can_act" =>
         nullable_boolean(
           "Whether the server lets the account act now; false when its principal stopped it or the server suspended agents"
