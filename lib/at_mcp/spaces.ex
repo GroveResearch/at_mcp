@@ -7872,19 +7872,7 @@ defmodule AtMcp.Spaces do
     if AtMcp.Spaces.Login.key?(Session.did(session)) do
       :ok
     else
-      # Named by its handle only once that handle resolves back to it
-      # (`AtMcp.MCP.PrincipalName.lookup/2`, bounded at 3 s): a DID document
-      # can claim any handle, and a person deletes by this name in the app,
-      # which can't be undone. A did:plc only, whose document the directory
-      # serves; any other DID, or a handle not proved, is named by the DID.
-      name =
-        with "did:plc:" <> _ <- agent,
-             h when is_binary(h) <-
-               AtMcp.MCP.PrincipalName.lookup(agent, &AtMcp.Pairing.get_json/1) do
-          "@" <> h
-        else
-          _ -> agent
-        end
+      name = proved_name(session, agent)
 
       {:error,
        Failure.new(:refused,
@@ -7893,6 +7881,40 @@ defmodule AtMcp.Spaces do
        )}
     end
   end
+
+  # The agent named by its handle only once this account's own PDS
+  # resolves that handle to it: a DID document can claim any handle, and
+  # names any PDS to confirm it, so neither is trusted. A person deletes by
+  # this name in the app, which can't be undone (security review of #501).
+  # A did:plc only: its document comes from the configured directory, and
+  # nothing the document names is fetched. Bounded at 3 s; otherwise, or for
+  # a handle not proved, the DID.
+  defp proved_name(session, "did:plc:" <> _ = agent) do
+    task =
+      Task.async(fn ->
+        try do
+          with h when is_binary(h) <-
+                 AtMcp.Pairing.handle_of(agent, %{get_json: &AtMcp.Pairing.get_json/1}),
+               true <- Regex.match?(~r/\A[a-z0-9][a-z0-9.-]{0,252}\z/i, h),
+               {:ok, ^agent} <- AtMcp.Actors.resolve_handle(session, h) do
+            "@" <> h
+          else
+            _ -> nil
+          end
+        rescue
+          _ -> nil
+        catch
+          _, _ -> nil
+        end
+      end)
+
+    case Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, name} when is_binary(name) -> name
+      _ -> agent
+    end
+  end
+
+  defp proved_name(_session, agent), do: agent
 
   # Deleted: what this installation kept for the agent goes now.
   defp deleted_now(session, agent, last) do
