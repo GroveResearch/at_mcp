@@ -4567,8 +4567,9 @@ defmodule AtMcp.Effects do
   # A call's sign-in with a login key the PDS refused (its principal stopped
   # the agent, or replaced its key) isn't tried again for a while: each try
   # is a signed authorize the PDS counts against the address, and the key
-  # stays refused until `repair` enrols a new one and `reload` gives it to
-  # the account (a new runtime, without this hold). An explicit login (the
+  # stays refused until the principal starts the agent (Start restores its
+  # own key) or `request-key` saves a replacement; `reload` then gives the
+  # account a new runtime, without this hold. An explicit login (the
   # account owner starting or reconnecting it) still tries.
   # Every sign-in but one its operator asked for (`priority`, from
   # `authenticate/1`) is held: a call's, a recovery's, an eager login's.

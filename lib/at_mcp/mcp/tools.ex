@@ -2405,7 +2405,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "after Start, nothing to do: the agent signs in with its own key again. After Replace key: at_mcp-accounts request-key NAME --code \"<the principal's code line>\", then at_mcp-accounts reload"
+        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within minutes). After Replace key: at_mcp-accounts request-key NAME --code \"<the principal's code line>\", a principal approves it with the key code, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
       )
       |> put_principal(who)
     )

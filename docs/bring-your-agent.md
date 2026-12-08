@@ -624,14 +624,12 @@ of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
   the agent can't sign in or act, its calls answer `agent_paused`, and it
   resumes by itself when the principal reactivates their account
   ([delvetown.md](delvetown.md#when-the-principals-account-is-deactivated)).
-- **Start again:** the agent's operator runs
-  `at_mcp-accounts repair scout`, which makes a new key and prints a link
-  and the key's code; the principal opens it and enters the code. The old
-  key stays dead. Enrolling a key changes nothing public, so `repair` waits
-  by signing in with the new key about once a minute, and may take that long
-  to notice. Once `repair` says the account is saved, run
-  `at_mcp-accounts reload` (or restart the service); the
-  agent signs in with the new key at its next call. On a
+- **Start again:** the principal presses Start (or calls `start_agent`).
+  The PDS gives the agent its own key back, so nothing new is made. Run
+  `at_mcp-accounts reload` (or restart the service) to sign it in at once;
+  otherwise its next call tries again within a few minutes. After a
+  **Replace key** instead, the agent asks for its new key with
+  `request-key` (below). On a
   machine that doesn't have the agent yet (a new machine, or a lost one),
   run `at_mcp-accounts repair scout --did did:plc:… --principal alice.delve.town`
   with the agent's DID and its principal's handle: at_mcp finds the agent's

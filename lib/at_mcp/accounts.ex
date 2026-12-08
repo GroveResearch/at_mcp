@@ -173,7 +173,7 @@ defmodule AtMcp.Accounts do
 
   defp stopped_said("key_refused"),
     do:
-      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (or at_mcp-accounts repair gives it a new key)."
+      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (then at_mcp-accounts reload), or, after Replace key, until at_mcp-accounts request-key saves the new key."
 
   defp stopped_said("AgentPaused"),
     do:
