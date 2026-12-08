@@ -2488,13 +2488,82 @@ defmodule AtMcp.MCP.Tools do
   defp key_refusal_said?(_), do: false
 
   defp respond_key_refused(upstream, state) do
-    case AtMcp.StopSaid.from(upstream) do
-      %{stopper: stopper} = stop when is_binary(stopper) ->
-        respond_stopped_by(upstream, state, stop)
+    words = stopped_words(upstream)
+    stop = AtMcp.StopSaid.from(upstream)
 
-      _ ->
-        respond_key_refused_unnamed(upstream, state)
+    cond do
+      key_replaced?(stop, words) -> respond_key_replaced(upstream, state, stop, words)
+      match?(%{stopper: s} when is_binary(s), stop) -> respond_stopped_by(upstream, state, stop)
+      true -> respond_key_refused_unnamed(upstream, state)
     end
+  end
+
+  # The PDS's own words for a stop (AgentStopped's description: who stopped
+  # the agent and when), as the helper passes them on after
+  # "(AgentStopped): ", or a town route's AgentStopped message. Nil when it
+  # gave none.
+  defp stopped_words(%AtMcp.Effects.Failure{message: m} = f) when is_binary(m) and m != "" do
+    case String.split(m, "(AgentStopped): ", parts: 2) do
+      [_, words] when words != "" -> words
+      [_, _] -> nil
+      [_] -> if AtMcp.StopSaid.stopped?(f), do: m
+    end
+  end
+
+  defp stopped_words(_), do: nil
+
+  # A Replace key's stop: its stopper, or the PDS's words asking for a key
+  # request with the principal's code.
+  defp key_replaced?(%{stopper: "replaceKey:" <> _}, _words), do: true
+
+  defp key_replaced?(_stop, words) when is_binary(words),
+    do: Regex.match?(~r/key request|request-key/i, words)
+
+  defp key_replaced?(_stop, _words), do: false
+
+  # The service's words after at_mcp's meaning: the PDS's own sentence for a
+  # stop where it gave one, else what the service answered.
+  defp stop_said_by_service(_upstream, words) when is_binary(words),
+    do: stop(cat([~L"(The PDS said: ", literal(words), ~L")"]))
+
+  defp stop_said_by_service(upstream, _words), do: stop(service_said(upstream))
+
+  # Its key was replaced (a principal's Replace key): the old key is revoked,
+  # and only a new key, asked for with the principal's code and approved,
+  # lets it sign in again.
+  defp respond_key_replaced(upstream, state, stop, words) do
+    who = principal_said(state)
+
+    started_by =
+      case stop do
+        %{stopper: "replaceKey:" <> by} -> by
+        _ -> nil
+      end
+
+    at = if is_map(stop), do: stop[:at]
+
+    text =
+      cat([
+        ~L"error: This agent's key was replaced",
+        if(is_binary(started_by), do: cat([~L" by ", ident(started_by)]), else: ~L""),
+        if(is_binary(at), do: cat([~L" since ", time(at)]), else: ~L""),
+        ~L": its old key no longer works, so it can't sign in. Nothing was applied. Trying again will not help until its operator asks for a new key with the principal's code (at_mcp-accounts request-key) and a principal approves it. Tell the person you're talking to."
+      ])
+
+    fields =
+      upstream_fields(upstream)
+      |> Map.put(
+        :operator_hint,
+        "run at_mcp-accounts request-key NAME --code with the line the principal's Replace key gave, send the key code it prints to the principal, then request-key NAME --resume once they approve"
+      )
+      |> put_principal(who)
+
+    fields =
+      if is_binary(started_by),
+        do: Map.merge(fields, %{stopper: "replaceKey:" <> started_by, stopped_at: at}),
+        else: fields
+
+    error(state, "agent_stopped", text, stop_said_by_service(upstream, words), fields)
   end
 
   # The PDS said who stopped the agent and since when (agent model): named,
@@ -2511,9 +2580,6 @@ defmodule AtMcp.MCP.Tools do
         _ when is_binary(principal) and stopper == principal and is_binary(who.handle) ->
           cat([~L"its principal ", who.name])
 
-        "replaceKey:" <> started_by ->
-          cat([~L"replacing its key (started by ", ident(started_by), ~L")"])
-
         s when s == "operator" ->
           ~L"Grove"
 
@@ -2526,9 +2592,6 @@ defmodule AtMcp.MCP.Tools do
 
     lifts =
       case stopper do
-        "replaceKey:" <> _ ->
-          ~L"a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)"
-
         s when s == "operator" ->
           ~L"Grove starts it again"
 
@@ -2557,13 +2620,9 @@ defmodule AtMcp.MCP.Tools do
       state,
       "agent_stopped",
       text,
-      stop(service_said(upstream)),
+      stop_said_by_service(upstream, stopped_words(upstream)),
       upstream_fields(upstream)
       |> Map.merge(%{stopper: stopper, stopped_at: at})
-      |> Map.put(
-        :operator_hint,
-        "once it is started again, run at_mcp-accounts reload to sign it in now"
-      )
       |> put_principal(who)
     )
   end
@@ -2585,6 +2644,7 @@ defmodule AtMcp.MCP.Tools do
   defp respond_key_refused_unnamed(upstream, state) do
     who = principal_said(state)
     page = agents_page()
+    words = stopped_words(upstream)
 
     text =
       cat([
@@ -2605,15 +2665,25 @@ defmodule AtMcp.MCP.Tools do
       state,
       "agent_stopped",
       text,
-      stop(service_said(upstream)),
+      stop_said_by_service(upstream, words),
       upstream_fields(upstream)
-      |> Map.put(
-        :operator_hint,
-        "once a principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was replaced instead, run at_mcp-accounts request-key with the line the principal's Replace key copies"
-      )
+      |> unnamed_hint(words)
       |> put_principal(who)
     )
   end
+
+  # AgentStopped with the PDS's words is a plain stop (a Replace key's says
+  # so and is answered above): nothing for the operator to run. A bare key
+  # refusal could be either, so both ways back are named.
+  defp unnamed_hint(fields, words) when is_binary(words), do: fields
+
+  defp unnamed_hint(fields, _words),
+    do:
+      Map.put(
+        fields,
+        :operator_hint,
+        "once a principal has pressed Start, run at_mcp-accounts reload to sign it in now; if its key was replaced instead, run at_mcp-accounts request-key with the line the principal's Replace key copies"
+      )
 
   # The agent's own account deactivated or taken down at its PDS.
   defp respond_account_stopped(upstream, state) do

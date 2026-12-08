@@ -275,6 +275,48 @@ test('a stopped account\'s key refusal carries who stopped it and since when, as
   }
 })
 
+test('AgentStopped is the key\'s refusal whatever the status: a 400 carries its description and status, never consent_failed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const description = 'This account is stopped by replaceKey:did:plc:boss since 2026-12-08T04:00:00.000Z: send a key request with your principal\'s code'
+  for (const status of [400, 401]) {
+    pds.stop(description, status)
+    try {
+      const out = await call('oauth.credentials', {
+        did: pds.did,
+        refresh: true,
+        relogin: { account: pds.handle, keyFile, scope: SCOPE },
+      })
+      assert.equal(out.error.data.class, 'auth_refused', String(status))
+      assert.equal(out.error.data.code, 'key_refused', String(status))
+      assert.equal(out.error.data.error, 'AgentStopped')
+      assert.equal(out.error.data.status, status)
+      assert.equal(out.error.data.description, description)
+      assert.match(out.error.message, /\(AgentStopped\): This account is stopped by replaceKey:did:plc:boss since 2026-12-08T04:00:00.000Z/)
+    } finally {
+      pds.stop(null)
+    }
+  }
+})
+
+test('a revoked key answered 400 invalid_token is the key\'s refusal, never consent_failed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.revokeKey()
+  pds.keyRefusalStatus = 400
+  try {
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.equal(out.error.data.class, 'auth_refused')
+    assert.equal(out.error.data.code, 'key_refused')
+    assert.match(out.error.message, /\(invalid_token\)/)
+    assert.match(out.error.message, /request-key/)
+  } finally {
+    pds.keyRefusalStatus = undefined
+  }
+})
+
 test('a paused agent (its principal deactivated) is refused AgentPaused, not key_refused, and keeps its key', async () => {
   const keyFile = join(dir, 'agent.json')
   pds.pause(true)

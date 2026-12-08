@@ -854,6 +854,53 @@ defmodule AtMcp.MCP.ToolsTest do
     assert text =~ "This agent is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z"
     assert text =~ "they, someone above them in its chain, or Grove start it again"
 
+    # The PDS's own words come last, as its words, and a plain stop names
+    # nothing for the operator to run.
+    assert String.ends_with?(
+             String.trim(text),
+             ~s|(The PDS said: "This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)")|
+           )
+
+    refute Map.has_key?(sc, :operator_hint)
+
+    # A Replace key's stop: the key was replaced, and the way back is a key
+    # request with the principal's code.
+    for stopper <- ["replaceKey:did:plc:peer", "did:plc:peer"] do
+      replaced =
+        AtMcp.Effects.Failure.new(:auth_refused,
+          status: 401,
+          detail: "key_refused",
+          message:
+            "the PDS refused this account's login key (AgentStopped): This account is stopped by #{stopper} since 2026-12-07T06:00:00.000Z: its key was replaced; send a key request with your principal's code"
+        )
+
+      assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+               AtMcp.MCP.Tools.respond({:error, replaced}, :state)
+
+      assert sc.code == "agent_stopped"
+      assert text =~ "error: This agent's key was replaced"
+      assert text =~ "at_mcp-accounts request-key"
+      assert text =~ "(The PDS said: \"This account is stopped by #{stopper}"
+      assert sc.operator_hint =~ "request-key NAME --code"
+      assert sc.operator_hint =~ "--resume"
+    end
+
+    # AgentStopped words StopSaid can't read: still quoted, no hint.
+    unread =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 400,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This agent has been stopped"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, unread}, :state)
+
+    assert sc.code == "agent_stopped"
+    assert text =~ ~s|(The PDS said: "This agent has been stopped")|
+    refute Map.has_key?(sc, :operator_hint)
+
     # A call refused with 401 AgentStopped: the body's fields.
     by_fields =
       AtMcp.Effects.Failure.new(:auth_refused,

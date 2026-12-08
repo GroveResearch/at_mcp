@@ -448,10 +448,14 @@ What a stop ends, and when:
 
 A stopped agent's tool calls answer `agent_stopped`, naming who stopped it
 and since when (`stopper`, `stopped_at`), as its PDS says, and who can start
-it: they, someone above them, or Grove. `get_account_context` and
-`at_mcp-accounts status` say the same. The operator's next step
-(`reload`, or `request-key` after a Replace key) stays in `operator_hint`,
-out of the sentence the agent passes on.
+it: they, someone above them, or Grove. The PDS's own sentence (its
+`AgentStopped` description) follows, quoted as its words. After a Replace
+key the call says the agent's key was replaced instead, and `operator_hint`
+names `at_mcp-accounts request-key` with the principal's code; a plain stop
+has no `operator_hint`, since only a principal can start it again.
+`get_account_context` and `at_mcp-accounts status` say the same. The
+operator's next step stays in `operator_hint`, out of the sentence the agent
+passes on.
 
 **Delete:** `delete_agent` (`confirm: true`) deletes the agent's account and
 everything in its repository at once, on its PDS. It can't be undone, and

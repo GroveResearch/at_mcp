@@ -503,25 +503,32 @@ export class OAuthSessions {
       if (res.status === 401 && err.error === 'tos_changed') {
         throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
       }
+      // The refusals of the account itself go by the error's name, whatever
+      // the HTTP status the PDS answers it with (a 400 AgentStopped or
+      // invalid_token is the key's refusal too, never a failed consent).
       // A deactivated principal's agent is paused, not revoked: its key and
       // sessions work again once that account is reactivated.
-      if ((res.status === 401 || res.status === 403) && err.error === 'AgentPaused') {
+      if (err.error === 'AgentPaused') {
         throw refused('AgentPaused', err.error_description ?? "This agent is paused: its principal's account is deactivated")
       }
       // A stopped account's key: the PDS says who stopped it and since when
-      // (AgentStopped's description), which at_mcp names in its refusal.
-      if ((res.status === 401 || res.status === 403) && err.error === 'AgentStopped') {
+      // (AgentStopped's description, a plain stop's or a Replace key's),
+      // which at_mcp names and quotes in its refusal. Still the key's
+      // refusal (key_refused): the key doesn't sign in until the stop is
+      // lifted, so at_mcp holds off signing in again as for any refused key.
+      if (err.error === 'AgentStopped') {
         const said = (err.error_description ?? '').replace(/\s+/g, ' ').slice(0, 400)
         throw authRefused(
           'key_refused',
           `the PDS refused this account's login key (AgentStopped): ${said}`,
-          { error: err.error, description: err.error_description },
+          { error: err.error, description: err.error_description, status: res.status },
         )
       }
-      if (res.status === 401 || res.status === 403) {
+      // An unknown or revoked key (a Replace key revokes it).
+      if (err.error === 'invalid_token' || res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',
-          `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (a stopped agent needs a new key enrolled)`,
+          `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (after a Replace key, its operator asks for a new key with the principal's code: at_mcp-accounts request-key)`,
           { error: err.error, description: err.error_description },
         )
       }
