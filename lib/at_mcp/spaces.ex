@@ -7951,14 +7951,11 @@ defmodule AtMcp.Spaces do
   defp deleted_agent({:error, %Failure{detail: "PrincipalUnconfirmed"} = f}, agent),
     do:
       {:error,
-       %{
-         principal_refusal(
-           f,
-           :principal_unconfirmed,
-           "Nothing was deleted: #{agent}'s PDS couldn't check one of its principals just now, and asks for no deletion until it can tell every principal. Try again shortly."
-         )
-         | kind: :refused
-       }}
+       principal_refusal(
+         f,
+         :principal_unconfirmed,
+         "Nothing was deleted: #{agent}'s PDS couldn't check one of its principals just now, and asks for no deletion until it can tell every principal. Try again shortly."
+       )}
 
   defp deleted_agent({:error, %Failure{detail: "NotPrincipal"} = f}, agent),
     do:
