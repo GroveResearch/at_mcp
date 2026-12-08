@@ -1547,7 +1547,7 @@ defmodule AtMcp.MCP.Schemas do
     object(%{
       "state" =>
         nullable_string(
-          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after"
+          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after; stopped, paused or suspended when the account can't act (see stopped)"
         ),
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
@@ -1917,6 +1917,20 @@ defmodule AtMcp.MCP.Schemas do
         "inbox_note" =>
           nullable_string(
             "When the inbox doesn't exist yet: that it will be made shortly, and that no group can invite this account until then"
+          ),
+        "unread_writers" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many of the inbox's writers couldn't be read (a host that refused or didn't answer, or past the 50 newest one listing reads); their invites, if any, aren't listed. Absent when every writer was read"
+        },
+        "capped_writers" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "How many writers had more records than one listing takes from a writer (5): only their first are listed. Absent when none"
+        },
+        "unread_note" =>
+          nullable_string(
+            "When unread_writers or capped_writers is set: what that means, in words"
           ),
         "notice" =>
           nullable_string(

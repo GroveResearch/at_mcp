@@ -6372,6 +6372,69 @@ defmodule AtMcp.SpacesSessionTest do
       assert inspect(failure) =~ "does not resolve"
     end
 
+    # muse's inbox, 2026-12-07: one writer whose host refused failed the
+    # whole read as upstream_rejected. The inbox is read as untrusted, and
+    # what couldn't be read is said, beside the invites that could.
+    test "a writer the helper couldn't read is said beside the invites it could, never failing the list",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      write_fixture(ctx, %{
+        all: %{@inbox => [inbox_invite("did:plc:groupxxxxxxxxxxxxxxxxxxx")]},
+        all_gaps: %{
+          @inbox => %{
+            writers: 73,
+            skipped: [
+              %{
+                repo: "did:plc:spamxxxxxxxxxxxxxxxxxxxx",
+                host: "https://elsewhere.example",
+                error: "400 InvalidRequest"
+              }
+            ],
+            unread: 22
+          }
+        }
+      })
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+          send(self(), {:listed, listed})
+        end)
+
+      assert_received {:listed, listed}
+      assert [%{group: %{did: "did:plc:groupxxxxxxxxxxxxxxxxxxx"}}] = listed.invites
+      assert listed.unread_writers == 23
+      assert listed.unread_note =~ "23 of the inbox's writers weren't read"
+      assert listed.unread_note =~ "1 that couldn't be read"
+      assert listed.unread_note =~ "22 past the 50 newest"
+
+      assert log =~
+               "skipped writer did:plc:spamxxxxxxxxxxxxxxxxxxxx at https://elsewhere.example (400 InvalidRequest)"
+
+      {:ok, %{content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond({:ok, listed}, %{}, :invites)
+
+      assert text =~ "weren't read"
+
+      # Asked as untrusted: the helper reads each writer on its own.
+      write_fixture(ctx, %{all_gaps: %{}})
+      assert {:ok, clean} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+      refute Map.has_key?(clean, :unread_writers)
+
+      # A writer with more records than a listing takes from one writer
+      # (security review of #508): said, though every writer was read.
+      write_fixture(ctx, %{
+        all_gaps: %{@inbox => %{writers: 2, skipped: [], unread: 0, capped: 1}}
+      })
+
+      assert {:ok, capped} = AtMcp.Effects.spaces(ctx.effects, :list_group_invites, [])
+      assert capped.capped_writers == 1
+
+      assert capped.unread_note =~
+               "1 writer has more records than one listing takes from a writer (5)"
+    end
+
     test "an invite's group is named as the group host names it", ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
@@ -8627,6 +8690,15 @@ defmodule AtMcp.SpacesSessionTest do
 
   describe "a principal" do
     setup ctx do
+      # The permission set no longer grants deleteAgent, enrollKey,
+      # rotatePassword or the hand-off: these tests ask for each route by
+      # name, as AT_MCP_AGENT_SCOPE=rpc does. Tests of the set itself are
+      # tagged :include_scope.
+      unless ctx[:include_scope] do
+        Application.put_env(:at_mcp, :agent_scope, :rpc)
+        on_exit(fn -> Application.delete_env(:at_mcp, :agent_scope) end)
+      end
+
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
       keys = Path.join(System.tmp_dir!(), "principal-keys-#{System.unique_integer([:positive])}")
@@ -8668,6 +8740,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     @rotation "did:key:zDnaeTiq1PdzvZXUaMdezchcMJQpBdH2VN4pgrrEhMCCbmwSb"
 
+    @tag :include_scope
     test "asks for the agent routes for its PDS's service, with or without a rotation key",
          ctx do
       # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
@@ -9328,6 +9401,60 @@ defmodule AtMcp.SpacesSessionTest do
              ]
     end
 
+    @tag :include_scope
+    test "with the permission set alone, a route it no longer grants is refused before anything is sent or signed",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      before = length(calls(ctx.log))
+
+      for {tool, args, method} <- [
+            {:enroll_agent_key, ["did:plc:agentxxxxxxxxxxxxxxxxxxx"], "enrollKey"},
+            {:delete_agent, ["did:plc:agentxxxxxxxxxxxxxxxxxxx", true, true], "deleteAgent"},
+            {:offer_agent_handoff,
+             [
+               "did:plc:agentxxxxxxxxxxxxxxxxxxx",
+               "did:plc:otherxxxxxxxxxxxxxxxxxxx",
+               false,
+               true
+             ], "offerTransfer"},
+            {:accept_agent_handoff, ["did:plc:agentxxxxxxxxxxxxxxxxxxx"], "acceptTransfer"},
+            {:set_agent_status, ["did:plc:agentxxxxxxxxxxxxxxxxxxx", "deactivated"],
+             "rotatePassword"}
+          ] do
+        assert {:error,
+                %AtMcp.Effects.Failure{detail: :agent_route_not_offered, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, tool, args),
+               "#{tool}"
+
+        assert message =~ "Nothing was sent or changed"
+        assert message =~ "town.delve.agent.#{method}"
+      end
+
+      # Only the saved session was read: no sign-in (as the account or its
+      # agent), no service auth, no group change and no XRPC call.
+      seen = calls(ctx.log) |> Enum.drop(before) |> Enum.map(& &1["method"]) |> Enum.uniq()
+      assert seen in [[], ["oauth.credentials"]]
+      refute_received {:agent_route, _, _}
+    end
+
+    @tag :include_scope
+    test "with the permission set alone, the routes it grants are held through it: list and stop, with no new sign-in",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      assert {:ok, %{count: 2}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert_received {:agent_route, :list, _}
+
+      assert {:ok, %{state: "stopped", revoked: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:newagentxxxxxxxxxxxxxxxx"])
+
+      assert_received {:agent_route, :revoke, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
+      assert logins.() == before
+    end
+
     # A session signed in before this release asked for no agent routes: the
     # first agent call signs in again with the key, once, for them. Every
     # town account asks for them now, with or without a rotation key.
@@ -9335,7 +9462,19 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, "{}")
       before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
@@ -9347,7 +9486,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
       assert length(logins) == before + 1
-      assert List.last(logins)["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
+      assert List.last(logins)["params"]["scope"] =~ "rpc:town.delve.agent.enrollKey?aud="
     end
 
     # A read never signs in afresh: a session that doesn't hold
@@ -9390,6 +9529,13 @@ defmodule AtMcp.SpacesSessionTest do
       assert [%{invited: false}] = listed.requests
       assert Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) == before
       refute_received {:agent_invite_route, :list, _, _}
+
+      # The agent inbox is publicWrite too: read writer by writer (#508).
+      assert Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] == "space.all" and &1["params"]["space"] == inbox and
+                   &1["params"]["untrusted"] == true)
+             )
     end
 
     # A fresh login that still lacks the agent routes says why, so nobody is
@@ -9402,7 +9548,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       File.write!(
         ctx.fixture,
-        Jason.encode!(%{withhold_methods: ["authManageAgents"], withhold_agent_routes: true})
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ],
+          withhold_agent_routes: true
+        })
       )
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -9422,7 +9577,19 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{login_delay_ms: 300}))
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
@@ -9443,7 +9610,19 @@ defmodule AtMcp.SpacesSessionTest do
     test "a fresh login that fails now is said as safe to retry", ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{login_error: "rate_limited"}))
 

@@ -442,6 +442,10 @@ defmodule AtMcp.AccountSetup do
 
              enroll.(session,
                helper: deps.helper,
+               # The password just typed, in the enrollment itself: the PDS
+               # takes a self-enrollment only with it (the production
+               # hotfix of 2026-12-08). In memory only, never stored or said.
+               password: AtMcp.Secret.new(password),
                accounts_file: path(opts),
                retire_password: opts[:retire_password] == true,
                keep_app_passwords: opts[:keep_app_passwords] == true
@@ -749,7 +753,7 @@ defmodule AtMcp.AccountSetup do
   # is: an agent invite alone names them (the PDS knows whose it is), so
   # `--code delve-town-abcde-fghij` needs no --principal, and the principal
   # is left out of the signup; `--code "ABCD-EFGH-JKLM for @mira.delve.town"`
-  # names them too. An older inbox code alone needs --principal, which the
+  # names them too. An inbox code alone needs --principal, which the
   # PDS says. A
   # handle in the string other than --principal's is refused before anything
   # is made.

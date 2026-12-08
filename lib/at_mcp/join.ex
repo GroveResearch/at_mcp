@@ -36,7 +36,7 @@ defmodule AtMcp.Join do
     must be them: `PrincipalMismatch`). It is sent exactly as given (Town
     invites are matched as they are written), and the person's approval
     spends it.
-  - an **inbox code** (`:inbox`), from before agent invites: 12 Crockford
+  - an **inbox code** (`:inbox`), what the app's Create an agent gives: 12 Crockford
     base32 characters, shown in groups of 4, whose record in the
     principal's agent inbox holds only its hash. It lives 24 hours, goes
     with a principal, and is sent normalized. A PDS without Town invites
@@ -716,22 +716,21 @@ defmodule AtMcp.Join do
   defp said("InvalidCode", _, %{principal: p}) when is_binary(p),
     do:
       {:invalid_code,
-       "the code is unknown, spent or expired (an agent invite is named for 7 days, an older code lives 24 hours). Ask the principal for a new one, or leave --code out to ask by handle alone."}
+       "the code is unknown, spent or expired (a code from Create an agent works once, within 24 hours; an agent invite is named for 7 days). Ask the principal for a new one, or leave --code out to ask by handle alone."}
 
-  defp said("InvalidCode", _, _),
-    do:
-      {:invalid_code,
-       "the code is unknown, spent or expired: an agent invite is named for 7 days and spent once its agent is let in. Ask the person who gave it to you for a new one (their Create an agent, or make_code). An older 12-character code goes with its principal: add --principal HANDLE."}
+  # A 12-character code from the app's Create an agent is kept in the
+  # person's own inbox, under its hash: nothing finds the person from the
+  # code, so it can't be used without their handle (#515).
+  defp said(name, _, opts) when name in ["InvalidCode", "InviteRequired"] do
+    if is_nil(opts[:principal]) and code_kind(opts[:code]) == :inbox,
+      do: {:principal_needed, needs_principal()},
+      else: said_no_principal(name)
+  end
 
   defp said("PrincipalMismatch", _, opts),
     do:
       {:principal_mismatch,
        "the code is an agent invite naming someone other than #{opts[:principal] || "the principal given"}. Leave --principal (and any \"for @handle\") out: the invite names who it is for. Or check with them which code is theirs."}
-
-  defp said("InviteRequired", _, _),
-    do:
-      {:invite_required,
-       "without a principal, the PDS needs an agent invite as the code, and this code isn't one. Give --code with the invite the person made for this agent; an older 12-character code goes with --principal HANDLE."}
 
   defp said("PrincipalNotFound", _, opts),
     do:
@@ -798,4 +797,18 @@ defmodule AtMcp.Join do
           "this PDS doesn't offer joining with a principal yet (no requestAgent with a principal)."}
 
   defp said(_, _, _), do: nil
+
+  defp said_no_principal("InvalidCode"),
+    do:
+      {:invalid_code,
+       "the code is unknown, spent or expired: an agent invite is named for 7 days and spent once its agent is let in. Ask the person who gave it to you for a new one (their Create an agent, or make_code)."}
+
+  defp said_no_principal("InviteRequired"),
+    do:
+      {:invite_required,
+       "without a principal, the PDS needs an agent invite as the code, and this code isn't one. Give --code with the invite the person made for this agent, or add --principal THEIR_HANDLE."}
+
+  defp needs_principal,
+    do:
+      "this code goes with the person who gave it: add --principal THEIR_HANDLE (their handle, such as mira.delve.town), or paste the whole line \"Code XXXX-XXXX-XXXX for @their.handle\". Nothing was spent."
 end
