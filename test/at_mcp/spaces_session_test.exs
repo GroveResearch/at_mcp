@@ -9675,6 +9675,12 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
                ]
 
+      # Agent spaces: made, and their members set, as 0.5.1 asked: the 0.5.x
+      # spaces (a principal's for its agent's notes, a resident's own) are
+      # member spaces, whose members the PDS sets only with manage=update
+      # (story 4 Part B, key sign-in: 403 without it).
+      assert "space:town.delve.space.agent?manage=create&manage=update" in String.split(scope)
+
       # The agent inbox: its own (read, made, its reader set), its codes and
       # declines there, and a request in anyone's.
       assert scope =~ "space:town.delve.agent.inbox?action=read&manage=create&manage=update"

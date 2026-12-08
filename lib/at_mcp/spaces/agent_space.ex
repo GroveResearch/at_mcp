@@ -615,7 +615,7 @@ defmodule AtMcp.Spaces.AgentSpace do
              cursor: nil,
              members: nil,
              why:
-               "#{agent}'s space isn't made yet: the town makes it when a principal approves the agent.",
+               "#{agent}'s space isn't there for this account: either it isn't made yet (the town makes it when a principal approves the agent), or this account isn't up the agent's chain. The PDS answers both the same way, so as not to say whether a space it may not show exists.",
              readable_by: Spaces.readable_by()
            }}
 

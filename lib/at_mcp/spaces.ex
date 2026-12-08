@@ -199,9 +199,13 @@ defmodule AtMcp.Spaces do
           # its authority; read as a principal up an agent's chain, and its
           # old spaces from before the agent model read for the move. Town
           # accounts only (a remote agent has no Town space on its own host).
-          # Making it only: the town keeps its members and policy, and an
-          # agent's session never changes who can read its space.
-          "space:town.delve.space.agent?manage=create",
+          # Making a space, and setting its members (`manage=update`), as
+          # 0.5.1: while the PDS has no agents' own spaces, the principal's
+          # 0.5.x space for its agent's notes and a resident's own are member
+          # spaces, and the PDS asks `manage=update` for their members
+          # (putMembers). An agent's own managed space can't be changed by
+          # any session: its PDS refuses (403 AgentSpaceManaged).
+          "space:town.delve.space.agent?manage=create&manage=update",
           "space:town.delve.space.agent?authority=*&collection=*"
         ]
 
