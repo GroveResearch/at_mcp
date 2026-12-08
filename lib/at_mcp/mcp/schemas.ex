@@ -2219,7 +2219,7 @@ defmodule AtMcp.MCP.Schemas do
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
-            "active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read"
+            "active, stopped, deletion_pending or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read"
           ),
         "already_stopped" =>
           nullable_boolean("stop_agent: this account's own stop already stood; nothing changed"),
@@ -2243,7 +2243,7 @@ defmodule AtMcp.MCP.Schemas do
         },
         "stopped_by" => %{
           "type" => ["array", "null"],
-          "description" => "The stops standing on the agent, as its PDS named them",
+          "description" => "cancel_delete: the stops still standing after the cancel",
           "items" => %{
             "type" => "object",
             "properties" => %{
@@ -2260,10 +2260,15 @@ defmodule AtMcp.MCP.Schemas do
         },
         "deletion_scheduled" =>
           nullable_boolean(
-            "delete_agent: the PDS took the deletion but hasn't deleted the agent yet (effective_at); nothing here was removed"
+            "delete_agent: the deletion is asked, and takes effect at effective_at"
           ),
         "effective_at" =>
-          nullable_string("delete_agent: when the PDS says the deletion takes effect"),
+          nullable_string(
+            "delete_agent: when the agent is deleted, unless a principal cancels it first (cancel_delete)"
+          ),
+        "deletion_cancelled" =>
+          nullable_boolean("cancel_delete: the pending deletion is cancelled"),
+        "deletion" => any_object(),
         "key_restored" =>
           nullable_boolean(
             "start_agent: the login key the stop suspended, the agent's own, is live again"
@@ -2389,7 +2394,9 @@ defmodule AtMcp.MCP.Schemas do
               "did" => %{"type" => "string"},
               "handle" => nullable_string(),
               "state" =>
-                nullable_string("active, stopped (a stop stands), deactivated or taken down"),
+                nullable_string(
+                  "active, stopped (a stop stands), deletion_pending, deactivated or taken down"
+                ),
               "principal" => nullable_string("Its principal one level up"),
               "depth" => %{
                 "type" => ["integer", "null"],
@@ -2418,6 +2425,16 @@ defmodule AtMcp.MCP.Schemas do
                       ),
                     "started_by" => nullable_string("replace_key: the principal who started it")
                   }
+                }
+              },
+              "deletion" => %{
+                "type" => ["object", "null"],
+                "description" => "A pending deletion",
+                "properties" => %{
+                  "requested_by" => nullable_string(),
+                  "requested_at" => nullable_string(),
+                  "effective_at" => nullable_string("When it is deleted unless cancelled"),
+                  "by_you" => nullable_boolean()
                 }
               },
               "waiting_on" =>
@@ -2471,7 +2488,7 @@ defmodule AtMcp.MCP.Schemas do
               "uri" => nullable_string(),
               "action" =>
                 nullable_string(
-                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed or requestDeclined"
+                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed, deleteScheduled, deleteCancelled or requestDeclined"
                 ),
               "agent" => nullable_string(),
               "actor" => nullable_string("Who acted"),
@@ -2482,6 +2499,8 @@ defmodule AtMcp.MCP.Schemas do
                 nullable_boolean("true: about this account; false: about one of its agents"),
               "agent_handle" => nullable_string(),
               "actor_is_you" => nullable_boolean(),
+              "effective_at" =>
+                nullable_string("deleteScheduled: when the deletion takes effect"),
               "created_at" => nullable_string()
             }
           }

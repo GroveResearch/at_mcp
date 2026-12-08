@@ -1666,6 +1666,22 @@ defmodule AtMcp.Reading do
         "rekeyed" ->
           cat([actor, ~L" approved a new login key for ", it])
 
+        "deleteScheduled" ->
+          cat([
+            actor,
+            ~L" asked for ",
+            its,
+            ~L" deletion",
+            if(is_binary(n["effective_at"]),
+              do: cat([~L": it takes effect at ", time(n["effective_at"])]),
+              else: ~L""
+            ),
+            ~L", unless a principal cancels it first (cancel_delete)"
+          ])
+
+        "deleteCancelled" ->
+          cat([actor, ~L" cancelled ", its, ~L" deletion; it stays stopped until it is started"])
+
         "requestDeclined" ->
           cat([actor, ~L" declined ", its, ~L" request"])
 
@@ -2193,11 +2209,11 @@ defmodule AtMcp.Reading do
   defp written_line("delete_agent", %{"deletion_scheduled" => true} = r),
     do:
       cat([
-        ~L"Not deleted yet: ",
+        ~L"Deletion asked for ",
         ident(r["did"]),
-        ~L"'s PDS took the deletion and says it takes effect at ",
+        ~L": it is stopped and its account deactivated now, and it is deleted, with its repository, at ",
         time(r["effective_at"]),
-        ~L". Its PDS may have stopped it and deactivated its account already. The account is still there until then, so its key here and this account's endorsement stay, and at_mcp won't remove them later: once it is deleted, remove the endorsement with delete_record (collection link.ident.endorsement, rkey the agent's DID). at_mcp can't change or cancel the deletion.",
+        ~L". Until then any principal up its chain, this account included, can cancel it (cancel_delete). Its principals and the agent get a notice.",
         last_admin(r)
       ])
 
@@ -2230,6 +2246,25 @@ defmodule AtMcp.Reading do
         ~L"Started a key replacement for ",
         ident(r["did"]),
         ~L": its old key no longer works, it is stopped until a principal approves its new key, and its principals and the agent get a notice."
+      ])
+
+  defp written_line("cancel_delete", r),
+    do:
+      cat([
+        ~L"Cancelled the deletion of ",
+        ident(r["did"]),
+        ~L": its account is active again.",
+        case r["stopped_by"] do
+          [_ | _] = stops ->
+            cat([~L" It is still stopped: ", stops_line(stops), ~L"."])
+
+          [] ->
+            ~L" No stop stands on it."
+
+          _ ->
+            ~L" Whether it is still stopped couldn't be read: get_my_agents shows its state."
+        end,
+        ~L" Its principals and the agent get a notice."
       ])
 
   defp written_line("stop_agent", %{"already_stopped" => true} = r),
@@ -2287,6 +2322,9 @@ defmodule AtMcp.Reading do
           ])
       end,
       case r["state"] do
+        "deletion_pending" ->
+          ~L" Its deletion is still pending: cancel_delete cancels it."
+
         "deactivated" ->
           ~L" Its account is deactivated: it reactivates it itself, where it runs."
 
@@ -2648,8 +2686,8 @@ defmodule AtMcp.Reading do
 
   @doc """
   The agents this account answers for, each with its own nested under it,
-  down the chain: state, who stopped it and since when, and what it waits
-  on next.
+  down the chain: state, who stopped it and since when, a pending
+  deletion, and what it waits on next.
   """
   def my_agents(%{"agents" => agents} = r) when is_list(agents) do
     header =
@@ -2681,6 +2719,9 @@ defmodule AtMcp.Reading do
 
   # What an agent waits on and the step that moves it (as
   # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
+  defp next_step(%{"state" => "deletion_pending"}),
+    do: ~L"waiting on its deletion's window; cancel_delete cancels it before then."
+
   defp next_step(%{"state" => "taken down"}), do: ~L"waiting on Grove, who took it down."
 
   defp next_step(%{"state" => "stopped"} = a) do
@@ -2731,6 +2772,21 @@ defmodule AtMcp.Reading do
             _ ->
               cat([~L"stopped (key suspended ", time(a["key_suspended_at"]), ~L")"])
           end
+
+        "deletion_pending" ->
+          d = a["deletion"] || %{}
+
+          cat([
+            ~L"deletion pending: deleted at ",
+            time(d["effective_at"]),
+            if(is_binary(d["requested_by"]),
+              do:
+                if(d["by_you"] == true,
+                  do: ~L", asked by this account",
+                  else: cat([~L", asked by ", ident(d["requested_by"])])
+                )
+            )
+          ])
 
         "active" ->
           cat([
