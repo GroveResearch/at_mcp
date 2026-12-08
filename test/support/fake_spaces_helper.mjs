@@ -312,7 +312,10 @@ const methods = {
     }
     const more = (f.more ?? []).includes(p.space)
     const given = (f.all ?? {})[p.space]
-    if (given) return { records: given, more }
+    // The writers a read of a publicWrite space couldn't read (`untrusted`:
+    // the real helper's readWriters), where a test says so.
+    const gaps = p.untrusted ? (f.all_gaps ?? {})[p.space] : undefined
+    if (given) return { records: given, more, ...(gaps ?? {}) }
     // This account's own inbox: not there until it is made.
     if (p.space === `at:space/${did}/org.atgrp.inbox/self` && !spaces.has(p.space) && !(f.existing ?? []).includes(p.space)) {
       throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
