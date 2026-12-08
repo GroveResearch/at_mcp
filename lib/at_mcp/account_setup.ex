@@ -753,7 +753,7 @@ defmodule AtMcp.AccountSetup do
   # is: an agent invite alone names them (the PDS knows whose it is), so
   # `--code delve-town-abcde-fghij` needs no --principal, and the principal
   # is left out of the signup; `--code "ABCD-EFGH-JKLM for @mira.delve.town"`
-  # names them too. An older inbox code alone needs --principal, which the
+  # names them too. An inbox code alone needs --principal, which the
   # PDS says. A
   # handle in the string other than --principal's is refused before anything
   # is made.

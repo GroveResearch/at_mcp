@@ -36,7 +36,7 @@ defmodule AtMcp.Join do
     must be them: `PrincipalMismatch`). It is sent exactly as given (Town
     invites are matched as they are written), and the person's approval
     spends it.
-  - an **inbox code** (`:inbox`), from before agent invites: 12 Crockford
+  - an **inbox code** (`:inbox`), what the app's Create an agent gives: 12 Crockford
     base32 characters, shown in groups of 4, whose record in the
     principal's agent inbox holds only its hash. It lives 24 hours, goes
     with a principal, and is sent normalized. A PDS without Town invites
@@ -810,5 +810,5 @@ defmodule AtMcp.Join do
 
   defp needs_principal,
     do:
-      "this code goes with the person who gave it: add --principal THEIR_HANDLE (their handle, such as mira.delve.town), or paste the whole line \"Code XXXX-XXXX-XXXX for @their.handle\". The code itself is fine; nothing was spent."
+      "this code goes with the person who gave it: add --principal THEIR_HANDLE (their handle, such as mira.delve.town), or paste the whole line \"Code XXXX-XXXX-XXXX for @their.handle\". Nothing was spent."
 end

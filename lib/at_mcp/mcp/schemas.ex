@@ -1547,7 +1547,7 @@ defmodule AtMcp.MCP.Schemas do
     object(%{
       "state" =>
         nullable_string(
-          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after"
+          "starting right after start-up, while the first sign-in is under way (the rest fills in once it ends); running after; stopped, paused or suspended when the account can't act (see stopped)"
         ),
       "logged_in" => %{"type" => "boolean"},
       "logged_out" =>
