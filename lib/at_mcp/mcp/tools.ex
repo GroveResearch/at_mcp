@@ -12,6 +12,31 @@ defmodule AtMcp.MCP.Tools do
   """
   import AtMcp.Reading.Text
 
+  @doc """
+  `replace_key`'s result: the summary as structured content without the
+  code, and the code, as the line request-key reads, only in a text item
+  after the result's sentence. The code is a bearer credential for one key
+  request: structured content is what hosts keep and show programs, so it
+  never goes there, and nothing logs it.
+  """
+  def respond_with_code({:ok, %{code_line: line} = summary}, state) when is_binary(line) do
+    case respond({:ok, Map.drop(summary, [:code, :code_line])}, state) do
+      {:ok, %{content: content} = response, state} ->
+        said =
+          cat([
+            ~L"The code, given this once and kept nowhere by at_mcp. Give the agent's operator this whole line, which at_mcp-accounts request-key NAME --code reads as it is: ",
+            literal(line)
+          ])
+
+        {:ok, %{response | content: content ++ [%{type: "text", text: to_text(said)}]}, state}
+
+      other ->
+        other
+    end
+  end
+
+  def respond_with_code(result, state), do: respond(result, state)
+
   @doc "The refusal a retired tool answers, naming what replaced it."
   def retired(:create_agent),
     do:
@@ -32,7 +57,7 @@ defmodule AtMcp.MCP.Tools do
   def retired(:enroll_agent_key),
     do:
       retired_said(
-        "enroll_agent_key is retired (removed after 2027-03-04): no key was enrolled. A principal no longer chooses an agent's key: Replace key on the agent's profile revokes its key and gives a code, its operator asks for a new key with it (at_mcp-accounts request-key NAME --code ...), and a principal approves that request (list_requests, approve_request). To stop or start the agent, use stop_agent and start_agent."
+        "enroll_agent_key is retired (removed after 2027-03-04): no key was enrolled. A principal no longer chooses an agent's key: replace_key (or Replace key on the agent's profile in the app) revokes its key and gives a code, its operator asks for a new key with it (at_mcp-accounts request-key NAME --code ...), and a principal approves that request with the key code the operator gives them (list_requests, then approve_request with key_code). To stop or start the agent, use stop_agent and start_agent."
       )
 
   def retired(:set_agent_status),

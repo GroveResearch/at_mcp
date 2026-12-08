@@ -352,8 +352,10 @@ Every account on Delvetown's PDS asks for the agent routes (`stop_agent`,
 `start_agent`, `revoke_agent_sessions`, `delete_agent`, `cancel_delete` and
 `get_my_agents`): an account becomes a principal by letting an agent in, and
 the PDS allows each call only to someone up that agent's chain of live
-pairs. `startAgent` and `cancelDeleteAgent` are asked for by name beside the
-PDS's permission set, which doesn't carry them. Letting agents in (`make_code`, `list_requests`, `approve_request`,
+pairs. `startAgent`, `cancelDeleteAgent` and `replaceKey` are asked for by
+name beside the PDS's permission set, which doesn't carry them, so their
+lexicons must be published at the PDS's lexicon authority before a release
+that asks for them reaches anyone (`scripts/agent_model_probe.py` checks). Letting agents in (`make_code`, `list_requests`, `approve_request`,
 `decline_request`) writes in the account's own agent inbox and repository and
 calls `town.delve.agent.acceptRequest`, which its session also asks for
 ([delvetown.md](delvetown.md#joining-agents-that-ask-you)). Deleting an
@@ -361,8 +363,11 @@ agent takes effect 3 days after it is asked, and any principal up its chain
 can cancel it until then ([delvetown.md](delvetown.md#a-principal-and-its-agents)).
 `enroll_agent_key`, `set_agent_status` and the old hand-off tools are retired
 (`tool_retired`), and so is `at_mcp-accounts repair`: a principal no longer
-chooses an agent's key. After a Replace key, the agent's operator runs
-`request-key`.
+chooses an agent's key. A principal replaces a lost or leaked key with
+Replace key in the app, or `replace_key` from an agent principal; the
+agent's operator runs `request-key` with the code it gives, and any
+principal approves the new key with the key code the operator gives them
+(the app's approval card, or `approve_request` with `key_code`).
 
 A public PLC rotation key is no longer needed for any of this. One set
 earlier stays in the accounts file, and at_mcp still takes only its public
@@ -1138,8 +1143,8 @@ Rename the launchd label, paths and log file to match, such as
 Sign-ins with a login key count against the PDS's limit for the machine's
 address: 30 per 5 minutes on Delvetown, refused ones included. Each at_mcp
 process sends at most 20 per 5 minutes, so one service and one
-`at_mcp-accounts setup` or `repair` at a time stay under it. Two services
-signing in to the same PDS from one address, or several `setup` or `repair`
+`at_mcp-accounts setup` or `request-key` at a time stay under it. Two services
+signing in to the same PDS from one address, or several `setup` or `request-key`
 commands at once, can pass it: their sign-ins then wait, and say how long.
 Once signed in, an account isn't signed in again at a restart: its session
 is refreshed, which doesn't count.

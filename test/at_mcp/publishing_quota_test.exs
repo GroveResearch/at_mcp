@@ -98,6 +98,7 @@ defmodule AtMcp.PublishingQuotaTest do
     "enroll_agent_key" => %{"agent" => "did:plc:agent"},
     "delete_agent" => %{"agent" => "did:plc:agent", "confirm" => true},
     "cancel_delete" => %{"agent" => "did:plc:agent"},
+    "replace_key" => %{"agent" => "did:plc:agent"},
     "revoke_agent_sessions" => %{"agent" => "did:plc:agent"},
     "endorse_agent" => %{"agent" => "did:plc:agent"},
     "set_group_notifications" => %{"group" => "did:plc:group", "level" => "all"},

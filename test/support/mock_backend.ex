@@ -600,6 +600,17 @@ defmodule AtMcp.Test.MockBackend do
       codes: []
     }
 
+  # replace_key's code rides in the summary only for the tool's text.
+  defp spaces_summary(:replace_key, [agent]),
+    do: %{
+      did: agent,
+      replacement_started: true,
+      expires_at: "2026-12-09T03:00:00Z",
+      code: "ABCD-EFGH-JKMN",
+      code_line: "Code ABCD-EFGH-JKMN for #{agent} from @mock.test",
+      next: "Give the code to the agent's operator."
+    }
+
   defp spaces_summary(:approve_write, [%{agent: agent}]),
     do: spaces_summary(:approve_request, [agent])
 

@@ -76,10 +76,12 @@ defmodule AtMcp.HostedReviewTest do
   # Spaces space.
   # create_agent and adopt_agent are retired: they refuse and write nothing.
   # make_code, decline_request and hand_on write in agent inboxes.
+  # replace_key calls the agent's PDS (replaceKey), which writes the code in
+  # this account's agent inbox itself.
   @no_repo_record ~w(add_group_admin adopt_agent create_agent make_code decline_request hand_on offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request
     enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
-    remove_group_member revoke_agent_sessions set_agent_status set_label_visibility
+    remove_group_member replace_key revoke_agent_sessions set_agent_status set_label_visibility
     set_notification_setting start_agent stop_agent subscribe_labeler subscribe_to_activity
     unbookmark unmute unmute_list unmute_thread unmute_word unsave_feed unsubscribe_labeler
     update_note)

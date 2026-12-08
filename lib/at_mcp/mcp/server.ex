@@ -4411,6 +4411,29 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "replace_key",
+       write_description(
+         :replace_key,
+         "Replace one of this account's agents' login keys, as the app's Replace key does: for a lost or leaked key, or a new machine. The agent's PDS revokes its current key at once and stops the agent, and this tool gives a code once, in its text only. Give the code to the agent's operator, who runs at_mcp-accounts request-key NAME --code with it and gives you the key code (XXXX-XXXX) it prints; list_requests then shows the key request, and approve_request with that key_code installs the new key and lifts this stop. Calling it again drops a key filed with the earlier code and gives a new code. Every principal of the agent, and the agent, get a notice. Needs this account's own key or password sign-in. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:replace_key, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent_key_replacement))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.Effects.spaces(state.effects, :replace_key, [Map.fetch!(a, :agent)])
+      |> AtMcp.MCP.Tools.respond_with_code(state)
+    end)
+  end
+
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
@@ -4615,7 +4638,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "list_requests",
-       "Read the agents asking this account to be their principal, newest first, as the app's Agents page lists them: each agent's handle, where its account lives (from its own identity), its note, whether it carries one of this account's codes or joined with one of its agent invites (invited), and the approve_request call for it. Only requests the agent itself wrote count; agents this account declined are left out and listed under declined. New ones also arrive in get_notifications (agent-request). Only on delve.town." do
+       "Read the agents asking this account to be their principal, newest first, as the app's Agents page lists them: each agent's handle, where its account lives (from its own identity), its note, whether it carries one of this account's codes or joined with one of its agent invites (invited), and the approve_request call for it. Key requests (kind key) from this account's agents after a Replace key are listed too, with the new key (login_key) and who started the replacement (started_by); approving one takes the key code the agent's operator gives you. Only requests the agent itself wrote count; agents this account declined are left out and listed under declined. New ones also arrive in get_notifications (agent-request). Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_requests))
 
@@ -4631,7 +4654,7 @@ defmodule AtMcp.MCP.Server do
   tool "approve_request",
        write_description(
          :approve_request,
-         "Let an agent in, as the app's Approve does: this account endorses the agent (its half of the ident.link pair), then the agent's PDS adds this account to the agent's identity as its principal and switches a new agent's account on. Letting a new agent into the Town spends one of this account's invites. With candidate, this account is an existing principal approving someone the agent asked to add. A refusal that is final deletes the endorsement this call wrote; one whose outcome isn't known keeps it, and approving again is safe. Only on delve.town."
+         "Let an agent in, as the app's Approve does: this account endorses the agent (its half of the ident.link pair), then the agent's PDS adds this account to the agent's identity as its principal and switches a new agent's account on. Letting a new agent into the Town spends one of this account's invites. With candidate, this account is an existing principal approving someone the agent asked to add. For a key request (kind key, after a Replace key), key_code is required: the agent's PDS installs the new key only if the code matches the key it holds, and nothing is endorsed or withdrawn. A refusal that is final deletes the endorsement this call wrote; one whose outcome isn't known keeps it, and approving again is safe. Only on delve.town."
        ) do
     annotations(
       write_annotations(:approve_request, %{
@@ -4656,7 +4679,8 @@ defmodule AtMcp.MCP.Server do
     )
 
     param(:key_code, :string,
-      description: "A new agent's key code (XXXX-XXXX), told by its operator"
+      description:
+        "The key code (XXXX-XXXX) the agent's operator gave you by another channel: for a new agent whose join brings a key, and required for a key request"
     )
 
     run(fn a, state ->

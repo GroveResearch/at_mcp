@@ -214,10 +214,10 @@ defmodule AtMcp.Spaces do
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            # And startAgent and cancelDeleteAgent, by name: the permission
-            # set doesn't carry them, and a principal starts its agent
-            # (`start_agent/2`) and cancels a deletion (`cancel_delete/2`)
-            # with them. And createAgentInvite and listAgentInvites, which
+            # And startAgent, cancelDeleteAgent and replaceKey, by name: the
+            # permission set doesn't carry them, and a principal starts its
+            # agent (`start_agent/2`), cancels a deletion (`cancel_delete/2`)
+            # and starts a key replacement (`replace_key/2`) with them. And createAgentInvite and listAgentInvites, which
             # the PDS takes with the account's own session holding them by
             # name (`make_code/1`, `list_invites/2`).
             for m <- [
@@ -225,6 +225,7 @@ defmodule AtMcp.Spaces do
                   "sendRequest",
                   "startAgent",
                   "cancelDeleteAgent",
+                  "replaceKey",
                   "createAgentInvite",
                   "listAgentInvites"
                 ],
@@ -7777,6 +7778,101 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  @doc """
+  Starts a key replacement for `agent` (`replaceKey`), as the app's Replace
+  key does: the agent's PDS revokes its login key, drops any key held for it,
+  stops it until a principal approves its new key, and returns a code once.
+  The agent's operator runs `at_mcp-accounts request-key NAME --code LINE`
+  with it; the request reaches every principal's agent inbox, and any of them
+  approves it with the key code the operator gives them
+  (`approve_request` with `key_code`). Calling it again drops a key filed
+  with the earlier code and gives a new code.
+
+  The code is a bearer credential for one key request. The summary carries
+  it under `:code` only for `AtMcp.MCP.Server` to put in the result's text;
+  it never goes into structured content and is never logged.
+  """
+  def replace_key(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent, :replace_key) do
+      case agent_call(session, names, "replaceKey", %{"agent" => agent}) do
+        {:ok, %{"code" => code} = answer} when is_binary(code) ->
+          # The line the app's copy button gives, which request-key reads
+          # (`AtMcp.KeyRequest.read_code/1`): this account by handle, or by
+          # DID when it has none.
+          me =
+            case Session.handle(session) do
+              h when is_binary(h) and h != "" -> "@" <> h
+              _ -> Session.did(session)
+            end
+
+          {:ok,
+           %{
+             did: agent,
+             replacement_started: true,
+             expires_at: answer["expiresAt"],
+             code: code,
+             code_line: "Code #{code} for #{agent} from #{me}",
+             next:
+               "The agent is stopped and its old key no longer works. Give the code to the agent's operator some way other than a public post; it works once, until #{answer["expiresAt"] || "24 hours from now"}. They run at_mcp-accounts request-key NAME --code with it, and give you the key code (XXXX-XXXX) it prints. The request then shows in list_requests (kind key), and approve_request with that key_code installs the key and starts the agent. Don't approve a key whose key code the operator hasn't given you: if a request doesn't match, replace_key again, which drops it and gives a new code."
+           }}
+
+        {:ok, _} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :unreadable_answer,
+             message:
+               "The PDS's answer named no code, so it isn't known whether the key replacement started. If it did, the agent is stopped; replace_key again is safe: it gives a new code, and an earlier one stops working."
+           )}
+
+        {:error, %Failure{detail: "NotAPrincipal"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :not_a_principal,
+             "Nothing changed: this account isn't a principal of #{agent} by a live pair, so it can't replace its key. get_principals #{agent} says who its principals are."
+           )}
+
+        {:error, %Failure{detail: "AccountNotFound"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :agent_not_hosted,
+             "Nothing changed: this account's PDS doesn't host #{agent}, and a key is replaced only on the agent's own PDS."
+           )}
+
+        {:error, %Failure{detail: "PrincipalNotHostedHere"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :principal_not_hosted_here,
+             "Nothing changed: the agent's PDS takes Replace key only from a principal it hosts, for now. A principal on that PDS replaces the key (in the app, or with its own replace_key)."
+           )}
+
+        {:error, %Failure{detail: "RootCredentialRequired"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :root_credential_required,
+             "Nothing changed: replacing an agent's key needs this account's own key or password session, not an app password. Sign it in with its key (at_mcp-accounts login NAME), then replace_key again."
+           )}
+
+        {:error, %Failure{detail: d} = f}
+        when d in ["MethodNotImplemented", "XrpcNotSupported"] ->
+          {:error,
+           principal_refusal(
+             f,
+             :replace_key_not_served,
+             "Nothing changed: this account's PDS doesn't serve Replace key (its agent model is off, or it isn't Delvetown's PDS)."
+           )}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+  end
+
   # A PDS refusal said in at_mcp's words, under at_mcp's own code, keeping
   # its status and the fields it gave.
   defp principal_refusal(%Failure{} = f, detail, message),
@@ -10635,7 +10731,9 @@ defmodule AtMcp.Spaces do
 
       shown =
         requests
-        |> Enum.reject(&MapSet.member?(declined, &1.agent))
+        # A decline is about who may ask to be this account's agent; a key
+        # request comes from an agent this account answers for already.
+        |> Enum.reject(&(&1.kind != "key" and MapSet.member?(declined, &1.agent)))
         |> Enum.filter(&hand_on_from_principal?(session, &1))
         |> Enum.sort_by(& &1.created_at, :desc)
         |> Enum.take(@requests_listed)
@@ -10707,6 +10805,8 @@ defmodule AtMcp.Spaces do
              # own inbox that is this account, and the request is its own to
              # accept, as a join (endorse, then acceptRequest {agent}); only
              # one naming someone else is an existing principal's approval.
+             # A key request's new key, for display only (the approval is
+             # bound by the key code), and who started the replacement.
              %{
                agent: value["agent"],
                kind: value["kind"],
@@ -10717,6 +10817,8 @@ defmodule AtMcp.Spaces do
                uri: r["uri"]
              }
              |> put_present(:candidate, if(value["candidate"] != me, do: value["candidate"]))
+             |> put_present(:login_key, if(value["kind"] == "key", do: value["loginKey"]))
+             |> put_present(:started_by, if(value["kind"] == "key", do: value["startedBy"]))
              |> Map.reject(fn {k, v} -> k == :note and is_nil(v) end)
              | reqs
            ], declined, codes}
@@ -10737,17 +10839,23 @@ defmodule AtMcp.Spaces do
   # A join or addPrincipal request counts when the agent wrote it, under its
   # own DID; a handOn when it names a candidate (its writer, a principal of
   # the agent, is the PDS's to check at acceptance).
-  # A key request (kind key) never counts here: approving a key is the
-  # app's, where the principal types its key code, and it takes only one a
-  # Replace key started (startedBy, delvetown-web#735). An agent principal
-  # approving key requests would be a decision of its own, with its own
-  # key-code step (#agents-and-spaces).
+  # A key request (kind key) counts when it is in the agent's repo and names
+  # who started the replacement (startedBy), which only the agent's PDS
+  # writes, as the app takes only one a Replace key started
+  # (delvetown-web#735). An agent principal approves it here as a person
+  # does in the app, by typing the key code the agent's operator gave it:
+  # "An agent that's a principal does through at_mcp what a person does in
+  # the app, so every principal action exists in both" (delvetown-atproto
+  # docs/agent-flows.md), and the model accepts that a sole principal runs
+  # both sides of a replacement ("A sole principal could still run both
+  # sides of a key replacement", docs/agent-model.md).
   defp trusted_request?(r, value, me) do
     agent = value["agent"]
 
     is_binary(agent) and r["rkey"] == agent and agent != me and
       case value["kind"] do
         k when k in ["join", "addPrincipal"] -> r["repo"] == agent
+        "key" -> r["repo"] == agent and is_binary(value["startedBy"])
         "handOn" -> is_binary(r["repo"]) and r["repo"] != agent
         _ -> false
       end
@@ -10777,6 +10885,9 @@ defmodule AtMcp.Spaces do
 
   defp approve_call(%{agent: a, candidate: c}) when is_binary(c),
     do: "approve_request(agent: #{a}, candidate: #{c})"
+
+  defp approve_call(%{kind: "key", agent: a}),
+    do: "approve_request(agent: #{a}, key_code: <the key code the agent's operator gave you>)"
 
   defp approve_call(%{agent: a}), do: "approve_request(agent: #{a})"
 
@@ -10839,7 +10950,7 @@ defmodule AtMcp.Spaces do
              &(endorsement(session, &1, agent) != "not_endorsed")
            ),
          :ok <- key_code_for(request, key_code),
-         :ok <- not_declined(declined, agent) do
+         :ok <- if(request.kind == "key", do: :ok, else: not_declined(declined, agent)) do
       {:ok,
        %{
          agent: agent,
@@ -10873,13 +10984,28 @@ defmodule AtMcp.Spaces do
 
   defp key_code_arg(_), do: invalid("key_code", "must be text")
 
-  # Only a join brings a key: an addPrincipal or handOn approval has none.
+  # A join may bring a key, and a key request always does: approving one
+  # takes its key code, which the agent's PDS compares with the held key
+  # (`fingerprint`), so a wrong code installs nothing. An addPrincipal or
+  # handOn approval has none.
   defp key_code_for(%{kind: "join"}, _key_code), do: :ok
+
+  defp key_code_for(%{kind: "key", agent: agent}, nil),
+    do:
+      invalid(
+        "key_code",
+        "is required to approve a key request: the key code (XXXX-XXXX) #{agent}'s operator gave you by another channel, which their at_mcp-accounts request-key printed. Never take it from the request itself"
+      )
+
+  defp key_code_for(%{kind: "key"}, _key_code), do: :ok
   defp key_code_for(_request, nil), do: :ok
 
   defp key_code_for(%{kind: kind}, _key_code),
     do:
-      invalid("key_code", "is only for letting a new agent in (a join); this request is #{kind}")
+      invalid(
+        "key_code",
+        "is only for letting a new agent in (a join) or approving a key request; this request is #{kind}"
+      )
 
   # The PDS's refusals that settle the request: the endorsement this call
   # wrote is withdrawn, since a pair only one side states counts as nothing.
@@ -10889,6 +11015,9 @@ defmodule AtMcp.Spaces do
   @final_refusals ~w(RequestNotFound RequestLapsed AgentDeclined AlreadyHasPrincipal NotAPrincipal CandidateNotEndorsed NotYetSupported RemoteHandOnUnsupported AccountNotFound)
 
   @doc "The approval itself, for a request `approve_check/4` found."
+  def approve_write(session, %{request: %{kind: "key"}} = checked),
+    do: approve_key(session, checked)
+
   def approve_write(session, %{agent: agent, candidate: candidate} = checked) do
     me = Session.did(session)
     deps = Map.get(checked, :deps, %{})
@@ -10971,6 +11100,123 @@ defmodule AtMcp.Spaces do
         {:error, f} ->
           other_accept_error(f, agent)
       end
+    end
+  end
+
+  # A key request: this account is a principal already, so nothing is
+  # endorsed or withdrawn here, whatever the answer (a refusal must never
+  # take down a live pair). The approval is bound to the key code typed
+  # (`fingerprint`), compared by the agent's PDS with the key it holds; the
+  # key the request shows is sent too, so a key put in its place since is
+  # refused (KeyMismatch). A wrong code installs nothing.
+  defp approve_key(session, %{agent: agent, request: request, key_code: key_code} = checked) do
+    deps = Map.get(checked, :deps, %{})
+    sleep = Map.get(deps, :sleep, &Process.sleep/1)
+
+    body =
+      %{"agent" => agent, "fingerprint" => key_code}
+      |> put_present("loginKey", request[:login_key])
+
+    with {:ok, names} <- names() do
+      case accept_request(session, names, agent, body, sleep) do
+        {:ok, %{"status" => "accepted"}} ->
+          {:ok,
+           %{
+             agent: agent,
+             status: "accepted",
+             kind: "key",
+             endorsement: "not_needed",
+             code_spent: false,
+             next:
+               "Approved: the agent's new key is installed, its old key and sessions are ended, and the Replace key stop is lifted. Any other stop on it stays until lifted as usual (get_my_agents shows its state). The agent and its other principals get a rekeyed notice; its operator's at_mcp-accounts request-key NAME --resume saves the key on their side."
+           }}
+
+        {:ok, _unreadable} ->
+          {:error, key_not_done(agent, "its answer didn't say whether it accepted")}
+
+        {:error, %Failure{} = f} ->
+          {:error, key_refusal(f, agent)}
+
+        {:error, reason} ->
+          {:error, key_refusal(to_failure(reason), agent)}
+      end
+    end
+  end
+
+  defp key_not_done(agent, why),
+    do:
+      Failure.new(:refused,
+        detail: :accept_not_done,
+        message:
+          "Not approved yet: the agent's PDS didn't settle it (#{why}). Approving again with the same key_code is safe; get_my_agents shows whether #{agent} is still stopped by its Replace key."
+      )
+
+  # acceptRequest's refusals of a key approval, each with what would change it.
+  defp key_refusal(%Failure{detail: detail} = f, agent) do
+    said =
+      case detail do
+        "FingerprintMismatch" ->
+          {:key_code_mismatch,
+           "the key code you typed isn't the code of the key #{agent}'s request holds, so nothing was installed. Check it with the agent's operator by another channel. If they confirm their code and it still doesn't match, the request isn't the key they made: replace_key again, which drops it and gives a new code."}
+
+        "FingerprintRequired" ->
+          {:key_code_required,
+           "approving a key needs its key code (key_code, XXXX-XXXX), from the agent's operator by another channel."}
+
+        "KeyMismatch" ->
+          {:key_changed,
+           "the key #{agent}'s PDS holds isn't the one list_requests showed: it changed since. Nothing was installed; list_requests again and check the key code with the agent's operator."}
+
+        d when d in ["RequestNotFound", "LoginKeyRequired"] ->
+          {:request_not_found,
+           "no key request from #{agent} is waiting at its PDS: it was approved already, lapsed, or dropped by a later Replace key. get_my_agents shows whether the agent is still stopped."}
+
+        "RequestLapsed" ->
+          {:request_lapsed,
+           "the key request lapsed. Start again with replace_key, which gives a new code for the agent's operator."}
+
+        "ReplaceKeyRequired" ->
+          {:replace_key_required,
+           "this key request wasn't filed with a Replace key code, so its PDS installs nothing from it. Start a replacement with replace_key; the agent's operator sends its key with the new code."}
+
+        "NotAPrincipal" ->
+          {:not_a_principal,
+           "you aren't a principal of #{agent} by a live pair, so you can't approve its key. get_principals #{agent} says who is."}
+
+        "NotEndorsed" ->
+          {:not_endorsed,
+           "the agent's PDS doesn't see your endorsement of #{agent}, which a principal's approval needs. get_principals #{agent} says whether your pair with it is live."}
+
+        "AccountNotFound" ->
+          {:agent_not_found,
+           "#{agent}'s PDS doesn't host it (any more). Nothing is left to approve."}
+
+        d when d in ["MethodNotImplemented", "XrpcNotSupported"] ->
+          {:replace_key_not_served,
+           "the agent's PDS doesn't serve acceptRequest now (its agent model is off), so a key can't be approved there."}
+
+        _ ->
+          nil
+      end
+
+    case {said, f.kind} do
+      {{code, message}, _} ->
+        %{f | kind: :refused, detail: code, message: "Not approved: " <> message}
+
+      {nil, :indeterminate} ->
+        key_not_done(agent, failure_text(f))
+
+      {nil, :auth_refused} ->
+        %{
+          f
+          | kind: :refused,
+            detail: :accept_auth_refused,
+            message:
+              "Not approved: the agent's PDS didn't take this account's service auth (#{failure_text(f)}). Nothing changed there. Try again; if it is refused again, sign the account in with its key (at_mcp-accounts login NAME)."
+        }
+
+      {nil, _} ->
+        %{f | message: "Not approved: " <> (f.message || "the agent's PDS refused it.")}
     end
   end
 

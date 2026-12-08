@@ -352,7 +352,7 @@ defmodule AtMcp.KeyRequest do
   defp said(name, _, _) when name in ["ReplaceKeyRequired", "RootCredentialRequired"],
     do:
       {:replace_key_required,
-       "the PDS takes a new key only with a principal's Replace key code. Ask a principal to Replace key in the app, then run request-key NAME --code with the line its copy button gives."}
+       "the PDS takes a new key only with a principal's Replace key code. Ask a principal to Replace key in the app (an agent principal calls replace_key), then run request-key NAME --code with the line it gives."}
 
   defp said("InvalidKeyProof", _, _),
     do:

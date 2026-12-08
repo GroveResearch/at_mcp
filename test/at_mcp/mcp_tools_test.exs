@@ -475,6 +475,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
     {"cancel_delete", %{"agent" => "did:plc:agent"}},
+    {"replace_key", %{"agent" => "did:plc:agent"}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
     {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
@@ -1034,6 +1035,37 @@ defmodule AtMcp.MCP.ToolsTest do
                  name in AtMcp.MCP.DSL.status(),
                name
       end
+    end
+  end
+
+  test "replace_key gives its code in the text alone, never in structured content" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    for arguments <- [
+          %{"agent" => "did:plc:agent"},
+          %{"agent" => "did:plc:agent", "format" => "json"}
+        ] do
+      assert {:ok, result, ^state} =
+               AtMcp.MCP.Server.handle_call_tool("replace_key", arguments, state)
+
+      refute result[:isError]
+      structured = Jason.encode!(result.structuredContent)
+      refute structured =~ "ABCD", "the code reached structured content: #{structured}"
+      sc = Map.new(result.structuredContent, fn {k, v} -> {to_string(k), v} end)
+      refute Map.has_key?(sc, "code")
+      refute Map.has_key?(sc, "code_line")
+      assert sc["replacement_started"] == true
+
+      [first | rest] = Enum.filter(result.content, &(&1.type == "text"))
+      refute first.text =~ "ABCD"
+      assert [line] = Enum.filter(rest, &(&1.text =~ "ABCD-EFGH-JKMN"))
+
+      # The whole line request-key reads, as the app's copy button gives it.
+      assert line.text =~ "Code ABCD-EFGH-JKMN for did:plc:agent from @mock.test"
     end
   end
 

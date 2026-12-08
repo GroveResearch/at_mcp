@@ -1065,6 +1065,14 @@
         "member"
       ]
     },
+    "replace_key": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "reply": {
       "arguments": {
         "again": "boolean",

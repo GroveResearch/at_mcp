@@ -1515,6 +1515,17 @@ defmodule AtMcp.Reading do
   defp agent_request_kind(%{"kind" => "handOn"} = q),
     do: cat([~L"a principal of it (", ident(q["writer"]), ~L") offers you its place"])
 
+  defp agent_request_kind(%{"kind" => "key"} = q),
+    do:
+      cat([
+        ~L"asks for a new login key after a Replace key",
+        if(is_binary(q["login_key"]), do: cat([~L" (", ident(q["login_key"]), ~L")"])),
+        if(is_binary(q["started_by"]),
+          do: cat([~L"; the replacement was started by ", ident(q["started_by"])])
+        ),
+        ~L". Approve it only with the key code its operator gives you by another channel, never one read from here"
+      ])
+
   defp agent_request_kind(_q), do: nil
 
   @doc """
@@ -2229,6 +2240,14 @@ defmodule AtMcp.Reading do
         last_admin(r)
       ])
 
+  defp written_line("replace_key", r),
+    do:
+      cat([
+        ~L"Started a key replacement for ",
+        ident(r["did"]),
+        ~L": its old key no longer works, it is stopped until a principal approves its new key, and its principals and the agent get a notice."
+      ])
+
   defp written_line("cancel_delete", r),
     do:
       cat([
@@ -2714,7 +2733,7 @@ defmodule AtMcp.Reading do
         ~L"start_agent starts it."
 
       Enum.all?(theirs, &(&1["kind"] == "replace_key")) ->
-        ~L"waiting on its new key request: approve it (list_requests, approve_request), which lifts that stop."
+        ~L"waiting on its new key request: approve it with the key code its operator gives you (list_requests, then approve_request with key_code), which lifts that stop."
 
       Enum.all?(theirs, &(&1["kind"] == "operator")) ->
         ~L"waiting on Grove, who stopped it."

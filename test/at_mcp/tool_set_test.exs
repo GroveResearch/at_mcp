@@ -104,7 +104,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-07: +900 for list_invites, a principal's agent invites
   # (listAgentInvites), and make_code saying it names one of the account's
   # Town invites for an agent (createAgentInvite); full set only.
-  @full_bound 145_200
+  # 2026-12-08: +1,200 for replace_key, an agent principal's Replace key,
+  # and list_requests and approve_request saying they take key requests
+  # (with key_code); full set only.
+  @full_bound 146_400
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

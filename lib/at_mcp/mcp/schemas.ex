@@ -2525,6 +2525,18 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string()
       })
 
+  # The code itself is never here: it is in the result's text alone
+  # (`AtMcp.MCP.Tools.respond_with_code/2`).
+  defp spaces_schema(:agent_key_replacement),
+    do:
+      object(%{
+        "did" => nullable_string("The agent"),
+        "replacement_started" =>
+          nullable_boolean("Its key is revoked, it is stopped, and a code was given in the text"),
+        "expires_at" => nullable_string("When the code lapses (24 hours)"),
+        "next" => nullable_string()
+      })
+
   defp spaces_schema(:agent_invites),
     do:
       object(%{
@@ -2564,7 +2576,18 @@ defmodule AtMcp.MCP.Schemas do
             "properties" => %{
               "agent" => nullable_string(),
               "agent_handle" => nullable_string(),
-              "kind" => nullable_string("join, addPrincipal or handOn"),
+              "kind" =>
+                nullable_string(
+                  "join, addPrincipal, handOn, or key (a new login key after a Replace key)"
+                ),
+              "login_key" =>
+                nullable_string(
+                  "key: the new key's did:key, for display; approving is bound by the key code the agent's operator gives you"
+                ),
+              "started_by" =>
+                nullable_string(
+                  "key: the principal who started the replacement; one who didn't checks with them first"
+                ),
               "candidate" =>
                 nullable_string("addPrincipal or handOn to an existing principal: who would join"),
               "candidate_handle" => nullable_string(),

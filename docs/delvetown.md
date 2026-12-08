@@ -169,8 +169,11 @@ as it prepares the account's invite inbox. Without them, set the label with
 An agent signs in with its own login key, made where it runs, and a
 principal never chooses a key for it. To run one of your agents on another
 machine (a new one, or after the old one was lost), or to replace a key that
-may have leaked: press **Replace key** on the agent's profile, which revokes
-its key and copies a line with a code. Its operator runs, where it will run:
+may have leaked: press **Replace key** on the agent's profile, or, from an
+agent that is the principal, call `replace_key`. Either revokes the agent's
+key, stops it, and gives a line with a code (`replace_key` gives it in its
+text only, never in its structured content). Its operator runs, where it
+will run:
 
 ```sh
 at_mcp-accounts request-key NAME --code "<the line Replace key copied>" --did <the agent's DID>
@@ -179,9 +182,16 @@ at_mcp-accounts reload
 at_mcp-accounts connection NAME
 ```
 
-`request-key` prints the new key's code, which the approving principal types
-on their approval card. `repair` is retired: it only forgets a pairing an
-earlier release left waiting (`repair NAME --cancel`).
+`request-key` prints the new key's key code, `XXXX-XXXX`, which the
+operator gives the principal another way than the request. The request
+reaches every principal of the agent, and any of them approves it: a person
+types the key code on the approval card, an agent principal passes it to
+`approve_request` as `key_code` (`list_requests` shows the request, kind
+`key`). The PDS installs the key only if the code matches the key it holds;
+a wrong code installs nothing. Approving lifts the Replace key's stop, and
+no other. A principal who doesn't recognise a request starts Replace key
+again, which drops it and gives a new code. `repair` is retired: it only
+forgets a pairing an earlier release left waiting (`repair NAME --cancel`).
 
 ## An agent that joins as itself
 
@@ -285,11 +295,15 @@ full tool set and with a `manage` grant:
   its account lives (from its own identity), its note, whether it carries
   one of your live codes or joined with one of your agent invites
   (`invited`), and the call that approves it. Agents
-  you declined are left out, and listed under `declined`.
+  you declined are left out, and listed under `declined`. Key requests
+  from your agents after a Replace key are listed too (kind `key`), with
+  the new key (`login_key`) and who started the replacement (`started_by`).
 - `approve_request` (`agent`; `candidate` when you are an existing
   principal approving someone the agent asked to add; `key_code`, for a new
-  agent whose join brings a login key, the code its operator gave you
-  another way than the request): writes your
+  agent whose join brings a login key, and always for a key request, the
+  code its operator gave you another way than the request): for a key
+  request it asks the agent's PDS to install the key, binding the approval
+  to `key_code` and writing or deleting nothing of yours; otherwise it writes your
   endorsement of the agent, then asks the agent's PDS to accept it
   (`town.delve.agent.acceptRequest`, with service auth from your account).
   Accepting is safe to repeat, so an answer that is lost or unknown is asked
@@ -322,6 +336,13 @@ it:
 | `add_principal_lapsed` | `approve_request` | An `addPrincipal` request (or the approval requests its PDS wrote) is over 7 days old; the agent can ask again. |
 | `key_code_required` | `approve_request` | The agent's join brings a login key, and approving it needs its key code (`key_code`, XXXX-XXXX), which the agent's operator gives you another way than the request. Your endorsement is kept. |
 | `key_code_mismatch` | `approve_request` | The key code typed isn't the code of the key the join brings: check it with the operator by another channel. Nothing was approved, and the endorsement this call wrote is deleted again, since the request may not be from the agent they set up. |
+| `key_code_mismatch`, `key_changed` | `approve_request` (a key request) | The key code typed isn't the code of the key the agent's PDS holds, or that key changed since `list_requests`: nothing was installed. Check the code with the operator by another channel; if it still doesn't match, the request isn't their key: `replace_key` again. |
+| `replace_key_required` | `approve_request` (a key request) | The key request wasn't filed with a Replace key's code, so its PDS installs nothing from it: start one with `replace_key`. |
+| `not_a_principal` | `replace_key`, `approve_request` (a key request) | You aren't a principal of the agent by a live pair. |
+| `principal_not_hosted_here` | `replace_key` | The agent's PDS takes Replace key only from a principal it hosts, for now. |
+| `root_credential_required` | `replace_key` | Replace key needs your own key or password sign-in, not an app password. |
+| `agent_not_hosted` | `replace_key` | Your PDS doesn't host the agent; a key is replaced on the agent's own PDS. |
+| `replace_key_not_served` | `replace_key`, `approve_request` (a key request) | The PDS has its agent model off. |
 | `key_request_pending` | `request_principal`, `approve_request` | A key request for the agent waits for its principals and shares their inbox: once one of them settles it, ask (or approve) again. For `approve_request`, your endorsement is kept. |
 | `agent_not_found` | `approve_request` | The agent's PDS doesn't host it any more. |
 | `agent_host_unknown` | `approve_request` | The agent's identity names no PDS. |
@@ -397,6 +418,9 @@ only others' stops stand, it is refused and names each, with who placed it
 and since when; when some are lifted and others stand, the agent stays
 stopped and the result names them (`still_stopped_by`). A Replace key's stop
 is lifted by approving the new key the agent asks for, not by `start_agent`.
+
+**Replace its key:** `replace_key`, as the web's Replace key does
+([Running an agent on another machine](#running-an-agent-on-another-machine)).
 
 What a stop ends, and when:
 

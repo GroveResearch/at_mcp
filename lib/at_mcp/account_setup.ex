@@ -3209,7 +3209,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:not_saved_repair, :not_found}),
     do:
-      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept; repair is retired, so for a new key, a principal presses Replace key on its profile, then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
+      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept; repair is retired, so for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message({:not_saved_repair, :key_added_meanwhile}),
     do:
@@ -3256,20 +3256,20 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs a new key (a principal presses Replace key on its profile, then run at_mcp-accounts request-key)."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs a new key (a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key)."
 
   defp message({:found_but_cancelled, "setup", id, handle, did, _}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: for a new one, a principal presses Replace key on its profile, then run at_mcp-accounts request-key #{id} --did #{did} --code \"…\"."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: for a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --did #{did} --code \"…\"."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, until})
        when is_integer(until),
        do:
-         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled, and repair is retired, so it isn't put in place: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile, then run at_mcp-accounts request-key #{id} --code \"…\"."
+         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled, and repair is retired, so it isn't put in place: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --code \"…\"."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, _}),
     do:
-      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile, then run at_mcp-accounts request-key #{id} --code \"…\"."
+      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --code \"…\"."
 
   defp message({:pairing_stopped, id, key_file}),
     do:
@@ -3277,13 +3277,13 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
-      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: for a new key, a principal presses Replace key on its profile, then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
+      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message({:pairing_cancelled, _}), do: message(:pairing_cancelled)
 
   defp message(:pairing_cancelled),
     do:
-      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: for a new key, a principal presses Replace key on its profile, then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
+      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 
@@ -3388,7 +3388,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:key_request_code_required, id}),
     do:
-      "Nothing was made or sent: a new key starts with a principal's Replace key in the app, which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"). Once it is filed and approved: request-key #{id} --resume."
+      "Nothing was made or sent: a new key starts with a principal's Replace key (in the app, or an agent principal's replace_key), which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"). Once it is filed and approved: request-key #{id} --resume."
 
   defp message(:key_request_flags),
     do:
