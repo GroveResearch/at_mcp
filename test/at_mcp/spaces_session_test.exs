@@ -9144,6 +9144,24 @@ defmodule AtMcp.SpacesSessionTest do
         )
     end
 
+    # A PDS resolving a handle, for a name checked back to its DID: the
+    # handles a test names (spaces_session_test_handles), else none.
+    get "/xrpc/com.atproto.identity.resolveHandle" do
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      case Application.get_env(:at_mcp, :spaces_session_test_handles, %{})[
+             conn.query_params["handle"]
+           ] do
+        nil ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(400, ~s({"error":"HandleNotFound"}))
+
+        did ->
+          json(conn, %{did: did})
+      end
+    end
+
     # A stand-in PLC directory: each DID's document names this PDS and a
     # signing key; did:plc:gonexxxxxxxxxxxxxxxxxxxx has none.
     get "/plc/:did" do
@@ -10271,8 +10289,10 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error, %AtMcp.Effects.Failure{detail: :delete_needs_app, message: m} = f} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
 
+      # Its DID document claims a handle its PDS doesn't resolve back to it:
+      # named by its DID, never by a claimed name.
       assert m ==
-               "Nothing was sent or changed. Delete @#{agent}.test from the Agents page in Delvetown."
+               "Nothing was sent or changed. Delete #{agent} from the Agents page in Delvetown."
 
       # No sign-in (its own or a one-off), no route, no service auth. (The
       # session's own upkeep, a credentials refresh, may run beside it.)
@@ -10290,6 +10310,23 @@ defmodule AtMcp.SpacesSessionTest do
       {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
       assert said.structuredContent.code == "delete_needs_app"
       assert said.structuredContent.retry == "no"
+
+      # A handle its PDS resolves back to it: named by the handle.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_handles, %{"#{agent}.test" => agent})
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
+        Application.delete_env(:at_mcp, :spaces_session_test_handles)
+      end)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :delete_needs_app, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      assert m ==
+               "Nothing was sent or changed. Delete @#{agent}.test from the Agents page in Delvetown."
+
+      refute_received {:agent_route, _, _}
     end
 
     test "delete_agent signs in once even when the account's own session holds deleteAgent",

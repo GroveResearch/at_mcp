@@ -7865,17 +7865,24 @@ defmodule AtMcp.Spaces do
   # key (`@once_methods`). An account signed in through the browser has none
   # here: its session is driven by an assistant, as exposed to prompt
   # injection as a key session, and a delete can't be undone, so it deletes
-  # in the app. Said before anything is sent to its PDS (#at-mcp-lead and
+  # in the app. Said before anything is sent to change anything; only the
+  # agent's handle is read, to name it (#at-mcp-lead and
   # #agents-and-spaces, 2026-12-08).
   defp deletes_here(session, agent) do
     if AtMcp.Spaces.Login.key?(Session.did(session)) do
       :ok
     else
-      # Named by the handle its DID document gives (a directory read, not
-      # its PDS), or by its DID.
+      # Named by its handle only once that handle resolves back to it
+      # (`AtMcp.MCP.PrincipalName.lookup/2`, bounded at 3 s): a DID document
+      # can claim any handle, and a person deletes by this name in the app,
+      # which can't be undone. A did:plc only, whose document the directory
+      # serves; any other DID, or a handle not proved, is named by the DID.
       name =
-        case AtMcp.Pairing.handle_of(agent, %{get_json: &AtMcp.Pairing.get_json/1}) do
-          h when is_binary(h) and h != "" -> "@" <> h
+        with "did:plc:" <> _ <- agent,
+             h when is_binary(h) <-
+               AtMcp.MCP.PrincipalName.lookup(agent, &AtMcp.Pairing.get_json/1) do
+          "@" <> h
+        else
           _ -> agent
         end
 
