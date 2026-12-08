@@ -1,22 +1,42 @@
 defmodule AtMcp.KeyRequest do
   @moduledoc """
-  A first login key an account asks its principal for, to be approved later
-  (`at_mcp-accounts repair NAME --request`, then `--resume`): the town PDS's
-  `requestFirstKey` and `getKeyRequest`.
+  A new login key for an agent whose key a principal replaced
+  (`at_mcp-accounts request-key NAME --code LINE`, then `--resume`): the
+  town PDS's `town.delve.agent.sendRequest` with `kind: "key"`.
 
-  The key is made on this installation and never leaves it. The request is
-  filed from the account's own session (its app password), with a proof the
-  key signed: `iss` the key's did:key, `sub` the account's DID, `aud` the
-  PDS's DID, `lxm` the method, good for 5 minutes and once. The PDS keeps
-  the key it proved; the principal approves it in the app, after typing the
-  key's fingerprint (`AtMcp.Pairing.fingerprint/1`), which at_mcp prints and
-  the principal gets through another channel than the app password.
+  **Every key replacement starts with a principal's Replace key**
+  (`town.delve.agent.replaceKey`, delvetown-atproto#545 at `34954a3`): it
+  revokes the agent's key, stops the agent, and gives the principal a code
+  (12 Crockford base32 characters, `XXXX-XXXX-XXXX`, 24 hours, single use).
+  The app's copy button gives it as one line, `Code ABCD-EFGH-JKLM for
+  @agent from @principal` (`read_code/1`). A key request from any session
+  (the agent's key, its password, an app password) or without a code is
+  refused (`ReplaceKeyRequired`), so this files only with the code, and
+  with no session at all.
 
-  `status/4` reads where a request stands without a session or a sign-in
-  (`getKeyRequest`, keyed by the account's DID and the key), so waiting costs
-  nothing against the PDS's sign-in limit.
+  **The key** is a new P-256 key made on this installation, in the keys
+  folder, and never leaves it. The request carries its did:key (`loginKey`)
+  and a proof it signed (`loginKeyProof`, typ `agent-key-proof+jwt`): `iss`
+  the did:key, `sub` the agent's DID, `aud` the PDS's DID, `lxm`
+  `sendRequest`, at most 5 minutes old and good once. The PDS holds it (a
+  held key is never replaced by asking again: `KeyRequestPending`) until a
+  principal's `acceptRequest` installs it, revokes the old one, ends its
+  sessions and lifts the Replace-key stop.
 
-  Everything outside (the helper, HTTP) comes in as functions, so it is
+  **The key code** printed for the principal is
+  `AtMcp.Pairing.join_code/2` over the agent's DID and the new did:key:
+  the `XXXX-XXXX` the approval card asks them to type, so they approve the
+  key this machine made and no other. They get it by another channel than
+  the request.
+
+  **Approval** is learned by signing in with the new key: the PDS has no
+  status query for a key request (`getKeyRequest` is for the retired
+  first-key requests, `getJoinStatus` for joins), and an agent that lost its
+  key can't read its inbox's `rekeyed` notice. Until a principal approves
+  it, the key doesn't sign in; declined, or lapsed after 7 days, it never
+  will, and nothing tells the agent which.
+
+  Everything outside (the helper, HTTP) comes in through `deps`, so it is
   tested without a network.
   """
 
@@ -24,152 +44,212 @@ defmodule AtMcp.KeyRequest do
 
   @doc """
   Files the request for the key at `key_file` (made first if it isn't
-  there) from `session`, the account's own. `principal`, a DID, only where
-  the account's identity names more than one. Answers the request and the
-  key's did:key and fingerprint, or a refusal in plain words.
+  there; kept from an earlier try if it is) with no session: the agent
+  `did` at `service`, the principal who started the replacement (handle or
+  DID) and the code `replaceKey` gave them.
+
+  Answers `%{did, login_key, key_code, principal, principals}`, or a
+  `Failure` whose `detail` names the refusal and whose message says what
+  would change it.
 
   `deps`: `:helper` (the Spaces helper's call), `:get_json` (a GET answering
-  decoded JSON), `:post` (the call to the account's own PDS:
-  `AtMcp.ATProto.agent_route/3` by default).
+  decoded JSON), and `:post_json` (an unauthenticated POST answering
+  decoded JSON or `{:error, {:http, status, body}}`).
   """
-  def file(session, key_file, principal, deps) do
-    did = ProtoRune.Session.did(session)
-    service = AtMcp.ATProto.base_url(session)
+  def file(service, did, %{principal: principal, code: code}, key_file, deps) do
+    base = base(service)
+    post = Map.get(deps, :post_json, &AtMcp.Join.post_json/2)
 
     with {:ok, names} <- names(),
-         {:ok, pds_did} <- pds_did(service, deps),
-         {:ok, principal} <- principal_did(principal, service, deps),
-         {:ok, did_key} <- key(key_file, deps),
-         method = names.agent <> ".requestFirstKey",
-         {:ok, %{"proof" => proof}} when is_binary(proof) <-
-           deps.helper.("key.prove", %{
-             keyFile: key_file,
-             iss: did_key,
-             sub: did,
-             aud: pds_did,
-             lxm: method
-           }) do
-      body =
-        %{"loginKey" => did_key, "loginKeyProof" => proof}
-        |> then(&if(principal, do: Map.put(&1, "principal", principal), else: &1))
+         :ok <- code_valid(code),
+         method = names.agent <> ".sendRequest",
+         {:ok, did_key, proof} <- prepared(base, did, key_file, method, deps) do
+      body = %{
+        "kind" => "key",
+        "agent" => did,
+        "principal" => principal_arg(principal),
+        "code" => AtMcp.Join.normalize_code(code),
+        "loginKey" => did_key,
+        "loginKeyProof" => proof
+      }
 
-      post = Map.get(deps, :post, &AtMcp.ATProto.agent_route/3)
-
-      case post.(session, method, body) do
-        {:ok, answer} ->
-          {:ok,
-           %{
-             did: did,
-             login_key: did_key,
-             fingerprint: AtMcp.Pairing.fingerprint(did_key),
-             status: get(answer, "status") || "pending",
-             principal: get(answer, "principal"),
-             expires_at: get(answer, "expiresAt")
-           }}
-
-        {:error, reason} ->
-          {:error, refusal(reason, key_file)}
+      case post.(base <> "/xrpc/" <> method, body) do
+        {:ok, answer} -> {:ok, filed(did, did_key, answer)}
+        {:error, reason} -> {:error, refusal(reason, key_file)}
       end
-    else
-      {:ok, _} ->
-        {:error,
-         Failure.new(:indeterminate,
-           message: "The Spaces helper's answer wasn't a proof; nothing was sent."
-         )}
-
-      error ->
-        error
     end
   end
 
   @doc """
-  Where the request for `did_key` stands, read once from `service` with no
-  session: `"none"`, `"pending"`, `"approved"`, `"declined"` or `"expired"`,
-  with its principal and expiry where the PDS gives them.
+  What `--code` was given, read strictly: the web's pasteable line, exactly
+  `Code ABCD-EFGH-JKLM for @agent.handle from @principal.handle` (the words
+  `Code`, `for` and `from` in any case; each name a handle or a DID, its
+  `@` optional), or a bare code. In the code, case, spaces and dashes are
+  ignored, as the PDS does. A name must be a whole handle (labels of
+  letters, digits and inner dashes, joined by single dots, none trailing)
+  or a whole `did:plc`/`did:web`: a sentence's final period, say, makes the
+  line unreadable rather than part of a handle.
+
+  Answers `{:line, code, agent, principal}` (names without `@`, handles
+  lowercased), `{:bare, code}`, or `{:error, :code_line_unreadable}` for
+  anything else, so a line in another shape is never half-read.
   """
-  def status(service, did, did_key, deps) do
-    with {:ok, names} <- names() do
-      url =
-        base(service) <>
-          "/xrpc/" <>
-          names.agent <>
-          ".getKeyRequest?" <> URI.encode_query(did: did, loginKey: did_key)
+  def read_code(text) when is_binary(text) do
+    flat = text |> String.split() |> Enum.join(" ")
+    # Only the words ignore case: a DID is matched as it must be written
+    # (lower case), and a handle's last label begins with a letter.
+    label = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    tld = "[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    host = "#{label}(?:\\.#{label})*\\.#{tld}"
+    name = "@?((?:did:plc:[a-z2-7]{24})|(?:did:web:#{host})|(?:#{host}))"
 
-      case deps.get_json.(url) do
-        {:ok, %{"status" => s} = r} when s in ~w(none pending approved declined expired) ->
-          {:ok, %{status: s, principal: r["principal"], expires_at: r["expiresAt"]}}
+    cond do
+      m = Regex.run(~r/\A(?i:code) ([0-9A-Za-z -]+?) (?i:for) #{name} (?i:from) #{name}\z/, flat) ->
+        [_, code, agent, principal] = m
 
-        {:ok, _} ->
-          {:error,
-           Failure.new(:indeterminate,
-             detail: :unreadable_answer,
-             message: "The PDS's answer about the request had no status."
-           )}
+        if AtMcp.Join.code?(code),
+          do: {:line, code, name_arg(agent), name_arg(principal)},
+          else: {:error, :code_line_unreadable}
 
-        {:error, {:http, s}} when s in [404, 501] ->
-          {:error, not_served()}
+      AtMcp.Join.code?(flat) ->
+        {:bare, flat}
 
-        {:error, {:http, s}} ->
-          {:error,
-           Failure.new(if(s in 400..499, do: :refused, else: :indeterminate),
-             status: s,
-             message: "The PDS answered #{s} when asked about the request."
-           )}
-
-        {:error, _} ->
-          {:error,
-           Failure.new(:indeterminate,
-             detail: :unreachable,
-             message: "The PDS couldn't be reached to ask about the request."
-           )}
-      end
+      true ->
+        {:error, :code_line_unreadable}
     end
   end
 
-  # The principal the request names, as a DID: given as one, or a handle
-  # resolved at the account's PDS. None: the PDS takes the one the
-  # account's identity names.
-  defp principal_did(nil, _service, _deps), do: {:ok, nil}
-  defp principal_did("did:" <> _ = did, _service, _deps), do: {:ok, did}
+  def read_code(_), do: {:error, :code_line_unreadable}
 
-  defp principal_did(handle, service, deps) do
-    handle = String.trim_leading(handle, "@")
+  defp name_arg("did:" <> _ = did), do: did
+  defp name_arg(handle), do: String.downcase(handle)
 
-    case deps.get_json.(
-           base(service) <>
-             "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
-         ) do
-      {:ok, %{"did" => "did:" <> _ = did}} ->
-        {:ok, did}
+  @doc """
+  Whether `named` (the line's `for`: a DID, or a handle) is the agent
+  `did`: the same DID, or a handle that resolves to it at the agent's PDS.
+  Checked before anything is made or sent.
+  """
+  def same_agent(_service, did, did, _deps), do: :ok
 
-      # An answer without a DID, or the PDS saying no: no such handle.
-      result when elem(result, 0) == :ok ->
-        no_handle(handle)
+  def same_agent(_service, did, "did:" <> _ = other, _deps),
+    do: {:error, other_agent(other, did)}
 
-      {:error, {:http, status}} when status in 400..499 ->
-        no_handle(handle)
+  def same_agent(service, did, handle, deps) do
+    url =
+      base(service) <>
+        "/xrpc/com.atproto.identity.resolveHandle?" <> URI.encode_query(handle: handle)
+
+    case deps.get_json.(url) do
+      {:ok, %{"did" => ^did}} ->
+        :ok
+
+      {:ok, %{"did" => "did:" <> _}} ->
+        {:error, other_agent("@" <> handle, did)}
+
+      {:error, {:http, s}} when s in 400..499 ->
+        {:error, other_agent("@" <> handle, did)}
+
+      {:error, {:http, s, _}} when s in 400..499 ->
+        {:error, other_agent("@" <> handle, did)}
 
       _ ->
         {:error,
          Failure.new(:indeterminate,
            detail: :unreachable,
            message:
-             "Nothing was sent: #{handle} couldn't be looked up now; try again, or give the principal's DID."
+             "Nothing was made or sent: @#{handle}, the agent the code is for, couldn't be looked up now. Try again shortly."
          )}
     end
   end
 
-  defp no_handle(handle),
+  defp other_agent(named, did),
     do:
-      {:error,
-       Failure.new(:refused,
-         detail: :invalid_argument,
-         message:
-           "Nothing was sent: #{handle} didn't resolve to an account; give the principal's DID."
-       )}
+      Failure.new(:refused,
+        detail: :code_for_other_agent,
+        message:
+          "Nothing was made or sent: the code is for #{named}, not this agent (#{did}). Check NAME, or ask the principal for the code they made for this agent."
+      )
 
-  # The key the request is for: kept from an earlier filing (the PDS answers
-  # the same request for it), or made now.
+  @doc """
+  The key code of a request for `did_key` by `did`: `AtMcp.Pairing.join_code/2`,
+  the one form the approval card checks.
+  """
+  def key_code(did, did_key), do: AtMcp.Pairing.join_code(did, did_key)
+
+  @doc "The did:key of the key at `key_file`, read with the helper."
+  def did_key(key_file, deps) do
+    case deps.helper.("key.public", %{keyFile: key_file}) do
+      {:ok, %{"didKey" => "did:key:" <> _ = did_key}} ->
+        {:ok, did_key}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         Failure.new(:indeterminate,
+           message: "The Spaces helper's answer about the pending key wasn't a key."
+         )}
+    end
+  end
+
+  # The PDS's DID, the key (made or kept) and its proof for `method`, with
+  # sub the agent. Nothing is sent before all three are in hand.
+  defp prepared(service, did, key_file, method, deps) do
+    with {:ok, pds_did} <- pds_did(service, deps),
+         {:ok, did_key} <- key(key_file, deps) do
+      case deps.helper.("key.prove", %{
+             keyFile: key_file,
+             iss: did_key,
+             sub: did,
+             aud: pds_did,
+             lxm: method
+           }) do
+        {:ok, %{"proof" => proof}} when is_binary(proof) ->
+          {:ok, did_key, proof}
+
+        {:error, _} = error ->
+          error
+
+        _ ->
+          {:error,
+           Failure.new(:indeterminate,
+             message: "The Spaces helper's answer wasn't a proof; nothing was sent."
+           )}
+      end
+    end
+  end
+
+  defp filed(did, did_key, answer) do
+    %{
+      did: did,
+      login_key: did_key,
+      key_code: key_code(did, did_key),
+      principal: get(answer, "principal"),
+      principals: get(answer, "principals") || []
+    }
+  end
+
+  # A handle as the PDS resolves it (no `@`, lower case), or a DID as given.
+  defp principal_arg("did:" <> _ = did), do: did
+
+  defp principal_arg(handle),
+    do: handle |> String.trim() |> String.trim_leading("@") |> String.downcase()
+
+  defp code_valid(code) do
+    if AtMcp.Join.code?(code),
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :invalid_code,
+           message:
+             "Nothing was sent: a replacement code is 12 letters and digits, as XXXX-XXXX-XXXX, from the principal's Replace key. Check it with them."
+         )}
+  end
+
+  # The key the request is for: kept from an earlier try (asking again with
+  # it replaces the held key with itself), or made now.
   defp key(key_file, deps) do
     result =
       if File.exists?(key_file),
@@ -213,9 +293,9 @@ defmodule AtMcp.KeyRequest do
       _ ->
         {:error,
          Failure.new(:refused,
-           detail: :spaces_not_served,
+           detail: :key_requests_not_served,
            message:
-             "Nothing was sent: a first-key request goes to delve.town's own PDS, and at_mcp is on #{AtMcp.Network.label()}."
+             "Nothing was sent: a key request goes to delve.town's own PDS, and at_mcp is on #{AtMcp.Network.label()}."
          )}
     end
   end
@@ -225,105 +305,115 @@ defmodule AtMcp.KeyRequest do
     "#{scheme}://#{host}" <> if(port in [nil, 80, 443], do: "", else: ":#{port}")
   end
 
-  defp get(map, key) when is_map(map),
-    do: map[key] || map[String.to_atom(Macro.underscore(key))]
+  defp get(map, key) when is_map(map), do: Map.get(map, key)
 
   defp get(_, _), do: nil
 
-  defp not_served,
-    do:
-      Failure.new(:refused,
-        detail: :key_requests_not_served,
-        message:
-          "Nothing changed: this account's PDS doesn't take first-key requests yet. Pair the key instead (at_mcp-accounts repair NAME, and the principal opens the link), or try again once the PDS has them."
-      )
-
-  # The PDS's refusals of requestFirstKey, each with what would change it.
-  # Nothing is filed on any of them.
+  # sendRequest's refusals of a key request, each with what would change
+  # it. Nothing is filed on any of them.
   defp refusal(reason, key_file) do
-    f =
-      case reason do
-        %Failure{} = f ->
-          f
-
-        %ProtoRune.XRPC.Error{} = e ->
-          Failure.new(
-            cond do
-              e.http_status in 400..499 or e.http_status == 501 -> :refused
-              true -> :indeterminate
-            end,
-            status: e.http_status,
-            detail: e.reason,
-            message: e.message
-          )
-
-        _ ->
-          Failure.new(:indeterminate, message: "The request's outcome isn't known.")
-      end
-
+    f = to_failure(reason)
     name = if f.detail, do: f.detail |> to_string() |> Macro.camelize()
 
     case said(name, f.status, key_file) do
       nil when f.kind == :indeterminate ->
         %{
           f
-          | message:
-              "It isn't known whether the request was filed: run at_mcp-accounts repair NAME --resume to see; filing again reuses the same key."
+          | detail: f.detail || :key_request_unknown,
+            message:
+              "It isn't known whether the request was filed (#{f.message || "no answer"}). If it was, the code is spent: run request-key NAME --resume once a principal has approved it. Running the same command again asks with the same key: if the PDS then answers that the code is used, it was spent, and the request was filed unless no principal sees it (then it was spent with nothing filed, and they Replace key again for a new code)."
         }
 
       nil ->
         f
 
-      %Failure{} = nf ->
-        nf
+      {kind, code, message} ->
+        %{f | kind: kind, detail: code, message: message}
 
       {code, message} ->
         %{f | kind: :refused, detail: code, message: "Nothing was filed: " <> message}
     end
   end
 
-  defp said("KeyPresent", _, _),
-    do:
-      {:key_present,
-       "this account has had a login key, and a first-key request is only for an account that never had one. Pair a new key with its principal instead (at_mcp-accounts repair NAME)."}
+  defp to_failure(%Failure{} = f), do: f
 
-  defp said("RequestPending", _, _),
+  defp to_failure({:http, status, %{} = body}),
     do:
-      {:request_pending,
-       "a request is already waiting for your principal; ask them to approve or decline it (it also lapses after 24 hours), then file again."}
+      Failure.new(
+        if(status in 400..499 and status not in [408], do: :refused, else: :indeterminate),
+        status: status,
+        detail: body["error"],
+        message: body["message"]
+      )
 
-  defp said("NoPrincipal", _, _),
-    do:
-      {:no_principal,
-       "this account's identity names no principal with a confirmed pair, so no one can approve it. Its principal endorses it first (endorse_agent, or the web's Link an existing agent)."}
+  defp to_failure({:http, status}), do: to_failure({:http, status, %{}})
+  defp to_failure(_), do: Failure.new(:indeterminate, message: nil)
 
-  defp said("PrincipalRequired", _, _),
+  defp said(name, _, _) when name in ["ReplaceKeyRequired", "RootCredentialRequired"],
     do:
-      {:principal_required,
-       "this account names more than one principal: say which one approves it (--principal HANDLE_OR_DID)."}
-
-  defp said("NotAllowlisted", _, _),
-    do:
-      {:not_allowlisted,
-       "this PDS takes first-key requests only from accounts its operator listed, and this one isn't listed."}
+      {:replace_key_required,
+       "the PDS takes a new key only with a principal's Replace key code. Ask a principal to Replace key in the app, then run request-key NAME --code with the line its copy button gives."}
 
   defp said("InvalidKeyProof", _, _),
     do:
       {:invalid_key_proof,
-       "the PDS didn't accept the key's proof. Try again (a new proof is made); if it fails again, check this machine's clock."}
+       "the PDS didn't accept the new key's proof. Run the same command again (a new proof is made); if it fails again, check this machine's clock."}
 
-  defp said(name, _, key_file) when name in ["KeyInUse", "UnsupportedKeyType"],
+  defp said("ReplayCheckUnavailable", _, _),
     do:
-      {:key_refused,
-       "the PDS didn't take this key (#{name}). Delete the pending key (#{key_file}) and file again: a new one is made."}
+      {:indeterminate, :replay_check_unavailable,
+       "Nothing was filed: the PDS couldn't check the proof was used only once just now. Run the same command again shortly."}
 
-  defp said(_, 429, _),
+  defp said("KeyInUse", _, key_file),
     do:
-      {:request_rate_limited, "the PDS is limiting this account's filings now. Try again later."}
+      {:key_in_use,
+       "the new key is enrolled on, or asked for by, another account. Delete the pending key (#{key_file}) and run the same command again: a new one is made."}
+
+  defp said("UnsupportedKeyType", _, key_file),
+    do:
+      {:unsupported_key_type,
+       "the PDS takes only a P-256 key, and this isn't one. Delete the pending key (#{key_file}) and run the same command again: a new one is made."}
+
+  defp said("KeyRequestPending", _, _),
+    do:
+      {:key_request_pending,
+       "a key request is already waiting; if it isn't yours, have a principal replace the key. If this machine asked before (an answer that was lost), it is that one: once a principal approves it, run request-key NAME --resume. A waiting key goes only when a principal approves it, starts a key replacement, or after 7 days."}
+
+  defp said("NoPrincipal", _, _),
+    do:
+      {:no_principal,
+       "this agent has no principal by a live pair, so no one could approve a key. Its operator gives it one first (setup with a principal's code, or request_principal)."}
+
+  defp said("NotAPrincipal", _, _),
+    do:
+      {:not_a_principal,
+       "the principal named is no longer this agent's principal, so their code can't be used. Ask another principal to Replace key."}
+
+  defp said("InvalidCode", _, _),
+    do:
+      {:invalid_code,
+       "the PDS didn't take the code: it is unknown, already used, past its 24 hours, for another agent or principal, or that principal's replacement is over (approved, or the agent started again). Check --principal is the one who gave it; otherwise ask them to Replace key again for a new code. If an earlier run's answer was lost, it may have been filed: request-key NAME --resume finishes it once it is approved."}
+
+  defp said("AccountNotFound", _, _),
+    do:
+      {:account_not_found,
+       "this PDS doesn't host the agent. Check the agent's DID (--did) and its PDS (--service)."}
+
+  defp said("AuthRequired", _, _),
+    do:
+      {:code_request_incomplete,
+       "the PDS takes a key request with no session only with the agent, its principal, the code and the key. Give --principal and --code."}
+
+  defp said(name, status, _) when name in ["RateLimitExceeded"] or status == 429,
+    do:
+      {:key_request_rate_limited,
+       "the PDS is limiting these requests now. Try again later; the same key is used."}
 
   defp said(name, status, _)
        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],
-       do: not_served()
+       do:
+         {:key_requests_not_served,
+          "this PDS doesn't take key requests yet (no sendRequest kind key). Try again once it does, or have a principal give the agent a key another way."}
 
   defp said(_, _, _), do: nil
 end

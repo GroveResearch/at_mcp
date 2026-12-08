@@ -11,4 +11,9 @@
 # `:hosts` marks reads run through a real host (test/at_mcp/hosts_test.exs),
 # which calls a model and needs its credential. The `hosts` job in
 # .github/workflows/check.yml runs them with `mix test --only hosts`.
+# Test fixtures name PDSes no Delvetown web describes (https://pds.example,
+# localhost): AtMcp.Network.AppView reads each as a member's host elsewhere
+# instead of asking a network. Its own tests give their answers.
+Application.put_env(:at_mcp, :appview_fetch, fn _url -> {:status, 404} end)
+
 ExUnit.start(exclude: [:goal, :e2e, :hosts])

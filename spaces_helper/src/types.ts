@@ -63,12 +63,66 @@ export const atgrpConfirmation = l.record(
   l.object({ createdAt: l.string({ format: 'datetime' }) }),
 )
 
+// The agent inbox's records (town.delve.agent.*, the agent model's step 1),
+// as their lexicons declare them. A space reads a record of a collection
+// its type doesn't declare as invalid, and at_mcp leaves invalid records
+// out, so each collection the inbox holds is declared here.
+export const agentRequest = l.record(
+  'any',
+  'town.delve.agent.request',
+  l.object({
+    kind: l.string({ maxLength: 64 }),
+    agent: l.string({ format: 'did' }),
+    candidate: l.optional(l.string({ format: 'did' })),
+    code: l.optional(l.string({ maxLength: 64 })),
+    note: l.optional(l.string({ maxLength: 3000, maxGraphemes: 300 })),
+    createdAt: l.string({ format: 'datetime' }),
+  }),
+)
+
+export const agentCode = l.record(
+  'tid',
+  'town.delve.agent.code',
+  l.object({
+    codeHash: l.string({ maxLength: 64 }),
+    expiresAt: l.string({ format: 'datetime' }),
+    createdAt: l.string({ format: 'datetime' }),
+  }),
+)
+
+export const agentDecline = l.record(
+  'any',
+  'town.delve.agent.decline',
+  l.object({
+    agent: l.string({ format: 'did' }),
+    createdAt: l.string({ format: 'datetime' }),
+  }),
+)
+
+export const agentNotice = l.record(
+  'tid',
+  'town.delve.agent.notice',
+  l.object({
+    action: l.string({ maxLength: 64 }),
+    agent: l.string({ format: 'did' }),
+    actor: l.string({ format: 'did' }),
+    subject: l.optional(l.string({ format: 'did' })),
+    createdAt: l.string({ format: 'datetime' }),
+  }),
+)
+
 export const spaceTypes = {
   // An agent's state, under its principal; its collections are open (none
   // declared in the lexicon), and at_mcp's notes are one of them.
   'town.delve.space.agent': l.space('any', 'town.delve.space.agent', [agentNote]),
   'town.delve.space.feed': l.space('any', 'town.delve.space.feed', [townPost, townLike, townRepost]),
   'org.atgrp.inbox': l.space('literal:self', 'org.atgrp.inbox', [atgrpInvite]),
+  'town.delve.agent.inbox': l.space('literal:self', 'town.delve.agent.inbox', [
+    agentRequest,
+    agentCode,
+    agentDecline,
+    agentNotice,
+  ]),
 } as const
 
 export type KnownSpaceType = keyof typeof spaceTypes

@@ -40,7 +40,14 @@ defmodule AtMcp.AccountsReloadTest do
         end
       end
 
-      if conn.body_params["password"] == "bad" do
+      # Refused while a test says so, then let in: a sign-in refused at one
+      # start and accepted at a later one, as an agent's once its principal
+      # approves it.
+      refused_now? =
+        conn.body_params["password"] == "later" and
+          :persistent_term.get({AtMcp.AccountsReloadTest, :refuse_later}, false)
+
+      if conn.body_params["password"] == "bad" or refused_now? do
         send_resp(conn, 401, ~s({"error":"AuthenticationRequired"}))
       else
         body = %{
@@ -147,6 +154,9 @@ defmodule AtMcp.AccountsReloadTest do
     on_exit(fn -> Application.put_env(:at_mcp, :network, previous) end)
     Application.delete_env(:at_mcp, :appview_resolved)
 
+    previous_fetch = Application.get_env(:at_mcp, :appview_fetch)
+    on_exit(fn -> Application.put_env(:at_mcp, :appview_fetch, previous_fetch) end)
+
     # Their PDS is a test copy: its web names its own AppView.
     Application.put_env(:at_mcp, :appview_fetch, fn url ->
       cond do
@@ -161,8 +171,6 @@ defmodule AtMcp.AccountsReloadTest do
           {:ok, %{"pdsDid" => "did:web:copy.example", "appviewDid" => "did:web:api.copy.example"}}
       end
     end)
-
-    on_exit(fn -> Application.delete_env(:at_mcp, :appview_fetch) end)
 
     write(file, rows)
     assert {:error, {:appview_mismatch, message}} = Accounts.reload()
@@ -193,6 +201,44 @@ defmodule AtMcp.AccountsReloadTest do
 
   # What a reload compares and what it starts come from one read of the
   # file, so a change written between two reads can't be started unnamed.
+  # An account whose start was refused isn't retried by itself, and says it
+  # waits for a reconnect or a reload: a reload of the same file starts it
+  # (staging rd-20261204-1315-l7: an agent let in after `setup --resume`).
+  test "a reload starts an account whose last start was refused, though its entry is unchanged",
+       %{config_file: file, rows: [a, b], prefix: prefix, service: service} do
+    :persistent_term.put({__MODULE__, :refuse_later}, true)
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :refuse_later}) end)
+    c = row(prefix <> "c", service) |> Map.put("password", "later")
+    write(file, [a, b, c])
+
+    assert {:ok, %{accounts: [%{id: id, status: "unavailable", retried: false}]}} =
+             Accounts.reload()
+
+    assert id == c["id"]
+    refute Identity.whereis(c["id"])
+
+    # A reload while it is still refused (an agent still waiting) starts it
+    # again, refused again: it stays unavailable for its own reason, never
+    # disconnected as by its operator (staging rd-20261204-1329-l7). Twice.
+    for _ <- 1..2 do
+      assert {:ok, %{accounts: [%{id: ^id, status: "unavailable", retried: false}]}} =
+               Accounts.reload()
+
+      refute Identity.whereis(c["id"])
+      assert Store.accounts()[c["id"]].disabled == false
+    end
+
+    # Let in now; the file is the same.
+    :persistent_term.put({__MODULE__, :refuse_later}, false)
+    a_pid = Identity.whereis(a["id"])
+
+    assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
+    assert Identity.whereis(c["id"])
+    assert Store.ready(c["id"]) == :ok
+    # Only the refused account was started again.
+    assert Identity.whereis(a["id"]) == a_pid
+  end
+
   test "a reload reads the accounts file once", %{config_file: file, rows: [a, b]} do
     write(file, [
       Map.put(a, "rotation_key", "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"),

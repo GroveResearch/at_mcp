@@ -248,7 +248,9 @@ defmodule AtMcp.SignInsTest do
       assert on_delve =~ "Or have its principal enroll a login key for it"
 
       assert on_delve =~
-               "enroll_agent_key, after adopt_agent if its principal doesn't manage it yet"
+               "(enroll_agent_key), which signs it in with no browser and no password"
+
+      refute on_delve =~ "adopt_agent"
     after
       if previous_network,
         do: Application.put_env(:at_mcp, :network, previous_network),

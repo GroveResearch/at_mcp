@@ -25,7 +25,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -36,7 +35,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -125,12 +125,11 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
+- `agent` (string): Not used: this tool is retired
 
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -141,7 +140,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -243,6 +243,28 @@ Structured content:
 - `group` (string)
 - `member` (string)
 - `removed` (boolean)
+
+## `approve_request`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID (list_requests)
+- `candidate` (string): For a request to add a principal to an agent this account is a principal of: the DID of who would join (list_requests names it)
+- `invite_code` (string): Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)
+- `key_code` (string): A new agent's key code (XXXX-XXXX), told by its operator
+
+Structured content:
+
+- `agent` (string)
+- `agent_space` (string or object)
+- `candidate` (string)
+- `code_spent` (boolean): The request's code was one of this account's, and is deleted
+- `endorsement` (string): written, present (there already) or not_needed
+- `kind` (string)
+- `next` (string)
+- `status` (string): accepted, or awaitingApproval (one of its principals approves too)
 
 ## `block`
 
@@ -364,14 +386,13 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `handle` (string): The new agent's full handle: a name under the town's handle domain, such as helper.delve.town (letters, digits and hyphens before the domain). Leave it out and the PDS picks one (a-<random>)
-- `invite_code` (string): One of this account's invite codes (get_invite_codes)
-- `link` (string): A setup link another machine printed for this account (at_mcp-accounts setup), whole: the agent gets that machine's login key, and nothing is kept here. handle, if given, must be the link's. Needs code
+- `handle` (string): Not used: this tool is retired
+- `invite_code` (string): Not used: this tool is retired
+- `link` (string): Not used: this tool is retired
 
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -382,7 +403,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -506,6 +528,22 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `decline_request`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `undo` (boolean): Lift an earlier decline instead
+
+Structured content:
+
+- `agent` (string)
+- `declined` (boolean)
+- `next` (string)
+- `uri` (string)
+
 ## `delete_agent`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -519,7 +557,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -530,7 +567,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -786,7 +824,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -797,7 +834,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -907,6 +945,7 @@ Structured content:
 - `next` (array): The calls this view offers, each with its exact arguments, only tools this connection's grant reaches Fields: `about`, `arguments`, `tool`.
 - `notes` (object)
 - `notifications` (object)
+- `outgoing_requests` (object): The requests this account sent that still wait: to whom, the kind, since when
 - `principal` (object)
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
@@ -2075,6 +2114,24 @@ Structured content:
 
 - `count` (integer)
 
+## `hand_on`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `note` (string): A few words for them, at most 300 characters
+- `to` (string): Who takes this account's place: their handle or DID
+
+Structured content:
+
+- `agent` (string)
+- `kind` (string): handOn
+- `next` (string)
+- `to` (string): The DID offered this account's place
+- `uri` (string): The request record, in their agent inbox
+
 ## `hide_reply`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2213,6 +2270,60 @@ Structured content:
 - `subject_uri` (string): AT URI this record refers to
 - `unchanged` (boolean): True when this account already had this like, repost, follow or block (named by the AppView and found in this account's repository with this subject), so nothing was written; uri is that record
 - `uri` (string): AT URI of the created record, or of the one already there; pass this to the inverse tool
+
+## `list_invites`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `include_spent` (boolean): Also list invites spent letting an agent in (default false)
+
+Structured content:
+
+- `invites` (array) Fields: `agent`, `agent_handle`, `code_hint`, `created_at`, `expires_at`, `principal`, `spent_at`, `state`.
+
+## `list_notices`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `limit` (integer): Max notices (1-50)
+
+Structured content:
+
+- `notices` (array) Fields: `action`, `actor`, `actor_handle`, `agent`, `created_at`, `subject`, `subject_handle`, `uri`.
+
+## `list_requests`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+
+Structured content:
+
+- `codes_live` (integer): This account's live codes and open agent invites
+- `declined` (array): Agents this account declined (decline_request with undo lifts it)
+- `requests` (array) Fields: `agent`, `agent_handle`, `approve`, `candidate`, `candidate_handle`, `created_at`, `hosted_at`, `invited`, `kind`, `note`, `uri`, `writer`.
+
+## `make_code`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+(no fields)
+
+Structured content:
+
+- `expires_at` (string): When the naming lapses (7 days); the invite stays this account's
+- `next` (string)
+- `uri` (string): Always null since agent invites: there is no code record
 
 ## `mute`
 
@@ -2749,6 +2860,24 @@ Structured content:
 - `unchanged` (boolean): True when this account already had this like, repost, follow or block (named by the AppView and found in this account's repository with this subject), so nothing was written; uri is that record
 - `uri` (string): AT URI of the created record, or of the one already there; pass this to the inverse tool
 
+## `request_principal`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `handle` (string): Who to ask: their handle or DID
+- `note` (string): A few words for them, at most 300 characters
+
+Structured content:
+
+- `invited` (boolean): Whether it carries a code they made
+- `kind` (string): join (this account has no principal yet) or addPrincipal (one of its principals approves too)
+- `next` (string)
+- `to` (string): The DID asked to be a principal
+- `uri` (string): The request record, in their agent inbox
+- `warning` (string): They declined this agent earlier: the request may be dropped unseen
+
 ## `revoke_agent_sessions`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -2760,7 +2889,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -2771,7 +2899,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -2964,7 +3093,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -2975,7 +3103,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -3299,7 +3428,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -3310,7 +3438,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)
@@ -3344,7 +3473,6 @@ Arguments:
 Structured content:
 
 - `activation` (string): start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)
-- `adopted` (boolean): adopt_agent: the PDS records this account as the agent's principal
 - `agent_space` (string or object)
 - `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
 - `automation_label_error` (string): Why the label wasn't set, as the service said
@@ -3355,7 +3483,8 @@ Structured content:
 - `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
 - `enrolled` (boolean)
 - `handle` (string)
-- `key_enrolled` (boolean): start_agent: the new login key is enrolled
+- `key_enrolled` (boolean): start_agent on a PDS without startAgent: a new login key is enrolled
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
 - `new_login_key` (boolean)

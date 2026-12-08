@@ -57,12 +57,41 @@ defmodule AtMcp.Spaces.Login do
              do: Helper.call("oauth.credentials", %{did: did})
       end
 
-    with {:ok, creds} <- result do
+    with {:ok, creds} <- lexicon_missing(result) |> note_widen(did) do
       # A session established anew: the town AppView hears of its inbox again.
       AtMcp.Spaces.InboxTokens.renewed(creds["did"])
       {:ok, session(creds, opts[:handle])}
     end
   end
+
+  @doc """
+  A sign-in the PDS refused because it couldn't resolve the lexicon of a
+  permission at_mcp asks for (its OAuth provider answers 400
+  `invalid_request`, "Unable to resolve Lexicon schema <nsid>"): said as
+  that, with what fixes it, since no retry or other key helps. On the town
+  network this is the agent inbox's (`town.delve.agent.inbox`), which the
+  town's lexicon authority publishes before a release that asks for it.
+  """
+  def lexicon_missing({:error, %Failure{} = f} = error) do
+    text = (f.message || "") <> " " <> to_string(f.detail || "")
+
+    case Regex.run(~r/Unable to resolve Lexicon schema ([A-Za-z0-9.-]+)/, text) do
+      [_, nsid] ->
+        {:error,
+         %{
+           f
+           | kind: :refused,
+             detail: :scope_lexicon_missing,
+             message:
+               "The PDS refused this sign-in: it can't resolve the lexicon for #{nsid}, a permission at_mcp #{AtMcp.MCP.Server.server_info().version} asks for. Its operator publishes that lexicon (the town's lexicons) to the PDS's lexicon authority; until then key sign-ins fail. Nothing is wrong with the key."
+         }}
+
+      _ ->
+        error
+    end
+  end
+
+  def lexicon_missing(result), do: result
 
   @doc "A fresh session for `stale`'s account: the helper refreshes first."
   def refresh(%Session{did: did, handle: handle}) do
@@ -82,8 +111,73 @@ defmodule AtMcp.Spaces.Login do
         relogin -> Map.put(params, :relogin, relogin)
       end
 
-    Helper.call("oauth.credentials", params)
+    Helper.call("oauth.credentials", params) |> note_widen(did)
   end
+
+  @doc """
+  Why the sign-in for the permissions this release asks for was refused for
+  `did`, or nil. The helper signs a key account in again at start and reload
+  when its session was asked for less (an upgrade that needs more); when the
+  PDS refuses that, the account keeps the session it has and works with what
+  it holds, and the helper says why (`widenRefused`), until a sign-in works.
+  """
+  def widen_refused(did) when is_binary(did),
+    do: :persistent_term.get({__MODULE__, :widen_refused, did}, nil)
+
+  def widen_refused(_), do: nil
+
+  @doc """
+  `widen_refused/1` as get_account_context says it: what was refused, why
+  (the PDS's text, one line of at most 400 characters), and that the account
+  keeps working with what it had.
+  """
+  def widen_notice(did) do
+    case widen_refused(did) do
+      nil ->
+        nil
+
+      why ->
+        "The sign-in for the permissions this at_mcp release asks for was refused (" <>
+          why <>
+          "). This account keeps working with the session it had: what needs the new permissions (the agent inbox, approving requests, codes, starting agents) is refused until a sign-in works. at_mcp tries the sign-in again after an hour, or when it is restarted."
+    end
+  end
+
+  # Kept per DID, written only when it changes (rarely: an upgrade).
+  defp note_widen({:ok, %{} = creds} = result, did) do
+    did = creds["did"] || did
+
+    if is_binary(did) do
+      key = {__MODULE__, :widen_refused, did}
+      now = said(creds["widenRefused"])
+
+      cond do
+        :persistent_term.get(key, nil) == now -> :ok
+        is_nil(now) -> :persistent_term.erase(key)
+        true -> :persistent_term.put(key, now)
+      end
+    end
+
+    result
+  end
+
+  defp note_widen(result, _did), do: result
+
+  # Server-written text for the model's context: one line, no control
+  # characters, at most 400 characters (as the helper keeps it too).
+  defp said(text) when is_binary(text) do
+    flat =
+      text
+      |> String.replace(~r/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}]+/u, " ")
+      |> String.trim()
+
+    case flat do
+      "" -> nil
+      flat -> if String.length(flat) > 400, do: String.slice(flat, 0, 399) <> "…", else: flat
+    end
+  end
+
+  defp said(_), do: nil
 
   defp relogin_for(did) do
     case AtMcp.AccountConfig.with_key(did) do

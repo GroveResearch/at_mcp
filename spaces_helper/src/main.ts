@@ -14,6 +14,7 @@ import { Spaces } from './spaces.ts'
 import { asGroup } from './group.ts'
 import { readOnlySpaces } from './scopes.ts'
 import { verifiedRecord } from './records.ts'
+import { signTos } from './terms.ts'
 import { logged } from './requestlog.ts'
 import { classify } from './classify.ts'
 import { guardedFetch } from './guard.ts'
@@ -124,8 +125,18 @@ export class Helper {
     },
     'key.public': async (p) => strip(await publicKey(p.keyFile)),
     'key.prove': async (p) => ({
-      proof: await keyProof(await loadKey(p.keyFile), { iss: p.iss, sub: p.sub, aud: p.aud, lxm: p.lxm }),
+      proof: await keyProof(await loadKey(p.keyFile), {
+        iss: p.iss,
+        sub: p.sub,
+        aud: p.aud,
+        lxm: p.lxm,
+        ...(typeof p.principal === 'string' ? { principal: p.principal } : {}),
+        ...(typeof p.codeHash === 'string' ? { codeHash: p.codeHash } : {}),
+      }),
     }),
+    // The agent's consent to its PDS's terms at signup: the key signs the
+    // exact bytes the PDS serves at /tos (Welcome Mat).
+    'key.signTos': async (p) => signTos(this.fetch!, String(p.keyFile), String(p.origin), { allowHttp: this.allowHttp }),
     'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority }),
     // A sign-in a person approves in a browser, for an account with no
     // login key here: the link, then the address the browser ended on.

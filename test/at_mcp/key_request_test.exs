@@ -1,9 +1,11 @@
 defmodule AtMcp.KeyRequestTest do
   @moduledoc """
-  A first login key asked of the principal (`at_mcp-accounts repair NAME
-  --request`, then `--resume`): the town PDS's `requestFirstKey` filed from
-  the account's own session with the new key's proof, and `getKeyRequest`
-  read once with no session. The helper, the PDS's reads and the filing are
+  A new login key for an agent whose key a principal replaced
+  (`AtMcp.KeyRequest`, `at_mcp-accounts request-key NAME --code LINE`,
+  `--resume`, `--cancel`): the town PDS's `sendRequest` with `kind: "key"`,
+  filed with no session and the principal's Replace key code, the key code
+  printed for the principal, every named refusal, and the key saved once it
+  signs in. The helper, the PDS's reads and the unauthenticated POST are
   functions here.
   """
   use ExUnit.Case, async: false
@@ -11,17 +13,40 @@ defmodule AtMcp.KeyRequestTest do
   alias AtMcp.Effects.Failure
   alias AtMcp.KeyRequest
 
-  @me "did:plc:residentxxxxxxxxxxxxxxxx"
-  @grove "did:plc:grovexxxxxxxxxxxxxxxxxxx"
-  @pds "did:web:pds.delve.town"
-  @did_key "did:key:zDnaeResidentKey"
+  # The worked example of the join key code (#agents-and-spaces): this DID
+  # and this did:key give DWPJ-X65Z.
+  @agent "did:plc:agentexampleaaaaaaaaaaaa"
+  @did_key "did:key:zDnaebhtjSgCXgN3uPg8pNTv5CCrxKvR3sZPYpYH3PyTqrgcb"
+  @key_code "DWPJ-X65Z"
+  @principal "did:plc:principalaaaaaaaaaaaaaaa"
+  @other "did:plc:anotheragentaaaaaaaaaaaa"
+  @service "https://pds.delve.town"
+  @pds "did:web:pds.test"
+  @send "town.delve.agent.sendRequest"
+  @line "Code ABCD-EFGH-JKMN for @scout.delve.town from @boss.delve.town"
 
   setup do
     saved = for k <- [:network, :keys_dir], do: {k, Application.fetch_env(:at_mcp, k)}
+
     dir = Path.join(System.tmp_dir!(), "key-request-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
+    keys = Path.join(dir, "keys")
+    File.mkdir_p!(keys)
+    accounts = Path.join(dir, "accounts.json")
+    old_key = Path.join(keys, "old-key.json")
+    File.write!(old_key, ~s({"old":"key"}))
+    File.chmod!(old_key, 0o600)
+
     Application.put_env(:at_mcp, :network, :delve)
-    Application.put_env(:at_mcp, :keys_dir, Path.join(dir, "keys"))
+    Application.put_env(:at_mcp, :keys_dir, keys)
+
+    {:ok, _} =
+      AtMcp.AccountConfig.add(accounts, %{
+        "id" => "scout",
+        "did" => @agent,
+        "handle" => "scout.delve.town",
+        "service" => @service,
+        "key_file" => old_key
+      })
 
     on_exit(fn ->
       for {k, v} <- saved do
@@ -34,335 +59,642 @@ defmodule AtMcp.KeyRequestTest do
       File.rm_rf!(dir)
     end)
 
-    accounts = Path.join(dir, "accounts.json")
-
-    {:ok, _} =
-      AtMcp.AccountConfig.add(accounts, %{
-        "id" => "luna",
-        "did" => @me,
-        "handle" => "luna.delve.town",
-        "password" => "app-password",
-        "service" => "https://pds.delve.town"
-      })
-
-    %{
-      accounts: accounts,
-      session: %ProtoRune.Atproto.Session{
-        did: @me,
-        handle: "luna.delve.town",
-        access_jwt: "app-password-jwt",
-        refresh_jwt: "unused",
-        service_url: "https://pds.delve.town/xrpc"
-      }
-    }
+    %{accounts: accounts, old_key: old_key, pending: Path.join(keys, "request-key-scout.json")}
   end
 
-  # The helper, the PDS's reads and the filing, each telling the test what
-  # it was asked.
-  defp deps(answer, statuses \\ %{}) do
-    owner = self()
+  # The helper, the PDS's reads and its POST, each telling the test what it
+  # was asked. The POST answers `answer` (filed, by default).
+  defp deps(extra \\ %{}) do
+    test = self()
 
     %{
       helper: fn
-        "key.generate", %{keyFile: f} = p ->
-          send(owner, {:helper, "key.generate", p})
-          File.mkdir_p!(Path.dirname(f))
-          File.write!(f, "{}")
+        "key.generate", %{keyFile: file} = p ->
+          send(test, {:helper, "key.generate", p})
+          File.mkdir_p!(Path.dirname(file))
+          File.write!(file, ~s({"new":"key"}))
+          File.chmod!(file, 0o600)
           {:ok, %{"didKey" => @did_key}}
 
         "key.public", p ->
-          send(owner, {:helper, "key.public", p})
+          send(test, {:helper, "key.public", p})
           {:ok, %{"didKey" => @did_key}}
 
         "key.prove", p ->
-          send(owner, {:helper, "key.prove", p})
+          send(test, {:helper, "key.prove", p})
           {:ok, %{"proof" => "proof-jwt"}}
       end,
-      get_json: fn url ->
-        send(owner, {:get, url})
+      get_json: fn
+        @service <> "/xrpc/com.atproto.server.describeServer" ->
+          {:ok, %{"did" => @pds}}
 
-        cond do
-          url =~ "describeServer" -> {:ok, %{"did" => @pds}}
-          url =~ "resolveHandle" -> {:ok, %{"did" => @grove}}
-          url =~ "getKeyRequest" -> Map.get(statuses, :answer, {:ok, %{"status" => "pending"}})
-        end
+        @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.delve.town" ->
+          send(test, :resolved)
+          {:ok, %{"did" => @agent}}
+
+        url ->
+          flunk("unexpected GET #{url}")
       end,
-      post: fn session, method, body ->
-        send(owner, {:post, session, method, body})
-        answer
+      post_json: fn url, body ->
+        send(test, {:posted, url, body})
+        {:ok, %{"status" => "pendingApproval", "principals" => [@principal]}}
       end
     }
+    |> Map.merge(extra)
   end
 
-  defp pending,
+  defp refusing(status, body),
+    do: deps(%{post_json: fn _, _ -> {:error, {:http, status, body}} end})
+
+  defp file(ctx, deps, code \\ "ABCD-EFGH-JKMN", principal \\ "@Boss.delve.town"),
     do:
-      {:ok,
-       %{
-         "id" => "req-1",
-         "status" => "pending",
-         "principal" => @grove,
-         "createdAt" => "2026-12-02T22:00:00.000Z",
-         "expiresAt" => "2026-12-03T22:00:00.000Z"
-       }}
+      KeyRequest.file(
+        @service,
+        @agent,
+        %{principal: principal, code: code},
+        ctx.pending,
+        deps
+      )
 
-  test "files the request with the new key's proof, from the account's own session", ctx do
-    key_file = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
+  # A requested key kept here, filed for `did`.
+  defp pending_for(ctx, did \\ @agent) do
+    File.write!(ctx.pending, ~s({"new":"key"}))
+    File.chmod!(ctx.pending, 0o600)
+    File.write!(ctx.pending <> ".did", did)
+  end
 
-    assert {:ok, filed} = KeyRequest.file(ctx.session, key_file, "grove.example", deps(pending()))
+  defp cli(ctx, args, deps_extra \\ %{}, more \\ []) do
+    AtMcp.AccountSetup.execute(
+      ["--file", ctx.accounts | args],
+      [node_check: fn -> :ok end, pairing: deps(deps_extra)] ++ more
+    )
+  end
+
+  # --- filing ---
+
+  test "files kind key with no session: agent, principal, the normalized code, the new key and its proof (iss the key, sub the agent, aud the PDS, lxm sendRequest)",
+       ctx do
+    assert {:ok, filed} = file(ctx, deps(), "abcd efgh-jkmn")
+
+    assert_received {:helper, "key.generate", %{keyFile: pending}}
+    assert pending == ctx.pending
+
+    assert_received {:helper, "key.prove", proof}
+    assert proof.iss == @did_key
+    assert proof.sub == @agent
+    assert proof.aud == @pds
+    assert proof.lxm == @send
+    assert proof.keyFile == ctx.pending
+
+    assert_received {:posted, url, body}
+    assert url == @service <> "/xrpc/" <> @send
+
+    assert body == %{
+             "kind" => "key",
+             "agent" => @agent,
+             "principal" => "boss.delve.town",
+             "code" => "ABCDEFGHJKMN",
+             "loginKey" => @did_key,
+             "loginKeyProof" => "proof-jwt"
+           }
 
     assert filed.login_key == @did_key
-    assert filed.fingerprint == AtMcp.Pairing.fingerprint(@did_key)
-    assert filed.status == "pending"
-    assert filed.principal == @grove
-    assert filed.expires_at == "2026-12-03T22:00:00.000Z"
-
-    # The proof: iss the key itself, sub the account, for this PDS and method.
-    assert_received {:helper, "key.generate", %{keyFile: ^key_file}}
-
-    assert_received {:helper, "key.prove",
-                     %{
-                       keyFile: ^key_file,
-                       iss: @did_key,
-                       sub: @me,
-                       aud: @pds,
-                       lxm: "town.delve.agent.requestFirstKey"
-                     }}
-
-    # Filed through the account's own session, the principal resolved to a DID.
-    session = ctx.session
-
-    assert_received {:post, ^session, "town.delve.agent.requestFirstKey",
-                     %{
-                       "loginKey" => @did_key,
-                       "loginKeyProof" => "proof-jwt",
-                       "principal" => @grove
-                     }}
-
-    # Filed again: the same key, not a new one.
-    assert {:ok, _} = KeyRequest.file(ctx.session, key_file, nil, deps(pending()))
-    assert_received {:helper, "key.public", %{keyFile: ^key_file}}
-    refute_received {:helper, "key.generate", _}
-    assert_received {:post, _, _, body}
-    refute Map.has_key?(body, "principal")
+    assert filed.principals == [@principal]
   end
 
-  test "each refusal of the PDS is said with what would change it", ctx do
-    key_file = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
+  test "the key code is the join code over the agent's DID and the new key (the worked example), never the key-only fingerprint",
+       ctx do
+    assert {:ok, filed} = file(ctx, deps())
+    assert filed.key_code == @key_code
+    assert filed.key_code == AtMcp.Pairing.join_code(@agent, @did_key)
+    refute filed.key_code == AtMcp.Pairing.fingerprint(@did_key)
+  end
 
+  test "a kept key is asked with again; none is made", ctx do
+    File.write!(ctx.pending, ~s({"kept":"key"}))
+
+    assert {:ok, _} = file(ctx, deps())
+    assert_received {:helper, "key.public", %{keyFile: _}}
+    refute_received {:helper, "key.generate", _}
+    assert File.read!(ctx.pending) == ~s({"kept":"key"})
+  end
+
+  test "a code that isn't one is refused before any key is made or anything sent", ctx do
+    assert {:error, %Failure{kind: :refused, detail: :invalid_code}} =
+             file(ctx, deps(%{post_json: fn _, _ -> flunk("sent") end}), "NOT-A-CODE")
+
+    refute_received {:helper, "key.generate", _}
+    refute File.exists?(ctx.pending)
+  end
+
+  test "each of sendRequest's refusals has its own code and words; nothing filed", ctx do
     cases = [
-      {400, :key_present, :key_present, "never had one"},
-      {400, "RequestPending", :request_pending,
-       "a request is already waiting for your principal; ask them to approve or decline it"},
-      {400, "NoPrincipal", :no_principal, "names no principal"},
-      {400, "PrincipalRequired", :principal_required, "--principal"},
-      {403, "NotAllowlisted", :not_allowlisted, "isn't listed"},
-      {400, "InvalidKeyProof", :invalid_key_proof, "didn't accept the key's proof"},
-      {400, "KeyInUse", :key_refused, "didn't take this key"},
-      {429, :rate_limited, :request_rate_limited, "limiting this account's filings"},
-      {501, :method_not_implemented, :key_requests_not_served, "doesn't take first-key requests"}
+      {400, "ReplaceKeyRequired", :refused, :replace_key_required, "Replace key"},
+      {400, "RootCredentialRequired", :refused, :replace_key_required, "Replace key"},
+      {400, "KeyRequestPending", :refused, :key_request_pending,
+       "a key request is already waiting; if it isn't yours, have a principal replace the key"},
+      {400, "InvalidCode", :refused, :invalid_code, "Replace key again"},
+      {400, "NotAPrincipal", :refused, :not_a_principal, "no longer this agent's principal"},
+      {400, "AccountNotFound", :refused, :account_not_found, "doesn't host the agent"},
+      {400, "InvalidKeyProof", :refused, :invalid_key_proof, "clock"},
+      {400, "KeyInUse", :refused, :key_in_use, "Delete the pending key (#{ctx.pending})"},
+      {400, "UnsupportedKeyType", :refused, :unsupported_key_type, "P-256"},
+      {400, "NoPrincipal", :refused, :no_principal, "no principal by a live pair"},
+      {401, "AuthRequired", :refused, :code_request_incomplete, "--principal and --code"},
+      {429, "RateLimitExceeded", :refused, :key_request_rate_limited, "limiting"},
+      {429, nil, :refused, :key_request_rate_limited, "limiting"},
+      {501, "MethodNotImplemented", :refused, :key_requests_not_served,
+       "doesn't take key requests yet"},
+      {404, nil, :refused, :key_requests_not_served, "doesn't take key requests yet"},
+      {503, "ReplayCheckUnavailable", :indeterminate, :replay_check_unavailable,
+       "Nothing was filed"}
     ]
 
-    for {status, reason, code, said} <- cases do
-      answer =
-        {:error,
-         %ProtoRune.XRPC.Error{http_status: status, reason: reason, message: "the PDS's words"}}
+    for {status, name, kind, code, said} <- cases do
+      body = if name, do: %{"error" => name, "message" => "the PDS's words"}, else: %{}
 
-      assert {:error, %Failure{detail: ^code, message: message}} =
-               KeyRequest.file(ctx.session, key_file, nil, deps(answer)),
-             inspect(reason)
+      assert {:error, %Failure{kind: ^kind, detail: ^code, message: text}} =
+               file(ctx, refusing(status, body)),
+             inspect(name)
 
-      assert message =~ said, inspect(reason)
+      assert text =~ "Nothing was filed", inspect(name)
+      assert text =~ said, inspect(name)
     end
-
-    # An outcome that isn't known stays unknown.
-    lost =
-      {:error, %ProtoRune.XRPC.Error{http_status: 502, reason: :bad_gateway, message: "upstream"}}
-
-    assert {:error, %Failure{kind: :indeterminate, message: unknown}} =
-             KeyRequest.file(ctx.session, key_file, nil, deps(lost))
-
-    assert unknown =~
-             "It isn't known whether the request was filed: run at_mcp-accounts repair NAME --resume"
   end
 
-  test "reads where a request stands with no session; a PDS without the route is said as that" do
-    d = deps(pending(), %{answer: {:ok, %{"status" => "approved", "principal" => @grove}}})
+  test "a 5xx or a lost answer is unknown: --resume if it was filed, and what a retry's answer means",
+       ctx do
+    for reason <- [{:http, 502, %{"error" => "InternalServerError"}}, :timeout] do
+      assert {:error, %Failure{kind: :indeterminate, message: text}} =
+               file(ctx, deps(%{post_json: fn _, _ -> {:error, reason} end}))
 
-    assert {:ok, %{status: "approved", principal: @grove}} =
-             KeyRequest.status("https://pds.delve.town/xrpc", @me, @did_key, d)
-
-    assert_received {:get, url}
-    assert url =~ "https://pds.delve.town/xrpc/town.delve.agent.getKeyRequest?"
-    assert url =~ URI.encode_query(did: @me, loginKey: @did_key)
-
-    # The PDS failing to answer isn't a no.
-    down = deps(pending(), %{answer: {:error, {:http, 503}}})
-
-    assert {:error, %Failure{kind: :indeterminate}} =
-             KeyRequest.status("https://pds.delve.town", @me, @did_key, down)
-
-    gone = deps(pending(), %{answer: {:error, {:http, 501}}})
-
-    assert {:error, %Failure{detail: :key_requests_not_served}} =
-             KeyRequest.status("https://pds.delve.town", @me, @did_key, gone)
+      assert text =~ "isn't known whether the request was filed"
+      assert text =~ "--resume"
+      assert text =~ "the code is used"
+      assert text =~ "Replace key again"
+      assert File.exists?(ctx.pending)
+    end
   end
 
-  describe "at_mcp-accounts repair --request / --resume" do
-    defp cli(ctx, args, d, extra \\ []) do
-      owner = self()
+  # --- at_mcp-accounts request-key ---
 
-      AtMcp.AccountSetup.execute(
-        ["--file", ctx.accounts, "repair", "luna" | args],
-        [
-          node_check: fn -> :ok end,
-          login: fn handle, password, _ ->
-            send(owner, {:login, handle, password})
-            {:ok, ctx.session}
-          end,
-          pairing: d,
-          key_login: fn did, key_file ->
-            send(owner, {:key_login, did, key_file})
-            {:ok, %{did: did}}
-          end
-        ] ++ extra
-      )
-    end
+  # With --did, the PDS is the one the DID document names: a --service
+  # elsewhere, or a PDS that isn't https, gets nothing, before any key is
+  # made (#cutover-security-review).
+  test "request-key NAME --did refuses a --service other than the DID document's PDS, or a PDS that isn't https",
+       ctx do
+    doc = fn pds ->
+      fn
+        "https://plc.directory/" <> _ ->
+          {:ok,
+           %{
+             "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => pds}],
+             "alsoKnownAs" => []
+           }}
 
-    test "--request files with the stored app password, prints the fingerprint to pass on, and exits",
-         ctx do
-      assert {:ok, result} = cli(ctx, ["--request", "--principal", @grove], deps(pending()))
-
-      assert_received {:login, "luna.delve.town", "app-password"}
-      fingerprint = AtMcp.Pairing.fingerprint(@did_key)
-      assert result.fingerprint == fingerprint
-      assert result.status == "pending"
-      assert result.message =~ "Requested; your principal approves it in the app."
-
-      assert result.message =~
-               "Send this key code to your principal: they type it to approve: #{fingerprint}"
-
-      assert result.next =~ "Send the key code #{fingerprint} to your principal"
-      refute result.message =~ "fingerprint"
-
-      assert result.next =~ "repair luna --resume"
-
-      # What the command prints: JSON on stdout, the fingerprint a field of it.
-      printed = Jason.decode!(Jason.encode!(result))
-      assert printed["fingerprint"] == fingerprint
-      assert printed["status"] == "pending"
-      assert printed["account"]["id"] == "luna"
-
-      # Nothing saved yet: the key waits under the name.
-      assert File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json"))
-      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
-      refute Map.has_key?(entry, "key_file")
-    end
-
-    test "--resume: pending says so; approved signs in, places the key and saves it; the own-key line",
-         ctx do
-      {:ok, _} = cli(ctx, ["--request"], deps(pending()))
-      pending_key = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
-
-      assert {:ok, %{status: "pending", fingerprint: _, message: waiting}} =
-               cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => "pending"}}}))
-
-      assert waiting =~ "Still waiting"
-      assert waiting =~ "(key code "
-      refute_received {:key_login, _, _}
-
-      approved = deps(pending(), %{answer: {:ok, %{"status" => "approved"}}})
-      assert {:ok, done} = cli(ctx, ["--resume"], approved)
-
-      final = AtMcp.Spaces.key_path(@me)
-      assert_received {:key_login, @me, ^pending_key}
-      assert done.key_file == final
-      assert File.exists?(final)
-      refute File.exists?(pending_key)
-      assert done.message =~ "This key was approved by your principal."
-
-      assert done.message =~
-               "run at_mcp-accounts own-key luna to replace it with a key under your own root"
-
-      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
-      assert entry["key_file"] == final
-      assert entry["password"] == "app-password"
-    end
-
-    test "--resume: declined or lapsed discards the key; unknown says to file; none filed says so",
-         ctx do
-      assert {:error, :no_key_request} = cli(ctx, ["--resume"], deps(pending()))
-
-      for {status, reason} <- [
-            {"declined", :key_request_declined},
-            {"expired", :key_request_expired}
-          ] do
-        {:ok, _} = cli(ctx, ["--request"], deps(pending()))
-
-        assert {:error, ^reason} =
-                 cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => status}}}))
-
-        refute File.exists?(Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json"))
-        assert AtMcp.AccountSetup.said(reason) =~ "repair NAME --request"
+        url ->
+          flunk("unexpected GET #{url}")
       end
-
-      {:ok, _} = cli(ctx, ["--request"], deps(pending()))
-
-      assert {:error, :key_request_unknown} =
-               cli(ctx, ["--resume"], deps(pending(), %{answer: {:ok, %{"status" => "none"}}}))
     end
 
-    test "--resume never places the key over another, and stops if the account got a key meanwhile",
-         ctx do
-      {:ok, _} = cli(ctx, ["--request"], deps(pending()))
-      pending_key = Path.join(AtMcp.Spaces.keys_dir(), "request-luna.json")
-      approved = deps(pending(), %{answer: {:ok, %{"status" => "approved"}}})
+    line = "Code ABCD-EFGH-JKMN for #{@other} from @boss.delve.town"
 
-      # Another key already at the account's key path: refused and left alone.
-      final = AtMcp.Spaces.key_path(@me)
-      File.write!(final, "another key")
-      assert {:error, {:key_target_exists, _, _}} = cli(ctx, ["--resume"], approved)
-      assert File.read!(final) == "another key"
-      assert File.exists?(pending_key)
-      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
-      refute Map.has_key?(entry, "key_file")
-      File.rm!(final)
+    assert {:error, {:service_not_did, "https://evil.example", @service}} =
+             cli(
+               ctx,
+               [
+                 "request-key",
+                 "other",
+                 "--did",
+                 @other,
+                 "--service",
+                 "https://evil.example",
+                 "--code",
+                 line
+               ],
+               %{get_json: doc.(@service)}
+             )
 
-      # A key saved for the account meanwhile: nothing to resume.
-      {:ok, _} =
-        AtMcp.AccountConfig.update(
-          ctx.accounts,
-          "luna",
-          Map.put(entry, "key_file", "/k/other.json")
-        )
+    assert {:error, {:service_not_https, "http://pds.example"}} =
+             cli(ctx, ["request-key", "other", "--did", @other, "--code", line], %{
+               get_json: doc.("http://pds.example")
+             })
 
-      assert {:error, :already_keyed} = cli(ctx, ["--resume"], approved)
-      refute File.exists?(final)
-      assert File.exists?(pending_key)
+    refute_received {:helper, "key.generate", _}
+    refute_received {:posted, _, _}
+  end
+
+  test "request-key NAME without a code makes and sends nothing, and says Replace key and --code",
+       ctx do
+    for args <- [[], ["--principal", "boss.delve.town"]] do
+      assert {:error, {:key_request_code_required, "scout"} = reason} =
+               cli(ctx, ["request-key", "scout" | args]),
+             inspect(args)
+
+      text = AtMcp.AccountSetup.message_for(reason)
+      assert text =~ "Replace key"
+      assert text =~ "--code"
     end
 
-    test "--request refuses an account with a key, or another account's sign-in", ctx do
-      {:ok, [entry]} = AtMcp.AccountConfig.load(ctx.accounts)
+    refute_received {:helper, "key.generate", _}
+    refute_received {:posted, _, _}
+    refute File.exists?(ctx.pending)
+  end
 
-      {:ok, _} =
-        AtMcp.AccountConfig.update(
-          ctx.accounts,
-          "luna",
-          Map.put(entry, "key_file", "/k/key.json")
-        )
+  test "--code reads the web's line exactly: Code / for / from in any case, names with or without @, the code's case, spaces and dashes ignored" do
+    for {line, want} <- [
+          {"Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town",
+           {:line, "ABCD-EFGH-JKMN", "scout.delve.town", "alice.delve.town"}},
+          {"code abcd efgh jkmn FOR Scout.Delve.Town FROM did:plc:principalaaaaaaaaaaaaaaa",
+           {:line, "abcd efgh jkmn", "scout.delve.town", @principal}},
+          {"  CODE ABCDEFGHJKMN\tfor @#{@agent}  from @alice.delve.town \n",
+           {:line, "ABCDEFGHJKMN", @agent, "alice.delve.town"}},
+          {"ABCD-EFGH-JKMN", {:bare, "ABCD-EFGH-JKMN"}},
+          {"abcd efgh jkmn", {:bare, "abcd efgh jkmn"}}
+        ] do
+      assert KeyRequest.read_code(line) == want, line
+    end
 
-      assert {:error, :has_login_key} = cli(ctx, ["--request"], deps(pending()))
+    # Anything else is refused whole, never half-read.
+    for line <- [
+          # setup's own shape: a code for joining, not a replacement.
+          "ABCD-EFGH-JKMN for @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for @scout.delve.town",
+          "Code ABCD-EFGH-JKMN from @alice.delve.town for @scout.delve.town",
+          "ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town",
+          "Code ABCD-EFGH-JKM for @scout.delve.town from @alice.delve.town",
+          "Code ABCD-EFGH-JKMU for @scout.delve.town from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town please",
+          "Key code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town",
+          # A sentence's final period is not part of a handle.
+          "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice.delve.town.",
+          "Code ABCD-EFGH-JKMN for @scout..delve.town from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for @scout.delve.town from @alice",
+          "Code ABCD-EFGH-JKMN for @-scout.delve.town from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for did:plc:abc:%2F from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for did:plc:short from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for did:key:zDnaeX from @alice.delve.town",
+          # A DID as it must be written: lower case.
+          "Code ABCD-EFGH-JKMN for did:plc:AGENTEXAMPLEAAAAAAAAAAAA from @alice.delve.town",
+          "Code ABCD-EFGH-JKMN for DID:PLC:agentexampleaaaaaaaaaaaa from @alice.delve.town",
+          # A handle's last label isn't a number.
+          "Code ABCD-EFGH-JKMN for @1.2 from @alice.delve.town",
+          ""
+        ] do
+      assert KeyRequest.read_code(line) == {:error, :code_line_unreadable}, line
+    end
+  end
 
-      {:ok, _} = AtMcp.AccountConfig.update(ctx.accounts, "luna", entry)
-      other = %{ctx.session | did: "did:plc:someoneelsexxxxxxxxxxxx"}
+  test "request-key --code with the web's line files for this agent, its principal from the line",
+       ctx do
+    test = self()
 
-      assert {:error, :account_identity_changed} =
-               AtMcp.AccountSetup.execute(["--file", ctx.accounts, "repair", "luna", "--request"],
-                 node_check: fn -> :ok end,
-                 login: fn _, _, _ -> {:ok, other} end,
-                 pairing: deps(pending())
+    post = fn _url, body ->
+      send(test, {:posted, body})
+      {:ok, %{"status" => "pendingApproval", "principals" => [@principal]}}
+    end
+
+    resolve = fn
+      @service <> "/xrpc/com.atproto.server.describeServer" ->
+        {:ok, %{"did" => @pds}}
+
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.delve.town" ->
+        send(test, :resolved)
+        {:ok, %{"did" => @agent}}
+    end
+
+    assert {:ok, result} =
+             cli(
+               ctx,
+               [
+                 "request-key",
+                 "scout",
+                 "--code",
+                 "Code ABCD-EFGH-JKMN for @scout.delve.town from @boss.delve.town"
+               ],
+               %{post_json: post, get_json: resolve}
+             )
+
+    assert_received :resolved
+
+    assert_received {:posted,
+                     %{
+                       "agent" => @agent,
+                       "principal" => "boss.delve.town",
+                       "code" => "ABCDEFGHJKMN"
+                     }}
+
+    assert result.key_code == @key_code
+    assert result.message =~ "stays stopped"
+
+    # The agent's DID in the line needs no lookup.
+    assert {:ok, _} =
+             cli(
+               ctx,
+               [
+                 "request-key",
+                 "scout",
+                 "--code",
+                 "code ABCDEFGHJKMN for #{@agent} from #{@principal}"
+               ],
+               %{post_json: post}
+             )
+
+    assert_received {:posted, %{"principal" => @principal}}
+
+    # A bare code goes with --principal.
+    assert {:ok, _} =
+             cli(
+               ctx,
+               [
+                 "request-key",
+                 "scout",
+                 "--code",
+                 "ABCD-EFGH-JKMN",
+                 "--principal",
+                 "@Boss.delve.town"
+               ],
+               %{post_json: post}
+             )
+
+    assert_received {:posted, %{"principal" => "boss.delve.town"}}
+  end
+
+  test "request-key --code refuses before anything is made or sent: another agent's line, a mismatched --principal, a bare code alone, another shape",
+       ctx do
+    post = fn _, _ -> flunk("sent") end
+
+    other_handle = fn
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=other.delve.town" ->
+        {:ok, %{"did" => "did:plc:anotheragentaaaaaaaaaaaa"}}
+
+      @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=gone.delve.town" ->
+        {:error, {:http, 400, %{"error" => "InvalidRequest"}}}
+
+      url ->
+        flunk("unexpected GET #{url}")
+    end
+
+    for line <- [
+          "Code ABCD-EFGH-JKMN for @other.delve.town from @boss.delve.town",
+          "Code ABCD-EFGH-JKMN for @gone.delve.town from @boss.delve.town",
+          "Code ABCD-EFGH-JKMN for did:plc:anotheragentaaaaaaaaaaaa from @boss.delve.town"
+        ] do
+      assert {:error, %Failure{kind: :refused, detail: :code_for_other_agent, message: m}} =
+               cli(ctx, ["request-key", "scout", "--code", line], %{
+                 post_json: post,
+                 get_json: other_handle
+               }),
+             line
+
+      assert m =~ "not this agent (#{@agent})"
+    end
+
+    assert {:error, {:code_principal_mismatch, "boss.delve.town", "someone.else"}} =
+             cli(ctx, [
+               "request-key",
+               "scout",
+               "--code",
+               "Code ABCD-EFGH-JKMN for #{@agent} from @boss.delve.town",
+               "--principal",
+               "someone.else"
+             ])
+
+    assert {:error, :key_request_principal_missing} =
+             cli(ctx, ["request-key", "scout", "--code", "ABCD-EFGH-JKMN"])
+
+    assert {:error, :code_line_unreadable = reason} =
+             cli(ctx, ["request-key", "scout", "--code", "ABCD-EFGH-JKMN for @boss.delve.town"])
+
+    assert AtMcp.AccountSetup.message_for(reason) =~
+             "Code ABCD-EFGH-JKLM for @agent.handle from @principal.handle"
+
+    refute_received {:helper, "key.generate", _}
+    refute File.exists?(ctx.pending)
+  end
+
+  test "--resume before approval says it waits, with the key code, and changes nothing", ctx do
+    pending_for(ctx)
+
+    refused = fn @agent, _ ->
+      {:error,
+       Failure.new(:auth_refused,
+         detail: "key_refused",
+         message: "the PDS refused this account's login key (invalid_grant)."
+       )}
+    end
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: refused)
+
+    assert result.status == "pendingApproval"
+    assert result.key_code == @key_code
+    assert result.message =~ "Not approved yet"
+    assert File.exists?(ctx.pending)
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
+  end
+
+  test "--resume once approved puts the new key in the account's key file and drops the pending one",
+       ctx do
+    pending_for(ctx)
+    test = self()
+
+    signs_in = fn did, key_file ->
+      send(test, {:signed_in_with, key_file})
+      {:ok, %{did: did}}
+    end
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: signs_in)
+
+    assert_received {:signed_in_with, pending}
+    assert pending == ctx.pending
+    assert result.status == "approved"
+    assert result.key_file == ctx.old_key
+    assert result.message =~ "Approved"
+    assert File.read!(ctx.old_key) == ~s({"new":"key"})
+    refute File.exists?(ctx.pending)
+
+    {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
+    assert saved["key_file"] == ctx.old_key
+  end
+
+  test "--resume: an approved key on an agent still stopped by another stop is saved, and says so",
+       ctx do
+    pending_for(ctx)
+
+    stopped = fn @agent, _ ->
+      {:error,
+       Failure.new(:auth_refused,
+         detail: "key_refused",
+         message:
+           "the PDS refused this account's login key (AgentStopped). Its principal may have stopped the agent"
+       )}
+    end
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: stopped)
+
+    assert result.status == "approved"
+    assert result.message =~ "still stopped"
+    assert File.read!(ctx.old_key) == ~s({"new":"key"})
+    refute File.exists?(ctx.pending)
+  end
+
+  test "--resume with no request here, and --cancel, each say plainly what they found", ctx do
+    assert {:error, {:no_key_request, "scout"}} = cli(ctx, ["request-key", "scout", "--resume"])
+    assert {:error, {:no_key_request, "scout"}} = cli(ctx, ["request-key", "scout", "--cancel"])
+
+    File.write!(ctx.pending, ~s({"new":"key"}))
+
+    assert {:ok, %{status: "cancelled", message: text}} =
+             cli(ctx, ["request-key", "scout", "--cancel"])
+
+    assert text =~ "decline"
+    refute File.exists?(ctx.pending)
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
+  end
+
+  test "--resume: an approved key on a paused agent is saved, and says so", ctx do
+    pending_for(ctx)
+
+    paused = fn @agent, _ ->
+      {:error, Failure.new(:refused, detail: "AgentPaused", message: "This agent is paused")}
+    end
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: paused)
+
+    assert result.status == "approved"
+    assert result.message =~ "paused"
+    assert File.read!(ctx.old_key) == ~s({"new":"key"})
+    refute File.exists?(ctx.pending)
+    refute File.exists?(ctx.pending <> ".did")
+  end
+
+  test "--resume saves only for the agent the key was filed for", ctx do
+    pending_for(ctx, "did:plc:anotheragentaaaaaaaaaaaa")
+    stopped = fn _, _ -> flunk("signed in") end
+
+    assert {:error,
+            {:key_request_other_agent, "scout", "did:plc:anotheragentaaaaaaaaaaaa", @agent}} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: stopped)
+
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
+    assert File.exists?(ctx.pending)
+
+    # Filing again under NAME for this agent is refused too: the key was
+    # asked for another one.
+    assert {:error, {:key_request_other_agent, _, _, _}} =
+             cli(ctx, [
+               "request-key",
+               "scout",
+               "--code",
+               "ABCD-EFGH-JKMN",
+               "--principal",
+               @principal
+             ])
+
+    refute_received {:posted, _, _}
+  end
+
+  test "--resume: a key that signs in as another account isn't saved", ctx do
+    pending_for(ctx)
+    other = fn _, _ -> {:ok, %{did: "did:plc:anotheragentaaaaaaaaaaaa"}} end
+
+    assert {:error, :account_identity_changed} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: other)
+
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
+    assert File.exists?(ctx.pending)
+  end
+
+  test "one request-key per NAME at a time: filing and --resume are refused while another runs",
+       ctx do
+    pending_for(ctx)
+
+    {:ok, held} =
+      AtMcp.NativeLock.flock(ctx.pending <> ".lock", wait: false, monitor_owner: false)
+
+    try do
+      assert {:error, {:key_request_busy, "scout"}} =
+               cli(ctx, ["request-key", "scout", "--code", @line])
+
+      assert {:error, {:key_request_busy, "scout"}} =
+               cli(ctx, ["request-key", "scout", "--resume"], %{},
+                 key_login: fn _, _ -> flunk("signed in") end
                )
 
-      refute_received {:post, _, _, _}
+      assert {:error, {:key_request_busy, "scout"}} =
+               cli(ctx, ["request-key", "scout", "--cancel"])
+    after
+      AtMcp.NativeLock.unflock(held)
     end
+
+    refute_received {:posted, _, _}
+    assert File.exists?(ctx.pending)
+  end
+
+  test "NAME is checked before any path is made; conflicting flags are refused", ctx do
+    # Without the check, keys/request-key-../login-did_plc_x.json is this file.
+    outside = Path.join(AtMcp.Spaces.keys_dir(), "login-did_plc_x.json")
+    File.write!(outside, "live key")
+
+    assert {:error, :invalid_account} =
+             cli(ctx, ["request-key", "../login-did_plc_x", "--cancel"])
+
+    assert File.read!(outside) == "live key"
+
+    for args <- [
+          ["--resume", "--cancel"],
+          ["--resume", "--code", "ABCD-EFGH-JKMN for @boss.delve.town"],
+          ["--cancel", "--principal", "boss.delve.town"],
+          ["--code", @line, "--password-stdin"],
+          # No key is asked for with a password: it starts with Replace key.
+          ["--password-stdin"]
+        ] do
+      assert {:error, :key_request_flags} = cli(ctx, ["request-key", "scout" | args]),
+             inspect(args)
+    end
+
+    refute File.exists?(ctx.pending)
+  end
+
+  test "a DID record left by a run that made no key doesn't block a retry for another agent",
+       ctx do
+    # An earlier run under this NAME (another --did) stopped before its key
+    # was made: only the record is left.
+    File.write!(ctx.pending <> ".did", @other)
+
+    assert {:ok, %{key_code: @key_code}} =
+             cli(ctx, [
+               "request-key",
+               "scout",
+               "--code",
+               "ABCD-EFGH-JKMN",
+               "--principal",
+               @principal
+             ])
+
+    assert File.read!(ctx.pending <> ".did") == @agent
+  end
+
+  test "a DID record that can't be read stops filing and --resume, with its own words", ctx do
+    File.mkdir_p!(ctx.pending <> ".did")
+    File.write!(ctx.pending, ~s({"new":"key"}))
+
+    assert {:error, {:key_request_meta_unusable, meta} = reason} =
+             cli(ctx, ["request-key", "scout", "--resume"], %{},
+               key_login: fn _, _ -> flunk("signed in") end
+             )
+
+    assert meta == ctx.pending <> ".did"
+    assert AtMcp.AccountSetup.message_for(reason) =~ "couldn't be read or written"
+
+    assert {:error, {:key_request_meta_unusable, _}} =
+             cli(ctx, ["request-key", "scout", "--code", @line])
+
+    refute_received {:posted, _, _}
+    assert File.read!(ctx.old_key) == ~s({"old":"key"})
   end
 end

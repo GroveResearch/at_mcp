@@ -28,6 +28,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       refused = Application.get_env(:at_mcp, :spaces_session_test_refuse)
 
+      service_auth_refused? =
+        String.contains?(url, "com.atproto.server.getServiceAuth") and
+          Application.get_env(:at_mcp, :spaces_session_test_service_auth_refused) == true
+
       # A profile that isn't there, as the PDS says it of a new account.
       missing_profile? =
         String.contains?(url, "com.atproto.repo.getRecord") and
@@ -97,7 +101,78 @@ defmodule AtMcp.SpacesSessionTest do
             do: {400, %{error: "InvalidRequest", message: "Profile not found"}}
         end
 
+      # sendRequest at this account's own PDS, through its own session: the
+      # body is told to the test, and the answer is the one a test gives.
+      send_request =
+        if String.contains?(url, "/xrpc/town.delve.agent.sendRequest") do
+          raw = opts[:body] || opts[:json]
+
+          body =
+            if is_binary(raw) or is_list(raw),
+              do: Jason.decode!(IO.iodata_to_binary(raw)),
+              else: raw
+
+          body = Map.new(body || %{}, fn {k, v} -> {to_string(k), v} end)
+          send(owner, {:send_request, body})
+
+          case Application.get_env(:at_mcp, :spaces_session_test_send_request, :ok) do
+            :ok -> {200, %{principal: body["principal"], status: "pendingApproval"}}
+            {status, nil} -> {status, %{}}
+            {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
+          end
+        end
+
+      # createAgentInvite and listAgentInvites at this account's own PDS,
+      # through its own session: what was sent (the body, or the query) and
+      # the authorization scheme are told to the test; the answer is the one
+      # a test gives (:spaces_session_test_agent_invite, _invites: a map, or
+      # {status, error}); none is a PDS with its agent model off.
+      agent_invite =
+        Enum.find_value(
+          [
+            {"/xrpc/town.delve.agent.createAgentInvite", :create,
+             :spaces_session_test_agent_invite},
+            {"/xrpc/town.delve.agent.listAgentInvites", :list, :spaces_session_test_agent_invites}
+          ],
+          fn {path, what, key} ->
+            if String.contains?(url, path) do
+              raw = opts[:body] || opts[:json]
+
+              sent =
+                cond do
+                  what == :list -> URI.decode_query(URI.parse(url).query || "")
+                  is_binary(raw) or is_list(raw) -> Jason.decode!(IO.iodata_to_binary(raw))
+                  true -> Map.new(raw || %{}, fn {k, v} -> {to_string(k), v} end)
+                end
+
+              scheme = (headers["authorization"] || "") |> String.split(" ") |> hd()
+              send(owner, {:agent_invite_route, what, sent, scheme})
+
+              case Application.get_env(:at_mcp, key) do
+                nil -> {501, %{error: "MethodNotImplemented", message: "Method Not Implemented"}}
+                {status, error, message} -> {status, %{error: error, message: message}}
+                {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
+                %{} = answer -> {200, answer}
+              end
+            end
+          end
+        )
+
       case headers["authorization"] do
+        _ when is_tuple(send_request) ->
+          {status, body} = send_request
+          {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
+        _ when is_tuple(agent_invite) ->
+          {status, body} = agent_invite
+
+          {:ok,
+           %{
+             status: status,
+             headers: [{"content-type", "application/json"}],
+             body: Jason.encode!(body)
+           }}
+
         _ when is_tuple(resolve_refusal) or is_tuple(profile_refusal) ->
           {status, body} = resolve_refusal || profile_refusal
           {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
@@ -150,6 +225,15 @@ defmodule AtMcp.SpacesSessionTest do
              status: 401,
              headers: [{"www-authenticate", "DPoP error=\"invalid_token\""}],
              body: Jason.encode!(%{error: "invalid_token", message: "token rotated"})
+           }}
+
+        # This account's own host refusing it service auth, where a test says so.
+        _ when service_auth_refused? ->
+          {:ok,
+           %{
+             status: 400,
+             headers: [],
+             body: Jason.encode!(%{error: "InvalidToken", message: "Bad token scope"})
            }}
 
         _sent ->
@@ -2492,10 +2576,23 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The first pass makes the inbox with its reader and registers it (and
       # the account's group's members space: the stand-in group host has one).
-      # (Its token registers too: 2 as a member, 1 with the token.)
+      # (Its token registers too: 2 as a member, 1 with the token.) Beside
+      # it, the agent inbox is made, open to writes by anyone, and registered
+      # once, so agents' requests and notices reach the notifications.
       {last, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
       assert last == %{agent: :reader}
-      assert drain.() == 3
+      assert drain.() == 4
+
+      assert [%{"publicWrite" => true, "policy" => "member"}] =
+               for(
+                 %{
+                   "method" => "space.create",
+                   "params" => %{"type" => "town.delve.agent.inbox"} = p
+                 } <-
+                   calls(ctx.log),
+                 do: p
+               )
+
       # A token too: that the AppView recorded the inbox doesn't show it
       # reads it.
       assert tokens.() == 1
@@ -2656,9 +2753,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       # The AppView is a member: the members space is registered at the
       # first pass (beside the inbox), then nothing.
-      # (Plus the inbox's own token, which registers too.)
+      # (Plus the inbox's own token, which registers too, and the agent
+      # inbox, registered once at start.)
       {_, state} = InboxTokens.vouch_all(InboxTokens.initial(), accounts)
-      assert receive_all_registers(0) == 3
+      assert receive_all_registers(0) == 4
       assert group_tokens.() == 0
       {_, state} = InboxTokens.vouch_all(state, accounts)
       assert receive_all_registers(0) == 0
@@ -8457,6 +8555,63 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # acceptRequest at the agent's PDS: what it was sent, and an answer a
+    # test gives (a list is one answer per call, the last staying).
+    post "/xrpc/town.delve.agent.acceptRequest" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:agent_route, :accept, conn.body_params}
+      )
+
+      answer =
+        case Application.get_env(:at_mcp, :spaces_session_test_accept, %{status: "accepted"}) do
+          [one | rest] ->
+            if rest != [], do: Application.put_env(:at_mcp, :spaces_session_test_accept, rest)
+            one
+
+          one ->
+            one
+        end
+
+      case answer do
+        {status, error} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        %{} = body ->
+          json(conn, body)
+      end
+    end
+
+    # startAgent, where a test serves it (:spaces_session_test_start_agent:
+    # the answer, or {status, error}); otherwise not served, as on a PDS
+    # without it.
+    post "/xrpc/town.delve.agent.startAgent" do
+      case Application.get_env(:at_mcp, :spaces_session_test_start_agent) do
+        nil ->
+          send_resp(conn, 404, "")
+
+        {status, error} ->
+          send(
+            Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+            {:agent_route, :start, conn.body_params}
+          )
+
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
+
+        %{} = answer ->
+          send(
+            Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+            {:agent_route, :start, conn.body_params}
+          )
+
+          json(conn, answer)
+      end
+    end
+
     post "/xrpc/town.delve.agent.enrollKey" do
       send(
         Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
@@ -8513,122 +8668,268 @@ defmodule AtMcp.SpacesSessionTest do
 
     @rotation "did:key:zDnaeTiq1PdzvZXUaMdezchcMJQpBdH2VN4pgrrEhMCCbmwSb"
 
-    test "asks for the agent routes by name for its PDS's service, and an account that isn't one doesn't",
+    test "asks for the agent routes for its PDS's service, with or without a rotation key",
          ctx do
+      # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
       ctx.write_accounts.(nil)
 
-      refute AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service) =~
-               "rpc:"
+      # Any account may ask a person to let it in (sendRequest) and let an
+      # agent in (acceptRequest), and asks for the routes that act on its
+      # agents: it becomes a principal by approving a join, with no rotation
+      # key, and the PDS allows each call by the live pair
+      # (staging rd-20261204-1444-l7).
+      plain = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      assert plain =~ "include:town.delve.authManageAgents?aud="
+
+      own = URI.encode_www_form("did:web:pds.test#atproto_pds")
+
+      # Each by name for this account's own PDS, never aud=*: the town PDS
+      # mints service auth for its agent routes only for an explicit
+      # audience (staging rd-20261204-1428-l7).
+      assert plain |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
+               [
+                 "rpc:town.delve.agent.acceptRequest?aud=#{own}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{own}",
+                 "rpc:town.delve.agent.startAgent?aud=#{own}",
+                 "rpc:town.delve.agent.createAgentInvite?aud=#{own}",
+                 "rpc:town.delve.agent.listAgentInvites?aud=#{own}"
+               ]
+
+      refute plain =~ "aud=*"
+
+      # Hosted elsewhere than the town PDS (AT_MCP_TOWN_PDS_DID names
+      # another): sendRequest for the town PDS, so an agent there can ask a
+      # Delvetown person; and nothing of the town's for its own PDS, which
+      # can't resolve the town's permission set and would refuse the whole
+      # sign-in (staging rd-20261205-0834-l7, an upstream PDS).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      elsewhere = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      town = URI.encode_www_form("did:web:town.example#atproto_pds")
+
+      assert elsewhere |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
+               [
+                 "rpc:town.delve.agent.acceptRequest?aud=#{town}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{town}"
+               ]
+
+      refute elsewhere =~ "include:"
+      refute elsewhere =~ own
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      at_town = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+      assert at_town |> String.split() |> Enum.count(&String.contains?(&1, "sendRequest")) == 1
 
       ctx.write_accounts.(@rotation)
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
       aud = URI.encode_www_form("did:web:pds.test#atproto_pds")
 
-      # The PDS's permission set, which its consent screen says in words,
-      # and adoptAgent, outside it, by name: the set never carries it.
+      # The PDS's permission set, which its consent screen says in words;
+      # the only agent route by name is acceptRequest, at any agent's PDS
+      # (approve_request). Neither createAgent nor adoptAgent is asked for.
       assert scope =~ "include:town.delve.authManageAgents?aud=#{aud}"
-      assert scope =~ "rpc:town.delve.agent.adoptAgent?aud=#{aud}"
 
       assert scope |> String.split() |> Enum.filter(&String.starts_with?(&1, "rpc:")) ==
-               ["rpc:town.delve.agent.adoptAgent?aud=#{aud}"]
+               [
+                 "rpc:town.delve.agent.acceptRequest?aud=#{aud}",
+                 "rpc:town.delve.agent.sendRequest?aud=#{aud}",
+                 "rpc:town.delve.agent.startAgent?aud=#{aud}",
+                 "rpc:town.delve.agent.createAgentInvite?aud=#{aud}",
+                 "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
+               ]
+
+      # The agent inbox: its own (read, made, its reader set), its codes and
+      # declines there, and a request in anyone's.
+      assert scope =~ "space:town.delve.agent.inbox?action=read&manage=create&manage=update"
+
+      assert scope =~
+               "space:town.delve.agent.inbox?collection=town.delve.agent.code&collection=town.delve.agent.decline"
+
+      assert scope =~
+               "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request"
 
       # Each route by name, for a PDS that can't resolve the set yet.
       Application.put_env(:at_mcp, :agent_scope, :rpc)
       on_exit(fn -> Application.delete_env(:at_mcp, :agent_scope) end)
       scope = AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
 
-      for m <- ~w(createAgent enrollKey revokeSessions deleteAgent rotatePassword adoptAgent),
+      for m <- ~w(enrollKey revokeSessions deleteAgent rotatePassword),
           do: assert(scope =~ "rpc:town.delve.agent.#{m}?aud=#{aud}")
 
+      for m <- ~w(createAgent adoptAgent), do: refute(scope =~ "town.delve.agent.#{m}?")
       refute scope =~ "include:"
-      refute scope =~ "aud=*"
       assert scope =~ "transition:generic"
     end
 
-    test "creates an agent with the configured public rotation key and the new key's proof, and holds no private rotation key",
+    test "hosted elsewhere, an account asks for the groups' space scopes and its own agent inbox, never the town's agent state spaces, whether or not its PDS says spacesAlpha",
          ctx do
       ctx.write_accounts.(nil)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_no_alpha) end)
+      base = String.trim_trailing(ctx.fake_service, "/")
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :no_rotation_key, message: msg}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["Helper.Test", "code"])
+      # Its PDS's describeServer read afresh, as at a first sign-in: any
+      # cached answer for this host is dropped.
+      scope = fn ->
+        for {{AtMcp.Spaces, _, ^base} = key, _} <- :persistent_term.get(),
+            do: :persistent_term.erase(key)
 
-      assert msg =~ "at_mcp-accounts rotation-key"
-      refute_received {:agent_route, _, _}
-
-      ctx.write_accounts.(@rotation)
-
-      for bare <- ["helper", "helper.", "@helper.test", "help er.test"] do
-        assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: msg}} =
-                 AtMcp.Effects.spaces(ctx.effects, :create_agent, [bare, "code"])
-
-        assert msg =~ "such as helper.delve.town"
+        AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", ctx.fake_service)
+        |> String.split()
       end
 
-      refute_received {:agent_route, :create, _}
+      groups = [
+        "space:org.atgrp.members?authority=*&action=read",
+        "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+        "space:org.atgrp.inbox?action=read&manage=create&manage=update"
+      ]
 
-      assert {:ok, created} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["Helper.Test", "code"])
+      town_space? = &String.starts_with?(&1, "space:town.delve.")
 
-      assert created.rotation_key == @rotation
-      # What the agent does next, in its words; the operator's steps are in
-      # the guide, not in the result.
-      assert created.next =~ "Ask the person who runs you to start it"
-      refute created.next =~ "at_mcp-accounts"
+      # On the town PDS: the groups' and the town's own space scopes.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      at_town = scope.()
+      for g <- groups, do: assert(g in at_town)
+      assert Enum.count(at_town, town_space?) == 6
 
-      assert_received {:agent_route, :create, body}
-      assert body["recoveryKey"] == @rotation
-      assert body["rotationKey"] == @rotation
+      # Elsewhere (AT_MCP_TOWN_PDS_DID names another PDS), on a PDS that says
+      # spacesAlpha, and on one that doesn't, as a released Spaces PDS and a
+      # stock one both don't: the same scope, with the groups' space scopes
+      # and none of the town's, which a stock PDS can't resolve and refuses
+      # the whole sign-in for (staging rd-20261205-1323-l7, "Unable to
+      # retrieve space declarations").
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      Application.delete_env(:at_mcp, :spaces_session_test_no_alpha)
+      alpha = scope.()
+      Application.put_env(:at_mcp, :spaces_session_test_no_alpha, true)
+      no_alpha = scope.()
 
-      # The Automation label, written as the agent on its own profile.
-      assert created.automation_label =~ "set: its profile carries the Automation label (bot)"
-      # (The stand-in helper signs every account in as one DID.)
-      assert_received {:profile_written,
-                       %{"collection" => "app.bsky.actor.profile", "record" => profile}}
+      assert alpha == no_alpha
+      for g <- groups, do: assert(g in no_alpha)
 
-      assert %{"labels" => %{"values" => [%{"val" => "bot"}]}} =
-               Jason.decode!(Jason.encode!(profile))
-
-      # The password the PDS gave once is kept nowhere, nor shown.
-      refute inspect(created) =~ "agent-secret-once"
-      refute Map.has_key?(created, :password)
-
-      refute Enum.any?(
-               Path.wildcard(Path.join(AtMcp.Inbound.Store.default_dir(), "**/*")),
-               &(File.regular?(&1) and File.read!(&1) =~ "agent-secret-once")
-             )
-
-      # The agent's state space, made on this principal's PDS, with the agent
-      # as a read/write member beside it.
-      [made] = Enum.filter(calls(ctx.log), &(&1["method"] == "space.create"))
-
-      assert %{
-               "type" => "town.delve.space.agent",
-               "skey" => "did:plc:newagentxxxxxxxxxxxxxxxx",
-               "policy" => "member"
-             } =
-               made["params"]
-
-      assert %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx", "read" => true, "write" => true} in made[
-               "params"
-             ][
-               "members"
+      # Of the town's own types, only the group feed: a member there reads
+      # and posts in its groups, and a stock PDS accepts the sign-in with it
+      # where the town publishes it (staging, field-station run 47806859685).
+      assert Enum.filter(no_alpha, town_space?) == [
+               "space:town.delve.space.feed?authority=*",
+               "space:town.delve.agent.inbox?action=read&manage=create&manage=update",
+               "space:town.delve.agent.inbox?collection=town.delve.agent.code&collection=town.delve.agent.decline",
+               "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request"
              ]
 
-      assert created.agent_space ==
-               "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:newagentxxxxxxxxxxxxxxxx"
+      # 0.5.1: acceptRequest at the town PDS too, from elsewhere (#480).
+      assert Enum.filter(no_alpha, &String.starts_with?(&1, "rpc:")) ==
+               for(
+                 m <- ["acceptRequest", "sendRequest"],
+                 do:
+                   "rpc:town.delve.agent.#{m}?aud=" <>
+                     URI.encode_www_form("did:web:town.example#atproto_pds")
+               )
 
-      assert "proof:" <> bound = body["loginKeyProof"]
+      # A host that can't be read now isn't taken to be elsewhere: the
+      # town's spaces, as before its host was looked at, and no routes,
+      # whose audience it can't name.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
 
-      assert Jason.decode!(bound) == %{
-               "iss" => "did:plc:oauthagentxxxxxxxxxxxxxx",
-               "sub" => "helper.test",
-               "aud" => "did:web:pds.test",
-               "lxm" => "town.delve.agent.createAgent"
-             }
+      unread =
+        AtMcp.Spaces.scope_for("did:plc:oauthagentxxxxxxxxxxxxxx", "http://127.0.0.1:1")
+        |> String.split()
 
-      # Only agents' login keys are in the key folder: no rotation key.
-      refute Enum.any?(File.ls!(AtMcp.Spaces.keys_dir()), &String.contains?(&1, "rotation"))
+      assert Enum.count(unread, town_space?) == 6
+      for g <- groups, do: assert(g in unread)
+
+      refute Enum.any?(
+               unread,
+               &(String.starts_with?(&1, "rpc:") or String.starts_with?(&1, "include:"))
+             )
+
+      # No host known at all (a key checked before its account is saved,
+      # `add-agent`): asked as an account elsewhere is, which a stock PDS
+      # accepts, never the town's spaces (code review of at_mcp#493).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      unsaved = AtMcp.Spaces.scope_for("did:plc:notsavedxxxxxxxxxxxxxxxxx") |> String.split()
+      for g <- groups, do: assert(g in unsaved)
+
+      assert Enum.filter(unsaved, town_space?) == [
+               "space:town.delve.space.feed?authority=*",
+               "space:town.delve.agent.inbox?action=read&manage=create&manage=update",
+               "space:town.delve.agent.inbox?collection=town.delve.agent.code&collection=town.delve.agent.decline",
+               "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request"
+             ]
+    end
+
+    # An account the town PDS doesn't host never asks for the town's agent
+    # state spaces, nor to read another account's agent inbox, so a fresh
+    # sign-in can't get them: a token for either must not sign in again
+    # for them, every pass, spending
+    # the process's sign-in budget (security review of at_mcp#493, F1).
+    # Which any-authority tokens read another account's space, by whole
+    # parameters (#pr493-security-review).
+    test "a token reads another account's space only with authority=* and read, or no limit" do
+      for t <- [
+            "space:org.atgrp.members?authority=*&action=read",
+            "space:town.delve.space.feed?authority=*",
+            "space:town.delve.space.agent?authority=*&collection=*"
+          ],
+          do: assert(AtMcp.Spaces.reads_any?(t), t)
+
+      for t <- [
+            "space:town.delve.agent.inbox?authority=*&collection=town.delve.agent.request",
+            "space:org.atgrp.members?authority=*&collection=org.atgrp.confirmation",
+            "space:town.delve.space.feed?authority=*&action=create",
+            "space:town.delve.space.feed?authority=*x",
+            "space:town.delve.space.feed?action=read",
+            "space:town.delve.space.feed?authority=*&collection=*x&action=readx"
+          ],
+          do: refute(AtMcp.Spaces.reads_any?(t), t)
+    end
+
+    test "hosted elsewhere, a key account doesn't sign in again for a town scope it never asks for",
+         ctx do
+      ctx.write_accounts.(nil)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, Jason.encode!(%{scope_checked: true}))
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      state =
+        "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      session = fn ->
+        AtMcp.Spaces.Login.session(
+          elem(AtMcp.Spaces.Login.credentials("did:plc:oauthagentxxxxxxxxxxxxxx"), 1),
+          "agent.test"
+        )
+      end
+
+      # Nor for a space a group host names that no sign-in would cover:
+      # another account's inbox (its scope is for its own), or a URI that
+      # doesn't parse (security review of at_mcp#493).
+      others_inbox = "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/org.atgrp.inbox/self"
+      # Nor another account's agent inbox: its only any-authority token
+      # writes a request there and reads nothing.
+      others_agent_inbox =
+        "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+
+      for _ <- 1..2, space <- [state, others_inbox, others_agent_inbox, "not-a-space"] do
+        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
+                 AtMcp.Spaces.vouch_space(session.(), space)
+      end
+
+      for _ <- 1..2 do
+        AtMcp.Effects.spaces(ctx.effects, :list_notices, [])
+      end
+
+      assert logins.() == before
+
+      # On the town PDS it does ask for agent state spaces: the same session
+      # signs in again once for one, and then has it.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      assert {:ok, %{space: ^state}} = AtMcp.Spaces.vouch_space(session.(), state)
+      assert logins.() == before + 1
     end
 
     test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
@@ -8710,6 +9011,64 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert_received {:agent_route, :enroll, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
       assert_received {:agent_account, :activate, _}
+    end
+
+    # A principal starts its agent with startAgent: the stop lifted and the
+    # agent's own key restored, nothing new chosen for it. An agent that
+    # joined by asking has only its own key, and the PDS refuses a key a
+    # principal chooses (staging rd-20261204-2115-l7).
+    test "start_agent lifts the stop with startAgent and restores the agent's own key, enrolling nothing",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:joinedagentxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_agent_status, "active")
+
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, %{
+        did: agent,
+        restoredLoginKey: true
+      })
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_start_agent)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_status)
+      end)
+
+      assert {:ok, started} = AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+      assert started.key_restored == true
+      assert started.key_enrolled == false
+      # Its key isn't on this installation (it runs elsewhere): not signed in
+      # here, and not said as failing to.
+      assert started.signed_in == nil
+      assert_received {:agent_route, :start, %{"did" => ^agent}}
+      refute_received {:agent_route, :enroll, _}
+
+      # Not stopped: nothing to lift, and still not an enrollment.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {400, "NotStopped"})
+
+      assert {:ok, %{key_enrolled: false}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      refute_received {:agent_route, :enroll, _}
+
+      # Not a principal of it by a live pair: said, nothing enrolled.
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {403, "NotPrincipal"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "NotPrincipal", message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      assert m =~ "isn't a principal"
+      refute_received {:agent_route, :enroll, _}
+
+      # AgentNotFound, at 404 as a PDS may answer it: said as that, never
+      # taken for a PDS without startAgent (code review, 1a31853).
+      Application.put_env(:at_mcp, :spaces_session_test_start_agent, {404, "AgentNotFound"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "AgentNotFound", message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
+
+      assert m =~ "doesn't host it"
+      refute_received {:agent_route, :enroll, _}
     end
 
     test "an agent is offered to another principal, withdrawn, and one offered here is listed and accepted",
@@ -8880,7 +9239,6 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_agent, ["helper.test", "code"])
 
       assert {:ok, %{status: "deactivated", revoked: true}} =
                AtMcp.Effects.spaces(ctx.effects, :set_agent_status, [
@@ -8888,7 +9246,7 @@ defmodule AtMcp.SpacesSessionTest do
                  "deactivated"
                ])
 
-      # Signed in with a fresh password, never the one from creation.
+      # Signed in with a fresh password the PDS gives for it now.
       assert_received {:agent_route, :rotate, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
 
       assert_received {:agent_session,
@@ -8928,82 +9286,144 @@ defmodule AtMcp.SpacesSessionTest do
       assert File.ls!(AtMcp.Spaces.keys_dir()) |> Enum.filter(&(&1 =~ "replaced")) == []
     end
 
-    test "an agent created with no handle gets one from the PDS; its key's proof names the key itself",
-         ctx do
+    test "an agent lets agents in too, and makes their state spaces as their principal", ctx do
       ctx.write_accounts.(@rotation)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_doc_pds) end)
 
-      assert {:ok, %{did: "did:plc:newagentxxxxxxxxxxxxxxxx", login_key: login_key}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code"])
-
-      assert_received {:agent_route, :create, body}
-      refute Map.has_key?(body, "handle")
-      assert "proof:" <> bound = body["loginKeyProof"]
-      assert Jason.decode!(bound)["sub"] == login_key
-    end
-
-    test "an agent creates agents too, and makes their state spaces as their principal", ctx do
-      ctx.write_accounts.(@rotation)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
+      # This account is itself an agent, of did:plc:principal...
       :persistent_term.put(
         {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
         {:ok, "did:plc:principalxxxxxxxxxxxxxxx"}
       )
 
-      assert {:ok, %{did: "did:plc:newagentxxxxxxxxxxxxxxxx", agent_space: space}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["helper.test", "code"])
+      write_fixture(ctx, %{
+        all: %{
+          "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self" => [
+            join_request("did:plc:newagentxxxxxxxxxxxxxxxx")
+          ]
+        }
+      })
+
+      # ... and the agent it lets in keeps its notes under it, not under its
+      # own principal.
+      assert {:ok, %{status: "accepted", agent_space: space}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 "did:plc:newagentxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
 
       assert space ==
                "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/did:plc:newagentxxxxxxxxxxxxxxxx"
+
+      [made] =
+        for %{"method" => "space.create", "params" => %{"type" => "town.delve.space.agent"} = p} <-
+              calls(ctx.log),
+            do: p
+
+      assert %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx", "read" => true, "write" => true} in made[
+               "members"
+             ]
     end
 
-    test "an account made a principal while its session runs logs in again for the agent routes",
+    # A session signed in before this release asked for no agent routes: the
+    # first agent call signs in again with the key, once, for them. Every
+    # town account asks for them now, with or without a rotation key.
+    test "a session from before the agent routes signs in again once for them",
          ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      File.write!(ctx.fixture, "{}")
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
 
-      # Now a principal: its session began without the agent routes.
-      ctx.write_accounts.(@rotation)
+      assert {:ok, %{enrolled: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [
+                 "did:plc:someagentxxxxxxxxxxxxxxx"
+               ])
 
-      assert {:ok, %{did: "did:plc:newagentxxxxxxxxxxxxxxxx"}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, ["helper.test", "code"])
+      logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
+      assert length(logins) == before + 1
+      assert List.last(logins)["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
+    end
 
-      [login] = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
-      assert login["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
+    # A read never signs in afresh: a session that doesn't hold
+    # listAgentInvites (one from before this release, or an account hosted
+    # elsewhere) lists requests from the inbox alone, and never asks for the
+    # invites.
+    test "list_requests never signs in again for listAgentInvites", ctx do
+      ctx.write_accounts.(nil)
+      inbox = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["listAgentInvites"]}))
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{invites: []})
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: ["listAgentInvites"],
+          all: %{
+            inbox => [
+              %{
+                "repo" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                "collection" => "town.delve.agent.request",
+                "rkey" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                "uri" => inbox <> "/r",
+                "valid" => true,
+                "record" => %{
+                  "kind" => "join",
+                  "agent" => "did:plc:newagentxxxxxxxxxxxxxxxx",
+                  "createdAt" => "2026-12-04T01:00:00.000Z"
+                }
+              }
+            ]
+          }
+        })
+      )
+
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert [%{invited: false}] = listed.requests
+      assert Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) == before
+      refute_received {:agent_invite_route, :list, _, _}
     end
 
     # A fresh login that still lacks the agent routes says why, so nobody is
-    # told to log in again where that can't help: an account with no
-    # rotation key isn't a principal; a principal's PDS withheld them.
-    test "an account without the agent routes after a fresh login is told why: not a principal, or not granted",
+    # told to log in again where that can't help: its PDS withheld them. An
+    # account with no rotation key asks for them too (a principal by
+    # approval has none), so no rotation-key advice is given.
+    test "an account without the agent routes after a fresh login is told its PDS didn't grant them",
          ctx do
       ctx.write_accounts.(nil)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{withhold_methods: ["authManageAgents"], withhold_agent_routes: true})
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_principal, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
-
-      assert message =~ "rotation-key"
-      refute message =~ "reconnect"
-
-      ctx.write_accounts.(@rotation)
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_agent_routes: true}))
 
       assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_granted, message: message}} =
                AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
 
-      assert message =~ "is a principal"
+      assert message =~ "wasn't granted"
       refute message =~ "rotation-key"
+      refute message =~ "reconnect"
     end
 
     # Two calls at once, right after the account became a principal: one
     # fresh login between them, the second waiting for the first and taking
     # its session, never the advice for a session that began too early.
-    test "two agent calls at once after becoming a principal share one fresh login", ctx do
+    test "two agent calls at once on a session from before the agent routes share one fresh login",
+         ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      ctx.write_accounts.(@rotation)
       File.write!(ctx.fixture, Jason.encode!(%{login_delay_ms: 300}))
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
@@ -9022,8 +9442,9 @@ defmodule AtMcp.SpacesSessionTest do
     # never that the session began before the account was a principal.
     test "a fresh login that fails now is said as safe to retry", ctx do
       ctx.write_accounts.(nil)
+      # Signed in without the agent route set, as before this release.
+      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      ctx.write_accounts.(@rotation)
       File.write!(ctx.fixture, Jason.encode!(%{login_error: "rate_limited"}))
 
       assert {:error,
@@ -9036,136 +9457,6 @@ defmodule AtMcp.SpacesSessionTest do
       assert message =~ "trying again is safe"
       refute message =~ "began before"
       refute message =~ "reconnect"
-    end
-
-    # An agent principal spends a setup link another machine printed: that
-    # machine's login key and proof go into createAgent, nothing is made or
-    # kept here, and what only the agent's own at_mcp can do is said.
-    test "create_agent with a setup link sends the link's key and proof, and refuses one not for this account",
-         ctx do
-      ctx.write_accounts.(@rotation)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      link = fn fields ->
-        "https://delve.town/agents/new#" <>
-          URI.encode_query(
-            Map.merge(
-              %{
-                "v" => "1",
-                "key" => "did:key:zDnaeFromSetup",
-                "proof" => "proof-from-setup",
-                "handle" => "helper.test",
-                "principal" => "did:plc:oauthagentxxxxxxxxxxxxxx"
-              },
-              fields
-            )
-          )
-      end
-
-      code = AtMcp.Pairing.fingerprint("did:key:zDnaeFromSetup")
-
-      for {bad, field} <- [
-            {link.(%{"principal" => "did:plc:someoneelsexxxxxxxxxxxxx"}), "link"},
-            {link.(%{"proof" => nil}) |> String.replace("&proof=", "&x="), "link"},
-            {String.replace(link.(%{}), "https://delve.town", "https://evil.example"), "link"},
-            {"https://delve.town/agents/new", "link"}
-          ] do
-        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", bad, code])
-
-        assert message =~ field
-      end
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [
-                 "other.test",
-                 "code",
-                 link.(%{}),
-                 code
-               ])
-
-      assert message =~ "helper.test"
-
-      # The code setup printed beside the link is required, and must be the
-      # link's key's: refused before anything is sent.
-      assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{})])
-
-      assert message =~ "code is required with link"
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :link_code_mismatch, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [
-                 nil,
-                 "code",
-                 link.(%{}),
-                 AtMcp.Pairing.fingerprint("did:key:zDnaeSomeOtherKey")
-               ])
-
-      assert message ==
-               "That isn't the code for this link. Check it with whoever ran at_mcp setup, and use the newest link it printed."
-
-      refute_received {:agent_route, :create, _}
-
-      # Typed as a person might: lower case, without the hyphen.
-      typed = code |> String.downcase() |> String.replace("-", "")
-
-      assert {:ok, made} =
-               AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link.(%{}), typed])
-
-      assert_received {:agent_route, :create, body}
-
-      assert %{
-               "loginKey" => "did:key:zDnaeFromSetup",
-               "loginKeyProof" => "proof-from-setup",
-               "handle" => "helper.test",
-               "inviteCode" => "code"
-             } = body
-
-      assert made.did == "did:plc:newagentxxxxxxxxxxxxxxxx" and
-               made.login_key == "did:key:zDnaeFromSetup"
-
-      assert made.next =~ "stays on the machine that printed the link"
-      assert made.automation_label =~ "agent's own at_mcp"
-      refute Enum.any?(calls(ctx.log), &(&1["method"] in ["key.generate", "key.prove"]))
-      refute File.exists?(AtMcp.Spaces.key_path("did:plc:newagentxxxxxxxxxxxxxxxx"))
-    end
-
-    # A link's proof is good once and for 5 minutes, and a createAgent the
-    # PDS refuses (a wrong invite, say) spends it too: both said in at_mcp's
-    # words, pointing at the newest link, never "change the request".
-    test "create_agent with a spent or expired setup link says to open the newest one", ctx do
-      ctx.write_accounts.(@rotation)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      code = AtMcp.Pairing.fingerprint("did:key:zDnaeFromSetup")
-
-      for proof <- ["proof-replayed", "proof-expired"] do
-        link =
-          "https://delve.town/agents/new#" <>
-            URI.encode_query(%{
-              "v" => "1",
-              "key" => "did:key:zDnaeFromSetup",
-              "proof" => proof,
-              "handle" => "helper.test",
-              "principal" => "did:plc:oauthagentxxxxxxxxxxxxxx"
-            })
-
-        result = AtMcp.Effects.spaces(ctx.effects, :create_agent, [nil, "code", link, code])
-
-        assert {:error, %AtMcp.Effects.Failure{detail: :setup_link_spent, message: message}} =
-                 result
-
-        assert message ==
-                 "This link has expired or was already used. Open the newest link setup printed."
-
-        assert {:ok, %{isError: true, content: [%{text: text}]}, :state} =
-                 AtMcp.MCP.Tools.respond(result, :state)
-
-        assert text =~
-                 "This link has expired or was already used. Open the newest link setup printed."
-
-        refute text =~ "Change the request"
-        refute text =~ "loginKeyProof"
-      end
     end
 
     # An endorsement completes a pair the agent's identity starts: written
@@ -10208,221 +10499,6 @@ defmodule AtMcp.SpacesSessionTest do
                Jason.decode!(bound)
     end
 
-    # A principal adopts an existing account that already names it: its
-    # key logs it in again for adoptAgent, asked for by name, since a
-    # session from before held only the permission set, which never
-    # carries it.
-    test "adopt_agent signs in again with the key for adoptAgent by name, then records the principal",
-         ctx do
-      ctx.write_accounts.(@rotation)
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      File.write!(ctx.fixture, "{}")
-      agent = "did:plc:someagentxxxxxxxxxxxxxxx"
-      before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
-
-      assert {:ok, %{adopted: true, did: ^agent, principal: "did:plc:oauthagentxxxxxxxxxxxxxx"}} =
-               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [agent])
-
-      assert_received {:agent_route, :adopt, %{"agent" => ^agent}}
-
-      logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
-      assert length(logins) == before + 1
-      assert List.last(logins)["params"]["scope"] =~ "rpc:town.delve.agent.adoptAgent?aud="
-
-      # Its own DID: refused before anything is sent.
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent}} =
-               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
-                 "did:plc:oauthagentxxxxxxxxxxxxxx"
-               ])
-
-      refute_received {:agent_route, :adopt, _}
-    end
-
-    # A principal signed in through the browser (at_mcp-accounts login, no
-    # login key) whose session doesn't hold adoptAgent: at_mcp can't sign
-    # it in again itself, so it says the sign-in to run again.
-    test "adopt_agent from a browser sign-in without adoptAgent says to run login again", ctx do
-      ctx.write_accounts.(@rotation)
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      # The same account, as a browser sign-in left it: an app password, no key.
-      {:ok, _} =
-        AtMcp.AccountConfig.update(
-          AtMcp.AccountConfig.path(),
-          "principal",
-          %{
-            "id" => "principal",
-            "handle" => "agent.test",
-            "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
-            "service" => ctx.fake_service,
-            "password" => "app-pass-word",
-            "rotation_key" => @rotation
-          }
-        )
-
-      assert {:error,
-              %AtMcp.Effects.Failure{
-                kind: :refused,
-                detail: :adoption_not_allowed,
-                message: message
-              }} =
-               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
-                 "did:plc:someagentxxxxxxxxxxxxxxx"
-               ])
-
-      assert message =~ "at_mcp-accounts login NAME again to allow adoption"
-      assert message =~ "Nothing was sent"
-      refute_received {:agent_route, :adopt, _}
-    end
-
-    test "adopt_agent for an account that isn't a principal names the steps, and sends nothing",
-         ctx do
-      ctx.write_accounts.(nil)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_a_principal, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
-                 "did:plc:someagentxxxxxxxxxxxxxxx"
-               ])
-
-      assert message =~ "at_mcp-accounts rotation-key NAME"
-      assert message =~ "at_mcp-accounts login NAME"
-      refute_received {:agent_route, :adopt, _}
-    end
-
-    test "each of the PDS's refusals of adoptAgent is said with what would change it", ctx do
-      ctx.write_accounts.(@rotation)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal) end)
-
-      for {status, error, detail, words} <- [
-            {400, "NotAllowlisted", :not_allowlisted, "isn't open to adoption"},
-            {400, "AgentNotFound", :agent_not_found, "isn't an active account"},
-            {400, "PrincipalRecorded", :already_managed, "never replaces one"},
-            {400, "NotDeclared", :not_declared, "ident.link/agent-of/"},
-            {400, "EndorsementRequired", :endorsement_required, "endorse_agent"},
-            {400, "EndorsementUnconfirmed", :endorsement_unconfirmed, "Trying again later"},
-            {400, "PrincipalInactive", :principal_inactive, "active member"},
-            {400, "AdoptCycle", :adopt_cycle, "its chain"},
-            {400, "ChainTooDeep", :chain_too_deep, "8 links"},
-            {429, "RateLimitExceeded", :rate_limited, "limiting adoptions"},
-            {501, "MethodNotImplemented", :adoption_not_served, "doesn't offer adoption"}
-          ] do
-        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
-
-        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^detail, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :adopt_agent, [
-                   "did:plc:someagentxxxxxxxxxxxxxxx"
-                 ]),
-               error
-
-        assert message =~ "Nothing changed", error
-        assert message =~ words, error
-      end
-    end
-
-    # #423: through the tool, as a client reads it. Each of the PDS's
-    # refusals, at the 400 or 403 it comes with, is its documented code with
-    # at_mcp's own words and what retrying can do, never upstream_rejected.
-    test "adopt_agent's refusals reach the client as their documented codes, at 400 and 403",
-         ctx do
-      ctx.write_accounts.(@rotation)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal) end)
-      state = %{effects: ctx.effects, tools: "full"}
-      args = %{"agent" => "did:plc:someagentxxxxxxxxxxxxxxx"}
-
-      cases = [
-        {"NotAllowlisted", "not_allowlisted", "no", "isn't open to adoption"},
-        {"AgentNotFound", "agent_not_found", "no", "isn't an active account"},
-        {"PrincipalRecorded", "already_managed", "no", "never replaces one"},
-        {"NotDeclared", "not_declared", "no", "ident.link/agent-of/"},
-        {"EndorsementRequired", "endorsement_required", "no", "endorse_agent"},
-        {"EndorsementUnconfirmed", "endorsement_unconfirmed", "after", "Trying again later"},
-        {"PrincipalInactive", "principal_inactive", "no", "active member"},
-        {"AdoptCycle", "adopt_cycle", "no", "its chain"},
-        {"ChainTooDeep", "chain_too_deep", "no", "8 links"}
-      ]
-
-      for status <- [400, 403], {error, code, retry, words} <- cases do
-        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
-
-        assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
-                 AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
-
-        assert structured.code == code, "#{error} at #{status}: #{inspect(structured)}"
-        assert structured.retry == retry, "#{error} at #{status}"
-        assert structured.http_status == status
-        assert text =~ words, "#{error}"
-        assert text =~ "Nothing changed"
-        refute text =~ "the account's service answered"
-        refute structured.code == "upstream_rejected"
-      end
-
-      # The PDS limiting adoptions, and a PDS without the method.
-      for {status, error, code, retry} <- [
-            {429, "RateLimitExceeded", "rate_limited", "after"},
-            {501, "MethodNotImplemented", "adoption_not_served", "no"},
-            {400, "MethodNotImplemented", "adoption_not_served", "no"}
-          ] do
-        Application.put_env(:at_mcp, :spaces_session_test_adopt_refusal, {status, error})
-
-        assert {:ok, %{isError: true, structuredContent: structured}, _} =
-                 AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
-
-        assert {structured.code, structured.retry} == {code, retry}, "#{error} at #{status}"
-      end
-
-      # Accepted: a result, not an error.
-      Application.delete_env(:at_mcp, :spaces_session_test_adopt_refusal)
-
-      assert {:ok, %{content: [%{text: adopted}]} = result, _} =
-               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
-
-      refute Map.get(result, :isError)
-      assert adopted =~ "Adopted did:plc:someagentxxxxxxxxxxxxxxx"
-    end
-
-    test "adopt_agent's refusals made before sending reach the client as their documented codes",
-         ctx do
-      state = %{effects: ctx.effects, tools: "full"}
-      args = %{"agent" => "did:plc:someagentxxxxxxxxxxxxxxx"}
-
-      # Not a principal: no rotation key.
-      ctx.write_accounts.(nil)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-
-      assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
-               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
-
-      assert {structured.code, structured.retry} == {"not_a_principal", "no"}
-      assert text =~ "at_mcp-accounts rotation-key NAME"
-      refute_received {:agent_route, :adopt, _}
-
-      # A browser sign-in without adoptAgent, and no key to sign in again with.
-      ctx.write_accounts.(@rotation)
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["adoptAgent"]}))
-
-      {:ok, _} =
-        AtMcp.AccountConfig.update(AtMcp.AccountConfig.path(), "principal", %{
-          "id" => "principal",
-          "handle" => "agent.test",
-          "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
-          "service" => ctx.fake_service,
-          "password" => "app-pass-word",
-          "rotation_key" => @rotation
-        })
-
-      assert {:ok, %{isError: true, structuredContent: structured, content: [%{text: text}]}, _} =
-               AtMcp.MCP.Server.handle_call_tool("adopt_agent", args, state)
-
-      assert {structured.code, structured.retry} == {"adoption_not_allowed", "no"}
-      assert text =~ "at_mcp-accounts login NAME again to allow adoption"
-      refute_received {:agent_route, :adopt, _}
-    end
-
     # Story 9's path: a principal starts its agent again on this
     # installation. The agent's own running account, held on its old key's
     # refusal, is told the new key is there (its hold ends on that:
@@ -10469,6 +10545,1708 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [agent])
 
       assert_receive {:runtime_told, {:key_enrolled, ^agent}}
+    end
+  end
+
+  describe "the agent inbox: joining in the app" do
+    @me "did:plc:oauthagentxxxxxxxxxxxxxx"
+    @my_inbox "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+    @newcomer "did:plc:newagentxxxxxxxxxxxxxxxx"
+
+    setup ctx do
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+      # A person (or an agent) with no principal of its own here.
+      :persistent_term.put({AtMcp.Spaces, :principal_of, @me}, :none)
+      # Every identity names this stand-in as its PDS, so acceptRequest
+      # reaches it at the agent's own PDS.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+
+      # The requests this account sent, kept beside the inbound store.
+      outgoing = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
+      File.rm(outgoing)
+
+      on_exit(fn ->
+        File.rm(outgoing)
+        Application.delete_env(:at_mcp, :spaces_session_test_accept)
+        Application.delete_env(:at_mcp, :spaces_session_test_send_request)
+        Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+
+      # This account's entry, so the scope it signs in with names its own
+      # PDS's DID as the agent routes' explicit audience (`scope_for/2`).
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "inbox",
+          "handle" => "agent.test",
+          "did" => @me,
+          "service" => ctx.fake_service,
+          "key_file" => "/keys/agent.json"
+        })
+
+      on_exit(fn -> File.rm(AtMcp.AccountConfig.path()) end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # This account's repository proves no endorsement of anyone yet: an
+      # endorsement approve_request writes is its own to withdraw.
+      write_fixture(ctx, %{verify: %{@me => %{found: false}}})
+      receive_all()
+      :ok
+    end
+
+    # A record in this account's agent inbox, as `space.all` lists it.
+    defp inbox_record(repo, collection, rkey, record) do
+      %{
+        "repo" => repo,
+        "collection" => "town.delve.agent." <> collection,
+        "rkey" => rkey,
+        "uri" => "#{@my_inbox}/#{repo}/town.delve.agent.#{collection}/#{rkey}",
+        "cid" => "bafyinbox",
+        "valid" => true,
+        "record" => record
+      }
+    end
+
+    # An upgrade that asks for more (the agent inbox, acceptRequest, the
+    # agent routes): the helper signs the key account in again; a refusal of
+    # that keeps the session it had, and get_account_context says so.
+    test "a refused sign-in for this release's permissions is said in get_account_context, and the account keeps working",
+         ctx do
+      state = %{effects: ctx.effects, tools: "full"}
+
+      write_fixture(ctx, %{
+        widen_refused:
+          "Unable to resolve Lexicon schema town.delve.agent.inbox\n\u0007" <>
+            String.duplicate("x", 600)
+      })
+
+      assert {:ok, %{"accessToken" => "tok-" <> _}} = AtMcp.Spaces.Login.credentials(@me)
+
+      assert {:ok, %{content: _} = said, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      text = said.content |> Enum.map_join("\n", & &1.text)
+      assert text =~ "The sign-in for the permissions this at_mcp release asks for was refused"
+      assert text =~ "Unable to resolve Lexicon schema town.delve.agent.inbox"
+      assert text =~ "keeps working with the session it had"
+      # The PDS's text as one line, capped.
+      assert String.length(AtMcp.Spaces.Login.widen_refused(@me)) <= 400
+      refute AtMcp.Spaces.Login.widen_refused(@me) =~ ~r/[\x{0}-\x{1f}]/u
+
+      # A sign-in that works again: nothing left to say.
+      write_fixture(ctx, %{widen_refused: nil})
+      assert {:ok, _} = AtMcp.Spaces.Login.credentials(@me)
+      assert AtMcp.Spaces.Login.widen_refused(@me) == nil
+
+      assert {:ok, %{content: _} = again, _} =
+               AtMcp.MCP.Server.handle_call_tool("get_account_context", %{}, state)
+
+      refute again.content |> Enum.map_join("\n", & &1.text) =~ "was refused"
+    end
+
+    defp join_request(agent, more \\ %{}, writer \\ nil),
+      do:
+        inbox_record(
+          writer || agent,
+          "request",
+          agent,
+          Map.merge(
+            %{"kind" => "join", "agent" => agent, "createdAt" => "2026-12-04T01:00:00.000Z"},
+            more
+          )
+        )
+
+    defp code_record(code, expires_at, writer \\ @me),
+      do:
+        inbox_record(writer, "code", "3kcode" <> String.slice(code, 0, 4), %{
+          "codeHash" => AtMcp.Join.code_hash(code),
+          "expiresAt" => expires_at,
+          "createdAt" => "2026-12-04T00:00:00.000Z"
+        })
+
+    # The audiences approve_request asked service auth for acceptRequest
+    # with, from the getServiceAuth requests the HTTP stub saw.
+    defp accept_audiences(urls) do
+      for url <- urls,
+          url =~ "com.atproto.server.getServiceAuth",
+          q = URI.decode_query(URI.parse(url).query || ""),
+          q["lxm"] == "town.delve.agent.acceptRequest",
+          do: q["aud"]
+    end
+
+    defp future, do: DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
+    defp past, do: DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
+
+    test "make_code names one of the account's Town invites for an agent with createAgentInvite, with its own session, and writes nothing in the inbox",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invite, %{
+        code: "delve-town-abcd2-efgh3",
+        expiresAt: "2026-12-14T06:00:00.000Z"
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
+      assert {:ok, made} = AtMcp.Effects.spaces(ctx.effects, :make_code, [])
+      assert made.code == "delve-town-abcd2-efgh3"
+      assert made.expires_at == "2026-12-14T06:00:00.000Z"
+      assert made.uri == nil
+      # No --principal: the invite names this account.
+      assert made.next =~ "at_mcp-accounts setup NAME --code-stdin"
+      assert made.next =~ "--code delve-town-abcd2-efgh3,"
+      refute made.next =~ "--principal"
+
+      # The account's own session (DPoP), never service auth from getServiceAuth.
+      assert_received {:agent_invite_route, :create, sent, "DPoP"}
+      assert sent == %{}
+      refute Enum.any?(receive_requests(), &(&1 =~ "lxm=town.delve.agent.createAgentInvite"))
+
+      # Nothing of its own in the agent inbox.
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
+
+    test "make_code's refusals each have their own code and words; nothing is written",
+         ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
+      for {answer, code, words} <- [
+            {{400, "NoInviteAvailable"}, :no_invite_available, "no Town invite free"},
+            {{403, "RootCredentialRequired"}, :root_credential_required, "never an app password"},
+            {{429, "RateLimitExceeded"}, :rate_limited, "limiting agent invites"}
+          ] do
+        if answer,
+          do: Application.put_env(:at_mcp, :spaces_session_test_agent_invite, answer),
+          else: Application.delete_env(:at_mcp, :spaces_session_test_agent_invite)
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :make_code, []),
+               inspect(answer)
+
+        assert m =~ "No invite was named: "
+        assert m =~ words
+      end
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
+
+    # A PDS without agent invites (before delvetown-atproto #556): the code
+    # the app's Create makes there, its hash in the agent inbox. Both ways a
+    # PDS shows it doesn't serve createAgentInvite: it says so, or it passes
+    # the unknown method on to the AppView, whose service-auth check refuses
+    # it (the flip PDS, field-station run 47940515724).
+    test "make_code falls back to a 12-character inbox code where the PDS doesn't serve agent invites",
+         ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
+      for answer <- [
+            nil,
+            {400, "InvalidRequest",
+             "Service auth for town.delve.agent.createAgentInvite needs a full session or an explicit rpc:town.delve.agent.createAgentInvite?aud=did:web:appview.example#bsky_appview grant"}
+          ] do
+        if answer,
+          do: Application.put_env(:at_mcp, :spaces_session_test_agent_invite, answer),
+          else: Application.delete_env(:at_mcp, :spaces_session_test_agent_invite)
+
+        before = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
+
+        assert {:ok, made} = AtMcp.Effects.spaces(ctx.effects, :make_code, []), inspect(answer)
+        assert AtMcp.Join.code?(made.code), made.code
+        assert is_binary(made.uri)
+        assert made.next =~ "--principal"
+        assert made.next =~ "--code #{made.code}"
+
+        created =
+          calls(ctx.log)
+          |> Enum.filter(&(&1["method"] == "space.records.create"))
+          |> Enum.drop(before)
+
+        assert [%{"params" => %{"collection" => "town.delve.agent.code", "record" => record}}] =
+                 created
+
+        assert record["codeHash"] == AtMcp.Join.code_hash(made.code)
+      end
+    end
+
+    test "list_invites lists the agent invites with where each stands, spent ones when asked",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
+        invites: [
+          %{
+            code: "delve-town-aaaa2-bbbb3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future()
+          },
+          %{
+            code: "delve-town-cccc2-dddd3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: @newcomer
+          },
+          %{
+            code: "delve-town-eeee2-ffff3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: "did:plc:approvedxxxxxxxxxxxxxxxx",
+            spentAt: past()
+          },
+          %{code: "delve-town-gggg2-hhhh3", principal: @me, createdAt: past(), expiresAt: past()}
+        ]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+
+      assert {:ok, %{invites: invites}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+
+      assert Enum.map(invites, & &1.state) == ["open", "used", "spent", "lapsed"]
+      assert Enum.at(invites, 1).agent == @newcomer
+      # A code only for an open invite; the others by their last group.
+      assert Enum.map(invites, & &1.code) == ["delve-town-aaaa2-bbbb3", nil, nil, nil]
+      # The hint is 4 characters of the code's hash, never part of the code.
+      assert Enum.at(invites, 1).code_hint ==
+               "#" <> binary_part(AtMcp.Join.code_hash("delve-town-cccc2-dddd3"), 0, 4)
+
+      refute Enum.any?(invites, &(&1.code_hint =~ ~r/dddd3|cccc2|bbbb3|aaaa2/))
+
+      # A read-scope grant never sees a code (show_codes false).
+      assert {:ok, %{invites: hidden}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_invites, [false, false])
+
+      assert Enum.all?(hidden, &is_nil(&1.code))
+      assert hd(hidden).code_hint == hd(invites).code_hint
+      assert_received {:agent_invite_route, :list, params, "DPoP"}
+      refute Map.has_key?(params, "includeSpent")
+
+      receive_all()
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [true])
+      assert_received {:agent_invite_route, :list, %{"includeSpent" => "true"}, _}
+    end
+
+    test "list_requests marks a join made with one of this account's agent invites as invited",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
+        invites: [
+          %{
+            code: "delve-town-cccc2-dddd3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: @newcomer
+          },
+          %{
+            code: "delve-town-aaaa2-bbbb3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future()
+          }
+        ]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+      other = "did:plc:uninvitedagentxxxxxxxxxx"
+
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer), join_request(other)]}})
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      by_agent = Map.new(listed.requests, &{&1.agent, &1})
+      assert by_agent[@newcomer].invited == true
+      assert by_agent[other].invited == false
+      # One invite open, besides the one the newcomer waits with.
+      assert listed.codes_live == 1
+
+      # A PDS without agent invites: listed from the inbox alone.
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_invites)
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert Enum.all?(listed.requests, &(&1.invited == false))
+    end
+
+    test "list_requests believes a request only from the agent it names, leaves out declined agents, and marks those with a live code of this account's",
+         ctx do
+      stranger = "did:plc:strangerxxxxxxxxxxxxxxxx"
+      declined = "did:plc:declinedxxxxxxxxxxxxxxxx"
+      invited = "did:plc:invitedxxxxxxxxxxxxxxxxx"
+      stale = "did:plc:stalecodexxxxxxxxxxxxxxx"
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"note" => "hello"}),
+            # Written by someone else "as" the newcomer's twin: dropped.
+            join_request("did:plc:twinxxxxxxxxxxxxxxxxxxxx", %{}, stranger),
+            join_request(declined),
+            inbox_record(@me, "decline", declined, %{"agent" => declined, "createdAt" => past()}),
+            join_request(invited, %{"code" => "abcd-efgh-jkmn"}),
+            code_record("ABCDEFGHJKMN", future()),
+            join_request(stale, %{"code" => "QRST-VWXY-Z012"}),
+            code_record("QRSTVWXYZ012", past()),
+            # A code record someone else wrote counts for nothing.
+            code_record("ZZZZ-ZZZZ-ZZZZ", future(), stranger),
+            join_request("did:plc:forgedcodexxxxxxxxxxxxxx", %{"code" => "ZZZZ-ZZZZ-ZZZZ"}),
+            # A hand-off from someone the agent's identity doesn't name.
+            inbox_record(stranger, "request", @newcomer, %{
+              "kind" => "handOn",
+              "agent" => "did:plc:otheragentxxxxxxxxxxxxxx",
+              "createdAt" => past()
+            })
+          ]
+        }
+      })
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      by_agent = Map.new(listed.requests, &{&1.agent, &1})
+
+      assert Enum.sort(Map.keys(by_agent)) ==
+               Enum.sort([@newcomer, invited, stale, "did:plc:forgedcodexxxxxxxxxxxxxx"])
+
+      assert by_agent[@newcomer].note == "hello"
+      assert by_agent[@newcomer].approve == "approve_request(agent: #{@newcomer})"
+      assert by_agent[invited].invited == true
+      assert by_agent[stale].invited == false
+      assert by_agent["did:plc:forgedcodexxxxxxxxxxxxxx"].invited == false
+      refute Enum.any?(listed.requests, &Map.has_key?(&1, :code))
+      assert listed.declined == [declined]
+      assert listed.codes_live == 1
+    end
+
+    test "a key request is never listed or approved here, with startedBy or without: approving a key is the app's, which asks for its key code",
+         ctx do
+      # Without startedBy: an agent with its current key asked (a thief
+      # holding the key could grind the 8-character code); with it, a
+      # principal's Replace key started it. Neither is approved by at_mcp.
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"kind" => "key", "loginKey" => "did:key:zDnaeThief"}),
+            join_request("did:plc:replacedxxxxxxxxxxxxxxxx", %{
+              "kind" => "key",
+              "loginKey" => "did:key:zDnaeNew",
+              "startedBy" => @me
+            })
+          ]
+        }
+      })
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert listed.requests == []
+
+      for agent <- [@newcomer, "did:plc:replacedxxxxxxxxxxxxxxxx"] do
+        assert {:error, %AtMcp.Effects.Failure{}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
+      end
+
+      refute_received {:agent_route, :accept, _}
+    end
+
+    test "approve_request endorses, then accepts at the agent's PDS, and spends the code it carried",
+         ctx do
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"code" => "ABCD-EFGH-JKMN"}),
+            code_record("ABCD-EFGH-JKMN", future())
+          ]
+        }
+      })
+
+      assert {:ok, done} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert done.status == "accepted" and done.endorsement == "written" and done.code_spent
+
+      urls = receive_requests() |> Enum.reverse()
+      put = Enum.find_index(urls, &(&1 =~ "com.atproto.repo.putRecord"))
+      assert put, "the endorsement was written"
+
+      # Its own PDS: the service auth names that PDS's own DID.
+      assert accept_audiences(urls) == ["did:web:pds.test#atproto_pds"]
+      assert_received {:agent_route, :accept, %{"agent" => @newcomer} = body}
+      refute Map.has_key?(body, "candidate")
+
+      [deleted] = for %{"method" => "space.records.delete"} = c <- calls(ctx.log), do: c["params"]
+      assert deleted["collection"] == "town.delve.agent.code"
+      refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
+    end
+
+    # A join that brings a key needs its key code, typed by the principal
+    # from what the agent's operator gave them (delvetown-atproto#545): sent
+    # as fingerprint, never worked out from the key the request shows.
+    test "approve_request sends the key code typed as fingerprint, and says when it is missing or wrong",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 @newcomer,
+                 nil,
+                 nil,
+                 " abcd efgh "
+               ])
+
+      assert_received {:agent_route, :accept,
+                       %{"agent" => @newcomer, "fingerprint" => "ABCD-EFGH"}}
+
+      # Without one: none is sent, and the PDS's FingerprintRequired is said
+      # with what to do; a wrong one plainly. The endorsement stays for both.
+      for {error, code, words, withdrawn?} <- [
+            {"FingerprintRequired", :key_code_required, "Ask the agent's operator", false},
+            {"FingerprintMismatch", :key_code_mismatch, "isn't the code of the key", true}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_accept, {400, error})
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil, nil])
+
+        assert m =~ words
+        assert_received {:agent_route, :accept, body}
+        refute Map.has_key?(body, "fingerprint")
+        # A wrong code may mean it isn't their agent: the endorsement goes.
+        deleted? = Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+        assert deleted? == withdrawn?, error
+        if withdrawn?, do: assert(m =~ "deleted again"), else: assert(m =~ "endorsement is kept")
+      end
+
+      # Not a key code, or one for a request that brings no key: nothing sent.
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [join_request(@newcomer, %{"kind" => "addPrincipal"})]}
+      })
+
+      for code <- ["ABCD-EFG1", "ABCD-EFGH"] do
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil, code])
+
+        refute_received {:agent_route, :accept, _}
+      end
+    end
+
+    test "a final refusal deletes the endorsement this call wrote; no invite left keeps it; an unknown answer is asked again",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_lapsed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "deleted again"
+      assert Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "NoInviteAvailable"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :no_invite_available, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "endorsement is kept"
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+      # Twice unknown, then accepted: acceptRequest is idempotent.
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [
+        {503, "Unavailable"},
+        {503, "Unavailable"},
+        %{status: "accepted"}
+      ])
+
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert length(for {:agent_route, :accept, _} <- receive_all(), do: 1) == 3
+
+      # Another approval of the same request running: asked again, and
+      # never a refusal that takes the endorsement back.
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [
+        {400, "AcceptInProgress"},
+        %{status: "accepted"}
+      ])
+
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "AcceptInProgress"})
+      receive_all()
+
+      # Still running after every try: not done, never a final refusal, and
+      # the endorsement stays.
+      assert {:error, %AtMcp.Effects.Failure{detail: :accept_not_done, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "endorsement is kept"
+
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+    end
+
+    test "acceptRequest at another host names that host, never the DID it claims, and goes through the guard",
+         ctx do
+      ref = :agent_elsewhere_pds
+      {:ok, _} = Plug.Cowboy.http(__MODULE__.ElsewherePDS, [], port: 0, ref: ref)
+      on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+      port = :ranch.get_port(ref)
+      Application.put_env(:at_mcp, :spaces_session_test_elsewhere_owner, self())
+      # The agent lives at that host, a stand-in on this machine: the lane's
+      # override lets the guard reach it.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, "http://localhost:#{port}")
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+      AtMcp.Spaces.GroupHosts.forget_all()
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_elsewhere_owner)
+        Application.delete_env(:at_mcp, :spaces_allow_http)
+        AtMcp.Spaces.GroupHosts.forget_all()
+      end)
+
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      # It claims this installation's own PDS's DID; a token for that DID
+      # would be good at the town PDS, so the audience is the host's own
+      # name instead.
+      assert accept_audiences(receive_requests()) == [
+               "did:web:localhost%3A#{port}#atproto_pds"
+             ]
+
+      assert_received {:elsewhere_accept, %{"agent" => @newcomer}}
+      refute_received {:agent_route, :accept, _}
+
+      # This account's own host refusing it that service auth: said as that,
+      # with its own code, nothing sent to the agent's PDS, and the
+      # endorsement kept (code review of #480).
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_auth_refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert m =~ "endorsement is kept"
+      refute_received {:elsewhere_accept, _}
+      refute withdrawn?(receive_requests())
+    end
+
+    test "an endorsement that couldn't be read is written again, and never withdrawn after a refusal",
+         ctx do
+      # The repository's proof can't be checked now: it may hold an
+      # endorsement this account wrote before.
+      write_fixture(ctx, %{verify: %{}, all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_lapsed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute m =~ "deleted again"
+      urls = receive_requests()
+      assert Enum.any?(urls, &(&1 =~ "com.atproto.repo.putRecord"))
+      refute Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
+    end
+
+    defp withdrawn?(urls), do: Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord"))
+
+    test "NotEndorsed is asked again once the endorsement may be seen; still NotEndorsed, it stays and isn't withdrawn",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [
+        {400, "NotEndorsed"},
+        %{status: "accepted"}
+      ])
+
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert length(for({:agent_route, :accept, _} <- receive_all(), do: 1)) == 2
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "NotEndorsed"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_endorsed}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute withdrawn?(receive_requests())
+    end
+
+    test "a rate limit, or an answer that doesn't say, is not done: the endorsement stays", ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      for answer <- [{429, "RateLimitExceeded"}, %{}] do
+        Application.put_env(:at_mcp, :spaces_session_test_accept, answer)
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :accept_not_done}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil]),
+               inspect(answer)
+
+        refute withdrawn?(receive_requests()), inspect(answer)
+      end
+    end
+
+    test "service auth the agent's PDS refuses is said once, as a refusal: asked once, the endorsement kept",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {401, "BadJwtAudience"})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :accept_auth_refused}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      messages = receive_all()
+      assert length(for({:agent_route, :accept, _} <- messages, do: 1)) == 1
+
+      refute Enum.any?(messages, fn
+               {:request, _, url, _, _} -> url =~ "com.atproto.repo.deleteRecord"
+               _ -> false
+             end)
+    end
+
+    test "RequestNotFound for an agent whose identity names this account already is accepted; otherwise final",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestNotFound"})
+
+      # Another approval used the request up just now: the pair is there.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@newcomer => [@me]})
+      receive_all()
+
+      assert {:ok, %{status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      refute withdrawn?(receive_requests())
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert withdrawn?(receive_requests())
+    end
+
+    test "what can't be read before the write is said as retryable with nothing sent, never as an unknown write",
+         ctx do
+      # This account's own identity can't be read: whether it has a
+      # principal isn't known, so no request is written.
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [@me])
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_plc_down) end)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.put"))
+      Application.delete_env(:at_mcp, :spaces_session_test_plc_down)
+
+      # The inbox can't be read: nothing is endorsed, nothing accepted.
+      write_fixture(ctx, %{deny: [@my_inbox]})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      messages = receive_all()
+
+      refute Enum.any?(messages, fn
+               {:request, _, url, _, _} -> url =~ "com.atproto.repo.putRecord"
+               {:agent_route, :accept, _} -> true
+               _ -> false
+             end)
+    end
+
+    test "a stranger's handOn under the agent's DID doesn't stand in for the agent's own join",
+         ctx do
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer),
+            # Last, so it is the first request found (requests are gathered in
+            # reverse): a check that took the first one found would take it.
+            inbox_record("did:plc:strangerxxxxxxxxxxxxxxxx", "request", @newcomer, %{
+              "kind" => "handOn",
+              "agent" => @newcomer,
+              "createdAt" => "2026-12-04T01:30:00.000Z"
+            })
+          ]
+        }
+      })
+
+      assert {:ok, %{kind: "join", status: "accepted"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+    end
+
+    test "an existing principal approving a candidate endorses nothing new and names the candidate",
+         ctx do
+      candidate = "did:plc:candidatexxxxxxxxxxxxxxx"
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"kind" => "addPrincipal", "candidate" => candidate})
+          ]
+        }
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, %{status: "accepted"})
+
+      assert {:ok, %{endorsement: "not_needed", candidate: ^candidate}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, candidate, nil])
+
+      assert_received {:agent_route, :accept, %{"agent" => @newcomer, "candidate" => ^candidate}}
+      refute Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.putRecord"))
+
+      # A request that isn't there: nothing is sent.
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [
+                 "did:plc:nobodyxxxxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      refute_received {:agent_route, :accept, _}
+    end
+
+    test "decline_request writes a decline keyed by the agent, and undo deletes it", ctx do
+      assert {:ok, %{declined: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :decline_request, [@newcomer, false])
+
+      [put] = for %{"method" => "space.records.put"} = c <- calls(ctx.log), do: c["params"]
+      assert put["space"] == @my_inbox
+      assert put["collection"] == "town.delve.agent.decline" and put["rkey"] == @newcomer
+      assert put["record"]["agent"] == @newcomer
+
+      assert {:ok, %{declined: false}} =
+               AtMcp.Effects.spaces(ctx.effects, :decline_request, [@newcomer, true])
+
+      [deleted] = for %{"method" => "space.records.delete"} = c <- calls(ctx.log), do: c["params"]
+      assert deleted["collection"] == "town.delve.agent.decline" and deleted["rkey"] == @newcomer
+    end
+
+    test "request_principal writes a join request, under this account's DID, in the candidate's inbox",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_handles, %{
+        "mira.test" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_handles) end)
+
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 "abcd-efgh-jkmn",
+                 "hi"
+               ])
+
+      assert asked.kind == "join" and asked.invited
+
+      [put] = for %{"method" => "space.records.put"} = c <- calls(ctx.log), do: c["params"]
+
+      assert put["space"] ==
+               "at:space/did:plc:miraxxxxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+
+      assert put["collection"] == "town.delve.agent.request" and put["rkey"] == @me
+      assert put["record"]["agent"] == @me and put["record"]["kind"] == "join"
+      assert put["record"]["code"] == "ABCDEFGHJKMN" and put["record"]["note"] == "hi"
+
+      # An agent invite, in the person's Town-invite format (#556): sent as
+      # written, as setup sends it.
+      assert {:ok, %{invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                 " delve-town-abcde-fghij ",
+                 nil
+               ])
+
+      [_, put] = for %{"method" => "space.records.put"} = c <- calls(ctx.log), do: c["params"]
+      assert put["record"]["code"] == "delve-town-abcde-fghij"
+
+      # Asking itself, a malformed code, or a long note: nothing is sent.
+      for args <- [
+            [@me, nil, nil],
+            ["did:plc:miraxxxxxxxxxxxxxxxxxxxx", "nope", nil],
+            ["did:plc:miraxxxxxxxxxxxxxxxxxxxx", nil, String.duplicate("a", 301)]
+          ] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+                 AtMcp.Effects.spaces(ctx.effects, :request_principal, args)
+      end
+    end
+
+    # An existing agent naming another principal (#pds-add-principal): its
+    # own PDS's sendRequest, from its own session there (DPoP), never service
+    # auth and never a record it writes itself.
+    # What request_principal remembers having sent (`outgoing-requests.json`).
+    defp remembered do
+      path = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
+
+      case File.read(path) do
+        {:ok, body} -> (Jason.decode!(body)["requests"] || %{})[@me] || []
+        _ -> []
+      end
+    end
+
+    test "request_principal from an account that has a principal sends addPrincipal through its own PDS's sendRequest, with its own session",
+         ctx do
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      other = "did:plc:otherxxxxxxxxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        @me => ["did:plc:principalxxxxxxxxxxxxxxx"]
+      })
+
+      receive_all()
+
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, "hi"])
+
+      assert asked.kind == "addPrincipal" and asked.to == mira
+      assert asked.next =~ "one of this account's principals approves too"
+
+      assert_received {:send_request,
+                       %{"kind" => "addPrincipal", "principal" => ^mira, "note" => "hi"} = body}
+
+      refute Map.has_key?(body, "loginKey")
+
+      messages = receive_all()
+
+      # Its own session at its own PDS: DPoP, and no service auth minted.
+      assert [{_auth, dpop}] =
+               for(
+                 {:request, _, url, auth, dpop} <- messages,
+                 url =~ "town.delve.agent.sendRequest",
+                 do: {auth, dpop}
+               )
+
+      assert is_binary(dpop)
+
+      refute Enum.any?(messages, fn
+               {:request, _, url, _, _} -> url =~ "com.atproto.server.getServiceAuth"
+               _ -> false
+             end)
+
+      # The PDS writes the request: at_mcp writes none itself.
+      assert request_puts(ctx.log) == []
+
+      # Remembered, and one open at a time: asking someone else replaces it
+      # (the PDS withdraws the earlier one).
+      assert [%{"kind" => "addPrincipal", "to" => ^mira}] = remembered()
+
+      assert {:ok, _} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [other, nil, nil])
+
+      assert [%{"kind" => "addPrincipal", "to" => ^other}] = remembered()
+
+      # Asking a principal it already names: refused, nothing sent.
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :already_principal}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 "did:plc:principalxxxxxxxxxxxxxxx",
+                 nil,
+                 nil
+               ])
+
+      refute_received {:send_request, _}
+
+      # Whether its pair is live can't be read now (no verify answer): a
+      # code is neither refused nor sent, and trying again is said.
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :pairs_unreadable}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      refute_received {:send_request, _}
+
+      # A code isn't used when adding a principal: refused, nothing sent.
+      write_fixture(ctx, %{
+        verify: %{"did:plc:principalxxxxxxxxxxxxxxx" => %{found: true, record: %{agent: @me}}}
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :code_not_for_add_principal, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert m =~ "a code isn't used when adding a principal"
+      refute_received {:send_request, _}
+
+      # Its principal is read as endorsing it: still addPrincipal.
+      principal = "did:plc:principalxxxxxxxxxxxxxxx"
+      write_fixture(ctx, %{verify: %{principal => %{found: true, record: %{agent: @me}}}})
+
+      assert {:ok, %{kind: "addPrincipal"}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      # None of them endorses it now: its PDS files a join, and it says so.
+      write_fixture(ctx, %{verify: %{principal => %{found: false}}})
+
+      assert {:ok, %{kind: "join", next: next}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert next =~ "filed this as a join"
+      assert_received {:send_request, %{"kind" => "addPrincipal"}}
+
+      # Filed as a join, a code counts, and is sent.
+      assert {:ok, %{kind: "join", invited: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 mira,
+                 "delve-town-abcde-fghij",
+                 nil
+               ])
+
+      assert_received {:send_request, %{"code" => "delve-town-abcde-fghij"}}
+      assert Enum.any?(remembered(), &(&1["kind"] == "join" and &1["to"] == mira))
+
+      # Filed as a join, a join's refusal is said as the join's.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_send_request,
+        {400, "AgentSignupDisabled"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_signup_disabled}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+    end
+
+    test "an addPrincipal request settles once the person is on the identity; an unknown answer isn't remembered",
+         ctx do
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      principal = "did:plc:principalxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@me => [principal]})
+
+      # A server error: its outcome unknown, so nothing is remembered.
+      Application.put_env(:at_mcp, :spaces_session_test_send_request, {503, "Unavailable"})
+
+      assert {:error, {:write_outcome_unknown, %AtMcp.Effects.Failure{kind: :indeterminate}}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert remembered() == []
+
+      Application.delete_env(:at_mcp, :spaces_session_test_send_request)
+
+      assert {:ok, %{kind: "addPrincipal"}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [mira, nil, nil])
+
+      assert [%{"kind" => "addPrincipal"}] = remembered()
+
+      # Approved: mira is on this account's identity, and it is settled.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@me => [principal, mira]})
+      assert outgoing_items(ctx) == []
+      assert remembered() == []
+    end
+
+    test "each of sendRequest's refusals of an addPrincipal request has its own code, and nothing is remembered",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        @me => ["did:plc:principalxxxxxxxxxxxxxxx"]
+      })
+
+      for {answer, code} <- [
+            # The agent model off: the route isn't served at all.
+            {{501, "MethodNotImplemented"}, :add_principal_not_open},
+            {{400, "NotYetSupported"}, :add_principal_not_open},
+            {{400, "AlreadyHasPrincipal"}, :already_principal},
+            {{400, "PrincipalNotFound"}, :principal_not_found},
+            {{400, "AgentDeclined"}, :agent_declined},
+            {{429, "RateLimitExceeded"}, :request_rate_limited},
+            {{400, "KeyRequestPending"}, :key_request_pending},
+            {{400, "RootCredentialRequired"}, :root_credential_required},
+            {{400, "RemoteRequestsUnsupported"}, :remote_requests_unsupported},
+            {{400, "ReplaceKeyRequired"}, :replace_key_required}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_send_request, answer)
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                   "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+                   nil,
+                   nil
+                 ]),
+               inspect(answer)
+
+        assert m =~ "Nothing was sent", inspect(answer)
+        assert_received {:send_request, %{"kind" => "addPrincipal"}}
+      end
+
+      assert remembered() == []
+    end
+
+    test "an account with a principal and only an app password is refused before anything is sent",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        @me => ["did:plc:principalxxxxxxxxxxxxxxx"]
+      })
+
+      write_fixture(ctx, %{no_session_dids: [@me]})
+
+      password = %ProtoRune.Atproto.Session{
+        access_jwt: "access",
+        refresh_jwt: "refresh",
+        did: @me,
+        handle: "agent.test",
+        service_url: ctx.fake_service <> "/xrpc"
+      }
+
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :root_credential_required, message: m}} =
+               AtMcp.Spaces.request_check(password, "did:plc:miraxxxxxxxxxxxxxxxxxxxx", nil, nil)
+
+      assert m =~ "another principal"
+      refute_received {:send_request, _}
+    end
+
+    test "a candidate accepts an addPrincipal request: endorsed, then acceptRequest {agent}, and awaitingApproval said plainly",
+         ctx do
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [join_request(@newcomer, %{"kind" => "addPrincipal"})]}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, %{status: "awaitingApproval"})
+
+      assert {:ok, %{requests: [listed]}} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+
+      assert listed.kind == "addPrincipal" and
+               listed.approve == "approve_request(agent: #{@newcomer})"
+
+      receive_all()
+
+      assert {:ok, done} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+      assert done.status == "awaitingApproval" and done.kind == "addPrincipal"
+      assert done.endorsement == "written"
+      assert done.next =~ "One of the agent's existing principals approves it too"
+      refute Map.has_key?(done, :agent_space)
+      assert Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.putRecord"))
+      assert_received {:agent_route, :accept, body}
+      assert body == %{"agent" => @newcomer}
+    end
+
+    test "acceptRequest's refusals of an addPrincipal request: lapsed and not served are final, a waiting key request keeps the endorsement",
+         ctx do
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [join_request(@newcomer, %{"kind" => "addPrincipal"})]}
+      })
+
+      for {answer, code, final?} <- [
+            {{400, "RequestLapsed"}, :add_principal_lapsed, true},
+            {{400, "NotYetSupported"}, :add_principal_not_open, true},
+            # Not served: the agent model off, or its routes switched off for
+            # now. The request stays, so the endorsement does too.
+            {{501, "MethodNotImplemented"}, :add_principal_not_open, false},
+            {{400, "KeyRequestPending"}, :key_request_pending, false},
+            # A bare 404 (a proxy, say): unsettled, not "not open".
+            {{404, nil}, :accept_not_done, false}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_accept, answer)
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: ^code, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil]),
+               inspect(answer)
+
+        deleted? = Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.deleteRecord"))
+        assert deleted? == final?, inspect(answer)
+        if final?, do: assert(m =~ "deleted again"), else: assert(m =~ "endorsement is kept")
+      end
+
+      # A principal approving the candidate: a lapse names who was to be added.
+      candidate = "did:plc:candidatexxxxxxxxxxxxxxx"
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            join_request(@newcomer, %{"kind" => "addPrincipal", "candidate" => candidate})
+          ]
+        }
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :add_principal_lapsed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, candidate, nil])
+
+      assert m =~ "to add #{candidate}"
+
+      # A join's lapse is still the join's: its account is being deleted.
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+      Application.put_env(:at_mcp, :spaces_session_test_accept, {400, "RequestLapsed"})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_lapsed}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+    end
+
+    test "a principal's handOn and the agent's own request under one key: the handOn is the one approved, as the PDS does",
+         ctx do
+      principal = "did:plc:principalxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@newcomer => [principal]})
+
+      hand_on =
+        inbox_record(principal, "request", @newcomer, %{
+          "kind" => "handOn",
+          "agent" => @newcomer,
+          "candidate" => @me,
+          "createdAt" => "2026-12-04T01:30:00.000Z"
+        })
+
+      own = join_request(@newcomer, %{"kind" => "addPrincipal"})
+
+      # In either order (requests are gathered in reverse).
+      for records <- [[hand_on, own], [own, hand_on]] do
+        write_fixture(ctx, %{all: %{@my_inbox => records}})
+        receive_all()
+
+        assert {:ok, %{kind: "handOn", status: "accepted", next: next}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+        # The other request is named, and which one the PDS acts on.
+        assert next =~ "also held the agent's own addPrincipal request"
+
+        assert_received {:agent_route, :accept, %{"agent" => @newcomer} = body}
+        refute Map.has_key?(body, "candidate")
+      end
+
+      # The principal offering it no longer endorses the agent: the PDS acts
+      # on the agent's own request, and so is it said.
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [hand_on, own]},
+        verify: %{principal => %{found: false}, @me => %{found: false}}
+      })
+
+      Application.put_env(:at_mcp, :spaces_session_test_accept, %{status: "awaitingApproval"})
+
+      assert {:ok, %{kind: "addPrincipal", status: "awaitingApproval"}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+    end
+
+    test "acceptRequest's NotYetSupported and RemoteHandOnUnsupported are final: each has its code, and the endorsement this call wrote goes",
+         ctx do
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      for {error, detail} <- [
+            {"NotYetSupported", :add_principal_not_open},
+            {"RemoteHandOnUnsupported", :remote_hand_on_unsupported}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_accept, {400, error})
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: ^detail, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :approve_request, [@newcomer, nil, nil])
+
+        assert m =~ "deleted again", error
+        urls = receive_requests()
+        assert Enum.any?(urls, &(&1 =~ "com.atproto.repo.putRecord")), error
+        assert Enum.any?(urls, &(&1 =~ "com.atproto.repo.deleteRecord")), error
+      end
+    end
+
+    @mira "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+    @mira_inbox "at:space/did:plc:miraxxxxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
+
+    defp notice_from(actor, action, at, writer \\ @me),
+      do:
+        inbox_record(writer, "notice", "3kn" <> action <> String.slice(at, 17, 2), %{
+          "action" => action,
+          "agent" => @me,
+          "actor" => actor,
+          "createdAt" => at
+        })
+
+    defp request_puts(log),
+      do:
+        for(
+          %{"method" => "space.records.put", "params" => p} <- calls(log),
+          p["collection"] == "town.delve.agent.request",
+          do: p
+        )
+
+    test "request_principal to someone who declined this agent still asks, with a warning saying so",
+         ctx do
+      declined = notice_from(@mira, "requestDeclined", "2026-12-04T02:00:00.000Z")
+      write_fixture(ctx, %{all: %{@my_inbox => [declined]}})
+
+      # Sent anyway: a lifted decline is never seen by the agent, so it must
+      # not block for good. The result says it may be dropped unseen.
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      assert asked.warning =~ "declined this agent"
+      assert asked.warning =~ "2026-12-04T02:00:00.000Z"
+      assert length(request_puts(ctx.log)) == 1
+
+      # A stranger's "decline" in this account's inbox counts for nothing.
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            notice_from(
+              @mira,
+              "requestDeclined",
+              "2026-12-04T02:00:00.000Z",
+              "did:plc:strangerxxxxxxxxxxxxxxxx"
+            )
+          ]
+        }
+      })
+
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      refute Map.has_key?(asked, :warning)
+
+      # A later notice from them (they let it in, or acted otherwise): no warning.
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            declined,
+            notice_from(@mira, "principalAdded", "2026-12-04T03:00:00.000Z")
+          ]
+        }
+      })
+
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      refute Map.has_key?(asked, :warning)
+      assert length(request_puts(ctx.log)) == 3
+    end
+
+    test "a handOn naming this account as candidate is its own to accept: endorse, then acceptRequest {agent}",
+         ctx do
+      agent = @newcomer
+      leaving = "did:plc:leavingxxxxxxxxxxxxxxxxx"
+      other = "did:plc:otherprincipalxxxxxxxxxx"
+      # The agent's identity names the one stepping out, so its offer counts.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [leaving]})
+
+      offer = fn candidate ->
+        inbox_record(leaving, "request", agent, %{
+          "kind" => "handOn",
+          "agent" => agent,
+          "candidate" => candidate,
+          "createdAt" => "2026-12-04T05:00:00.000Z"
+        })
+      end
+
+      write_fixture(ctx, %{all: %{@my_inbox => [offer.(@me)]}})
+
+      assert {:ok, %{requests: [listed]}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+
+      assert listed.kind == "handOn" and listed.agent == agent
+      refute Map.has_key?(listed, :candidate)
+      assert listed.approve == "approve_request(agent: #{agent})"
+
+      receive_all()
+
+      assert {:ok, done} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
+
+      assert done.endorsement == "written"
+      assert Enum.any?(receive_requests(), &(&1 =~ "com.atproto.repo.putRecord"))
+      assert_received {:agent_route, :accept, body}
+      assert body == %{"agent" => agent}
+
+      # An existing principal's copy names someone else: approved with it.
+      write_fixture(ctx, %{all: %{@my_inbox => [offer.(other)]}})
+
+      assert {:ok, %{requests: [copy]}} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert copy.candidate == other
+      assert copy.approve == "approve_request(agent: #{agent}, candidate: #{other})"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :request_not_found}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_request, [agent, nil, nil])
+    end
+
+    # A local agent asks with its root credential, never an app password:
+    # approval makes it someone's agent (#agents-and-spaces, 14:40).
+    test "a local account with only an app password is refused before anything is sent, saying how to ask",
+         ctx do
+      # An app-password session, and no session of its key in the helper.
+      write_fixture(ctx, %{no_session_dids: [@me]})
+
+      password = %ProtoRune.Atproto.Session{
+        access_jwt: "access",
+        refresh_jwt: "refresh",
+        did: @me,
+        handle: "agent.test",
+        service_url: ctx.fake_service <> "/xrpc"
+      }
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :root_credential_required,
+                message: m
+              }} =
+               AtMcp.Spaces.request_check(password, @mira, "abcd-efgh-jkmn", "hello")
+
+      assert m =~ "Nothing was sent"
+      assert m =~ "main password"
+      assert m =~ "at_mcp-accounts login"
+      assert m =~ "own-key"
+      assert m =~ "no email code"
+      refute Enum.any?(receive_requests(), &(&1 =~ "town.delve.agent.sendRequest"))
+      assert request_puts(ctx.log) == []
+
+      # The helper not answering now (restarting, say) is said as that, never
+      # as a missing root credential (code review, 32b4046).
+      write_fixture(ctx, %{no_session_dids: []})
+      :sys.replace_state(AtMcp.Spaces.Helper, &%{&1 | status: {:error, :disabled}})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: detail}} =
+               AtMcp.Spaces.request_check(password, @mira, nil, nil)
+
+      refute detail == :root_credential_required
+      assert request_puts(ctx.log) == []
+    end
+
+    test "to a person on another host, sendRequest goes there with service auth bound to that host, and says agent-of is this account's to add",
+         ctx do
+      ref = :person_elsewhere_pds
+      {:ok, _} = Plug.Cowboy.http(__MODULE__.ElsewherePDS, [], port: 0, ref: ref)
+      on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+      port = :ranch.get_port(ref)
+      Application.put_env(:at_mcp, :spaces_session_test_elsewhere_owner, self())
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, "http://localhost:#{port}")
+      Application.put_env(:at_mcp, :spaces_allow_http, true)
+      AtMcp.Spaces.GroupHosts.forget_all()
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_elsewhere_owner)
+        Application.delete_env(:at_mcp, :spaces_allow_http)
+        AtMcp.Spaces.GroupHosts.forget_all()
+      end)
+
+      # An agent invite, sent as setup sends it: this is where the person's
+      # PDS reads the code.
+      assert {:ok, asked} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [
+                 @mira,
+                 " delve-town-abcde-fghij ",
+                 "hi"
+               ])
+
+      assert asked.next =~ "agent-of"
+      assert asked.next =~ "own identity names them"
+
+      assert_received {:elsewhere_send_request,
+                       %{
+                         "principal" => @mira,
+                         "kind" => "join",
+                         "note" => "hi",
+                         "code" => "delve-town-abcde-fghij"
+                       }, ["Bearer " <> _]}
+
+      # It claims the town PDS's DID; the token names the host called.
+      auds =
+        for url <- receive_requests(),
+            url =~ "com.atproto.server.getServiceAuth",
+            q = URI.decode_query(URI.parse(url).query || ""),
+            q["lxm"] == "town.delve.agent.sendRequest",
+            do: q["aud"]
+
+      assert auds == ["did:web:localhost%3A#{port}#atproto_pds"]
+      assert request_puts(ctx.log) == []
+
+      # Its own host refusing it that service auth: said as that, with its
+      # own code, and nothing sent to the person's PDS.
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_auth_refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      assert m =~ "own host didn't give it service auth"
+      refute_received {:elsewhere_send_request, _, _}
+      Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+
+      # Each refusal of sendRequest has its own code; nothing was written.
+      for {answer, detail} <- [
+            {{400, "AlreadyHasPrincipal"}, :already_has_principal},
+            {{400, "PrincipalNotFound"}, :principal_not_found},
+            {{400, "InvalidCode"}, :invalid_code},
+            {{400, "AgentDeclined"}, :agent_declined},
+            {{429, "RateLimitExceeded"}, :join_rate_limited},
+            {{400, "AgentSignupDisabled"}, :agent_signup_disabled},
+            {{400, "RemoteRequestsUnsupported"}, :remote_requests_unsupported},
+            {{400, "RootCredentialRequired"}, :root_credential_required},
+            {{404, nil}, :join_request_not_supported},
+            {{501, "MethodNotImplemented"}, :join_request_not_supported}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_send_request, answer)
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^detail, message: m}} =
+                 AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil]),
+               inspect(answer)
+
+        assert m =~ "Nothing was sent", inspect(answer)
+      end
+
+      # Tonight's PDS has no relay: said plainly, as the release says it.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_send_request,
+        {400, "RemoteRequestsUnsupported"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :remote_requests_unsupported, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+
+      assert m =~ "agents on other servers can't ask to join Delvetown yet"
+
+      Application.delete_env(:at_mcp, :spaces_session_test_send_request)
+    end
+
+    test "hand_on writes a handOn naming the newcomer as candidate, only from a principal by a live pair",
+         ctx do
+      agent = @newcomer
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me]})
+      write_fixture(ctx, %{verify: %{@me => %{found: true, record: %{agent: agent}}}})
+
+      assert {:ok, handed} =
+               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, "over to you"])
+
+      assert handed.kind == "handOn" and handed.to == @mira
+      assert handed.next =~ "at_mcp#477"
+
+      [put] = request_puts(ctx.log)
+      assert put["space"] == @mira_inbox and put["rkey"] == agent
+
+      assert %{
+               "kind" => "handOn",
+               "agent" => ^agent,
+               "candidate" => @mira,
+               "note" => "over to you"
+             } = put["record"]
+
+      # Its endorsement not confirmed: not a principal by a live pair.
+      write_fixture(ctx, %{verify: %{@me => %{found: false}}})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_your_agent}} =
+               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, nil])
+
+      # Its identity doesn't name this account.
+      write_fixture(ctx, %{verify: %{@me => %{found: true, record: %{agent: agent}}}})
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        agent => ["did:plc:otherxxxxxxxxxxxxxxxxxxx"]
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_your_agent}} =
+               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, nil])
+
+      # To a principal already, to itself, or to the agent: refused.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me, @mira]})
+
+      for to <- [@mira, @me, agent] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
+                 AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, to, nil]),
+               to
+      end
+
+      assert length(request_puts(ctx.log)) == 1
+    end
+
+    defp outgoing_items(ctx) do
+      assert {:ok, c} = AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+      c.outgoing_requests.items
+    end
+
+    defp delete_request(to) do
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.delete", %{
+          did: @me,
+          space: "at:space/#{to}/town.delve.agent.inbox/self",
+          collection: "town.delve.agent.request",
+          rkey: @me
+        })
+    end
+
+    test "one join request is open at a time: asking someone else replaces the earlier one",
+         ctx do
+      bob = "did:plc:bobxxxxxxxxxxxxxxxxxxxxx"
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+      assert [%{to: @mira, kind: "join"}] = outgoing_items(ctx)
+
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [bob, nil, nil])
+      assert [%{to: ^bob, kind: "join", status: "waiting"}] = outgoing_items(ctx)
+    end
+
+    test "the first view lists the requests this account sent that still wait, and drops those settled",
+         ctx do
+      agent = @newcomer
+      bob = "did:plc:bobxxxxxxxxxxxxxxxxxxxxx"
+      carol = "did:plc:carolxxxxxxxxxxxxxxxxxxx"
+      dave = "did:plc:davexxxxxxxxxxxxxxxxxxxx"
+      erin = "did:plc:erinxxxxxxxxxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me]})
+      write_fixture(ctx, %{verify: %{@me => %{found: true, record: %{agent: agent}}}})
+
+      # A join to Carol and a hand-off to Bob: both wait.
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [carol, nil, nil])
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, bob, nil])
+
+      items = outgoing_items(ctx)
+      assert length(items) == 2
+      assert Enum.all?(items, &(&1.status == "waiting" and &1.declined == false))
+      assert Enum.any?(items, &(&1.kind == "handOn" and &1.to == bob and &1.agent == agent))
+
+      # Carol's request is gone from her inbox, and she doesn't endorse this
+      # account: dropped, and not listed again.
+      delete_request(carol)
+
+      write_fixture(ctx, %{
+        verify: %{@me => %{found: true, record: %{agent: agent}}, carol => %{found: false}}
+      })
+
+      assert [%{to: ^bob, kind: "handOn"}] = outgoing_items(ctx)
+
+      # Dave's is gone too, but he endorses this account: approved, and the
+      # pair waits for its own host's agent-of.
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [dave, nil, nil])
+      delete_request(dave)
+
+      write_fixture(ctx, %{
+        verify: %{
+          @me => %{found: true, record: %{agent: agent}},
+          dave => %{found: true, record: %{agent: @me}}
+        }
+      })
+
+      assert [%{status: "approved_identity_pending", next: n}] =
+               Enum.filter(outgoing_items(ctx), &(&1.to == dave))
+
+      assert n =~ "agent-of"
+
+      # Mira is on this account's identity once she approved: dropped.
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [@mira, nil, nil])
+      assert Enum.any?(outgoing_items(ctx), &(&1.to == @mira))
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        @me => [@mira],
+        agent => [@me]
+      })
+
+      refute Enum.any?(outgoing_items(ctx), &(&1.to == @mira))
+
+      # Erin declined it after it asked: still listed, marked declined.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me]})
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :request_principal, [erin, nil, nil])
+
+      write_fixture(ctx, %{
+        all: %{@my_inbox => [notice_from(erin, "requestDeclined", "2026-12-04T04:00:00.000Z")]}
+      })
+
+      assert [%{status: "waiting", declined: true}] =
+               Enum.filter(outgoing_items(ctx), &(&1.to == erin))
+
+      # Bob's hand-off is gone from his inbox, though he endorses this
+      # account: a hand-off is dropped, never "approved_identity_pending".
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.delete", %{
+          did: @me,
+          space: "at:space/#{bob}/town.delve.agent.inbox/self",
+          collection: "town.delve.agent.request",
+          rkey: agent
+        })
+
+      write_fixture(ctx, %{
+        verify: %{
+          @me => %{found: true, record: %{agent: agent}},
+          bob => %{found: true, record: %{agent: @me}}
+        }
+      })
+
+      refute Enum.any?(outgoing_items(ctx), &(&1.to == bob))
+    end
+
+    test "a request this account sent over 8 days ago drops off, even one that can't be read back",
+         ctx do
+      path = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
+      old = DateTime.utc_now() |> DateTime.add(-9 * 86_400) |> DateTime.to_iso8601()
+
+      write_outgoing = fn at ->
+        File.mkdir_p!(Path.dirname(path))
+
+        File.write!(
+          path,
+          Jason.encode!(%{
+            "version" => 1,
+            "requests" => %{@me => [%{"to" => @mira, "kind" => "join", "at" => at}]}
+          })
+        )
+
+        File.chmod!(path, 0o600)
+      end
+
+      # Unreadable where it is (the space refuses this account): kept while
+      # recent, and dropped once older than a request lives.
+      write_fixture(ctx, %{unreachable: [@mira_inbox]})
+      write_outgoing.(DateTime.utc_now() |> DateTime.to_iso8601())
+      assert [%{to: @mira}] = outgoing_items(ctx)
+
+      write_outgoing.(old)
+      assert outgoing_items(ctx) == []
+    end
+
+    test "list_notices keeps only notices this account's own repo wrote about it", ctx do
+      notice = fn repo, agent, action ->
+        inbox_record(repo, "notice", "3knotice" <> action, %{
+          "action" => action,
+          "agent" => agent,
+          "actor" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+          "subject" => "did:plc:miraxxxxxxxxxxxxxxxxxxxx",
+          "createdAt" => "2026-12-04T02:00:00.000Z"
+        })
+      end
+
+      write_fixture(ctx, %{
+        all: %{
+          @my_inbox => [
+            notice.(@me, @me, "principalAdded"),
+            # Anyone can write in the inbox: a stranger's notice, and one
+            # about another agent, count for nothing.
+            notice.("did:plc:strangerxxxxxxxxxxxxxxxx", @me, "stopped"),
+            notice.(@me, "did:plc:otheragentxxxxxxxxxxxxxx", "started")
+          ]
+        }
+      })
+
+      assert {:ok, %{notices: [only]}} = AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
+      assert only.action == "principalAdded" and only.actor == "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
     end
   end
 
@@ -10649,6 +12427,56 @@ defmodule AtMcp.SpacesSessionTest do
 
       creates = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
       assert creates == 1
+    end
+  end
+
+  defmodule ElsewherePDS do
+    # A PDS that isn't this installation's own, hosting an agent: it claims
+    # the town PDS's DID in describeServer, which approve_request must not
+    # believe, and answers acceptRequest.
+    use Plug.Router
+    plug(:match)
+    plug(Plug.Parsers, parsers: [:json], json_decoder: Jason)
+    plug(:dispatch)
+
+    get "/xrpc/com.atproto.server.describeServer" do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Jason.encode!(%{did: "did:web:pds.test"}))
+    end
+
+    post "/xrpc/town.delve.agent.acceptRequest" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_elsewhere_owner),
+        {:elsewhere_accept, conn.body_params}
+      )
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, Jason.encode!(%{status: "accepted"}))
+    end
+
+    post "/xrpc/town.delve.agent.sendRequest" do
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_elsewhere_owner),
+        {:elsewhere_send_request, conn.body_params, get_req_header(conn, "authorization")}
+      )
+
+      # A refusal a test gives, else the request filed.
+      {status, body} =
+        case Application.get_env(:at_mcp, :spaces_session_test_send_request) do
+          {status, nil} -> {status, %{}}
+          {status, error} -> {status, %{error: error, message: "refused: #{error}"}}
+          nil -> {200, %{principal: conn.body_params["principal"], status: "pendingApproval"}}
+        end
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(status, Jason.encode!(body))
+    end
+
+    match _ do
+      send_resp(conn, 404, "")
     end
   end
 

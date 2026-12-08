@@ -12,6 +12,23 @@ defmodule AtMcp.MCP.Tools do
   """
   import AtMcp.Reading.Text
 
+  @doc "The refusal a retired tool answers, naming what replaced it."
+  def retired(:create_agent),
+    do:
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :tool_retired,
+        message:
+          "create_agent is retired (removed after 2027-03-04): nothing was created. Agents now ask to join, and you approve them. make_code gives an agent invite for the agent's operator (at_mcp-accounts setup NAME --code CODE); its request then shows in list_requests, and approve_request lets it in."
+      )
+
+  def retired(:adopt_agent),
+    do:
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :tool_retired,
+        message:
+          "adopt_agent is retired (removed after 2027-03-04): nothing changed. The agent asks you itself (its request_principal); list_requests shows it, and approve_request accepts it."
+      )
+
   def respond({:ok, summary}, state), do: {:ok, encode(summary), state}
 
   def respond(
@@ -826,20 +843,6 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
-  # A setup link the PDS took as spent or expired (`AtMcp.Spaces`): at_mcp's
-  # words for it, since the same link is refused again however the request
-  # changes; only a newer link helps.
-  def respond({:error, %AtMcp.Effects.Failure{detail: :setup_link_spent} = refusal}, state) do
-    error(
-      state,
-      "setup_link_spent",
-      cat([~L"error: ", own_words(refusal)]),
-      stop(
-        ~L"This link will be refused again: ask whoever ran at_mcp setup for the newest link it printed, with its code."
-      )
-    )
-  end
-
   # AtMcp's own refusals, made before anything was sent: said in its own
   # words, never as the account's service answering, each with what to do.
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = own}, state)
@@ -943,57 +946,119 @@ defmodule AtMcp.MCP.Tools do
           %{http_status: 400}
         )
 
-  # adopt_agent's refusals (`AtMcp.Spaces.adopt_agent/2`), each with the
-  # code docs/delvetown.md gives it, at_mcp's own words, and what retrying
-  # can do. The PDS's answers keep their HTTP status (400 or 403), so they
-  # are matched here, before the service's generic answer; nothing about the
-  # request changes any of them.
-  @adoption_refusals %{
-    not_allowlisted:
-      ~L"Trying again will not help until the PDS's operator opens this account to adoption.",
-    agent_not_found:
-      ~L"Trying again will not help: adoption works only for an active account on this account's own PDS.",
-    already_managed:
-      ~L"Don't adopt it again: a recorded principal is never replaced. If it is this account, use the agent tools now.",
-    not_declared:
-      ~L"Trying again will not help until the agent's identity names this account (its agent-of entry).",
-    endorsement_required: ~L"Endorse the agent first (endorse_agent), then adopt_agent again.",
-    principal_inactive:
-      ~L"Trying again will not help until this account is active (and an active member of the town).",
-    adopt_cycle: ~L"Trying again will not help: an account above this one can't be its agent.",
-    chain_too_deep: ~L"Trying again will not help: the chain below a person is at most 8 links.",
-    adoption_not_served: ~L"Trying again will not help: this PDS doesn't offer adoption.",
+  # Joining's refusals (`AtMcp.Spaces.request_principal/4`,
+  # `approve_request/4`, `decline_request/3`), each with its own code
+  # (docs/delvetown.md) and what would change it. at_mcp's own words come
+  # first; the service's status is kept where it answered.
+  @join_refusals %{
+    no_agent_inbox:
+      ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
+    already_principal: ~L"Don't ask again: they are on this account's identity already.",
+    add_principal_not_open:
+      ~L"Trying again will not help until the agent's PDS serves adding a principal to an agent that has one (its agent model on, its agent routes up).",
+    add_principal_lapsed:
+      ~L"Trying again will not help: the agent asks again (its request_principal).",
+    code_not_for_add_principal: ~L"Trying again without the code will work.",
+    key_code_required:
+      ~L"Trying again will not help until you have the agent's key code from its operator; then approve with key_code.",
+    key_code_mismatch:
+      ~L"Trying again will not help with this code: check it with the agent's operator by another channel.",
+    key_request_pending:
+      ~L"Trying again will not help until one of the agent's principals settles its key request.",
+    replace_key_required:
+      ~L"Trying again will not help until the request carries no key; a key change starts with a principal's Replace key.",
+    request_rate_limited: ~L"Trying again later may help.",
+    request_not_found:
+      ~L"Trying again will not help: list_requests shows the requests that are waiting.",
+    agent_declined:
+      ~L"Trying again will not help until the decline is lifted (decline_request with undo: true).",
+    already_has_principal:
+      ~L"Trying again will not help: an agent with a principal asks to add one instead (its request_principal).",
     not_a_principal:
-      ~L"Trying again will not help until the account's operator sets its rotation key and signs it in again: tell the person who runs you.",
-    adoption_not_allowed:
-      ~L"Trying again will not help until the account's operator runs at_mcp-accounts login again: tell the person who runs you."
+      ~L"Trying again will not help: only one of the agent's principals approves a new one.",
+    candidate_not_endorsed:
+      ~L"Trying again will not help until the candidate has accepted the request.",
+    request_lapsed: ~L"Trying again will not help: the agent's operator signs it up again.",
+    agent_not_found: ~L"Trying again will not help: nothing is left to approve.",
+    agent_host_unknown: ~L"Trying again will not help until the agent's identity names its PDS.",
+    no_invite_available:
+      ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
+    remote_hand_on_unsupported:
+      ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
+    accept_auth_refused: ~L"Trying again may help once; if it is refused again, it won't.",
+    principal_not_found: ~L"Trying again will not help until the handle is right.",
+    invalid_code:
+      ~L"Trying again will not help with this code: ask for a new one, or ask without it.",
+    agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
+    join_rate_limited: ~L"Trying again later may help.",
+    remote_auth_refused:
+      ~L"Trying again will not help until this account's own host gives it service auth for the town PDS.",
+    root_credential_required:
+      ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
+    remote_requests_unsupported:
+      ~L"Trying again will not help until Delvetown takes requests from agents on other servers.",
+    join_request_not_supported:
+      ~L"Trying again will not help until this account has a Spaces session or its PDS takes the request.",
+    not_your_agent:
+      ~L"Trying again will not help: only one of the agent's principals hands its place on.",
+    tool_retired: ~L"Trying again will not help: use the tools the message names."
   }
 
+  # A principal's re-key, password, delete or hand-off for an agent that
+  # joined by asking (agent model step 1): the PDS keeps those to the
+  # agent's own steps for now; stop and start still work.
+  def respond(
+        {:error,
+         %AtMcp.Effects.Failure{kind: :refused, detail: "NotSupportedForJoinedAgent"} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "not_supported_for_joined_agent",
+      cat([
+        ~L"error: the agent's PDS doesn't take this for an agent that joined by asking its principal (",
+        own_words(refusal),
+        ~L"). stop_agent and start_agent still work for it."
+      ]),
+      stop(~L"Trying again will not help."),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
+  # An approval the agent's PDS didn't settle: approving again is safe.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :accept_not_done} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "accept_not_done",
+      cat([~L"error: ", own_words(refusal)]),
+      wait(30),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :not_endorsed} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "not_endorsed",
+      cat([~L"error: ", own_words(refusal)]),
+      wait(30),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
   def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
-      when detail in [:endorsement_unconfirmed, :rate_limited] or
-             is_map_key(@adoption_refusals, detail) do
-    advice =
-      case detail do
-        :endorsement_unconfirmed ->
-          wait(60)
-
-        :rate_limited ->
-          %{
-            retry: "after",
-            sentence:
-              ~L"The PDS allows a limited number of adoptions each hour, per principal and per agent: try again later.",
-            fields: %{}
-          }
-
-        _ ->
-          stop(Map.fetch!(@adoption_refusals, detail))
-      end
-
+      when is_map_key(@join_refusals, detail) do
     error(
       state,
       Atom.to_string(detail),
       cat([~L"error: ", own_words(refusal)]),
-      advice,
+      stop(Map.fetch!(@join_refusals, detail)),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
     )
   end
@@ -2758,6 +2823,9 @@ defmodule AtMcp.MCP.Tools do
 
         is_binary(AtMcp.Spaces.SignIns.notice(identity[:did])) ->
           AtMcp.Spaces.SignIns.notice(identity[:did])
+
+        is_binary(AtMcp.Spaces.Login.widen_notice(identity[:did])) ->
+          AtMcp.Spaces.Login.widen_notice(identity[:did])
 
         AtMcp.Spaces.Login.key?(identity[:did]) ->
           nil
