@@ -560,9 +560,7 @@ defmodule AtMcp.Test.MockBackend do
 
   defp spaces_summary(op, [agent | _])
        when op in [
-              :enroll_agent_key,
               :revoke_agent_sessions,
-              :set_agent_status,
               :delete_agent,
               :stop_agent,
               :start_agent
@@ -647,6 +645,17 @@ defmodule AtMcp.Test.MockBackend do
       invite_code: invite_code,
       request: %{kind: "join"},
       codes: []
+    }
+
+  # replace_key's code rides in the summary only for the tool's text.
+  defp spaces_summary(:replace_key, [agent]),
+    do: %{
+      did: agent,
+      replacement_started: true,
+      expires_at: "2026-12-09T03:00:00Z",
+      code: "ABCD-EFGH-JKMN",
+      code_line: "Code ABCD-EFGH-JKMN for #{agent} from @mock.test",
+      next: "Give the code to the agent's operator."
     }
 
   defp spaces_summary(:approve_write, [%{agent: agent}]),

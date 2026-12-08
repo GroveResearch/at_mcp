@@ -31,6 +31,18 @@ defmodule AtMcp.WriteOutcomeTest do
              message: "the PDS refused this account's login key (invalid_token)"
            )}
 
+        # The PDS's answer to a stopped agent's signed authorize, as the
+        # helper passes it on: the key's refusal, with the PDS's words.
+        {:agent_stopped, test, status, said} ->
+          send(test, :signed_in_with_key)
+
+          {:error,
+           AtMcp.Effects.Failure.new(:auth_refused,
+             status: status,
+             detail: "key_refused",
+             message: "the PDS refused this account's login key (AgentStopped): " <> said
+           )}
+
         # Taken down, then reversed: refused until the test says the
         # reversal landed, then signed in.
         {:takedown, test, reversed, ledger} ->
@@ -183,6 +195,51 @@ defmodule AtMcp.WriteOutcomeTest do
              AtMcp.Effects.post(effects, "after the hold")
 
     assert_received :signed_in_with_key
+  end
+
+  # A call refused for its session (invalid_token, or a refresh refused
+  # invalid_grant) signs in with the key once; a stopped agent's key is
+  # refused AgentStopped, and the call says who stopped it and when, in
+  # at_mcp's words and then the PDS's.
+  for {status, label} <- [{401, "401"}, {400, "400"}] do
+    test "recovery signs in with the key once and reaches the stop the PDS names (#{label})" do
+      said =
+        "This account is stopped by did:plc:principalfixture since 2026-12-08T04:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)"
+
+      Application.put_env(
+        :at_mcp,
+        :write_outcome_login,
+        {:agent_stopped, self(), unquote(status), said}
+      )
+
+      Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :write_outcome_login)
+        Application.delete_env(:at_mcp, :key_refused_hold_ms)
+      end)
+
+      {effects, _ledger} =
+        fixture(:auth_refused_permanently,
+          handle: "scout.test",
+          key_file: "/nonexistent/key.json"
+        )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = refused} =
+               AtMcp.Effects.post(effects, "while stopped")
+
+      assert_received :signed_in_with_key
+      refute_received :signed_in_with_key
+
+      assert {:ok, %{structuredContent: out, content: [%{text: text}]}, _} =
+               AtMcp.MCP.Tools.respond({:error, refused}, %{effects: effects})
+
+      assert %{code: "agent_stopped", stopper: "did:plc:principalfixture"} = out
+      assert out.stopped_at == "2026-12-08T04:00:00.000Z"
+      refute Map.has_key?(out, :operator_hint)
+      assert text =~ ~r/^error: This agent is stopped by \S+ since 2026-12-08T04:00:00\.000Z/
+      assert String.ends_with?(String.trim(text), "(The PDS said: \"" <> said <> "\")")
+    end
   end
 
   # A stopped agent's call ends its session (the key is refused at the
@@ -518,6 +575,9 @@ defmodule AtMcp.WriteOutcomeTest do
     refute text =~ "login key refused"
     assert String.ends_with?(String.trim(text), ".)")
     assert %{code: "agent_stopped", retry: "no", principal: "maya.test"} = stopped_out
+    # A bare key refusal could be a stop or a replaced key: both ways back.
+    assert stopped_out.operator_hint =~ "at_mcp-accounts reload"
+    assert stopped_out.operator_hint =~ "request-key"
     assert text =~ "Start on delve.town/agents"
 
     # Elsewhere, no page that doesn't exist is named.

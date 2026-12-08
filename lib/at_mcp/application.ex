@@ -190,6 +190,8 @@ defmodule AtMcp.Application do
         AtMcp.PostDefaults,
         AtMcp.RecentReplies,
         AtMcp.MCP.GrantAttempts,
+        # Agent routes a fresh sign-in wasn't granted, held off for a while.
+        AtMcp.Spaces.RouteHold,
         AtMcp.Spaces.Previews,
         AtMcp.Spaces.Hearing,
         # What each account's own host showed of Spaces (marks, not a hint).

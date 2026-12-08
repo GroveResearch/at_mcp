@@ -1561,6 +1561,11 @@ defmodule AtMcp.MCP.Schemas do
           "Whether the server lets the account act now; false when its principal stopped it or the server suspended agents"
         ),
       "stopped" => nullable_string("When it can't act: why, and who must act"),
+      "stopper" =>
+        nullable_string(
+          "Who stopped it, as its PDS says: a DID, operator, or replaceKey:<principal DID>"
+        ),
+      "stopped_at" => nullable_string("Since when it is stopped, as its PDS says"),
       "oauth_sign_in" => oauth_sign_in_schema(),
       "wake" =>
         nullable_string(
@@ -2301,19 +2306,59 @@ defmodule AtMcp.MCP.Schemas do
         "revoked" => nullable_boolean(),
         "state" =>
           nullable_string(
-            "active or stopped, after the call; not_started when a step of start_agent didn't happen"
+            "active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read"
           ),
-        "key_enrolled" =>
-          nullable_boolean("start_agent on a PDS without startAgent: a new login key is enrolled"),
+        "already_stopped" =>
+          nullable_boolean("stop_agent: this account's own stop already stood; nothing changed"),
+        "still_stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "stopper" =>
+                nullable_string("Who placed it: a DID, operator, or replaceKey:<principal DID>"),
+              "at" => nullable_string("Since when"),
+              "kind" =>
+                nullable_string(
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                ),
+              "started_by" => nullable_string("replace_key: the principal who started it")
+            }
+          }
+        },
+        "stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" => "The stops standing on the agent, as its PDS named them",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "stopper" =>
+                nullable_string("Who placed it: a DID, operator, or replaceKey:<principal DID>"),
+              "at" => nullable_string("Since when"),
+              "kind" =>
+                nullable_string(
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                ),
+              "started_by" => nullable_string("replace_key: the principal who started it")
+            }
+          }
+        },
+        "deletion_scheduled" =>
+          nullable_boolean(
+            "delete_agent: the PDS took the deletion but hasn't deleted the agent yet (effective_at); nothing here was removed"
+          ),
+        "effective_at" =>
+          nullable_string("delete_agent: when the PDS says the deletion takes effect"),
         "key_restored" =>
           nullable_boolean(
             "start_agent: the login key the stop suspended, the agent's own, is live again"
           ),
-        "activation" =>
-          nullable_string(
-            "start_agent: confirmed (a deactivated account was reactivated), not_needed, failed, or unknown (its state couldn't be read)"
+        "signed_in" =>
+          nullable_boolean(
+            "start_agent: the agent's key, kept on this installation, signs in as it here"
           ),
-        "signed_in" => nullable_boolean("start_agent: the new key signs in as the agent here"),
         "automation_label_error" =>
           nullable_string("Why the label wasn't set, as the service said"),
         "automation_label" =>
@@ -2417,6 +2462,12 @@ defmodule AtMcp.MCP.Schemas do
           "type" => ["integer", "null"],
           "description" => "Agents listed, at every depth"
         },
+        "truncated_at" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "Present when the PDS stopped listing early (8 links, 1000 accounts): the agents whose own agents weren't all listed",
+          "items" => %{"type" => "string"}
+        },
         "agents" => %{
           "type" => ["array", "null"],
           "items" => %{
@@ -2425,9 +2476,40 @@ defmodule AtMcp.MCP.Schemas do
               "did" => %{"type" => "string"},
               "handle" => nullable_string(),
               "state" =>
-                nullable_string("active, stopped (its key suspended), deactivated or taken down"),
-              "principal" => nullable_string(),
-              "depth" => %{"type" => ["integer", "null"]},
+                nullable_string("active, stopped (a stop stands), deactivated or taken down"),
+              "principal" => nullable_string("Its principal one level up"),
+              "depth" => %{
+                "type" => ["integer", "null"],
+                "description" => "1 for this account's own agents, 2 for theirs, and so on"
+              },
+              "via" => %{
+                "type" => ["array", "null"],
+                "description" =>
+                  "The accounts between this account and its principal, top first (empty at depths 1 and 2)",
+                "items" => %{"type" => "string"}
+              },
+              "stopped_by" => %{
+                "type" => ["array", "null"],
+                "description" => "The stops standing on it, oldest first",
+                "items" => %{
+                  "type" => "object",
+                  "properties" => %{
+                    "stopper" =>
+                      nullable_string(
+                        "Who placed it: a DID, operator, or replaceKey:<principal DID>"
+                      ),
+                    "at" => nullable_string("Since when"),
+                    "kind" =>
+                      nullable_string(
+                        "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                      ),
+                    "started_by" => nullable_string("replace_key: the principal who started it")
+                  }
+                }
+              },
+              "waiting_on" =>
+                nullable_string("Who or what it waits on: a stopper's DID, Grove, the agent"),
+              "next" => nullable_string("The step that moves it"),
               "linked_at" => nullable_string(),
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),
@@ -2476,16 +2558,25 @@ defmodule AtMcp.MCP.Schemas do
               "uri" => nullable_string(),
               "action" =>
                 nullable_string(
-                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed, deleteScheduled, deleteCancelled or requestDeclined"
+                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed or requestDeclined"
                 ),
               "agent" => nullable_string(),
               "actor" => nullable_string("Who acted"),
               "actor_handle" => nullable_string(),
               "subject" => nullable_string("Whom it concerns"),
               "subject_handle" => nullable_string(),
+              "about_self" =>
+                nullable_boolean("true: about this account; false: about one of its agents"),
+              "agent_handle" => nullable_string(),
+              "actor_is_you" => nullable_boolean(),
               "created_at" => nullable_string()
             }
           }
+        },
+        "notices_unchecked" => %{
+          "type" => ["integer", "null"],
+          "description" =>
+            "Notices about other agents left out because this account's agents couldn't be read to check them"
         }
       })
 
@@ -2499,6 +2590,18 @@ defmodule AtMcp.MCP.Schemas do
         "expires_at" =>
           nullable_string("When the naming lapses (7 days); the invite stays this account's"),
         "uri" => nullable_string("Always null since agent invites: there is no code record"),
+        "next" => nullable_string()
+      })
+
+  # The code itself is never here: it is in the result's text alone
+  # (`AtMcp.MCP.Tools.respond_with_code/2`).
+  defp spaces_schema(:agent_key_replacement),
+    do:
+      object(%{
+        "did" => nullable_string("The agent"),
+        "replacement_started" =>
+          nullable_boolean("Its key is revoked, it is stopped, and a code was given in the text"),
+        "expires_at" => nullable_string("When the code lapses (24 hours)"),
         "next" => nullable_string()
       })
 
@@ -2541,7 +2644,18 @@ defmodule AtMcp.MCP.Schemas do
             "properties" => %{
               "agent" => nullable_string(),
               "agent_handle" => nullable_string(),
-              "kind" => nullable_string("join, addPrincipal or handOn"),
+              "kind" =>
+                nullable_string(
+                  "join, addPrincipal, handOn, or key (a new login key after a Replace key)"
+                ),
+              "login_key" =>
+                nullable_string(
+                  "key: the new key's did:key, for display; approving is bound by the key code the agent's operator gives you"
+                ),
+              "started_by" =>
+                nullable_string(
+                  "key: the principal who started the replacement; one who didn't checks with them first"
+                ),
               "candidate" =>
                 nullable_string("addPrincipal or handOn to an existing principal: who would join"),
               "candidate_handle" => nullable_string(),

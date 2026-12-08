@@ -45,10 +45,14 @@ defmodule AtMcp.MCP.ToolSet do
   # The account's groups and their feeds too, so a fresh agent finds the
   # group it joined and reads it without the full set.
   # The agent's own space takes any record type too (put_space_record and
-  # the rest), so an agent with records of its own keeps them private.
+  # the rest), so an agent with records of its own keeps them private. And
+  # what its principals did to it (list_notices) and who they are
+  # (get_principals), both read-only, which its agent-notice notifications
+  # point to.
   @notes ~w(create_note get_note get_notes update_note delete_note
-            put_space_record get_space_record list_space_records delete_space_record
-            get_group_invites accept_group_invite get_my_groups get_space_feed)
+              put_space_record get_space_record list_space_records delete_space_record
+              get_group_invites accept_group_invite get_my_groups get_space_feed
+              list_notices get_principals)
 
   @sets ["default", "full"]
 

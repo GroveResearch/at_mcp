@@ -65,7 +65,10 @@ const methods = {
     if ((fixture().no_session_dids ?? []).includes(p.did)) throw { class: 'refused', code: 'no_session', message: 'no OAuth session for this account' }
     // An agent whose key the PDS refuses (stopped), where a test says so.
     if ((fixture().refused_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', message: "the PDS refused this account's login key (invalid_token)" }
-    if (p.relogin?.scope && currentScope === 'atproto transition:generic') currentScope = withholdMethods(p.relogin.scope)
+    if (p.relogin?.scope && currentScope === 'atproto transition:generic') {
+      currentScope = withholdMethods(p.relogin.scope)
+      if (fixture().login_extra_scope) currentScope = `${currentScope} ${fixture().login_extra_scope}`
+    }
     if (p.refresh) {
       n++
       issuedTtl = 3600
@@ -80,12 +83,28 @@ const methods = {
     const f = fixture()
     if (f.login_delay_ms) await new Promise((r) => setTimeout(r, f.login_delay_ms))
     if (f.login_error) throw { class: 'refused', code: f.login_error, status: 429, message: 'the PDS is limiting sign-ins' }
-    currentScope = expandSets(p.scope ?? currentScope)
+    // A PDS may grant the set unexpanded, where a test says so
+    // (unexpanded_sets): only the methods asked by name show then.
+    currentScope = fixture().unexpanded_sets ? (p.scope ?? currentScope) : expandSets(p.scope ?? currentScope)
     // A PDS that withholds the agent routes asked for, where a test says so.
     if (fixture().withhold_agent_routes) currentScope = currentScope.split(' ').filter((t) => !t.includes('town.delve.agent')).join(' ')
     currentScope = withholdMethods(currentScope)
+    // A session signed in by an earlier release, holding more than this one
+    // asks for, where a test says so (login_extra_scope): 0.5.1's rpc mode
+    // asked for deleteAgent by name.
+    if (fixture().login_extra_scope) currentScope = `${currentScope} ${fixture().login_extra_scope}`
     return { did, scope: currentScope, expiresAt: null }
   },
+  // A one-off sign-in (delete_agent's, for deleteAgent): its own scope and
+  // token, never the account's session (currentScope stays). A PDS that
+  // withholds a method asked for, where a test says so (once_withhold).
+  'oauth.loginOnce': async (p) => {
+    let scope = fixture().unexpanded_sets ? p.scope : expandSets(p.scope)
+    for (const m of fixture().once_withhold ?? []) scope = scope.split(' ').filter((t) => !t.includes(`.${m}?`)).join(' ')
+    n++
+    return { ...creds(), handle: `once-${n}`, accessToken: `once-tok-${n}`, scope }
+  },
+  'oauth.endOnce': (p) => ({ ended: true }),
   // This account's own session, and those of the DIDs a test says this
   // installation holds one for.
   'oauth.status': (p) => {

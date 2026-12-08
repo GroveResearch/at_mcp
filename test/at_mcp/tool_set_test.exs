@@ -36,7 +36,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-07: +4,100 for the agent's own space (put_space_record,
   # get_space_record, list_space_records, delete_space_record): any record
   # type, kept privately, where models had only notes or a public repository.
-  @default_with_notes_bound 64_100
+  # 2026-12-08: + list_notices and get_principals (staging story 3: an
+  # agent's notice that a principal acted on it pointed to tools the
+  # default set didn't list), both read-only: 65,341 with the above.
+  @default_with_notes_bound 65_400
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
@@ -99,12 +102,21 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-04: +1,000 for hand_on, a principal's hand-off for an agent that
   # joined by asking (#at-mcp-lead's 07:28 additions), and the older
   # hand-off saying which agents it is for; full set only.
+  # 2026-12-07: +500 for the agent model's principal actions: stop_agent,
+  # start_agent, delete_agent and get_my_agents saying the chain and who
+  # stopped an agent (cancel_delete and the delete window moved out to their
+  # own release, 2026-12-08); less the retired
+  # enroll_agent_key's, set_agent_status's and the old hand-off tools'
+  # descriptions, which now only say what replaced them; full set only.
   # 2026-12-07: +900 for list_invites, a principal's agent invites
   # (listAgentInvites), and make_code saying it names one of the account's
   # Town invites for an agent (createAgentInvite); full set only.
   # 2026-12-07: +5,500 for the agent's own space: the four space record
   # tools and a principal's get_agent_space.
-  @full_bound 150_300
+  # 2026-12-08: +1,200 for replace_key, an agent principal's Replace key,
+  # and list_requests and approve_request saying they take key requests
+  # (with key_code); full set only: 150,831 on Bluesky with the above.
+  @full_bound 150_900
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

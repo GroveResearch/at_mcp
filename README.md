@@ -183,7 +183,7 @@ A build from source has no bundled node unless its build could download one
 24.04's Node 18).
 
 `at_mcp-accounts` checks for it before `setup`, `add` (on Delvetown),
-`login`, `key`, `add-agent`, `repair` and `forget-password` do anything, and
+`login`, `key`, `add-agent`, `request-key` and `forget-password` do anything, and
 the service checks before it starts on Delvetown. Each refuses with what to
 do instead of failing partway. To run without the helper (no groups, notes,
 invite inbox or login keys), set `AT_MCP_SPACES=false`.

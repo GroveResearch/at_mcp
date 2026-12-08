@@ -77,6 +77,9 @@ const said = (text: string) => {
   return flat.length > 400 ? `${flat.slice(0, 399)}…` : flat
 }
 
+// How long a one-off session (`loginOnce`) lives unused before it is revoked.
+const ONCE_MS = 120_000
+
 export class OAuthSessions {
   readonly sessions: FileStore<NodeSavedSession>
   // The scope each account's session was asked for, which its loopback
@@ -344,8 +347,83 @@ export class OAuthSessions {
 
   /** Logs `account` in with the key at `keyFile`, for `scope`. */
   async login({ account, keyFile, scope, priority = false }: Relogin) {
+    const session = await this.#signIn(this.client(scope), { account, keyFile, scope, priority })
+    await this.asked.set(session.did, { scope })
+    // A new session has a new DPoP key: anything holding the old one goes.
+    await this.#renewed(session.did)
+    // Signed in: agent authorization is on again for it.
+    this.#off.delete(session.did)
+    const info = await session.getTokenInfo(false)
+    this.config.log('info', 'oauth login approved by the account key', {
+      did: session.did,
+      scope: info.scope,
+    })
+    return { did: session.did, scope: info.scope, expiresAt: info.expiresAt?.toISOString() ?? null }
+  }
+
+  // One-off sessions (`loginOnce`), by handle: kept in memory only, never
+  // in the shared session file, and revoked at their server by `endOnce`
+  // or after ONCE_MS, whichever comes first.
+  #once = new Map<string, { did: string; server: OAuthSession['server']; tokens: (string | undefined)[]; timer: NodeJS.Timeout }>()
+
+  /**
+   * A sign-in with the account's key for `scope` that replaces nothing: its
+   * session stays in memory, apart from the account's saved one, for one
+   * use (minting service auth for a route the account's own session
+   * doesn't hold, such as deleteAgent), and is revoked by `endOnce`, or
+   * after ONCE_MS. Answers its credentials and a handle.
+   */
+  async loginOnce({ account, keyFile, scope, priority = false }: Relogin) {
+    const sessions = new MemoryStore<NodeSavedSession>()
+    const client = this.#make(scope, sessions, new MemoryStore<NodeSavedState>())
+    const session = await this.#signIn(client, { account, keyFile, scope, priority })
+    const saved = await sessions.get(session.did)
+    if (!saved) throw indeterminate('no_session', `the one-off session for ${session.did} disappeared`)
+    const handle = randomBytes(12).toString('base64url')
+    const timer = setTimeout(() => void this.endOnce(handle), ONCE_MS)
+    timer.unref?.()
+    // The refresh token first: it ends the whole grant.
+    const tokens = [saved.tokenSet.refresh_token, saved.tokenSet.access_token]
+    this.#once.set(handle, { did: session.did, server: session.server, tokens, timer })
+    this.config.log('info', 'oauth one-off login approved by the account key', { did: session.did, scope: saved.tokenSet.scope })
+    const { tokenSet, dpopJwk } = saved
+    return {
+      handle,
+      did: session.did,
+      accessToken: tokenSet.access_token,
+      dpopJwk: dpopJwk as unknown as Record<string, unknown>,
+      serviceUrl: tokenSet.aud.replace(/\/+$/, ''),
+      issuer: tokenSet.iss,
+      scope: tokenSet.scope,
+      expiresAt: tokenSet.expires_at ?? null,
+    }
+  }
+
+  /** Revokes a one-off session at its server and forgets it. */
+  async endOnce(handle: string): Promise<{ ended: boolean }> {
+    const once = this.#once.get(handle)
+    if (!once) return { ended: false }
+    this.#once.delete(handle)
+    clearTimeout(once.timer)
+    // Revoked at the revocation endpoint itself, not through signOut, which
+    // swallows a failed revoke. Tried twice: a session left live at its
+    // server holds a route no session should keep (deleteAgent). Its tokens
+    // are forgotten here either way, and the access token lapses at expiry.
+    const revoke = async () => {
+      for (const token of once.tokens) if (token) await once.server.request('revocation', { token })
+    }
+    await revoke()
+      .catch(() => revoke())
+      .catch((err: Error) => {
+        this.config.log('error', 'revoking a one-off session at its server failed twice; it lapses when its tokens expire', { did: once.did, cause: said(err.message) })
+      })
+    return { ended: true }
+  }
+
+  // The signed authorize with the account's key, and its callback: the
+  // session `client` keeps in its store.
+  async #signIn(client: NodeOAuthClient, { account, keyFile, scope, priority = false }: Relogin) {
     const key = await loadKey(keyFile)
-    const client = this.client(scope)
     // Held by the budget: send nothing, not even the unsigned requests
     // before the signed one (the PDS limits those too).
     this.budget.check(priority)
@@ -382,17 +460,7 @@ export class OAuthSessions {
         throw err
       })
     const { session } = await client.callback(code, { redirect_uri: REDIRECT_URI })
-    await this.asked.set(session.did, { scope })
-    // A new session has a new DPoP key: anything holding the old one goes.
-    await this.#renewed(session.did)
-    // Signed in: agent authorization is on again for it.
-    this.#off.delete(session.did)
-    const info = await session.getTokenInfo(false)
-    this.config.log('info', 'oauth login approved by the account key', {
-      did: session.did,
-      scope: info.scope,
-    })
-    return { did: session.did, scope: info.scope, expiresAt: info.expiresAt?.toISOString() ?? null }
+    return session
   }
 
   /**
@@ -503,12 +571,29 @@ export class OAuthSessions {
       if (res.status === 401 && err.error === 'tos_changed') {
         throw refused('tos_changed', 'the service changed its terms; the key must consent to them again before it can authorize anything')
       }
+      // The refusals of the account itself go by the error's name, whatever
+      // the HTTP status the PDS answers it with (a 400 AgentStopped or
+      // invalid_token is the key's refusal too, never a failed consent).
       // A deactivated principal's agent is paused, not revoked: its key and
       // sessions work again once that account is reactivated.
-      if ((res.status === 401 || res.status === 403) && err.error === 'AgentPaused') {
+      if (err.error === 'AgentPaused') {
         throw refused('AgentPaused', err.error_description ?? "This agent is paused: its principal's account is deactivated")
       }
-      if (res.status === 401 || res.status === 403) {
+      // A stopped account's key: the PDS says who stopped it and since when
+      // (AgentStopped's description, a plain stop's or a Replace key's),
+      // which at_mcp names and quotes in its refusal. Still the key's
+      // refusal (key_refused): the key doesn't sign in until the stop is
+      // lifted, so at_mcp holds off signing in again as for any refused key.
+      if (err.error === 'AgentStopped') {
+        const said = (err.error_description ?? '').replace(/\s+/g, ' ').slice(0, 400)
+        throw authRefused(
+          'key_refused',
+          `the PDS refused this account's login key (AgentStopped): ${said}`,
+          { error: err.error, description: err.error_description, status: res.status },
+        )
+      }
+      // An unknown or revoked key (a Replace key revokes it).
+      if (err.error === 'invalid_token' || res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',
           `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (a stopped agent is started again; a replaced key is asked for with request-key)`,

@@ -217,6 +217,47 @@ defmodule AtMcp.Spaces.Login do
     end
   end
 
+  @doc """
+  A one-off session for `did`, signed in with its key for the scope it
+  needs now plus `extra` (an agent route its own session doesn't hold,
+  such as deleteAgent): kept only in the helper's memory, never over the
+  account's saved session, for one use. Its credentials carry `"handle"`,
+  which `end_once/1` revokes it by.
+  """
+  def once(did, extra) when is_binary(extra) do
+    case relogin_for(did) do
+      nil ->
+        {:error,
+         Failure.new(:refused, detail: :no_login_key, message: "No login key for #{did}.")}
+
+      relogin ->
+        case Helper.call("oauth.loginOnce", %{relogin | scope: relogin.scope <> " " <> extra}) do
+          {:ok, %{"did" => ^did} = creds} ->
+            {:ok, creds}
+
+          {:ok, %{"handle" => handle}} ->
+            end_once(handle)
+
+            {:error,
+             Failure.new(:refused,
+               detail: :wrong_account,
+               message: "The login key signed in as another account than #{did}."
+             )}
+
+          {:error, _} = error ->
+            error
+        end
+    end
+  end
+
+  @doc "Revokes a one-off session (`once/2`) at its server. Never fails."
+  def end_once(handle) when is_binary(handle) do
+    _ = Helper.call("oauth.endOnce", %{handle: handle})
+    :ok
+  end
+
+  def end_once(_), do: :ok
+
   @doc "The login key file of the account `did`, or nil when AtMcp has none."
   def key_file(did) do
     case relogin_for(did) do
