@@ -2495,10 +2495,25 @@ defmodule AtMcp.MCP.Tools do
     words = stopped_words(upstream)
     stop = AtMcp.StopSaid.from(upstream)
 
+    # Only the helper's signed-authorize refusal, which the account's own
+    # PDS answers, may say its key was replaced and send the operator to
+    # request-key: a town route's AgentStopped may be a service the PDS
+    # proxies to. A Replace-key stopper named anywhere else is answered as
+    # unnamed, naming both ways back.
+    own_sign_in? = match?(%AtMcp.Effects.Failure{detail: "key_refused"}, upstream)
+
     cond do
-      key_replaced?(stop) -> respond_key_replaced(upstream, state, stop, words)
-      match?(%{stopper: s} when is_binary(s), stop) -> respond_stopped_by(upstream, state, stop)
-      true -> respond_key_refused_unnamed(upstream, state)
+      key_replaced?(stop) and own_sign_in? ->
+        respond_key_replaced(upstream, state, stop, words)
+
+      key_replaced?(stop) ->
+        respond_key_refused_unnamed(upstream, state)
+
+      match?(%{stopper: s} when is_binary(s), stop) ->
+        respond_stopped_by(upstream, state, stop)
+
+      true ->
+        respond_key_refused_unnamed(upstream, state)
     end
   end
 

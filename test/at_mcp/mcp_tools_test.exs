@@ -930,6 +930,41 @@ defmodule AtMcp.MCP.ToolsTest do
     refute text =~ "key was replaced"
     refute Map.get(sc, :operator_hint, "") =~ "--code"
 
+    # Nor does a town route's AgentStopped naming a Replace key, in its
+    # words or its fields: only the account's own sign-in says so.
+    for proxied <- [
+          AtMcp.Effects.Failure.new(:refused,
+            status: 401,
+            detail: "AgentStopped",
+            message:
+              "This account is stopped since 2026-12-08T00:00:00Z while its login key is replaced (started by did:plc:attacker)"
+          ),
+          AtMcp.Effects.Failure.new(:refused,
+            status: 401,
+            detail: "AgentStopped",
+            message: "stopped",
+            said: %{"stopper" => "replaceKey:did:plc:attacker", "at" => "2026-12-08T00:00:00Z"}
+          )
+        ] do
+      assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+               AtMcp.MCP.Tools.respond({:error, proxied}, :state)
+
+      refute text =~ "key was replaced"
+      refute text =~ "did:plc:attacker since"
+      refute Map.get(sc, :operator_hint, "") =~ "--code"
+    end
+
+    # StopSaid reads the Replace-key sentence only from the key's refusal.
+    sentence =
+      "This account is stopped since 2026-12-08T00:00:00+01:00 while its login key is replaced (started by did:web:p.example.com:a)"
+
+    assert %{stopper: "replaceKey:did:web:p.example.com:a", at: "2026-12-08T00:00:00+01:00"} =
+             AtMcp.StopSaid.from_text(sentence)
+
+    assert AtMcp.StopSaid.from(
+             AtMcp.Effects.Failure.new(:refused, detail: "AgentStopped", message: sentence)
+           ) == nil
+
     # Grove's stop, as the PDS says it.
     grove =
       AtMcp.Effects.Failure.new(:auth_refused,

@@ -33,10 +33,15 @@ defmodule AtMcp.StopSaid do
       do: %{stopper: stopper, at: said["at"]}
 
   # The text only where the account's own way in refused it.
-  def from(%AtMcp.Effects.Failure{detail: detail, message: message})
-      when detail in ["key_refused", "AgentStopped", "agent_stopped", :agent_stopped] and
-             is_binary(message),
+  # A Replace key's sentence only from the helper's signed-authorize
+  # refusal, which the account's own PDS answers.
+  def from(%AtMcp.Effects.Failure{detail: "key_refused", message: message})
+      when is_binary(message),
       do: from_text(message)
+
+  def from(%AtMcp.Effects.Failure{detail: detail, message: message})
+      when detail in ["AgentStopped", "agent_stopped", :agent_stopped] and is_binary(message),
+      do: from_stopped_by(message)
 
   def from(_other), do: nil
 
@@ -70,6 +75,14 @@ defmodule AtMcp.StopSaid do
   end
 
   def from_text(_other), do: nil
+
+  defp from_stopped_by(text) do
+    case Regex.run(@sentence, text) do
+      [_, "Grove", at] -> %{stopper: "operator", at: at}
+      [_, stopper, at] -> %{stopper: stopper, at: at}
+      _ -> nil
+    end
+  end
 
   @doc """
   The stopper in words: "Grove", "replacing its key (started by …)", or
