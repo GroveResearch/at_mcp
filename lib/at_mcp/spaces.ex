@@ -214,16 +214,17 @@ defmodule AtMcp.Spaces do
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            # And startAgent and replaceKey, by name: the permission set
-            # doesn't carry them, and a principal starts its agent
-            # (`start_agent/2`) and starts a key replacement
-            # (`replace_key/2`) with them. And createAgentInvite and listAgentInvites, which
+            # And startAgent, cancelDeleteAgent and replaceKey, by name: the
+            # permission set doesn't carry them, and a principal starts its
+            # agent (`start_agent/2`), cancels a deletion (`cancel_delete/2`)
+            # and starts a key replacement (`replace_key/2`) with them. And createAgentInvite and listAgentInvites, which
             # the PDS takes with the account's own session holding them by
             # name (`make_code/1`, `list_invites/2`).
             for m <- [
                   "acceptRequest",
                   "sendRequest",
                   "startAgent",
+                  "cancelDeleteAgent",
                   "replaceKey",
                   "createAgentInvite",
                   "listAgentInvites"
@@ -7659,13 +7660,18 @@ defmodule AtMcp.Spaces do
   @doc """
   Deletes one of this account's agents, or an agent below one of them
   (`deleteAgent`, allowed to anyone up its chain of ident.link pairs). It
-  takes `confirm` true. The PDS deletes the agent's account at once, and it
-  can't be undone: its login key here and this account's endorsement of it
-  go then too.
+  takes `confirm` true.
 
-  A PDS that answers with a later `effectiveAt` hasn't deleted it yet: it
-  is said as such, with when, and nothing here is removed, since the
-  account still exists. This release has no way to cancel it.
+  With the agent model, the PDS stops the agent and deactivates its account
+  at once, and deletes it at `effectiveAt`, three days later. Until then
+  any principal up its chain, this account included, cancels it
+  (`cancel_delete/2`). Asking again while it is pending changes nothing and
+  answers the same time. Nothing here is removed while it can still be
+  cancelled: not the agent's login key, nor this account's endorsement.
+
+  A PDS that answers with no `effectiveAt` deleted it at once (the route
+  before the agent model): its login key here and this account's
+  endorsement are removed then, as before.
   """
   def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
@@ -7674,19 +7680,17 @@ defmodule AtMcp.Spaces do
          :ok <-
            if(confirm? == true,
              do: :ok,
-             else: invalid("confirm", "must be true: deleting an agent can't be undone")
+             else: invalid("confirm", "must be true: it deletes the agent once its window ends")
            ),
-         # A deletion can't be undone, so a group it would leave without an
-         # admin is named before anything is deleted, and nothing is deleted
-         # until another admin exists (make_principal_admin true makes this
-         # account one).
+         # A group it would leave without an admin is named before anything
+         # is asked, and nothing is asked until another admin exists
+         # (make_principal_admin true makes this account one): once the
+         # deletion is asked, the agent is stopped and can't act in it.
          {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
          {:ok, answer} <-
            deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent}), agent) do
       case answer do
-        # Not deleted yet (any effectiveAt, whatever its form): the account
-        # is still there, so what this installation kept for it stays. Only
-        # an answer that names no later time counts as deleted.
+        # Any effectiveAt, whatever its form: a deletion asked, not done.
         %{"effectiveAt" => at} when not is_nil(at) ->
           {:ok,
            %{
@@ -7694,6 +7698,7 @@ defmodule AtMcp.Spaces do
              deleted: false,
              deletion_scheduled: true,
              effective_at: if(is_binary(at), do: at, else: inspect(at)),
+             state: "deletion_pending",
              last_admin: last
            }}
 
@@ -7703,7 +7708,8 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Deleted: what this installation kept for the agent goes now.
+  # Deleted at once, by a PDS without the window: nothing is left to cancel,
+  # so what this installation kept for the agent goes now.
   defp deleted_now(session, agent, last) do
     key = key_path(agent)
 
@@ -7724,6 +7730,53 @@ defmodule AtMcp.Spaces do
       end
 
     {:ok, %{did: agent, deleted: true, last_admin: last, endorsement: endorsement}}
+  end
+
+  @doc """
+  Cancels an agent's pending deletion (`cancelDeleteAgent`): any principal
+  up its chain may, the one who asked for it included. The PDS reactivates
+  its account (unless it was deactivated before the deletion was asked),
+  and lifts no stop: the delete's stop stays until someone who may lift it
+  starts the agent (`start_agent/2`). What still stops it is read back from
+  `listAgents` and said.
+  """
+  def cancel_delete(session, agent) do
+    with {:ok, names} <- names(),
+         {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent, :cancel_delete) do
+      case agent_call(session, names, "cancelDeleteAgent", %{"did" => agent}) do
+        {:ok, _} ->
+          {:ok,
+           Map.merge(%{did: agent, deletion_cancelled: true}, standing_after(session, agent))}
+
+        {:error, %Failure{detail: "NoDeletePending"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :no_delete_pending,
+             "Nothing changed: #{agent} has no deletion pending (get_my_agents shows its state)."
+           )}
+
+        {:error, %Failure{detail: "NotPrincipal"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :not_up_chain,
+             "Nothing changed: this account isn't up #{agent}'s chain of principals, so it can't cancel its deletion. get_principals #{agent} says who its principals are."
+           )}
+
+        {:error, %Failure{detail: "AgentNotFound"} = f} ->
+          {:error,
+           principal_refusal(
+             f,
+             :agent_not_hosted,
+             "Nothing changed: #{agent}'s PDS has no such account; if its deletion took effect, it is gone."
+           )}
+
+        {:error, _} = error ->
+          error
+      end
+    end
   end
 
   @doc """
@@ -7827,11 +7880,13 @@ defmodule AtMcp.Spaces do
     do: %{f | kind: :refused, detail: detail, message: message}
 
   # The agent's state as `listAgents` gives it after a principal action:
-  # what still stops it. Not read is said as unknown, never as running.
+  # what still stops it, and a pending deletion. Not read is said as unknown,
+  # never as running.
   defp standing_after(session, agent) do
     with {:ok, %{agents: agents}} <- get_my_agents(session),
          %{} = view <- Enum.find(flatten_agents(agents), &(&1.did == agent)) do
       %{state: view.state, stopped_by: view.stopped_by}
+      |> put_present(:deletion, view[:deletion])
     else
       _ -> %{state: "unknown"}
     end
@@ -8984,12 +9039,13 @@ defmodule AtMcp.Spaces do
        state:
          cond do
            still != [] -> "stopped"
-           standing[:state] in ["deactivated", "taken down"] -> standing.state
+           standing[:state] in ["deactivated", "deletion_pending", "taken down"] -> standing.state
            signed_in == false -> "not_started"
            true -> "active"
          end
      }
-     |> put_present(:key_restored, restored)}
+     |> put_present(:key_restored, restored)
+     |> put_present(:deletion, standing[:deletion])}
   end
 
   defp flatten_agents(agents),
@@ -9023,10 +9079,11 @@ defmodule AtMcp.Spaces do
   ident.link pairs its PDS reads (`listAgents` with `includeDescendants`):
   each nested under its principal, with its handle, `depth`, the accounts
   between (`via`), its state, who stopped it and since when (`stopped_by`,
-  oldest first), its key and sessions, and what it waits on next
-  (`waiting_on`, `next`).
+  oldest first), a pending deletion (`deletion`), its key and sessions, and
+  what it waits on next (`waiting_on`, `next`).
 
-  States: `stopped` while any stop stands; `deactivated` and `taken down` as its account is;
+  States: `deletion_pending` while a deletion is pending; `stopped` while
+  any stop stands; `deactivated` and `taken down` as its account is;
   `active` otherwise. A PDS that names no stops (before the agent model)
   says a stop only by a suspended login key, as before.
   """
@@ -9083,8 +9140,23 @@ defmodule AtMcp.Spaces do
     live = Enum.find(keys, &is_nil(&1["suspendedAt"]))
     stops = stop_views(a["stoppedBy"], me, below)
 
+    deletion =
+      case a["deletion"] do
+        %{"effectiveAt" => at} = d when is_binary(at) ->
+          %{
+            requested_by: d["requestedBy"],
+            requested_at: d["requestedAt"],
+            effective_at: at,
+            by_you: d["requestedBy"] == me
+          }
+
+        _ ->
+          nil
+      end
+
     state =
       cond do
+        deletion -> "deletion_pending"
         a["status"] == "takendown" -> "taken down"
         stops != [] -> "stopped"
         a["status"] == "deactivated" -> "deactivated"
@@ -9093,7 +9165,7 @@ defmodule AtMcp.Spaces do
         true -> "active"
       end
 
-    {waiting_on, next} = what_next(state, stops)
+    {waiting_on, next} = what_next(state, stops, deletion)
 
     %{
       did: a["did"],
@@ -9111,16 +9183,23 @@ defmodule AtMcp.Spaces do
       # PDS knows either.
       last_active_at: a["lastActiveAt"]
     }
+    |> put_present(:deletion, deletion)
     |> put_present(:waiting_on, waiting_on)
     |> put_present(:next, next)
   end
 
   # Who or what an agent waits on, and the step that moves it, from its
-  # state alone; nil for one running.
-  defp what_next("taken down", _stops),
+  # state alone; nil for one running. A pending deletion comes first: it
+  # takes effect whatever else stands.
+  defp what_next("deletion_pending", _stops, d),
+    do:
+      {"its deletion's window",
+       "It is deleted at #{d.effective_at} unless a principal up its chain cancels it (cancel_delete)."}
+
+  defp what_next("taken down", _stops, _d),
     do: {"Grove", "Grove took its account down; only Grove can undo that."}
 
-  defp what_next("stopped", [_ | _] = stops) do
+  defp what_next("stopped", [_ | _] = stops, _d) do
     theirs = Enum.reject(stops, &(&1.kind in ["you", "below"]))
 
     cond do
@@ -9147,13 +9226,13 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp what_next("stopped", []),
+  defp what_next("stopped", [], _d),
     do: {nil, "start_agent starts it."}
 
-  defp what_next("deactivated", _stops),
+  defp what_next("deactivated", _stops, _d),
     do: {"the agent", "Its account is deactivated: it reactivates it itself, where it runs."}
 
-  defp what_next(_state, _stops), do: {nil, nil}
+  defp what_next(_state, _stops, _d), do: {nil, nil}
 
   # A GET to a `town.delve.agent.*` query with parameters, with the service
   # auth `agent_call/4` mints.
@@ -10320,7 +10399,7 @@ defmodule AtMcp.Spaces do
   this account is a principal of, newest first, from its own agent inbox.
   A notice counts only when its writer is the agent it names (the agent's
   PDS writes it in the agent's repo); each says who acted, whom it
-  concerns. A notice is a hint;
+  concerns, and, for a deletion, when it takes effect. A notice is a hint;
   get_principals and get_my_agents read the pairs themselves.
   """
   def list_notices(session, limit \\ 20) do
@@ -10399,9 +10478,10 @@ defmodule AtMcp.Spaces do
         actor: notice["actor"],
         actor_is_you: notice["actor"] == me,
         subject: notice["subject"],
+        effective_at: notice["effectiveAt"],
         created_at: notice["createdAt"]
       }
-      |> Map.reject(fn {k, v} -> is_nil(v) and k == :subject end)
+      |> Map.reject(fn {k, v} -> is_nil(v) and k in [:subject, :effective_at] end)
 
   # Every record in `did`'s agent inbox this session may read (the owner
   # reads all of them). A missing inbox is an empty one.
