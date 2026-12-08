@@ -10994,6 +10994,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert by_agent[replaced].login_key == "did:key:zDnaeNew"
       assert by_agent[replaced].started_by == @me
       assert by_agent[replaced].approve =~ "key_code"
+      # This account started it: the call says who approves otherwise.
+      assert by_agent[replaced].approve =~ "only if you are its sole principal"
 
       text = AtMcp.Reading.agent_requests(Jason.decode!(Jason.encode!(listed)))
       assert text =~ "asks for a new login key after a Replace key"

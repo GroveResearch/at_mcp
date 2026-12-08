@@ -10752,7 +10752,7 @@ defmodule AtMcp.Spaces do
              |> Map.put(:agent_handle, named[r.agent])
              |> Map.put(:hosted_at, agent_host(session, r.agent))
              |> put_present(:candidate_handle, r[:candidate] && named[r[:candidate]])
-             |> Map.put(:approve, approve_call(r))
+             |> Map.put(:approve, approve_call(r, me))
            end,
          declined: declined |> MapSet.to_list() |> Enum.sort(),
          codes_live: MapSet.size(live_codes) + invites_open
@@ -10888,6 +10888,14 @@ defmodule AtMcp.Spaces do
     do: "approve_request(agent: #{a}, key_code: <the key code the agent's operator gave you>)"
 
   defp approve_call(%{agent: a}), do: "approve_request(agent: #{a})"
+
+  # The account that started a replacement approves it only as the agent's
+  # sole principal (`not_started_here/3`).
+  defp approve_call(%{kind: "key", agent: a, started_by: me}, me),
+    do:
+      "approve_request(agent: #{a}, key_code: <the key code the agent's operator gave you>), only if you are its sole principal; you started this replacement, so otherwise another of its principals approves it"
+
+  defp approve_call(r, _me), do: approve_call(r)
 
   # Where the agent's account lives: its PDS, from its own identity.
   defp agent_host(session, agent) do
