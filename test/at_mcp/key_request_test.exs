@@ -550,6 +550,37 @@ defmodule AtMcp.KeyRequestTest do
     end
   end
 
+  test "--resume: when the entry can't be written, it never says the app password was removed",
+       ctx do
+    signs_in = fn did, _key_file -> {:ok, %{did: did}} end
+
+    {:ok, _} =
+      AtMcp.AccountConfig.change(
+        ctx.accounts,
+        "scout",
+        &{:ok, Map.put(&1, "password", "aaaa-bbbb-cccc-dddd")}
+      )
+
+    pending_for(ctx)
+
+    # Another process holds the accounts file's lock: the entry can't be
+    # written, after the key is already in place.
+    {:ok, held} =
+      AtMcp.NativeLock.flock(ctx.accounts <> ".lock", wait: false, monitor_owner: false)
+
+    result =
+      try do
+        cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: signs_in)
+      after
+        AtMcp.NativeLock.unflock(held)
+      end
+
+    refute match?({:ok, %{app_password_removed: true}}, result)
+    refute match?({:ok, %{status: "approved"}}, result)
+    {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
+    assert saved["password"] == "aaaa-bbbb-cccc-dddd"
+  end
+
   test "--resume: an approved key on an agent still stopped by another stop is saved, and says so",
        ctx do
     pending_for(ctx)

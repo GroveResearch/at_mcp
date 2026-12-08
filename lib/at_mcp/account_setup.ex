@@ -1385,6 +1385,9 @@ defmodule AtMcp.AccountSetup do
   defp finish_key_request(opts, current, new?, pending, key_code, how) do
     did = current["did"]
     key_file = current["key_file"] || AtMcp.Spaces.key_path(did)
+    # Whether the entry holds an app password now (read again, since one may
+    # have been saved while the request waited): the save below removes it.
+    had_password? = is_binary(current["password"]) or password_saved?(path(opts), current["id"])
 
     # As repair's: under the DID's lock, over the account's own key when it
     # has one (the PDS revoked that one when it installed this), never over
@@ -1398,13 +1401,14 @@ defmodule AtMcp.AccountSetup do
              fn ->
                save_requested_key(path(opts), Map.put(current, "key_file", key_file), new?)
              end,
-             fn -> saved_with(path(opts), did, key_file) end
+             # A save refused is that of an earlier run only if the entry
+             # already holds this key and no app password.
+             fn -> saved_with(path(opts), did, key_file, :no_password) end
            ) do
       File.rm(pending)
       File.rm(pending <> ".did")
-      # The entry as it was read: whether it held an app password, which
-      # the save above removed.
-      dropped? = is_binary(current["password"])
+      # Saved (or found saved) with no app password: one it held is gone.
+      dropped? = had_password?
 
       {:ok,
        %{
@@ -2504,13 +2508,24 @@ defmodule AtMcp.AccountSetup do
   end
 
   # The agent saved already with its key at `key_file`.
-  defp saved_with(file, did, key_file) do
+  defp saved_with(file, did, key_file, password \\ :any) do
     with {:ok, accounts} <- AccountConfig.load(file),
          %{} = account <-
-           Enum.find(accounts, &(&1["did"] == did and &1["key_file"] == key_file)) do
+           Enum.find(
+             accounts,
+             &(&1["did"] == did and &1["key_file"] == key_file and
+                 (password == :any or not Map.has_key?(&1, "password")))
+           ) do
       {:ok, account}
     else
       _ -> :none
+    end
+  end
+
+  defp password_saved?(file, id) do
+    case AccountConfig.load(file) do
+      {:ok, accounts} -> Enum.any?(accounts, &(&1["id"] == id and is_binary(&1["password"])))
+      _ -> false
     end
   end
 
