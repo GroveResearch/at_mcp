@@ -10423,7 +10423,72 @@ defmodule AtMcp.Spaces do
            )}
 
         {:error, reason} ->
-          {:error, agent_invite_refusal(to_failure(reason))}
+          failure = agent_invite_refusal(to_failure(reason))
+
+          # A PDS without agent invites (before delvetown-atproto #556):
+          # the code the app's Create makes there, a 12-character code
+          # whose hash is kept in this account's agent inbox
+          # (`make_inbox_code/1`). Any other refusal stays one.
+          if invites_not_served?(failure, method),
+            do: make_inbox_code(session),
+            else: {:error, failure}
+      end
+    end
+  end
+
+  # Whether the PDS doesn't serve agent invites at all: it says so
+  # (MethodNotImplemented, XrpcNotSupported, 404, 501), or, not knowing the
+  # method, it passed it on to the AppView, whose service-auth check
+  # refused it (the flip PDS, field-station run 47940515724).
+  defp invites_not_served?(%Failure{detail: :agent_invites_not_served}, _method), do: true
+
+  defp invites_not_served?(%Failure{status: 400, message: message}, method)
+       when is_binary(message),
+       do: String.contains?(message, "Service auth for #{method}")
+
+  defp invites_not_served?(_failure, _method), do: false
+
+  @doc """
+  The code the app's Create makes on a PDS without agent invites: 12
+  Crockford base32 characters, shown as XXXX-XXXX-XXXX, good for 24 hours
+  and one agent. Only its hash is kept, in this account's agent inbox,
+  where only this account reads it. The agent's operator gives it to
+  `at_mcp-accounts setup NAME --principal <this account> --code CODE`, and
+  its request shows in `list_requests` as invited.
+  """
+  def make_inbox_code(session) do
+    with {:ok, _} <- names(),
+         {:ok, session} <- agent_inbox_session(session),
+         {:ok, _space} <- ensure_agent_inbox(session) do
+      code = AtMcp.Join.new_code()
+      now = DateTime.utc_now() |> DateTime.truncate(:millisecond)
+      expires = DateTime.add(now, AtMcp.Join.code_lifetime_s(), :second)
+
+      case helper(session, "space.records.create", %{
+             space: agent_inbox_uri(Session.did(session)),
+             collection: agent_collection("code"),
+             rkey: AtMcp.ATProto.tid(),
+             record: %{
+               "codeHash" => AtMcp.Join.code_hash(code),
+               "expiresAt" => DateTime.to_iso8601(expires),
+               "createdAt" => DateTime.to_iso8601(now)
+             }
+           }) do
+        {:ok, written} ->
+          handle = Session.handle(session)
+          who = if handle, do: "@" <> handle, else: Session.did(session)
+
+          {:ok,
+           %{
+             code: code,
+             expires_at: DateTime.to_iso8601(expires),
+             uri: written["uri"],
+             next:
+               "Give the code to the agent's operator, some way other than a public post. They run: at_mcp-accounts setup NAME --principal #{who} --code #{code} (or --code \"#{code} for #{who}\"). Its request then shows in list_requests as invited, and you approve it with approve_request and the key code its operator gives you. The code works once, until #{DateTime.to_iso8601(expires)}."
+           }}
+
+        {:error, f} ->
+          {:error, to_failure(f)}
       end
     end
   end
