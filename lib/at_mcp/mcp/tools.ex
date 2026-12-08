@@ -1033,7 +1033,21 @@ defmodule AtMcp.MCP.Tools do
     already_has_principal:
       ~L"Trying again will not help: an agent with a principal asks to add one instead (its request_principal).",
     not_a_principal:
-      ~L"Trying again will not help: only one of the agent's principals approves a new one.",
+      ~L"Trying again will not help: only a principal of the agent, by a live pair, can do this.",
+    # A key replacement (`AtMcp.Spaces` replace_key, and approve_request on a
+    # key request), each its own code.
+    key_changed:
+      ~L"Trying again will not help with this request: list_requests again and check the key code with the agent's operator.",
+    key_request_lapsed:
+      ~L"Trying again will not help: start again with replace_key, which gives a new code.",
+    key_not_from_replacement:
+      ~L"Trying again will not help: start a replacement with replace_key, and the agent's operator sends its key with that code.",
+    approver_started_it:
+      ~L"Trying again will not help: another of the agent's principals approves it.",
+    principal_not_hosted_here:
+      ~L"Trying again will not help: a principal hosted on the agent's PDS replaces its key.",
+    replace_key_not_served:
+      ~L"Trying again will not help until the agent's PDS has its agent model on.",
     candidate_not_endorsed:
       ~L"Trying again will not help until the candidate has accepted the request.",
     request_lapsed: ~L"Trying again will not help: the agent's operator signs it up again.",
@@ -1066,6 +1080,8 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
     agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
     has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
+    not_an_agent_account:
+      ~L"Trying again will not help: only Grove deletes an account that isn't an agent by origin.",
     no_delete_pending: ~L"Trying again will not help: there is no deletion to cancel.",
     start_not_principal:
       ~L"Trying again will not help: only someone up the agent's chain, or above whoever stopped it, can start it.",
@@ -1120,6 +1136,19 @@ defmodule AtMcp.MCP.Tools do
     error(
       state,
       "not_endorsed",
+      cat([~L"error: ", own_words(refusal)]),
+      wait(30),
+      if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
+  # A principal's action refused for now because something it checks
+  # couldn't be read: nothing was written, and it may work in a moment.
+  def respond({:error, %AtMcp.Effects.Failure{kind: :refused, detail: detail} = refusal}, state)
+      when detail in [:principal_unconfirmed, :principals_unreadable] do
+    error(
+      state,
+      Atom.to_string(detail),
       cat([~L"error: ", own_words(refusal)]),
       wait(30),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})

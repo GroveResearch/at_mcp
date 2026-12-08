@@ -7933,6 +7933,33 @@ defmodule AtMcp.Spaces do
      )}
   end
 
+  # Only an agent by origin (made as an agent, or joined by signing up as
+  # one) is deleted by its principal; Grove deletes any other account, after
+  # an export (delvetown-atproto deleteAgent, security ruling 2026-12-08).
+  defp deleted_agent({:error, %Failure{detail: "NotAnAgentAccount"} = f}, agent),
+    do:
+      {:error,
+       principal_refusal(
+         f,
+         :not_an_agent_account,
+         "Nothing was deleted: #{agent} isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and its PDS lets only Grove delete it, after an export. Ask Grove if it should go. To end your part instead, stop it (stop_agent) or hand on your place (hand_on)."
+       )}
+
+  # Every principal it declares must be readable before a deletion is asked,
+  # since each is told: one that can't be read now is retryable, and nothing
+  # was written.
+  defp deleted_agent({:error, %Failure{detail: "PrincipalUnconfirmed"} = f}, agent),
+    do:
+      {:error,
+       %{
+         principal_refusal(
+           f,
+           :principal_unconfirmed,
+           "Nothing was deleted: #{agent}'s PDS couldn't check one of its principals just now, and asks for no deletion until it can tell every principal. Try again shortly."
+         )
+         | kind: :refused
+       }}
+
   defp deleted_agent({:error, %Failure{detail: "NotPrincipal"} = f}, agent),
     do:
       {:error,
@@ -11184,11 +11211,11 @@ defmodule AtMcp.Spaces do
            "no key request from #{agent} is waiting at its PDS: it was approved already, lapsed, or dropped by a later Replace key. get_my_agents shows whether the agent is still stopped."}
 
         "RequestLapsed" ->
-          {:request_lapsed,
+          {:key_request_lapsed,
            "the key request lapsed. Start again with replace_key, which gives a new code for the agent's operator."}
 
         "ReplaceKeyRequired" ->
-          {:replace_key_required,
+          {:key_not_from_replacement,
            "this key request wasn't filed with a Replace key code, so its PDS installs nothing from it. Start a replacement with replace_key; the agent's operator sends its key with the new code."}
 
         "NotAPrincipal" ->

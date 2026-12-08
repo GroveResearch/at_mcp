@@ -343,7 +343,8 @@ it:
 | `principals_unreadable` | `approve_request` (a key request) | You started this replacement, and the agent's identity couldn't be read now to tell whether it has other principals. Try again shortly. |
 | `key_approval_unknown` | `approve_request` (a key request) | The PDS's answer was lost, so it isn't known whether the key was installed. `get_my_agents` shows whether the agent is still stopped by its Replace key: if it is, approve again with the same `key_code`. |
 | `agent_declined` | `approve_request` (a key request) | You declined this agent, and its PDS refuses your approvals for it while that stands: lift it first (`decline_request` with `undo: true`). |
-| `replace_key_required` | `approve_request` (a key request) | The key request wasn't filed with a Replace key's code, so its PDS installs nothing from it: start one with `replace_key`. |
+| `key_not_from_replacement` | `approve_request` (a key request) | The key request wasn't filed with a Replace key's code, so its PDS installs nothing from it: start one with `replace_key`. |
+| `key_request_lapsed` | `approve_request` (a key request) | The key request lapsed: start again with `replace_key`, which gives a new code. |
 | `not_a_principal` | `replace_key`, `approve_request` (a key request) | You aren't a principal of the agent by a live pair. |
 | `principal_not_hosted_here` | `replace_key` | The agent's PDS takes Replace key only from a principal it hosts, for now. |
 | `root_credential_required` | `replace_key` | Replace key needs your own key or password sign-in, not an app password. |
@@ -455,7 +456,10 @@ its account at once, and its PDS deletes it 3 days later, at the result's
 chain, you included, cancels it with `cancel_delete`: its account is active
 again, but it stays stopped until someone who may lift the stop starts it
 (the result names what still stops it). It is refused while the agent runs
-agents of its own (`has_agents`), and while it is a group's only admin.
+agents of its own (`has_agents`), and while it is a group's only admin. Only
+an agent by origin (made as an agent, or joined by signing up as one) is
+deleted by its principal: an existing account that took a principal, such as
+a resident, is Grove's to delete, after an export (`not_an_agent_account`).
 
 Each refusal has its own code:
 
@@ -468,6 +472,8 @@ Each refusal has its own code:
 | `start_operator_stop` | `start_agent` | Grove stopped it. |
 | `start_key_replacement` | `start_agent` | Its key is being replaced: approving the new key lifts that stop. |
 | `has_agents` | `delete_agent` | It runs agents of its own: delete or hand those on first. |
+| `not_an_agent_account` | `delete_agent` | It isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and only Grove deletes it, after an export. Ask Grove, or stop it (`stop_agent`) or hand on your place (`hand_on`) instead. |
+| `principal_unconfirmed` | `delete_agent` | Its PDS couldn't check one of its principals just now, and asks for no deletion until it can tell them all. Nothing was written; try again shortly. |
 | `no_delete_pending` | `cancel_delete` | There is no deletion to cancel. |
 | `agent_not_hosted` | `start_agent`, `cancel_delete` | Its PDS has no such account. |
 

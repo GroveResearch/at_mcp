@@ -9247,6 +9247,32 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:error, %AtMcp.Effects.Failure{detail: :not_up_chain}} =
                AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      # An account that isn't an agent by origin is Grove's to delete; a
+      # principal that can't be checked now is retryable. Each its own code,
+      # with what to do, and a reply to the client saying whether to retry.
+      for {status, error, code, words, retry} <- [
+            {403, "NotAnAgentAccount", :not_an_agent_account, "only Grove delete it",
+             "only Grove deletes"},
+            {400, "PrincipalUnconfirmed", :principal_unconfirmed, "Try again shortly",
+             "then try again"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_delete, {status, error})
+
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m} = f} =
+                 AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+        assert m =~ "Nothing was deleted"
+        assert m =~ words
+
+        {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+        text = Enum.map_join(said.content, " ", & &1.text)
+        assert said.structuredContent.code == Atom.to_string(code), error
+        assert text =~ retry, error
+
+        assert said.structuredContent.retry ==
+                 if(code == :not_an_agent_account, do: "no", else: "after")
+      end
     end
 
     test "cancel_delete cancels a pending deletion and says what still stops the agent", ctx do
@@ -11088,8 +11114,8 @@ defmodule AtMcp.SpacesSessionTest do
             {"KeyMismatch", :key_changed},
             {"NotAPrincipal", :not_a_principal},
             {"RequestNotFound", :request_not_found},
-            {"RequestLapsed", :request_lapsed},
-            {"ReplaceKeyRequired", :replace_key_required},
+            {"RequestLapsed", :key_request_lapsed},
+            {"ReplaceKeyRequired", :key_not_from_replacement},
             {"AgentDeclined", :agent_declined}
           ] do
         Application.put_env(:at_mcp, :spaces_session_test_accept, {400, error})
