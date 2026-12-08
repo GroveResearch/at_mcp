@@ -86,6 +86,11 @@ defmodule AtMcp.Spaces do
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
   @agent_methods ~w(enrollKey revokeSessions deleteAgent rotatePassword offerTransfer acceptTransfer listAgents)
+  # The routes the PDS's permission set (`town.delve.authManageAgents`)
+  # grants now. The others above it no longer grants, so a session holds
+  # them only when it asked for them by name (AT_MCP_AGENT_SCOPE=rpc).
+  @set_methods ~w(revokeSessions listAgents startAgent acceptRequest)
+  @outside_set ~w(enrollKey deleteAgent rotatePassword offerTransfer acceptTransfer)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -9196,11 +9201,27 @@ defmodule AtMcp.Spaces do
   # password may not.
   defp privileged_session(session, method) do
     with {:ok, oauth} <- oauth_session(session) do
-      if holds_method?(oauth, method),
-        do: {:ok, oauth},
-        else: fresh_for_routes(session, method)
+      cond do
+        holds_method?(oauth, method) -> {:ok, oauth}
+        # Not in the permission set, and not asked for by name: signing in
+        # again can't get it, so nothing is sent.
+        agent_scope() == :include and outside_set?(method) -> route_not_offered(method)
+        true -> fresh_for_routes(session, method)
+      end
     end
   end
+
+  defp outside_set?(method),
+    do: method |> String.split(".") |> List.last() |> then(&(&1 in @outside_set))
+
+  defp route_not_offered(method),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :agent_route_not_offered,
+         message:
+           "Nothing was sent: Delvetown's PDS offers this action (#{method}) to the app, not to at_mcp's sign-in. Do it in the app (delve.town, Agents), or ask the operator to upgrade at_mcp when a release offers it."
+       )}
 
   # A session that began before the account became a principal holds none
   # of the agent routes: log in again with the key, once, for the scope the
@@ -9267,7 +9288,7 @@ defmodule AtMcp.Spaces do
     rpc_methods(scope) |> Enum.member?(method) or
       case String.split(method, ".") |> Enum.split(-1) do
         {ns, [m]} ->
-          m in @agent_methods and
+          m in @set_methods and
             String.contains?(scope, "include:#{agent_set(Enum.join(ns, "."))}")
 
         _ ->

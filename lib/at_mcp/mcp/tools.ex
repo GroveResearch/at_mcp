@@ -2392,7 +2392,7 @@ defmodule AtMcp.MCP.Tools do
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L"); Start brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator. Tell the person you're talking to",
+        ~L"); on delve.town, Start brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator. Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
@@ -2405,7 +2405,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within minutes). After Replace key: at_mcp-accounts request-key NAME --code \"<the principal's code line>\", a principal approves it with the key code, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
+        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within 10 minutes). After Replace key: at_mcp-accounts request-key NAME --code \"<the principal's code line>\", a principal approves it with the key code, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
       )
       |> put_principal(who)
     )

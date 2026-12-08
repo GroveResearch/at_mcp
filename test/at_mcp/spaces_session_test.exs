@@ -8690,6 +8690,15 @@ defmodule AtMcp.SpacesSessionTest do
 
   describe "a principal" do
     setup ctx do
+      # The permission set no longer grants deleteAgent, enrollKey,
+      # rotatePassword or the hand-off: these tests ask for each route by
+      # name, as AT_MCP_AGENT_SCOPE=rpc does. Tests of the set itself are
+      # tagged :include_scope.
+      unless ctx[:include_scope] do
+        Application.put_env(:at_mcp, :agent_scope, :rpc)
+        on_exit(fn -> Application.delete_env(:at_mcp, :agent_scope) end)
+      end
+
       previous = Application.get_env(:at_mcp, :network)
       Application.put_env(:at_mcp, :network, :delve)
       keys = Path.join(System.tmp_dir!(), "principal-keys-#{System.unique_integer([:positive])}")
@@ -8731,6 +8740,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     @rotation "did:key:zDnaeTiq1PdzvZXUaMdezchcMJQpBdH2VN4pgrrEhMCCbmwSb"
 
+    @tag :include_scope
     test "asks for the agent routes for its PDS's service, with or without a rotation key",
          ctx do
       # This stand-in PDS is the town PDS here (AT_MCP_TOWN_PDS_DID).
@@ -9394,11 +9404,41 @@ defmodule AtMcp.SpacesSessionTest do
     # A session signed in before this release asked for no agent routes: the
     # first agent call signs in again with the key, once, for them. Every
     # town account asks for them now, with or without a rotation key.
+    @tag :include_scope
+    @tag :include_scope
+    test "with the permission set alone, a route it no longer grants is refused before anything is sent or signed",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_route_not_offered, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [
+                 "did:plc:agentxxxxxxxxxxxxxxxxxxx"
+               ])
+
+      assert message =~ "Nothing was sent"
+      assert message =~ "town.delve.agent.enrollKey"
+      assert logins.() == before
+    end
+
     test "a session from before the agent routes signs in again once for them",
          ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, "{}")
       before = Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login"))
@@ -9410,7 +9450,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       logins = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.login"))
       assert length(logins) == before + 1
-      assert List.last(logins)["params"]["scope"] =~ "include:town.delve.authManageAgents?aud="
+      assert List.last(logins)["params"]["scope"] =~ "rpc:town.delve.agent.enrollKey?aud="
     end
 
     # A read never signs in afresh: a session that doesn't hold
@@ -9472,7 +9512,16 @@ defmodule AtMcp.SpacesSessionTest do
 
       File.write!(
         ctx.fixture,
-        Jason.encode!(%{withhold_methods: ["authManageAgents"], withhold_agent_routes: true})
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ],
+          withhold_agent_routes: true
+        })
       )
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -9492,7 +9541,19 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{login_delay_ms: 300}))
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
@@ -9513,7 +9574,19 @@ defmodule AtMcp.SpacesSessionTest do
     test "a fresh login that fails now is said as safe to retry", ctx do
       ctx.write_accounts.(nil)
       # Signed in without the agent route set, as before this release.
-      File.write!(ctx.fixture, Jason.encode!(%{withhold_methods: ["authManageAgents"]}))
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ]
+        })
+      )
+
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{login_error: "rate_limited"}))
 
