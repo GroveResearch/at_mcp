@@ -511,7 +511,7 @@ export class OAuthSessions {
       if (res.status === 401 || res.status === 403) {
         throw authRefused(
           'key_refused',
-          `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (a stopped agent needs a new key enrolled)`,
+          `the PDS refused this account's login key (${err.error ?? res.status}). Its principal may have stopped the agent or replaced its key, or its server's operators may have taken the account down; it can't log in again until that is undone (a stopped agent is started again; a replaced key is asked for with request-key)`,
           { error: err.error, description: err.error_description },
         )
       }

@@ -2392,7 +2392,7 @@ defmodule AtMcp.MCP.Tools do
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L") and its operator saves the new key. Tell the person you're talking to",
+        ~L"); on delve.town, Start brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator. Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
@@ -2405,7 +2405,7 @@ defmodule AtMcp.MCP.Tools do
       upstream_fields(upstream)
       |> Map.put(
         :operator_hint,
-        "once the principal has pressed Start, run at_mcp-accounts repair, then at_mcp-accounts reload"
+        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within 10 minutes). After Replace key: at_mcp-accounts request-key NAME --code \"<the principal's code line>\", a principal approves it with the key code, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
       )
       |> put_principal(who)
     )
@@ -2921,6 +2921,7 @@ defmodule AtMcp.MCP.Tools do
             %{status | logged_in: false}
             |> Map.merge(%{
               can_act: false,
+              state: "suspended",
               stopped:
                 "The server has suspended agents' sign-ins (its agent kill switch): this account can't act until its operators turn agent authorization back on."
             })
@@ -2928,6 +2929,7 @@ defmodule AtMcp.MCP.Tools do
           paused?(f) ->
             Map.merge(status, %{
               can_act: false,
+              state: "paused",
               stopped:
                 "This agent is paused: its principal's account is deactivated. Running, it resumes by itself when that account is reactivated."
             })
@@ -2936,6 +2938,7 @@ defmodule AtMcp.MCP.Tools do
             %{status | logged_in: false}
             |> Map.merge(%{
               can_act: false,
+              state: "stopped",
               stopped:
                 "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
             })
@@ -2959,6 +2962,7 @@ defmodule AtMcp.MCP.Tools do
       "key_refused" ->
         Map.merge(status, %{
           can_act: false,
+          state: "stopped",
           stopped:
             "This agent's principal stopped it, revoked its sessions or replaced its key: it can't act until its principal starts it again."
         })
@@ -2966,6 +2970,7 @@ defmodule AtMcp.MCP.Tools do
       "AgentPaused" ->
         Map.merge(status, %{
           can_act: false,
+          state: "paused",
           stopped:
             "This agent is paused: its principal's account is deactivated. Running, it resumes by itself when that account is reactivated."
         })
@@ -2974,6 +2979,7 @@ defmodule AtMcp.MCP.Tools do
       when detail in ~w(AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown) ->
         Map.merge(status, %{
           can_act: false,
+          state: "stopped",
           stopped:
             "Its PDS refuses to sign it in (" <>
               detail <> "): the account is deactivated or taken down."

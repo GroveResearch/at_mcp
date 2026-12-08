@@ -86,6 +86,11 @@ defmodule AtMcp.Spaces do
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
   @agent_methods ~w(enrollKey revokeSessions deleteAgent rotatePassword offerTransfer acceptTransfer listAgents)
+  # The routes the PDS's permission set (`town.delve.authManageAgents`)
+  # grants now. The others above it no longer grants, so a session holds
+  # them only when it asked for them by name (AT_MCP_AGENT_SCOPE=rpc).
+  @set_methods ~w(revokeSessions listAgents startAgent acceptRequest)
+  @outside_set ~w(enrollKey deleteAgent rotatePassword offerTransfer acceptTransfer)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -895,8 +900,8 @@ defmodule AtMcp.Spaces do
   def list_group_invites(session) do
     space = inbox_uri(session)
 
-    case inbox_invites(session) do
-      {:ok, found} ->
+    case inbox_invites_read(session) do
+      {:ok, found, gaps} ->
         known = if found == [], do: MapSet.new(), else: known_hosts(session)
 
         # Each group looked up once, and at most @invite_groups_read of
@@ -938,7 +943,8 @@ defmodule AtMcp.Spaces do
            notifications:
              :persistent_term.get({__MODULE__, :inbox_status, Session.did(session)}, nil)
          }
-         |> put_present(:notice, take_notice(Session.did(session)))}
+         |> put_present(:notice, take_notice(Session.did(session)))
+         |> Map.merge(unread_writers(gaps))}
 
       {:error, :no_inbox} ->
         {:ok,
@@ -955,11 +961,16 @@ defmodule AtMcp.Spaces do
   # `org.atgrp.invite` record a group wrote there (its repo is the group),
   # not past its `expiresAt`. `{:error, :no_inbox}` when there is no inbox.
   defp inbox_invites(session) do
+    with {:ok, invites, _gaps} <- inbox_invites_read(session), do: {:ok, invites}
+  end
+
+  # As inbox_invites/1, with the writers it couldn't read (`untrusted_read/3`).
+  defp inbox_invites_read(session) do
     space = inbox_uri(session)
     now = DateTime.utc_now()
 
-    case helper(session, "space.all", %{space: space, limit: @inbox_read}) do
-      {:ok, %{"records" => records}} when is_list(records) ->
+    case untrusted_read(session, space, @inbox_read) do
+      {:ok, %{"records" => records} = read} when is_list(records) ->
         invites =
           for %{"collection" => "org.atgrp.invite", "repo" => group, "record" => %{} = record} = r <-
                 records,
@@ -977,7 +988,7 @@ defmodule AtMcp.Spaces do
             }
           end
 
-        {:ok, Enum.sort_by(invites, &(&1.created_at || ""), :desc)}
+        {:ok, Enum.sort_by(invites, &(&1.created_at || ""), :desc), gaps(read)}
 
       {:ok, _} ->
         {:error,
@@ -993,6 +1004,81 @@ defmodule AtMcp.Spaces do
       {:error, _} = error ->
         error
     end
+  end
+
+  # A publicWrite space (an invite inbox, an agent inbox): anyone becomes a
+  # writer there by writing one record, so the helper reads each writer on
+  # its own (`untrusted`, spaces_helper readWriters), skipping and naming one
+  # whose host refuses, fails or stalls, and fetching at most 50 writers,
+  # newest first, in 15 seconds (8 per writer). A writer's host refusing is
+  # never this account's service refusing (muse's inbox, 2026-12-07: one
+  # such writer made get_group_invites answer upstream_rejected).
+  defp untrusted_read(session, space, limit) do
+    result = helper(session, "space.all", %{space: space, limit: limit, untrusted: true})
+
+    with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
+      for k <- skipped do
+        Logger.warning(
+          "reading #{space}: skipped writer #{one_line(k["repo"])} at #{one_line(k["host"] || "an unknown host")} (#{one_line(k["error"])})"
+        )
+      end
+    end
+
+    result
+  end
+
+  # A writer's DID, host and error are anyone's: kept to one bounded line
+  # (the helper bounds them too).
+  defp one_line(text) when is_binary(text),
+    do:
+      text
+      |> String.replace(
+        ~r/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]+/u,
+        " "
+      )
+      |> String.slice(0, 200)
+
+  defp one_line(other), do: one_line(inspect(other))
+
+  defp gaps(read) do
+    count = fn key -> if is_integer(read[key]), do: read[key], else: 0 end
+    skipped = if is_list(read["skipped"]), do: length(read["skipped"]), else: 0
+    %{skipped: skipped, unread: count.("unread"), capped: count.("capped")}
+  end
+
+  defp unread_writers(%{skipped: 0, unread: 0, capped: 0}), do: %{}
+
+  defp unread_writers(%{skipped: skipped, unread: unread, capped: capped}) do
+    n = skipped + unread
+
+    parts =
+      [
+        if(skipped > 0,
+          do:
+            "#{skipped} that couldn't be read (an identity that doesn't resolve, a host that refused or didn't answer, or a repository that didn't verify)"
+        ),
+        if(unread > 0, do: "#{unread} past the 50 newest, which one listing reads")
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(", and ")
+
+    note =
+      [
+        if(n > 0,
+          do:
+            "#{n} of the inbox's writers weren't read (#{parts}), so an invite from them isn't listed."
+        ),
+        if(capped > 0,
+          do:
+            "#{capped} #{if capped == 1, do: "writer has", else: "writers have"} more records than one listing takes from a writer (5), so only its first are listed."
+        ),
+        "Anyone can write in an inbox, so these are often not groups; an invite from a real group also reaches get_notifications. The rest are listed as read."
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    %{unread_writers: n, unread_note: note}
+    |> then(&if(capped > 0, do: Map.put(&1, :capped_writers, capped), else: &1))
   end
 
   # The newest invite from `group` waiting in the inbox, or nil.
@@ -7595,6 +7681,7 @@ defmodule AtMcp.Spaces do
   """
   def enroll_agent_key(session, agent) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "enrollKey"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :enroll_agent_key),
          {:ok, pds_did} <- pds_did(session) do
@@ -7707,6 +7794,7 @@ defmodule AtMcp.Spaces do
   """
   def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "deleteAgent"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :delete_agent),
          :ok <-
@@ -8422,6 +8510,7 @@ defmodule AtMcp.Spaces do
   """
   def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "offerTransfer"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :offer_agent_handoff) do
       if cancel? == true do
@@ -8477,6 +8566,7 @@ defmodule AtMcp.Spaces do
   """
   def accept_agent_handoff(session, agent) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "acceptTransfer"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :accept_agent_handoff),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
@@ -8886,7 +8976,9 @@ defmodule AtMcp.Spaces do
   so stopping also revokes them (`revokeSessions`).
   """
   def set_agent_status(session, agent, status) when status in ["active", "deactivated"] do
-    with {:ok, agent} <- did_arg(agent, "agent"),
+    with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "rotatePassword"),
+         {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :set_agent_status),
          revoked_before? = AtMcp.Spaces.AgentRevocations.revoked?(Session.did(session), agent),
          {:ok, token} <- signed_in_as_agent(session, agent),
@@ -9115,10 +9207,59 @@ defmodule AtMcp.Spaces do
   # password may not.
   defp privileged_session(session, method) do
     with {:ok, oauth} <- oauth_session(session) do
-      if holds_method?(oauth, method),
-        do: {:ok, oauth},
-        else: fresh_for_routes(session, method)
+      cond do
+        holds_method?(oauth, method) -> {:ok, oauth}
+        # Not in the permission set, and not asked for by name: signing in
+        # again can't get it, so nothing is sent.
+        agent_scope() == :include and outside_set?(method) -> route_not_offered(method)
+        true -> fresh_for_routes(session, method)
+      end
     end
+  end
+
+  defp outside_set?(method),
+    do: method |> String.split(".") |> List.last() |> then(&(&1 in @outside_set))
+
+  # Checked first, before a tool signs in as its agent or changes a group,
+  # so a route the session can't get refuses with nothing done.
+  defp route_offered(session, names, name) do
+    method = "#{names.agent}.#{name}"
+
+    with true <- agent_scope() == :include and name in @outside_set,
+         {:ok, oauth} <- oauth_session(session),
+         false <- holds_method?(oauth, method) do
+      route_not_offered(method)
+    else
+      # Without its session the tool can't reach the route either: said
+      # now, before it signs in as the agent or changes a group.
+      {:error, _} = no_session -> no_session
+      _ -> :ok
+    end
+  end
+
+  defp route_not_offered(method) do
+    instead =
+      case method |> String.split(".") |> List.last() do
+        "deleteAgent" ->
+          "Delete it in the app (delve.town, Agents)."
+
+        "enrollKey" ->
+          "Use Replace key in the app (delve.town, Agents); its operator then runs at_mcp-accounts request-key."
+
+        "rotatePassword" ->
+          "Use stop_agent and start_agent, or Stop and Start in the app (delve.town, Agents)."
+
+        _ ->
+          "at_mcp can't hand agents off now."
+      end
+
+    {:error,
+     Failure.new(:refused,
+       detail: :agent_route_not_offered,
+       message:
+         "Nothing was sent or changed: delve.town's PDS doesn't give at_mcp's sign-in this action (#{method}). " <>
+           instead
+     )}
   end
 
   # A session that began before the account became a principal holds none
@@ -9186,7 +9327,7 @@ defmodule AtMcp.Spaces do
     rpc_methods(scope) |> Enum.member?(method) or
       case String.split(method, ".") |> Enum.split(-1) do
         {ns, [m]} ->
-          m in @agent_methods and
+          m in @set_methods and
             String.contains?(scope, "include:#{agent_set(Enum.join(ns, "."))}")
 
         _ ->
@@ -10290,7 +10431,7 @@ defmodule AtMcp.Spaces do
   # Every record in `did`'s agent inbox this session may read (the owner
   # reads all of them). A missing inbox is an empty one.
   defp inbox_records(session, did) do
-    case helper(session, "space.all", %{space: agent_inbox_uri(did), limit: @agent_inbox_read}) do
+    case untrusted_read(session, agent_inbox_uri(did), @agent_inbox_read) do
       {:ok, %{"records" => records}} -> {:ok, Enum.filter(records, &(&1["valid"] != false))}
       {:ok, _} -> {:ok, []}
       {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, []}
@@ -11572,6 +11713,17 @@ defmodule AtMcp.Spaces do
   the accounts file to update.
   """
   def enroll_root_key(session, opts \\ []) do
+    # The password (an `AtMcp.Secret`, which never inspects as itself) leaves
+    # `opts` here, so nothing after this, crash reports included, holds it
+    # but the enrollKey body.
+    {secret, opts} = Keyword.pop(opts, :password)
+
+    password =
+      case AtMcp.Secret.reveal(secret) do
+        p when is_binary(p) and p != "" -> AtMcp.Secret.new(p)
+        _ -> nil
+      end
+
     helper = Keyword.get(opts, :helper, &Helper.call/2)
     did = Session.did(session)
 
@@ -11600,6 +11752,16 @@ defmodule AtMcp.Spaces do
                }) do
           body = %{"did" => did, "loginKey" => did_key, "loginKeyProof" => proof}
 
+          # The account's password, typed for this sign-in, alongside the
+          # key: the PDS takes a self-enrollment from a full session only
+          # with it in the same request (#pds-agent-keys, 2026-12-08).
+          # Sent once over TLS, never logged (`AtMcp.RequestLog` records no
+          # body), stored or said back.
+          body =
+            if password,
+              do: Map.put(body, "password", AtMcp.Secret.reveal(password)),
+              else: body
+
           body =
             cond do
               not Keyword.get(opts, :retire_password, false) ->
@@ -11618,7 +11780,8 @@ defmodule AtMcp.Spaces do
 
             {:error, reason} ->
               failure = to_failure(reason)
-              {:sent, {:error, own_key_refusal(failure) || failure}}
+
+              {:sent, {:error, own_key_refusal(failure, not is_nil(password)) || failure}}
           end
         else
           {:error, _} = error ->
@@ -11755,8 +11918,21 @@ defmodule AtMcp.Spaces do
 
   # The PDS's refusals of a self enrollKey, by name, each with what would
   # change it. Nothing changes on any of them.
-  defp own_key_refusal(%Failure{detail: detail, status: status, message: message} = f) do
-    case own_key_said(own_key_error(error_name(detail), message), status) do
+  defp own_key_refusal(
+         %Failure{detail: detail, status: status, message: message} = f,
+         sent_password
+       ) do
+    name = own_key_error(error_name(detail), message)
+
+    # A PDS that wants the password in the enrollment refuses one without it
+    # (RootCredentialRequired): only an at_mcp that didn't send it can be
+    # told to upgrade.
+    name =
+      if name == "RootCredentialRequired" and not sent_password,
+        do: "PasswordRequired",
+        else: name
+
+    case own_key_said(name, status) do
       nil ->
         nil
 
@@ -11810,10 +11986,15 @@ defmodule AtMcp.Spaces do
 
   # #448's refusal of a delegated credential on an identity route, in the
   # PDS's own words (which name the credential needed and why).
+  defp own_key_said("PasswordRequired", _),
+    do:
+      {:root_credential_required,
+       "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1. It now takes the account's password in the enrollment itself, which this call didn't send."}
+
   defp own_key_said("RootCredentialRequired", _),
     do:
       {:root_credential_required,
-       "changing this account's own key needs its root credential (its password or own key); this sign-in is delegated and can't change identity."}
+       "changing this account's own key needs its root credential: a full sign-in with the account's own password, and that password sent with the key. The PDS didn't take them: check it is the account's own password (not an app password), and run the command again."}
 
   defp own_key_said(_name, 429),
     do:

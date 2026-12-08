@@ -352,6 +352,27 @@ defmodule AtMcp.JoinTest do
     refute Enum.any?(msgs, &match?({:posted, _, _}, &1))
   end
 
+  test "a bare 12-character code without a principal is said to need one, not to be unknown (#515)" do
+    for error <- ["InvalidCode", "InviteRequired"] do
+      assert {:error, %Failure{kind: :refused, detail: :principal_needed, message: said}} =
+               signup(
+                 %{principal: nil, code: "ABCD-EFGH-JKMN"},
+                 fakes(answer: {:error, {:http, 400, %{"error" => error}}})
+               )
+
+      assert said =~ "add --principal THEIR_HANDLE"
+      assert said =~ "Code XXXX-XXXX-XXXX for @their.handle"
+      refute said =~ "unknown, spent or expired"
+    end
+
+    # An agent invite without a principal is still said as unknown or spent.
+    assert {:error, %Failure{detail: :invalid_code}} =
+             signup(
+               %{principal: nil, code: "delve-town-abcde-fghij"},
+               fakes(answer: {:error, {:http, 400, %{"error" => "InvalidCode"}}})
+             )
+  end
+
   test "each refusal of requestAgent has its own code; a 5xx or a lost answer is unknown" do
     for {status, error, code} <- [
           {400, "InvalidCode", :invalid_code},
@@ -596,10 +617,10 @@ defmodule AtMcp.JoinTest do
     args = ["--file", path, "setup", "scout", "--service", @service, "--code", "ABCD-EFGH-JKMN"]
     refused = {:error, {:http, 400, %{"error" => "InviteRequired"}}}
 
-    assert {:error, %Failure{detail: :invite_required, message: m}} =
+    assert {:error, %Failure{detail: :principal_needed, message: m}} =
              AtMcp.AccountSetup.execute(args, pairing: fakes(answer: refused), release_root: nil)
 
-    assert m =~ "--principal HANDLE"
+    assert m =~ "--principal THEIR_HANDLE"
     assert {:posted, _, body} = Enum.find(drain(), &match?({:posted, _, _}, &1))
     refute Map.has_key?(body, "principal")
     assert body["code"] == "ABCDEFGHJKMN"
