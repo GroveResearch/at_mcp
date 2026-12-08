@@ -149,7 +149,7 @@ defmodule AtMcp.Spaces.InboxTokens do
   # backoff that may be 100 s long. The account may not be listed yet while
   # it starts (`renewed/1` is told from inside its sign-in), so it is looked
   # for again each second, a few times. Only accounts with no inbox yet are
-  # asked their DID, so a new session elsewhere costs no call to the others.
+  # asked their DID here; the list of running accounts is read each try.
   def handle_info({:inbox_now, did, tries}, state) do
     found =
       on?() &&
@@ -169,13 +169,22 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  # One account's inbox, tried again after a failure, until it exists.
-  def handle_info({:prepare, id}, state) do
-    state = %{state | retries: Map.update(state.retries, id, nil, &Map.put(&1, :timer, nil))}
+  # One account's inbox, tried again after a failure, until it exists. Only
+  # the retry still due counts: one whose timer was cancelled after it fired
+  # (a new session tried at once) or that an attempt since replaced is
+  # dropped, so no account ever has two retries running.
+  def handle_info({:prepare, id, tag}, state) do
+    case state.retries[id] do
+      %{tag: ^tag} ->
+        state = %{state | retries: Map.update!(state.retries, id, &%{&1 | timer: nil, tag: nil})}
 
-    case on?() && List.keyfind(accounts(state), id, 0) do
-      {^id, effects} -> {:noreply, prepare_or_retry(state, id, effects)}
-      _ -> {:noreply, %{state | retries: Map.delete(state.retries, id)}}
+        case on?() && List.keyfind(accounts(state), id, 0) do
+          {^id, effects} -> {:noreply, prepare_or_retry(state, id, effects)}
+          _ -> {:noreply, %{state | retries: Map.delete(state.retries, id)}}
+        end
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -521,10 +530,13 @@ defmodule AtMcp.Spaces.InboxTokens do
         delay = next_delay(state.retries[id], state.retry_first, state.every)
 
         # At the pass's own length the pass tries it; sooner, a timer does.
-        timer =
-          if delay < state.every, do: Process.send_after(self(), {:prepare, id}, delay)
+        tag = make_ref()
 
-        %{state | retries: Map.put(state.retries, id, %{delay: delay, timer: timer})}
+        timer =
+          if delay < state.every, do: Process.send_after(self(), {:prepare, id, tag}, delay)
+
+        retry = %{delay: delay, timer: timer, tag: if(timer, do: tag)}
+        %{state | retries: Map.put(state.retries, id, retry)}
     end
   end
 
