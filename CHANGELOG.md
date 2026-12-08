@@ -5,7 +5,7 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
-## Unreleased
+## 0.5.3
 
 This release uses none of the PDS's old principal routes (`enrollKey` for another account, `offerTransfer`, `acceptTransfer`), so the PDS can switch them off once it is on Hex and residents run it. It needs the PDS's agent model on.
 
