@@ -9250,7 +9250,7 @@ defmodule AtMcp.Spaces do
           "Use stop_agent and start_agent, or Stop and Start in the app (delve.town, Agents)."
 
         _ ->
-          "delve.town doesn't offer agent hand-offs now."
+          "at_mcp can't hand agents off now."
       end
 
     {:error,
