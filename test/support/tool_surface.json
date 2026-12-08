@@ -252,6 +252,18 @@
         "rkey"
       ]
     },
+    "delete_space_record": {
+      "arguments": {
+        "cid": "string",
+        "collection": "string",
+        "rkey": "string"
+      },
+      "required": [
+        "cid",
+        "collection",
+        "rkey"
+      ]
+    },
     "delete_starter_pack": {
       "arguments": {
         "uri": "string"
@@ -358,6 +370,18 @@
         "format": "string"
       },
       "required": []
+    },
+    "get_agent_space": {
+      "arguments": {
+        "agent": "string",
+        "collection": "string",
+        "cursor": "string",
+        "format": "string",
+        "limit": "integer"
+      },
+      "required": [
+        "agent"
+      ]
     },
     "get_author_feed": {
       "arguments": {
@@ -740,6 +764,17 @@
         "space"
       ]
     },
+    "get_space_record": {
+      "arguments": {
+        "collection": "string",
+        "format": "string",
+        "rkey": "string"
+      },
+      "required": [
+        "collection",
+        "rkey"
+      ]
+    },
     "get_starter_pack": {
       "arguments": {
         "format": "string",
@@ -918,6 +953,15 @@
       },
       "required": []
     },
+    "list_space_records": {
+      "arguments": {
+        "collection": "string",
+        "cursor": "string",
+        "format": "string",
+        "limit": "integer"
+      },
+      "required": []
+    },
     "make_code": {
       "arguments": {},
       "required": []
@@ -1014,6 +1058,18 @@
       ]
     },
     "put_record": {
+      "arguments": {
+        "cid": "string",
+        "collection": "string",
+        "record": "object",
+        "rkey": "string"
+      },
+      "required": [
+        "collection",
+        "record"
+      ]
+    },
+    "put_space_record": {
       "arguments": {
         "cid": "string",
         "collection": "string",

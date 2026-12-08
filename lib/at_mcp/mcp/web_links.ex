@@ -27,6 +27,7 @@ defmodule AtMcp.MCP.WebLinks do
 
   @takes %{
     "get_author_feed" => %{"actor" => @account},
+    "get_agent_space" => %{"agent" => @account},
     "get_thread" => %{"uri" => @post},
     "get_thread_chain" => %{"uri" => @post, "before" => @post},
     "get_posts" => %{"uris" => @post},

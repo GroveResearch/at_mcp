@@ -33,7 +33,10 @@ defmodule AtMcp.ToolSetTest do
   # 2026-11-29: + get_my_groups and get_space_feed (an outside review: a
   # fresh agent couldn't find the group it joined, nor read it, without the
   # full set) and get_account_context, the first view of the account.
-  @default_with_notes_bound 60_000
+  # 2026-12-07: +4,100 for the agent's own space (put_space_record,
+  # get_space_record, list_space_records, delete_space_record): any record
+  # type, kept privately, where models had only notes or a public repository.
+  @default_with_notes_bound 64_100
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
@@ -99,7 +102,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-07: +900 for list_invites, a principal's agent invites
   # (listAgentInvites), and make_code saying it names one of the account's
   # Town invites for an agent (createAgentInvite); full set only.
-  @full_bound 144_700
+  # 2026-12-07: +5,500 for the agent's own space: the four space record
+  # tools and a principal's get_agent_space.
+  @full_bound 150_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

@@ -1372,10 +1372,11 @@ defmodule AtMcp.ReadingTest do
     assert read =~ "This connection can't accept them."
     assert read =~ "get_space_feed space:"
 
-    # An unconfirmed principal: notes aren't offered, as Principal says.
+    # An unconfirmed principal: notes are the agent's own either way, in its
+    # own space, so they are still offered.
     unconfirmed = view.("write", %{"status" => "unconfirmed"})
-    assert unconfirmed =~ "Notes: not written until its principal is confirmed"
-    refute unconfirmed =~ "create_note"
+    assert unconfirmed =~ "Principal: named in its identity but not confirmed by an endorsement."
+    assert unconfirmed =~ "create_note"
   end
 
   # A space's posts are read whole with get_thread, which takes at:space/

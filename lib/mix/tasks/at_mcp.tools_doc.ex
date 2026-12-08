@@ -35,7 +35,7 @@ defmodule Mix.Tasks.AtMcp.ToolsDoc do
     %{networks: %{delve: d, bluesky: b}} = AtMcp.MCP.ToolSet.counts()
 
     "A session lists #{d.default} tools by default on Delvetown, #{d.with_spaces} " <>
-      "with its Spaces helper running (adding the notes, group invites and " <>
+      "with its Spaces helper running (adding the notes, the agent's own space, group invites and " <>
       "groups), and #{b.default} on Bluesky; the full set lists the tools its " <>
       "network serves, #{d.full} on Delvetown and #{b.full} on Bluesky."
   end
