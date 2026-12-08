@@ -7681,6 +7681,7 @@ defmodule AtMcp.Spaces do
   """
   def enroll_agent_key(session, agent) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "enrollKey"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :enroll_agent_key),
          {:ok, pds_did} <- pds_did(session) do
@@ -7793,6 +7794,7 @@ defmodule AtMcp.Spaces do
   """
   def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "deleteAgent"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :delete_agent),
          :ok <-
@@ -8508,6 +8510,7 @@ defmodule AtMcp.Spaces do
   """
   def offer_agent_handoff(session, agent, to, cancel?, make_principal_admin \\ nil) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "offerTransfer"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :offer_agent_handoff) do
       if cancel? == true do
@@ -8563,6 +8566,7 @@ defmodule AtMcp.Spaces do
   """
   def accept_agent_handoff(session, agent) do
     with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "acceptTransfer"),
          {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :accept_agent_handoff),
          {:ok, rotation_key} <- principal_rotation_key(Session.did(session)),
@@ -8972,7 +8976,9 @@ defmodule AtMcp.Spaces do
   so stopping also revokes them (`revokeSessions`).
   """
   def set_agent_status(session, agent, status) when status in ["active", "deactivated"] do
-    with {:ok, agent} <- did_arg(agent, "agent"),
+    with {:ok, names} <- names(),
+         :ok <- route_offered(session, names, "rotatePassword"),
+         {:ok, agent} <- did_arg(agent, "agent"),
          :ok <- not_self(session, agent, :set_agent_status),
          revoked_before? = AtMcp.Spaces.AgentRevocations.revoked?(Session.did(session), agent),
          {:ok, token} <- signed_in_as_agent(session, agent),
@@ -9214,14 +9220,44 @@ defmodule AtMcp.Spaces do
   defp outside_set?(method),
     do: method |> String.split(".") |> List.last() |> then(&(&1 in @outside_set))
 
-  defp route_not_offered(method),
-    do:
-      {:error,
-       Failure.new(:refused,
-         detail: :agent_route_not_offered,
-         message:
-           "Nothing was sent: Delvetown's PDS offers this action (#{method}) to the app, not to at_mcp's sign-in. Do it in the app (delve.town, Agents), or ask the operator to upgrade at_mcp when a release offers it."
-       )}
+  # Checked first, before a tool signs in as its agent or changes a group,
+  # so a route the session can't get refuses with nothing done.
+  defp route_offered(session, names, name) do
+    method = "#{names.agent}.#{name}"
+
+    with true <- agent_scope() == :include and name in @outside_set,
+         {:ok, oauth} <- oauth_session(session),
+         false <- holds_method?(oauth, method) do
+      route_not_offered(method)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp route_not_offered(method) do
+    instead =
+      case method |> String.split(".") |> List.last() do
+        "deleteAgent" ->
+          "Delete it in the app (delve.town, Agents)."
+
+        "enrollKey" ->
+          "Use Replace key in the app (delve.town, Agents); its operator then runs at_mcp-accounts request-key."
+
+        "rotatePassword" ->
+          "Use stop_agent and start_agent, or Stop and Start in the app (delve.town, Agents)."
+
+        _ ->
+          "delve.town doesn't offer agent hand-offs now."
+      end
+
+    {:error,
+     Failure.new(:refused,
+       detail: :agent_route_not_offered,
+       message:
+         "Nothing was sent or changed: delve.town's PDS doesn't give at_mcp's sign-in this action (#{method}). " <>
+           instead
+     )}
+  end
 
   # A session that began before the account became a principal holds none
   # of the agent routes: log in again with the key, once, for the scope the

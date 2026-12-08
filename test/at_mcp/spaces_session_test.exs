@@ -9401,27 +9401,62 @@ defmodule AtMcp.SpacesSessionTest do
              ]
     end
 
-    # A session signed in before this release asked for no agent routes: the
-    # first agent call signs in again with the key, once, for them. Every
-    # town account asks for them now, with or without a rotation key.
-    @tag :include_scope
     @tag :include_scope
     test "with the permission set alone, a route it no longer grants is refused before anything is sent or signed",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      before = length(calls(ctx.log))
+
+      for {tool, args, method} <- [
+            {:enroll_agent_key, ["did:plc:agentxxxxxxxxxxxxxxxxxxx"], "enrollKey"},
+            {:delete_agent, ["did:plc:agentxxxxxxxxxxxxxxxxxxx", true, true], "deleteAgent"},
+            {:offer_agent_handoff,
+             [
+               "did:plc:agentxxxxxxxxxxxxxxxxxxx",
+               "did:plc:otherxxxxxxxxxxxxxxxxxxx",
+               false,
+               true
+             ], "offerTransfer"},
+            {:accept_agent_handoff, ["did:plc:agentxxxxxxxxxxxxxxxxxxx"], "acceptTransfer"},
+            {:set_agent_status, ["did:plc:agentxxxxxxxxxxxxxxxxxxx", "deactivated"],
+             "rotatePassword"}
+          ] do
+        assert {:error,
+                %AtMcp.Effects.Failure{detail: :agent_route_not_offered, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, tool, args),
+               "#{tool}"
+
+        assert message =~ "Nothing was sent or changed"
+        assert message =~ "town.delve.agent.#{method}"
+      end
+
+      # Only the saved session was read: no sign-in (as the account or its
+      # agent), no service auth, no group change and no XRPC call.
+      seen = calls(ctx.log) |> Enum.drop(before) |> Enum.map(& &1["method"]) |> Enum.uniq()
+      assert seen in [[], ["oauth.credentials"]]
+    end
+
+    @tag :include_scope
+    test "with the permission set alone, the routes it grants are held through it: list and stop, with no new sign-in",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
 
-      assert {:error, %AtMcp.Effects.Failure{detail: :agent_route_not_offered, message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :enroll_agent_key, [
-                 "did:plc:agentxxxxxxxxxxxxxxxxxxx"
-               ])
+      assert {:ok, %{count: 2}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert_received {:agent_route, :list, _}
 
-      assert message =~ "Nothing was sent"
-      assert message =~ "town.delve.agent.enrollKey"
+      assert {:ok, %{state: "stopped", revoked: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :stop_agent, ["did:plc:newagentxxxxxxxxxxxxxxxx"])
+
+      assert_received {:agent_route, :revoke, %{"did" => "did:plc:newagentxxxxxxxxxxxxxxxx"}}
       assert logins.() == before
     end
 
+    # A session signed in before this release asked for no agent routes: the
+    # first agent call signs in again with the key, once, for them. Every
+    # town account asks for them now, with or without a rotation key.
     test "a session from before the agent routes signs in again once for them",
          ctx do
       ctx.write_accounts.(nil)
