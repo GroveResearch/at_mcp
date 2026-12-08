@@ -17,9 +17,8 @@ credentials:
 It then reads each lexicon from the authority that `_lexicon.<authority
 domain>` names in DNS.
 
-What it can't check without a principal's session: that deleteAgent answers
-with `effectiveAt` (the delete window). It checks that the published lexicon
-says so; the staging story proves the answer itself.
+0.5.2 doesn't use a delete window: deleteAgent is checked as served only,
+whether it deletes at once or later.
 
 Usage: scripts/agent_model_probe.py [--pds https://pds.delve.town]
 Exit status: 0 when everything is ready, 1 when something isn't, 2 when the
@@ -42,8 +41,7 @@ SERVED = [
     "acceptRequest",  # approve_request, kind key among them
     "startAgent",  # start_agent: start again with the agent's own key
     "revokeSessions",  # stop_agent
-    "deleteAgent",  # delete_agent, with its window
-    "cancelDeleteAgent",  # cancel_delete
+    "deleteAgent",  # delete_agent
     "offerHandOn",  # hand_on: hand on a place
 ]
 
@@ -54,14 +52,13 @@ ASKED_BY_NAME = [
     "acceptRequest",
     "sendRequest",
     "startAgent",
-    "cancelDeleteAgent",
     "replaceKey",
     "createAgentInvite",
     "listAgentInvites",
 ]
 
 # Lexicons whose published output must carry these fields.
-OUTPUT_FIELDS = {"deleteAgent": ["effectiveAt"], "replaceKey": ["code", "expiresAt"]}
+OUTPUT_FIELDS = {"replaceKey": ["code", "expiresAt"]}
 
 SERVED_ERRORS = {"AuthMissing", "AuthRequired", "MissingJwt", "InvalidToken", "BadJwt"}
 # What a served route without a session answers to the empty body.
@@ -170,7 +167,6 @@ def main():
         print("Not ready: " + "; ".join(problems) + ".")
         return 1
     print("Ready: every route is served and every lexicon is published.")
-    print("Not checked here: deleteAgent's actual answer (needs a principal's session).")
     return 0
 
 

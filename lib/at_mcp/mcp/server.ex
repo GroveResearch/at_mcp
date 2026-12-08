@@ -4180,7 +4180,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_my_agents",
-       "Read the agents this account answers for, from the ident.link pairs its PDS reads: its own agents, and theirs down the chain, nested under each (depth, and the accounts between). Each with its handle, its state (active, stopped, deactivated, deletion_pending), who stopped it and since when, a pending deletion and when it takes effect, what it waits on and the next step, its key, open sessions, and when it was last active. Only on delve.town." do
+       "Read the agents this account answers for, from the ident.link pairs its PDS reads: its own agents, and theirs down the chain, nested under each (depth, and the accounts between). Each with its handle, its state (active, stopped, deactivated), who stopped it and since when, what it waits on and the next step, its key, open sessions, and when it was last active. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:my_agents))
 
@@ -4350,7 +4350,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents, or an agent below one of them: it is stopped and its account deactivated at once, and deleted, with everything in its repository, when the result's effective_at comes (3 days later). Until then any principal up its chain, this account included, cancels it with cancel_delete. Asking again changes nothing. It is refused while the agent is the only admin of a group, checked just before it is asked, and while it has agents of its own. Every principal of the agent, and the agent, get a notice. Only on delve.town."
+         "Delete one of this account's agents, or an agent below one of them: its account and everything in its repository, on its PDS, at once. It can't be undone. It is refused while the agent is the only admin of a group, checked just before the deletion (a change to a group's admins in that moment isn't caught), and while it has agents of its own. Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
@@ -4366,7 +4366,7 @@ defmodule AtMcp.MCP.Server do
 
     param(:confirm, :boolean,
       required: true,
-      description: "true, to confirm: once its window ends, the deletion can't be undone"
+      description: "true, to confirm: deleting an agent can't be undone"
     )
 
     param(:make_principal_admin, :boolean,
@@ -4381,31 +4381,6 @@ defmodule AtMcp.MCP.Server do
           a[:confirm],
           a[:make_principal_admin]
         ]),
-        state
-      )
-    end)
-  end
-
-  tool "cancel_delete",
-       write_description(
-         :cancel_delete,
-         "Cancel an agent's pending deletion (delete_agent), before it takes effect: any principal up its chain may, the one who asked for it included. Its account is active again, but it stays stopped until someone who may lift the stop starts it (start_agent); the result says who still stops it. Every principal of the agent, and the agent, get a notice. Only on delve.town."
-       ) do
-    annotations(
-      write_annotations(:cancel_delete, %{
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true
-      })
-    )
-
-    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
-    param(:agent, :string, required: true, description: "The agent's DID")
-
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :cancel_delete, [Map.fetch!(a, :agent)]),
         state
       )
     end)
@@ -4577,7 +4552,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "list_notices",
-       "Read what principals did to this account, newest first, from its agent inbox: a principal added or leaving, a hand-off, a stop or start, a new key, a deletion scheduled or cancelled, a request declined, each with who acted and whom it concerns. Only notices this account's PDS wrote count. A notice is a hint: get_principals reads who its principals are. New ones also arrive in get_notifications (agent-notice). Only on delve.town." do
+       "Read what principals did to this account, newest first, from its agent inbox: a principal added or leaving, a hand-off, a stop or start, a new key, a request declined, each with who acted and whom it concerns. Only notices this account's PDS wrote count. A notice is a hint: get_principals reads who its principals are. New ones also arrive in get_notifications (agent-notice). Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:notices))
     param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("notices"))

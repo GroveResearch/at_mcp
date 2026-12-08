@@ -122,14 +122,6 @@
         "uri"
       ]
     },
-    "cancel_delete": {
-      "arguments": {
-        "agent": "string"
-      },
-      "required": [
-        "agent"
-      ]
-    },
     "confirm_group_membership": {
       "arguments": {
         "group": "string"

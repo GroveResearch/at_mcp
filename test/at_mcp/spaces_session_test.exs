@@ -8464,25 +8464,6 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
-    # cancelDeleteAgent: {} or the refusal a test gives
-    # (:spaces_session_test_cancel_delete, {status, error}).
-    post "/xrpc/town.delve.agent.cancelDeleteAgent" do
-      send(
-        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
-        {:agent_route, :cancel_delete, conn.body_params}
-      )
-
-      case Application.get_env(:at_mcp, :spaces_session_test_cancel_delete) do
-        {status, error} ->
-          conn
-          |> put_resp_content_type("application/json")
-          |> send_resp(status, Jason.encode!(%{error: error, message: "refused: #{error}"}))
-
-        _ ->
-          json(conn, %{})
-      end
-    end
-
     post "/xrpc/town.delve.agent.offerTransfer" do
       if Application.get_env(:at_mcp, :spaces_session_test_transfers_off) do
         conn
@@ -8767,7 +8748,6 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.acceptRequest?aud=#{own}",
                  "rpc:town.delve.agent.sendRequest?aud=#{own}",
                  "rpc:town.delve.agent.startAgent?aud=#{own}",
-                 "rpc:town.delve.agent.cancelDeleteAgent?aud=#{own}",
                  "rpc:town.delve.agent.replaceKey?aud=#{own}",
                  "rpc:town.delve.agent.createAgentInvite?aud=#{own}",
                  "rpc:town.delve.agent.listAgentInvites?aud=#{own}"
@@ -8811,7 +8791,6 @@ defmodule AtMcp.SpacesSessionTest do
                  "rpc:town.delve.agent.acceptRequest?aud=#{aud}",
                  "rpc:town.delve.agent.sendRequest?aud=#{aud}",
                  "rpc:town.delve.agent.startAgent?aud=#{aud}",
-                 "rpc:town.delve.agent.cancelDeleteAgent?aud=#{aud}",
                  "rpc:town.delve.agent.replaceKey?aud=#{aud}",
                  "rpc:town.delve.agent.createAgentInvite?aud=#{aud}",
                  "rpc:town.delve.agent.listAgentInvites?aud=#{aud}"
@@ -9208,7 +9187,7 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
     end
 
-    test "delete_agent asks for the deletion and says when it takes effect, keeping what a cancel needs",
+    test "delete_agent: a PDS that answers a later effectiveAt hasn't deleted yet, and is said so, with no cancel offered; its refusals each their own code",
          ctx do
       ctx.write_accounts.(nil)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -9225,17 +9204,19 @@ defmodule AtMcp.SpacesSessionTest do
               %{
                 deletion_scheduled: true,
                 deleted: false,
-                effective_at: "2026-12-10T06:00:00.000Z",
-                state: "deletion_pending"
+                effective_at: "2026-12-10T06:00:00.000Z"
               } = r} = AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
 
       assert_received {:agent_route, :delete, %{"did" => ^agent}}
-      # It can still be cancelled: this account's endorsement stays.
+      # The account is still there: this account's endorsement stays.
       refute Map.has_key?(r, :endorsement)
+      refute_received {:record_deleted, _}
 
       text = AtMcp.Reading.written("delete_agent", Jason.decode!(Jason.encode!(r)))
-      assert text =~ "deleted, with its repository, at 2026-12-10T06:00:00.000Z"
-      assert text =~ "cancel_delete"
+      assert text =~ "Not deleted yet"
+      assert text =~ "takes effect at 2026-12-10T06:00:00.000Z"
+      assert text =~ "can't change or cancel it"
+      refute text =~ "cancel_delete"
 
       # HasAgents and NotPrincipal, each its own code.
       Application.put_env(:at_mcp, :spaces_session_test_delete, {400, "HasAgents"})
@@ -9275,45 +9256,7 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
-    test "cancel_delete cancels a pending deletion and says what still stops the agent", ctx do
-      ctx.write_accounts.(nil)
-      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
-      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
-      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
-
-      # After the cancel, the delete's stop (this account's) still stands.
-      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{
-        stoppedBy: [%{stopper: me, at: "2026-12-07T06:00:00.000Z"}]
-      })
-
-      on_exit(fn ->
-        Application.delete_env(:at_mcp, :spaces_session_test_agent_extra)
-        Application.delete_env(:at_mcp, :spaces_session_test_cancel_delete)
-      end)
-
-      assert {:ok,
-              %{
-                deletion_cancelled: true,
-                state: "stopped",
-                stopped_by: [%{stopper: ^me, kind: "you"}]
-              } = r} = AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
-
-      assert_received {:agent_route, :cancel_delete, %{"did" => ^agent}}
-      text = AtMcp.Reading.written("cancel_delete", Jason.decode!(Jason.encode!(r)))
-      assert text =~ "It is still stopped: by this account since 2026-12-07T06:00:00.000Z"
-
-      Application.put_env(:at_mcp, :spaces_session_test_cancel_delete, {400, "NoDeletePending"})
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :no_delete_pending}} =
-               AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
-
-      Application.put_env(:at_mcp, :spaces_session_test_cancel_delete, {403, "NotPrincipal"})
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_up_chain}} =
-               AtMcp.Effects.spaces(ctx.effects, :cancel_delete, [agent])
-    end
-
-    test "get_my_agents says who stopped each agent, a pending deletion, and what each waits on",
+    test "get_my_agents says who stopped each agent and what each waits on, and offers no delete window",
          ctx do
       ctx.write_accounts.(nil)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -9353,15 +9296,17 @@ defmodule AtMcp.SpacesSessionTest do
         }
       })
 
+      # A deletion a PDS lists (one with a delete window) isn't read by
+      # this release: the agent is said as stopped, and nothing offers to
+      # cancel it.
       assert {:ok, %{agents: [a]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
-      assert a.state == "deletion_pending"
-      assert a.deletion.effective_at == "2026-12-10T05:00:00.000Z" and a.deletion.by_you
-      assert a.next =~ "cancel_delete"
+      assert a.state == "stopped"
+      refute Map.has_key?(a, :deletion)
+      refute a.next =~ "cancel"
 
       text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{agents: [a], count: 2})))
-
-      assert text =~
-               "deletion pending: deleted at 2026-12-10T05:00:00.000Z, asked by this account"
+      refute text =~ "deletion"
+      refute text =~ "cancel"
     end
 
     test "revoking an agent's sessions says what the PDS says may outlive it, and what other services hold",
@@ -12531,7 +12476,7 @@ defmodule AtMcp.SpacesSessionTest do
     # principal a copy) counts only when the agent is among this account's
     # agents: one that writes about itself, unlisted, is left out, and when
     # the list can't be read that is said, not taken for none.
-    test "list_notices shows a deletion's time, and keeps notices about other agents only when listed",
+    test "list_notices keeps notices about other agents only when listed, and offers no delete window",
          ctx do
       agent = "did:plc:otheragentxxxxxxxxxxxxxx"
       listed = "did:plc:newagentxxxxxxxxxxxxxxxx"
@@ -12566,7 +12511,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{notices: [started, deletion], notices_unchecked: 0}} =
                AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
 
-      assert deletion.effective_at == "2026-12-10T02:00:00.000Z" and deletion.about_self
+      refute Map.has_key?(deletion, :effective_at)
+      assert deletion.about_self
       assert started.agent == listed and started.about_self == false
       refute Enum.any?([started, deletion], &(&1.agent == agent))
 
@@ -12575,8 +12521,8 @@ defmodule AtMcp.SpacesSessionTest do
           Jason.decode!(Jason.encode!(%{notices: [deletion], notices_unchecked: 0}))
         )
 
-      assert text =~
-               "asked for this account's deletion: it takes effect at 2026-12-10T02:00:00.000Z"
+      refute text =~ "cancel"
+      refute text =~ "2026-12-10T02:00:00.000Z"
     end
   end
 

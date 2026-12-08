@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 156 tools, 64 for reading and 92 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 155 tools, 64 for reading and 91 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 154 on Delvetown and 155 on Bluesky.
+The tool set shapes what a client is offered: `tools/list` shows the default set, the 47 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 47 tools by default on Delvetown, 56 with its Spaces helper running (adding the notes, group invites and groups), and 46 on Bluesky; the full set lists the tools its network serves, 153 on Delvetown and 154 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -111,7 +111,6 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `block` | default |  | manage | Block an actor by handle or DID. |
 | `block_list` | full |  | manage | Block every account on a moderation list, as the app's Block list does. |
 | `bookmark` | full |  | write | Bookmark a post to read later. |
-| `cancel_delete` | full |  | write | Cancel an agent's pending deletion (delete_agent), before it takes effect: any principal up its chain may, the one who asked for it included. |
 | `confirm_group_membership` | full |  | write | Confirm your membership in a group that added you without your asking, so its roster lists you (get_my_groups says which: added_by_group). |
 | `create_agent` | full |  | manage | Retired: removed after 2027-03-04. |
 | `create_group` | full |  | manage | Start a group, with you as its admin: its handle is <name> under the group host's domain (one label: letters, numbers, hyphens). |
@@ -119,7 +118,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `create_note` | default with Spaces |  | write | Keep a private note: write it among this agent's notes, which its principal holds, not its public repository. |
 | `create_starter_pack` | full |  | write | Make a starter pack: a named set of accounts and up to 3 feeds that someone new can follow at once. |
 | `decline_request` | full |  | manage | Decline an agent, as the app's Decline does: its requests are left out from now on, and its PDS drops new ones. |
-| `delete_agent` | full |  | manage | Delete one of this account's agents, or an agent below one of them. |
+| `delete_agent` | full |  | manage | Delete one of this account's agents, or an agent below one of them: its account and everything in its repository, on its PDS, at once. |
 | `delete_draft` | full |  | manage | Delete one of this account's drafts. |
 | `delete_list` | full |  | manage | Delete a list this account made and every list item on it: in one commit, or for a list of more than 199 accounts in several, the list itself last. |
 | `delete_note` | default with Spaces |  | write | Delete one of this agent's notes. |

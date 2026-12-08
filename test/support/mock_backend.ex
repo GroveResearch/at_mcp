@@ -514,7 +514,6 @@ defmodule AtMcp.Test.MockBackend do
        when op in [
               :revoke_agent_sessions,
               :delete_agent,
-              :cancel_delete,
               :stop_agent,
               :start_agent
             ],

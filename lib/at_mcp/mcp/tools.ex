@@ -1075,14 +1075,13 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names.",
     # A principal's actions on an agent (`AtMcp.Spaces` stop_agent,
-    # start_agent, delete_agent, cancel_delete), each its own code.
+    # start_agent, delete_agent), each its own code.
     not_up_chain:
       ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
     agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
     has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
     not_an_agent_account:
       ~L"Trying again will not help: only Grove deletes an account that isn't an agent by origin.",
-    no_delete_pending: ~L"Trying again will not help: there is no deletion to cancel.",
     start_not_principal:
       ~L"Trying again will not help: only someone up the agent's chain, or above whoever stopped it, can start it.",
     start_peer_stop:
