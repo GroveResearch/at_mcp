@@ -163,8 +163,11 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         case found do
           {:ok, true} ->
-            :ok = AtMcp.Spaces.StateHome.own_space!(did)
-            :persistent_term.put(key, {true, now})
+            # Kept for good where the state folder takes it; if it can't be
+            # written now, the next call asks the PDS again.
+            if AtMcp.Spaces.StateHome.own_space!(did) == :ok,
+              do: :persistent_term.put(key, {true, now})
+
             {:ok, true}
 
           {:ok, false} ->
@@ -259,7 +262,11 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         case Spaces.principal_for_agent_space(session) do
           :none ->
-            with {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
+            # Made only on the PDS's own word, read now: never on a yes kept
+            # from before (`managed?/1`), since a managed space made where the
+            # PDS no longer manages them would shut its later principals out.
+            with :ok <- managing_now(session, did),
+                 {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
               case Spaces.helper_for_agent_space(session, "space.create", %{
                      type: type(),
                      skey: @key,
@@ -294,6 +301,30 @@ defmodule AtMcp.Spaces.AgentSpace do
 
       other ->
         other
+    end
+  end
+
+  # describeServer, read afresh, says managedSpace: true in so many words.
+  defp managing_now(session, did) do
+    case Spaces.town_features_for_agent_space(session) do
+      {:ok, %{"agentFeatures" => %{"managedSpace" => true}}} ->
+        :ok
+
+      {:ok, _} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :agent_space_not_served,
+           message:
+             "This account's own space (#{uri(did)}) isn't made: its PDS doesn't say now that it has agents' own spaces (describeServer's town.delve.agentFeatures.managedSpace), and one made without it would shut this account's later principals out. Nothing was written. Try again once the PDS has them."
+         )}
+
+      {:error, reason} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :agent_space_switch_unread,
+           message:
+             "Couldn't read whether this account's PDS has agents' own spaces (#{Spaces.failure_text_for_agent_space(reason)}), so nothing was made or written. Try again."
+         )}
     end
   end
 

@@ -398,6 +398,15 @@ defmodule AtMcp.SpacesSessionTest do
       :persistent_term.erase({AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"})
     end)
 
+    # The stand-in PDS has agents' own spaces, and says so (the switch's
+    # tests say otherwise).
+    Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+      "agentModel" => true,
+      "agentFeatures" => %{"managedSpace" => true}
+    })
+
+    on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_town_delve) end)
+
     home = Path.join(System.tmp_dir!(), "state-home-#{System.unique_integer([:positive])}.json")
     Application.put_env(:at_mcp, :state_home_path, home)
 
@@ -1138,6 +1147,8 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :network, :delve)
       Application.put_env(:at_mcp, :agent_space_switch, :detect)
       AtMcp.Spaces.AgentSpace.forget_managed("did:plc:oauthagentxxxxxxxxxxxxxx")
+      # A PDS without town.delve unless a test gives one.
+      Application.delete_env(:at_mcp, :spaces_session_test_town_delve)
 
       on_exit(fn ->
         Application.put_env(:at_mcp, :agent_space_switch, :own)
@@ -1314,6 +1325,37 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "two"}])
       assert List.last(created_in(ctx)) == @own
       refute @old in created_in(ctx)
+    end
+
+    test "a resident makes its managed space only on the PDS's word read now: a kept yes, then a no, makes nothing",
+         ctx do
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        :none
+      )
+
+      # Seen once (a kept yes), then the PDS turns agents' own spaces off
+      # before the resident's first write.
+      assert {:ok, true} = AtMcp.Spaces.AgentSpace.managed?(session_of())
+      assert AtMcp.Spaces.StateHome.own_space?("did:plc:oauthagentxxxxxxxxxxxxxx")
+      town(false)
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_not_served, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "first"}])
+
+      assert m =~ "Nothing was written"
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.create"))
+
+      # The PDS says yes again: made, managed by it.
+      town(true)
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "first"}])
+      [made] = for %{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p
+      assert made["policy"] == "managed"
+      assert made["managingApp"] == "did:web:pds.test#town_delve_agent_space"
     end
 
     test "a describeServer that can't be read writes nothing anywhere: never the old place on a guess",
