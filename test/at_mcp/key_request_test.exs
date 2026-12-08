@@ -618,7 +618,7 @@ defmodule AtMcp.KeyRequestTest do
     refute result.message =~ "app password"
   end
 
-  test "--resume: an approved key outranks a saved app password, which leaves the entry, and the output says to revoke it at the PDS",
+  test "--resume: an approved key outranks a saved app password, which leaves the entry, and the output says the PDS ended it",
        ctx do
     signs_in = fn did, _key_file -> {:ok, %{did: did}} end
 
@@ -637,7 +637,8 @@ defmodule AtMcp.KeyRequestTest do
       assert result.status == "approved"
       assert result.app_password_removed == true
       assert result.message =~ "The app password saved here for @"
-      assert result.message =~ "revoke it there"
+      assert result.message =~ "The PDS ended it already"
+      refute result.message =~ "revoke it there"
       refute result.message =~ "aaaa-bbbb-cccc-dddd"
 
       {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)

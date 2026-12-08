@@ -184,8 +184,8 @@ at_mcp-accounts connection NAME
 
 `--code-stdin` reads the line from standard input, out of the process list
 and shell history; `--code "<the line>"` works too. `--resume` saves the approved key and removes any app password saved for
-the account here, so it signs in with the key alone; revoke that app
-password at the PDS too, which may still accept it.
+the account here, so it signs in with the key alone. The PDS ended that
+app password already: Replace key ends every app password of the agent.
 
 `request-key` prints the new key's key code, `XXXX-XXXX`, which the
 operator gives the principal another way than the request. The request

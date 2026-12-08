@@ -171,6 +171,12 @@ defmodule AtMcp.Effects do
       # The refusal of its login key and when (`key_refused`): a call doesn't
       # sign in again with that key for `@key_refused_hold_ms`.
       key_refused: nil,
+      # A stop the PDS said (`AgentStopped`, to a call or a sign-in) or a
+      # saved app password it refused, and when (`{failure, at, hold}`): no
+      # sign-in for `hold` ms, doubling from 30 s to 10 min, so a stopped
+      # agent isn't signed in every few seconds (#524). Cleared by a sign-in
+      # that works, a start seen here (`started/1`), or a reload.
+      sign_in_hold: nil,
       backend: backend,
       backend_state: backend_state,
       login_count: if(logged_in?, do: 1, else: 0),
@@ -308,6 +314,27 @@ defmodule AtMcp.Effects do
 
   @doc false
   def key_enrolled(effects, did), do: GenServer.cast(effects, {:key_enrolled, did})
+
+  @doc """
+  The agent `did` was just seen started (a principal's `start_agent` here,
+  or `listAgents` showing no stop on it): an account running here bound to
+  `did` drops its sign-in holds, so its next call signs in at once. Nothing
+  is signed here.
+  """
+  def started(did) when is_binary(did) do
+    if Process.whereis(AtMcp.Identity.Registry) do
+      AtMcp.Identity.Registry
+      |> Registry.select([{{{:effects, :_}, :"$1", :_}, [], [:"$1"]}])
+      |> Enum.each(&started(&1, did))
+    end
+
+    :ok
+  end
+
+  def started(_did), do: :ok
+
+  @doc false
+  def started(effects, did), do: GenServer.cast(effects, {:started, did})
 
   @doc "Whether the account's first sign-in is still under way: it has never had a session yet."
   def starting?(effects) do
@@ -4266,6 +4293,27 @@ defmodule AtMcp.Effects do
       else: {:noreply, state}
   end
 
+  def handle_cast({:started, did}, state) do
+    bound = state.expected_did || did_of(state.backend_state)
+
+    if bound == did and not (is_nil(state.key_refused) and is_nil(state.sign_in_hold)),
+      do:
+        {:noreply,
+         %{
+           state
+           | key_refused: nil,
+             sign_in_hold: nil,
+             stopped:
+               if(state.stopped in ["key_refused", "AgentStopped"], do: nil, else: state.stopped),
+             stopped_failure:
+               if(state.stopped in ["key_refused", "AgentStopped"],
+                 do: nil,
+                 else: state.stopped_failure
+               )
+         }},
+      else: {:noreply, state}
+  end
+
   @impl true
   def handle_call(:state, _from, state),
     do:
@@ -4606,16 +4654,27 @@ defmodule AtMcp.Effects do
   # account owner starting or reconnecting it) still tries.
   # Every sign-in but one its operator asked for (`priority`, from
   # `authenticate/1`) is held: a call's, a recovery's, an eager login's.
-  defp session_work(%{key_refused: {failure, at, hold}} = state, work, {from, style} = waiter) do
-    if System.monotonic_time(:millisecond) - at < hold and not priority?(work) do
-      GenServer.reply(from, session_answer(state, {:error, failure}, style))
-      state
-    else
-      start_session_work(state, work, waiter)
+  # A stop the PDS said, or a refused app password, holds them the same way
+  # (`sign_in_hold`): the call gets the refusal it would have got.
+  defp session_work(state, work, {from, style} = waiter) do
+    case not priority?(work) && holding(state) do
+      %AtMcp.Effects.Failure{} = failure ->
+        GenServer.reply(from, session_answer(state, {:error, failure}, style))
+        state
+
+      _ ->
+        start_session_work(state, work, waiter)
     end
   end
 
-  defp session_work(state, work, waiter), do: start_session_work(state, work, waiter)
+  defp holding(state) do
+    now = System.monotonic_time(:millisecond)
+
+    Enum.find_value([state.key_refused, state.sign_in_hold], fn
+      {failure, at, hold} when now - at < hold -> failure
+      _ -> nil
+    end)
+  end
 
   defp priority?({:login, opts}), do: Keyword.get(opts, :priority) == true
   defp priority?(_work), do: false
@@ -4766,7 +4825,7 @@ defmodule AtMcp.Effects do
            {:error, {:login_failed, {:exit, reason}}}}
       end
 
-    state = note_stopped(state, answer)
+    state = state |> note_stopped(answer) |> note_sign_in_hold(answer)
     for {from, style} <- waiters, do: GenServer.reply(from, session_answer(state, answer, style))
     state
   end
@@ -4800,6 +4859,34 @@ defmodule AtMcp.Effects do
 
   defp note_stopped(state, _answer), do: state
 
+  # A sign-in the PDS answered with the account's stop, or a saved app
+  # password it refused: no sign-in again for a while (`sign_in_hold`), the
+  # hold doubling each time it is refused again.
+  defp note_sign_in_hold(state, {:error, %AtMcp.Effects.Failure{} = failure}) do
+    cond do
+      AtMcp.StopSaid.stopped?(failure) -> hold_sign_in(state, failure)
+      password_refused_here?(state, failure) -> hold_sign_in(state, failure)
+      true -> state
+    end
+  end
+
+  defp note_sign_in_hold(state, _answer), do: state
+
+  defp password_refused_here?(%{credentials: %{password: p} = c}, failure) when is_binary(p),
+    do: not is_binary(Map.get(c, :key_file)) and password_refused?(failure)
+
+  defp password_refused_here?(_state, _failure), do: false
+
+  defp hold_sign_in(state, failure) do
+    hold =
+      case state.sign_in_hold do
+        {_, _, previous} -> min(previous * 2, @key_refused_cap_ms)
+        _ -> key_refused_first_ms()
+      end
+
+    %{state | sign_in_hold: {failure, System.monotonic_time(:millisecond), hold}}
+  end
+
   # A call's own result: it says why the account is stopped, but starts no
   # hold. A hold starts only when a sign-in is refused (`finish_session`),
   # so a call answered from the hold, which carries the same refusal, never
@@ -4810,6 +4897,18 @@ defmodule AtMcp.Effects do
        )
        when d in ["agent_stopped", :agent_stopped] and service != :group_host,
        do: note_stopped_by_call(state, {:error, %{failure | detail: "AgentStopped"}})
+
+  # A call told the account is stopped (`AgentStopped`) starts the sign-in
+  # hold if none stands: signing in again would be refused the same way
+  # (#524). One that stands isn't moved later by a call answered from it.
+  defp note_stopped_by_call(
+         state,
+         {:error, %AtMcp.Effects.Failure{detail: "AgentStopped", service: service} = failure}
+       )
+       when service != :group_host do
+    state = %{state | stopped: "AgentStopped", stopped_failure: failure}
+    if is_nil(state.sign_in_hold), do: hold_sign_in(state, failure), else: state
+  end
 
   defp note_stopped_by_call(
          state,
@@ -4861,6 +4960,7 @@ defmodule AtMcp.Effects do
           stopped: nil,
           stopped_failure: nil,
           key_refused: nil,
+          sign_in_hold: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
 
