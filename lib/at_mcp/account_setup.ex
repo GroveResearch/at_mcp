@@ -468,10 +468,27 @@ defmodule AtMcp.AccountSetup do
       old = current["key_file"]
       moved? = is_binary(old) and old != enrolled.key_file
 
+      # The stored app password removed once the key is saved and signs the
+      # account in (as forget-password does): the account signs in with the
+      # key, and a stop by its principal ends every app password anyway.
+      forgot? =
+        saved? and signs_in? and Map.has_key?(current, "password") and
+          match?(
+            {:ok, _},
+            # Only the password: enrollment saved key_file already, and
+            # anything else written to the entry meanwhile stays.
+            AccountConfig.change(path(opts), id, &{:ok, Map.delete(&1, "password")})
+          )
+
+      shown =
+        current
+        |> then(&if(saved?, do: Map.put(&1, "key_file", enrolled.key_file), else: &1))
+        |> then(&if(forgot?, do: Map.delete(&1, "password"), else: &1))
+
       {:ok,
        %{
-         account:
-           public(if(saved?, do: Map.put(current, "key_file", enrolled.key_file), else: current)),
+         account: public(shown),
+         password_forgotten: forgot?,
          key_file: enrolled.key_file,
          key_saved: saved?,
          fingerprint: enrolled.fingerprint,
@@ -490,7 +507,7 @@ defmodule AtMcp.AccountSetup do
                    if(opts[:keep_app_passwords],
                      do: " Every password session was signed out; the app passwords were kept.",
                      else:
-                       " Retiring it also signed out every password and app-password session and deleted the app passwords (--keep-app-passwords keeps them), so an app password stored here no longer works: forget-password #{id} removes it."
+                       " Retiring it also signed out every password and app-password session and deleted the app passwords (--keep-app-passwords keeps them)."
                    ) <>
                    " The account's email can still reset the password; if it is reset, this key stops working. A principal the PDS records can still stop the agent.",
                else:
@@ -500,6 +517,16 @@ defmodule AtMcp.AccountSetup do
                do: "",
                else:
                  " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+             ) <>
+             if(forgot?,
+               do:
+                 " The app password stored here is removed: the account signs in with its key. Revoke it at its host too, if nothing else uses it.",
+               else:
+                 if(Map.has_key?(current, "password"),
+                   do:
+                     " The app password stored here is kept until the key signs in: forget-password #{id} removes it then.",
+                   else: ""
+                 )
              ) <>
              if(signs_in?,
                do: "",
