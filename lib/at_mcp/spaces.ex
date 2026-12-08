@@ -10635,6 +10635,19 @@ defmodule AtMcp.Spaces do
         {:error, reason} ->
           f = agent_invite_refusal(to_failure(reason))
 
+          # Not served, as make_code tells it: the PDS says so, or passed
+          # the call on to the AppView, which refused its service auth.
+          f =
+            if invites_not_served?(f, method),
+              do: %{
+                f
+                | kind: :refused,
+                  detail: :agent_invites_not_served,
+                  message:
+                    "No invite was named: this PDS doesn't offer agent invites (no listAgentInvites): its agent model is off."
+              },
+              else: f
+
           {:error,
            %{
              f

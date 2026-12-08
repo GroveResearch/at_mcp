@@ -10880,6 +10880,59 @@ defmodule AtMcp.SpacesSessionTest do
       assert_received {:agent_invite_route, :list, %{"includeSpent" => "true"}, _}
     end
 
+    # As make_code tells it: a PDS without listAgentInvites says so, or
+    # passes the call on to the AppView, whose service-auth check refuses
+    # it (#cutover-at-mcp-build). Either way agent_invites_not_served, never
+    # the AppView's raw 400; any other 400 stays as it was.
+    test "list_invites says agent_invites_not_served where the PDS doesn't serve listAgentInvites, the AppView's 400 included",
+         ctx do
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+
+      for answer <- [
+            nil,
+            {400, "InvalidRequest",
+             "Service auth for town.delve.agent.listAgentInvites needs a full session or an explicit rpc:town.delve.agent.listAgentInvites?aud=did:web:appview.example#bsky_appview grant"}
+          ] do
+        if answer,
+          do: Application.put_env(:at_mcp, :spaces_session_test_agent_invites, answer),
+          else: Application.delete_env(:at_mcp, :spaces_session_test_agent_invites)
+
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  kind: :refused,
+                  detail: :agent_invites_not_served,
+                  message: message
+                }} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [false]),
+               inspect(answer)
+
+        assert message =~ "Nothing was listed: this PDS doesn't offer agent invites"
+        refute message =~ "Service auth"
+
+        assert {:ok,
+                %{
+                  structuredContent: %{code: "agent_invites_not_served"},
+                  content: [%{text: text}]
+                }, :state} =
+                 AtMcp.MCP.Tools.respond(
+                   {:error, AtMcp.Effects.spaces(ctx.effects, :list_invites, [false]) |> elem(1)},
+                   :state
+                 )
+
+        refute text =~ "Service auth"
+      end
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_agent_invites,
+        {400, "InvalidRequest", "Service auth for town.delve.agent.createAgentInvite needs more"}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{} = other} =
+               AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+
+      refute other.detail == :agent_invites_not_served
+    end
+
     test "list_requests marks a join made with one of this account's agent invites as invited",
          ctx do
       Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
