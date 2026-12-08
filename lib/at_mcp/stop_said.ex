@@ -13,6 +13,13 @@ defmodule AtMcp.StopSaid do
 
   @time ~S"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
   @sentence Regex.compile!("stopped by (\\S+) since (" <> @time <> ")")
+  # A Replace key's stop, as the PDS says it (delvetown-atproto
+  # stoppedMessage): "stopped since <time> while its login key is replaced
+  # (started by <principal DID>)".
+  @replacing Regex.compile!(
+               "stopped since (" <>
+                 @time <> ") while its login key is replaced \\(started by (did:[^\\s)]+)\\)"
+             )
 
   @doc """
   `%{stopper, at}` from a failure of the account's own way in (its `said`,
@@ -48,9 +55,17 @@ defmodule AtMcp.StopSaid do
   @doc "`%{stopper, at}` from the PDS's sentence, or nil."
   def from_text(text) when is_binary(text) do
     case Regex.run(@sentence, text) do
-      [_, "Grove", at] -> %{stopper: "operator", at: at}
-      [_, stopper, at] -> %{stopper: stopper, at: at}
-      _ -> nil
+      [_, "Grove", at] ->
+        %{stopper: "operator", at: at}
+
+      [_, stopper, at] ->
+        %{stopper: stopper, at: at}
+
+      _ ->
+        case Regex.run(@replacing, text) do
+          [_, at, principal] -> %{stopper: "replaceKey:" <> principal, at: at}
+          _ -> nil
+        end
     end
   end
 

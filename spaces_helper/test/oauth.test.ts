@@ -277,7 +277,7 @@ test('a stopped account\'s key refusal carries who stopped it and since when, as
 
 test('AgentStopped is the key\'s refusal whatever the status: a 400 carries its description and status, never consent_failed', async () => {
   const keyFile = join(dir, 'agent.json')
-  const description = 'This account is stopped by replaceKey:did:plc:boss since 2026-12-08T04:00:00.000Z: send a key request with your principal\'s code'
+  const description = 'This account is stopped since 2026-12-08T04:00:00.000Z while its login key is replaced (started by did:plc:boss): send a key request with the code they gave you; a principal\'s approval of the new key lifts this stop'
   for (const status of [400, 401]) {
     pds.stop(description, status)
     try {
@@ -291,7 +291,7 @@ test('AgentStopped is the key\'s refusal whatever the status: a 400 carries its 
       assert.equal(out.error.data.error, 'AgentStopped')
       assert.equal(out.error.data.status, status)
       assert.equal(out.error.data.description, description)
-      assert.match(out.error.message, /\(AgentStopped\): This account is stopped by replaceKey:did:plc:boss since 2026-12-08T04:00:00.000Z/)
+      assert.match(out.error.message, /\(AgentStopped\): This account is stopped since 2026-12-08T04:00:00.000Z while its login key is replaced \(started by did:plc:boss\)/)
     } finally {
       pds.stop(null)
     }

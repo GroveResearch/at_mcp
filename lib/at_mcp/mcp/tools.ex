@@ -2487,39 +2487,46 @@ defmodule AtMcp.MCP.Tools do
 
   defp key_refusal_said?(_), do: false
 
+  # A Replace key revokes the old key, so that key is mostly refused as
+  # unknown (invalid_token) and answered below as unnamed, naming both ways
+  # back. AgentStopped reaches a key the PDS still knows: a stopped agent's,
+  # or one enrolled during a Replace key's stop.
   defp respond_key_refused(upstream, state) do
     words = stopped_words(upstream)
     stop = AtMcp.StopSaid.from(upstream)
 
     cond do
-      key_replaced?(stop, words) -> respond_key_replaced(upstream, state, stop, words)
+      key_replaced?(stop) -> respond_key_replaced(upstream, state, stop, words)
       match?(%{stopper: s} when is_binary(s), stop) -> respond_stopped_by(upstream, state, stop)
       true -> respond_key_refused_unnamed(upstream, state)
     end
   end
 
-  # The PDS's own words for a stop (AgentStopped's description: who stopped
-  # the agent and when), as the helper passes them on after
-  # "(AgentStopped): ", or a town route's AgentStopped message. Nil when it
-  # gave none.
-  defp stopped_words(%AtMcp.Effects.Failure{message: m} = f) when is_binary(m) and m != "" do
+  # The PDS's own words for a stop: AgentStopped's description, as the
+  # helper passes it on after "(AgentStopped): " from the signed authorize,
+  # which only the account's own PDS answers. Collapsed and cut as the
+  # helper does. Nil otherwise: a town route's AgentStopped may be a
+  # service the PDS proxies to, and stays "the service answered".
+  defp stopped_words(%AtMcp.Effects.Failure{detail: "key_refused", message: m})
+       when is_binary(m) do
     case String.split(m, "(AgentStopped): ", parts: 2) do
-      [_, words] when words != "" -> words
-      [_, _] -> nil
-      [_] -> if AtMcp.StopSaid.stopped?(f), do: m
+      [_, words] ->
+        case words |> String.replace(~r/\s+/, " ") |> String.trim() |> String.slice(0, 400) do
+          "" -> nil
+          said -> said
+        end
+
+      [_] ->
+        nil
     end
   end
 
   defp stopped_words(_), do: nil
 
-  # A Replace key's stop: its stopper, or the PDS's words asking for a key
-  # request with the principal's code.
-  defp key_replaced?(%{stopper: "replaceKey:" <> _}, _words), do: true
-
-  defp key_replaced?(_stop, words) when is_binary(words),
-    do: Regex.match?(~r/key request|request-key/i, words)
-
-  defp key_replaced?(_stop, _words), do: false
+  # A Replace key's stop, from its stopper as the PDS names it
+  # ("replaceKey:<principal DID>", or its sentence StopSaid reads).
+  defp key_replaced?(%{stopper: "replaceKey:" <> _}), do: true
+  defp key_replaced?(_stop), do: false
 
   # The service's words after at_mcp's meaning: the PDS's own sentence for a
   # stop where it gave one, else what the service answered.

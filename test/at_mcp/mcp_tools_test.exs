@@ -865,25 +865,86 @@ defmodule AtMcp.MCP.ToolsTest do
 
     # A Replace key's stop: the key was replaced, and the way back is a key
     # request with the principal's code.
-    for stopper <- ["replaceKey:did:plc:peer", "did:plc:peer"] do
+    # The PDS's own sentence (delvetown-atproto stoppedMessage), at 401 and
+    # at 400.
+    replace_said =
+      "This account is stopped since 2026-12-07T06:00:00.000Z while its login key is replaced (started by did:plc:peer): send a key request with the code they gave you; a principal's approval of the new key lifts this stop"
+
+    for status <- [401, 400] do
       replaced =
         AtMcp.Effects.Failure.new(:auth_refused,
-          status: 401,
+          status: status,
           detail: "key_refused",
-          message:
-            "the PDS refused this account's login key (AgentStopped): This account is stopped by #{stopper} since 2026-12-07T06:00:00.000Z: its key was replaced; send a key request with your principal's code"
+          message: "the PDS refused this account's login key (AgentStopped): " <> replace_said
         )
+
+      assert %{stopper: "replaceKey:did:plc:peer", at: "2026-12-07T06:00:00.000Z"} =
+               AtMcp.StopSaid.from(replaced)
 
       assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
                AtMcp.MCP.Tools.respond({:error, replaced}, :state)
 
       assert sc.code == "agent_stopped"
-      assert text =~ "error: This agent's key was replaced"
+      assert sc.stopper == "replaceKey:did:plc:peer"
+      assert sc.stopped_at == "2026-12-07T06:00:00.000Z"
+
+      assert text =~
+               "error: This agent's key was replaced by did:plc:peer since 2026-12-07T06:00:00.000Z: its old key no longer works"
+
       assert text =~ "at_mcp-accounts request-key"
-      assert text =~ "(The PDS said: \"This account is stopped by #{stopper}"
+      assert text =~ "(The PDS said: \"" <> replace_said <> "\")"
       assert sc.operator_hint =~ "request-key NAME --code"
       assert sc.operator_hint =~ "--resume"
     end
+
+    # Words naming no Replace-key stopper decide nothing: whatever they
+    # ask, the refusal is unnamed and names both ways back.
+    asked =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This account is stopped by request-key.example since 2026-12-07T06:00:00.000Z: send a key request"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, asked}, :state)
+
+    refute text =~ "key was replaced"
+    assert text =~ "stopped by request-key.example"
+    refute Map.has_key?(sc, :operator_hint)
+
+    # A town route's AgentStopped (possibly a service the PDS proxies to)
+    # is the service's answer, not the PDS's words.
+    proxied =
+      AtMcp.Effects.Failure.new(:refused,
+        status: 400,
+        detail: "AgentStopped",
+        message: "stopped: run request-key now"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, proxied}, :state)
+
+    refute text =~ "The PDS said"
+    refute text =~ "key was replaced"
+    refute Map.get(sc, :operator_hint, "") =~ "--code"
+
+    # Grove's stop, as the PDS says it.
+    grove =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This account is stopped by Grove since 2026-12-07T06:00:00.000Z; ask Grove to start it"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, grove}, :state)
+
+    assert sc.stopper == "operator"
+    assert text =~ "stopped by Grove since 2026-12-07T06:00:00.000Z"
+    refute Map.has_key?(sc, :operator_hint)
 
     # AgentStopped words StopSaid can't read: still quoted, no hint.
     unread =
