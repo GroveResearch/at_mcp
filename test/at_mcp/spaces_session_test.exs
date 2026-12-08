@@ -9215,8 +9215,17 @@ defmodule AtMcp.SpacesSessionTest do
       text = AtMcp.Reading.written("delete_agent", Jason.decode!(Jason.encode!(r)))
       assert text =~ "Not deleted yet"
       assert text =~ "takes effect at 2026-12-10T06:00:00.000Z"
-      assert text =~ "can't change or cancel it"
+      assert text =~ "can't change or cancel the deletion"
       refute text =~ "cancel_delete"
+      # An effectiveAt in another form is not taken for a deletion either.
+      Application.put_env(:at_mcp, :spaces_session_test_delete, %{effectiveAt: 1_765_000_000})
+
+      assert {:ok, %{deleted: false, deletion_scheduled: true}} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      # Nothing here is removed (deleted_now removes the key and the
+      # endorsement together, so no endorsement deleted means neither).
+      refute_received {:record_deleted, _}
 
       # HasAgents and NotPrincipal, each its own code.
       Application.put_env(:at_mcp, :spaces_session_test_delete, {400, "HasAgents"})

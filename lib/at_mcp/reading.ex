@@ -2197,7 +2197,7 @@ defmodule AtMcp.Reading do
         ident(r["did"]),
         ~L"'s PDS took the deletion and says it takes effect at ",
         time(r["effective_at"]),
-        ~L". The account is still there until then, so its key here and this account's endorsement stay; at_mcp can't change or cancel it.",
+        ~L". Its PDS may have stopped it and deactivated its account already. The account is still there until then, so its key here and this account's endorsement stay, and at_mcp won't remove them later: once it is deleted, remove the endorsement with delete_record (collection link.ident.endorsement, rkey the agent's DID). at_mcp can't change or cancel the deletion.",
         last_admin(r)
       ])
 
@@ -2215,7 +2215,7 @@ defmodule AtMcp.Reading do
             cat([
               ~L" This account's endorsement of it couldn't be deleted (",
               literal(e["why"] || ""),
-              ~L"): delete_agent again deletes it."
+              ~L"): remove it with delete_record (collection link.ident.endorsement, rkey the agent's DID), or readers keep taking it for this account's agent."
             ])
 
           _ ->

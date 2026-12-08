@@ -7684,15 +7684,16 @@ defmodule AtMcp.Spaces do
          {:ok, answer} <-
            deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent}), agent) do
       case answer do
-        # Not deleted yet: the account is still there, so what this
-        # installation kept for it stays.
-        %{"effectiveAt" => at} when is_binary(at) ->
+        # Not deleted yet (any effectiveAt, whatever its form): the account
+        # is still there, so what this installation kept for it stays. Only
+        # an answer that names no later time counts as deleted.
+        %{"effectiveAt" => at} when not is_nil(at) ->
           {:ok,
            %{
              did: agent,
              deleted: false,
              deletion_scheduled: true,
-             effective_at: at,
+             effective_at: if(is_binary(at), do: at, else: inspect(at)),
              last_admin: last
            }}
 
@@ -7836,8 +7837,9 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # An agent already deleted is the outcome asked for: delete_agent again
-  # finishes what the first left (its endorsement).
+  # An agent already gone is refused by its PDS (AgentNotFound, below) and
+  # removes nothing here: an endorsement a deletion couldn't remove is
+  # removed with delete_record, as the result says.
   # The PDS's own last-admin check: the agent is a group's only admin.
   defp deleted_agent({:error, %Failure{detail: "SoleGroupAdmin"} = f}, agent) do
     said =
