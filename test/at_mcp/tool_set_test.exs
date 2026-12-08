@@ -116,7 +116,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-08: +1,200 for replace_key, an agent principal's Replace key,
   # and list_requests and approve_request saying they take key requests
   # (with key_code); full set only: 150,831 on Bluesky with the above.
-  @full_bound 150_900
+  # +133 for delete_agent saying a browser-signed account deletes in the
+  # app (delete_needs_app): 150,964.
+  @full_bound 151_000
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

@@ -827,7 +827,7 @@ defmodule AtMcp.SpacesSessionTest do
         assert message =~ says
       end
 
-      assert length(calls(ctx.log)) == before
+      assert length(calls(ctx.log)) == before, inspect(Enum.drop(calls(ctx.log), before))
 
       # Just under the cap is written.
       write_fixture(ctx, %{
@@ -10245,6 +10245,53 @@ defmodule AtMcp.SpacesSessionTest do
     # A session signed in by 0.5.1 in rpc mode asked for deleteAgent by name
     # and holds it until its next full sign-in: delete_agent still signs in
     # once for it, and mints with that session's token, never the account's.
+    # A person signed in through the browser holds no login key here: a
+    # delete, which can't be undone and comes only from a one-off key
+    # sign-in, is theirs to make in the app. Nothing is sent.
+    test "delete_agent on an account signed in through the browser answers delete_needs_app, and sends nothing",
+         ctx do
+      {:ok, _} = AtMcp.AccountConfig.load(AtMcp.AccountConfig.path())
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "principal",
+          "handle" => "agent.test",
+          "did" => "did:plc:oauthagentxxxxxxxxxxxxxx",
+          "service" => ctx.fake_service,
+          "password" => "app-password-xxxx"
+        })
+
+      refute AtMcp.Spaces.Login.key?("did:plc:oauthagentxxxxxxxxxxxxxx")
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      _ = receive_requests_with_auth()
+      before = length(calls(ctx.log))
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :delete_needs_app, message: m} = f} =
+               AtMcp.Effects.spaces(ctx.effects, :delete_agent, [agent, true])
+
+      assert m ==
+               "Nothing was sent or changed. Delete @#{agent}.test from the Agents page in Delvetown."
+
+      # No sign-in (its own or a one-off), no route, no service auth. (The
+      # session's own upkeep, a credentials refresh, may run beside it.)
+      sent = Enum.map(Enum.drop(calls(ctx.log), before), & &1["method"])
+      assert sent -- ["oauth.credentials"] == [], inspect(sent)
+      refute_received {:agent_route, _, _}
+
+      refute Enum.any?(
+               receive_requests_with_auth(),
+               fn {:request, _, url, _, _} ->
+                 url =~ "getServiceAuth" or url =~ "town.delve.agent."
+               end
+             )
+
+      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+      assert said.structuredContent.code == "delete_needs_app"
+      assert said.structuredContent.retry == "no"
+    end
+
     test "delete_agent signs in once even when the account's own session holds deleteAgent",
          ctx do
       ctx.write_accounts.(nil)

@@ -7833,6 +7833,7 @@ defmodule AtMcp.Spaces do
              do: :ok,
              else: invalid("confirm", "must be true: deleting an agent can't be undone")
            ),
+         :ok <- deletes_here(session, agent),
          # A deletion can't be undone, so a group it would leave without an
          # admin is named before anything is deleted, and nothing is deleted
          # until another admin exists (make_principal_admin true makes this
@@ -7857,6 +7858,32 @@ defmodule AtMcp.Spaces do
         _ ->
           deleted_now(session, agent, last)
       end
+    end
+  end
+
+  # deleteAgent comes only from a one-off sign-in with the account's login
+  # key (`@once_methods`). An account signed in through the browser has none
+  # here: its session is driven by an assistant, as exposed to prompt
+  # injection as a key session, and a delete can't be undone, so it deletes
+  # in the app. Said before anything is sent to its PDS (#at-mcp-lead and
+  # #agents-and-spaces, 2026-12-08).
+  defp deletes_here(session, agent) do
+    if AtMcp.Spaces.Login.key?(Session.did(session)) do
+      :ok
+    else
+      # Named by the handle its DID document gives (a directory read, not
+      # its PDS), or by its DID.
+      name =
+        case AtMcp.Pairing.handle_of(agent, %{get_json: &AtMcp.Pairing.get_json/1}) do
+          h when is_binary(h) and h != "" -> "@" <> h
+          _ -> agent
+        end
+
+      {:error,
+       Failure.new(:refused,
+         detail: :delete_needs_app,
+         message: "Nothing was sent or changed. Delete #{name} from the Agents page in Delvetown."
+       )}
     end
   end
 

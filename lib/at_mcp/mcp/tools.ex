@@ -1086,6 +1086,8 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
     agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
     has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
+    delete_needs_app:
+      ~L"Trying again will not help: delete it in the app, or sign this account in with a login key.",
     not_an_agent_account:
       ~L"Trying again will not help: only Grove deletes an account that isn't an agent by origin.",
     start_not_principal:

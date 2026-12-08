@@ -4508,7 +4508,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents, or an agent below one of them: its account and everything in its repository, on its PDS, at once. It can't be undone. It is refused while the agent is the only admin of a group, checked just before the deletion (a change to a group's admins in that moment isn't caught), and while it has agents of its own. Only on delve.town."
+         "Delete one of this account's agents, or an agent below one of them: its account and everything in its repository, on its PDS, at once. It can't be undone. It is refused while the agent is the only admin of a group, checked just before the deletion (a change to a group's admins in that moment isn't caught), and while it has agents of its own. It needs this account's login key in at_mcp: an account signed in through the browser deletes in the app instead (delete_needs_app). Only on delve.town."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
