@@ -9434,6 +9434,7 @@ defmodule AtMcp.SpacesSessionTest do
       # agent), no service auth, no group change and no XRPC call.
       seen = calls(ctx.log) |> Enum.drop(before) |> Enum.map(& &1["method"]) |> Enum.uniq()
       assert seen in [[], ["oauth.credentials"]]
+      refute_received {:agent_route, _, _}
     end
 
     @tag :include_scope

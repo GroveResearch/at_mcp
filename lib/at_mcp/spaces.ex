@@ -9230,6 +9230,9 @@ defmodule AtMcp.Spaces do
          false <- holds_method?(oauth, method) do
       route_not_offered(method)
     else
+      # Without its session the tool can't reach the route either: said
+      # now, before it signs in as the agent or changes a group.
+      {:error, _} = no_session -> no_session
       _ -> :ok
     end
   end
