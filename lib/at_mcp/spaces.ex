@@ -377,6 +377,10 @@ defmodule AtMcp.Spaces do
 
   # --- an agent's notes, in its state space ---
 
+  # 0.5.x's state space type (`agent_space_uri/2`), where an agent's notes go
+  # while its PDS has no agents' own spaces.
+  @agent_space "town.delve.space.agent"
+
   @note_fields ~w(text title tags)
   # The note lexicon's limits (`town.delve.notes.note`, in
   # spaces_helper/lexicons): 10 bytes a grapheme, as the town's lexicon style
@@ -387,10 +391,26 @@ defmodule AtMcp.Spaces do
   def create_note(session, fields) do
     with {:ok, names} <- names(),
          {:ok, record} <- note_record(fields, nil),
-         {:ok, space} <- notes_space(session),
-         {:ok, written} <-
-           AtMcp.Spaces.AgentSpace.put(session, space, names.note, record, nil, nil) do
-      {:ok, note_summary(written.uri, written.cid, record)}
+         {:ok, space} <- notes_space(session) do
+      if space == AtMcp.Spaces.AgentSpace.uri(Session.did(session)) do
+        with {:ok, written} <-
+               AtMcp.Spaces.AgentSpace.put(session, space, names.note, record, nil, nil),
+             do: {:ok, note_summary(written.uri, written.cid, record)}
+      else
+        # 0.5.x's place (`notes_space_of/1`).
+        write = fn ->
+          helper(session, "space.records.create", %{
+            space: space,
+            collection: names.note,
+            record: record
+          })
+        end
+
+        write.()
+        |> own_state_space(session, space, write)
+        |> missing_state_space(space)
+        |> note_written(record)
+      end
     end
   end
 
@@ -688,9 +708,30 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # An agent's notes live in its own space, with itself as authority
-  # (`AtMcp.Spaces.AgentSpace`), whoever its principals are.
-  defp notes_space_of(session), do: {:ok, AtMcp.Spaces.AgentSpace.uri(Session.did(session))}
+  # Where the PDS has agents' own spaces (`AtMcp.Spaces.AgentSpace.managed?/1`),
+  # an agent's notes live in its own, with itself as authority, whoever its
+  # principals are. Otherwise, as 0.5.x: its state space under its
+  # principal (`agent_space_uri/2`); an account with no principal (a
+  # resident, an email agent) keeps one under its own DID, as its own
+  # authority, made at its first note.
+  defp notes_space_of(session) do
+    did = Session.did(session)
+
+    case AtMcp.Spaces.AgentSpace.managed?(session) do
+      {:ok, true} ->
+        {:ok, AtMcp.Spaces.AgentSpace.uri(did)}
+
+      {:ok, false} ->
+        case principal_of(session) do
+          {:ok, principal} -> {:ok, agent_space_uri(principal, did)}
+          :none -> {:ok, agent_space_uri(did, did)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
 
   # How long a principal found is believed before it is looked at again: a
   # hand-off changes it. Failures aren't kept at all.
@@ -741,14 +782,55 @@ defmodule AtMcp.Spaces do
       found ->
         principal = with({:ok, p} <- found, do: p, else: (:none -> did))
 
-        # Its notes live in its own space whoever its principal is
-        # (`AtMcp.Spaces.AgentSpace`), so a new principal moves nothing; the
-        # binding keeps the ones before, whose old spaces the move into its
-        # own space reads (`carry_agent_state/1`).
+        # With its own space (`AtMcp.Spaces.AgentSpace.managed?/1`), its
+        # notes live there whoever its principal is, so a new principal
+        # moves nothing; the binding keeps the ones before, whose old spaces
+        # the move into its own space reads (`carry_agent_state/1`). Without
+        # it, as 0.5.x: handed to another principal since, its records come
+        # along first, and the binding moves once they have. Until then the
+        # lookup isn't kept, so the next look tries again.
+        carried =
+          case AtMcp.Spaces.AgentSpace.managed?(session) do
+            {:ok, true} ->
+              AtMcp.Spaces.StateHome.bind(did, principal)
+              AtMcp.MCP.PrincipalName.warm(did, principal)
+              :ok
+
+            {:ok, false} ->
+              carry_to(session, did, principal)
+
+            {:error, _} = error ->
+              error
+          end
+
+        if carried == :ok, do: :persistent_term.put(key, {:resolved, found, now})
+        found
+    end
+  end
+
+  # 0.5.x: the binding moves to `principal` once the agent's records are
+  # carried from the state space under the one before.
+  defp carry_to(session, did, principal) do
+    case AtMcp.Spaces.StateHome.principal(did) do
+      previous when previous in [nil, principal] ->
         AtMcp.Spaces.StateHome.bind(did, principal)
         AtMcp.MCP.PrincipalName.warm(did, principal)
-        :persistent_term.put(key, {:resolved, found, now})
-        found
+        :ok
+
+      previous ->
+        case carry(session, previous, principal) do
+          :ok ->
+            AtMcp.Spaces.StateHome.bind(did, principal)
+            AtMcp.MCP.PrincipalName.warm(did, principal)
+            :ok
+
+          other ->
+            Logger.warning(
+              "carrying this agent's records from #{agent_space_uri(previous, did)} to #{agent_space_uri(principal, did)} didn't finish; tried again at the next look: #{inspect(other, limit: 8)}"
+            )
+
+            other
+        end
     end
   end
 
@@ -802,6 +884,44 @@ defmodule AtMcp.Spaces do
           "Who governs this account's notes couldn't be read now (#{Enum.join(dids, ", ")}: identity or repository unavailable); nothing was written. Try again shortly."
       )
     }
+
+  # An account that is its own authority makes its state space at its
+  # first note; an agent's is its principal's to make.
+  defp own_state_space(
+         {:error, %Failure{detail: "SpaceNotFound"}} = missing,
+         session,
+         space,
+         write
+       ) do
+    did = Session.did(session)
+
+    if space == agent_space_uri(did, did) do
+      with {:ok, _} <-
+             helper(session, "space.create", %{
+               type: @agent_space,
+               skey: did,
+               policy: "member",
+               members: [%{did: did, read: true, write: true}]
+             }),
+           do: write.()
+    else
+      missing
+    end
+  end
+
+  defp own_state_space(result, _session, _space, _write), do: result
+
+  # The state space is the principal's to make.
+  defp missing_state_space({:error, %Failure{detail: "SpaceNotFound"} = f}, space),
+    do:
+      {:error,
+       %{
+         f
+         | message:
+             "The place for this agent's notes (#{space}) doesn't exist yet: its principal's at_mcp makes it when it lets the agent in (approve_request); a principal who approved it in the app hasn't one made yet, and notes wait until it is."
+       }}
+
+  defp missing_state_space(result, _space), do: result
 
   # --- groups ---
 
@@ -7435,6 +7555,9 @@ defmodule AtMcp.Spaces do
             end
 
           %{space: space, ready: ready, readable_by: @readable_by}
+
+        {:error, f} ->
+          %{status: "unavailable", why: to_failure(f).message}
       end
 
     invites =
@@ -7583,6 +7706,31 @@ defmodule AtMcp.Spaces do
 
   @doc "The URI of `agent`'s old state space under `principal`."
   def agent_space_uri(principal, agent), do: AtMcp.Spaces.AgentSpace.old_uri(principal, agent)
+
+  # 0.5.x: the agent's state space under this account, its principal, with
+  # both as members, for a PDS without agents' own spaces.
+  defp make_agent_space(session, agent) do
+    principal = Session.did(session)
+
+    case helper(session, "space.create", %{
+           type: @agent_space,
+           skey: agent,
+           policy: "member",
+           members: [
+             %{did: principal, read: true, write: true},
+             %{did: agent, read: true, write: true}
+           ]
+         }) do
+      {:ok, %{"space" => space}} ->
+        space
+
+      {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
+        agent_space_uri(principal, agent)
+
+      {:error, failure} ->
+        %{error: "The place for the agent's notes wasn't made: #{to_failure(failure).message}"}
+    end
+  end
 
   @doc """
   Gives one of this account's agents a new login key and enrolls it at the
@@ -8621,6 +8769,14 @@ defmodule AtMcp.Spaces do
   agent's writing: no quota.
   """
   def carry_agent_state(session) do
+    case AtMcp.Spaces.AgentSpace.managed?(session) do
+      {:ok, true} -> move_into_own_space(session)
+      {:ok, false} -> carry_after_handoff(session)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp move_into_own_space(session) do
     did = Session.did(session)
 
     with {:ok, _names} <- names(),
@@ -8641,6 +8797,122 @@ defmodule AtMcp.Spaces do
         )
 
       AtMcp.Spaces.AgentSpace.migrate(session, principals)
+    end
+  end
+
+  # 0.5.x, for a PDS without agents' own spaces: looks again at who governs
+  # this account's notes, and carries its records to a new principal's state
+  # space after a hand-off (`principal_of/1`). Answers the binding.
+  defp carry_after_handoff(session) do
+    did = Session.did(session)
+    :persistent_term.erase({__MODULE__, :principal_of, did})
+
+    principal =
+      case principal_of(session) do
+        {:ok, principal} -> {:ok, principal}
+        :none -> {:ok, did}
+        {:error, _} = error -> error
+      end
+
+    # Carried when the binding has moved to the principal now named; until
+    # then the records are still where they were.
+    with {:ok, p} <- principal do
+      case AtMcp.Spaces.StateHome.principal(did) do
+        ^p ->
+          {:ok, %{principal: p}}
+
+        bound ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :not_carried,
+             message:
+               "This agent's records are still in #{agent_space_uri(bound, did)}, not yet carried to #{agent_space_uri(p, did)}; at_mcp tries again."
+           )}
+      end
+    end
+  end
+
+  # After a hand-off: the agent's own records copied from `old`'s state space
+  # into `new`'s, under the same keys (so a copy cut short is finished by the
+  # next), then cleared from the old space (`clearRecords`), since the data
+  # follows the agent. `:ok` once done, or when the old space is gone;
+  # otherwise the binding stays and the next look tries again.
+  defp carry(session, old, new) do
+    did = Session.did(session)
+    from = agent_space_uri(old, did)
+    to = agent_space_uri(new, did)
+
+    # The agent's own records, read from its own repository through its own
+    # PDS (read_self): no space credential, so this holds after the old
+    # principal's account, and its space with it, is gone.
+    with {:ok, mine} <- own_records(session, from),
+         {:ok, there} <- own_records(session, to) do
+      {carried_from, carried} = AtMcp.Spaces.StateHome.carried(did)
+      carried = if carried_from == from, do: carried, else: MapSet.new()
+      present = MapSet.new(there, &"#{&1.collection}/#{&1.rkey}")
+
+      # Each record once: made in the new space only if neither carried
+      # before nor there already (a create, never a put, so nothing there is
+      # overwritten), then deleted from the old space. A record carried
+      # before and deleted since in the new space stays deleted.
+      outcome =
+        Enum.find_value(mine, fn r ->
+          key = "#{r.collection}/#{r.rkey}"
+
+          made =
+            if MapSet.member?(carried, key) or MapSet.member?(present, key) do
+              :ok
+            else
+              case helper(session, "space.records.create", %{
+                     space: to,
+                     collection: r.collection,
+                     rkey: r.rkey,
+                     record: r.value
+                   }) do
+                {:ok, _} ->
+                  :ok
+
+                # Made meanwhile, by an earlier look: there already.
+                {:error, %Failure{detail: d}} when d in ["RecordAlreadyExists", "InvalidSwap"] ->
+                  :ok
+
+                {:error, reason} ->
+                  {:error, reason}
+              end
+            end
+
+          with :ok <- made,
+               :ok <- AtMcp.Spaces.StateHome.carried!(did, from, key),
+               {:ok, _} <-
+                 helper(session, "space.records.delete", %{
+                   space: from,
+                   collection: r.collection,
+                   rkey: r.rkey
+                 }) do
+            nil
+          else
+            {:error, %Failure{detail: "SpaceNotFound"} = missing} when made != :ok ->
+              {:missing, missing}
+
+            {:error, reason} ->
+              {:failed, key, reason}
+          end
+        end)
+
+      case outcome do
+        nil ->
+          Logger.info("carried #{length(mine)} records from #{from} to #{to}")
+          :ok
+
+        # The new principal hasn't made its space yet: the next look again.
+        {:missing, missing} ->
+          {:error, missing}
+
+        {:failed, key, reason} ->
+          {:error, {:not_carried, key, reason}}
+      end
+    else
+      {:error, reason} -> {:error, {:own_records_unreadable, reason}}
     end
   end
 
@@ -10905,12 +11177,17 @@ defmodule AtMcp.Spaces do
        ) do
     spent = spend_code(session, me, request, checked.codes)
 
-    # The agent's space (`AtMcp.Spaces.AgentSpace`) is the town PDS's to make
-    # at approval, with the agent as authority and its chain as members:
-    # at_mcp makes none, and names where it is.
+    # The agent's own space (`AtMcp.Spaces.AgentSpace`) is the town PDS's to
+    # make at approval, where it has agents' own spaces: at_mcp makes none,
+    # and names where it is. Where it isn't there for this account to read,
+    # as 0.5.x: its notes' home is the space under this account, with the
+    # agent a member (`make_agent_space/2`).
     notes =
-      if status == "accepted" and is_nil(candidate) and request.kind == "join",
-        do: AtMcp.Spaces.AgentSpace.uri(agent)
+      if status == "accepted" and is_nil(candidate) and request.kind == "join" do
+        if AtMcp.Spaces.AgentSpace.readable?(session, agent),
+          do: AtMcp.Spaces.AgentSpace.uri(agent),
+          else: make_agent_space(session, agent)
+      end
 
     {:ok,
      %{
@@ -12579,6 +12856,25 @@ defmodule AtMcp.Spaces do
   # The account's own PDS's service DID (`describeServer`'s `did`): an agent
   # space's managing app is `<it>#town_delve_agent_space`.
   def pds_did_for_agent_space(session), do: pds_did(session)
+
+  @doc false
+  # The town's agent model as this account's own PDS describes it
+  # (`describeServer`'s `town.delve`: `agentModel`, `agentFeatures`), read
+  # afresh: `{:ok, map}`, or `{:ok, nil}` where the PDS says nothing of it
+  # (the agent model off, or a release before the field).
+  def town_features_for_agent_space(session) do
+    base =
+      AtMcp.ATProto.base_url(session)
+      |> String.trim_trailing("/")
+      |> String.trim_trailing("/xrpc")
+
+    with {:ok, body} <- http(:get, base <> "/xrpc/com.atproto.server.describeServer", nil, %{}) do
+      case body["town.delve"] do
+        %{} = town -> {:ok, town}
+        _ -> {:ok, nil}
+      end
+    end
+  end
 
   @doc false
   # Whether this account has a principal, for where its space comes from.

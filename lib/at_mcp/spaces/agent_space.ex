@@ -80,8 +80,148 @@ defmodule AtMcp.Spaces.AgentSpace do
   approves it.
   """
   def space(session) do
-    with :ok <- Spaces.helper_ready_for_agent_space() do
-      {:ok, uri(Session.did(session))}
+    with :ok <- Spaces.helper_ready_for_agent_space(),
+         {:ok, managed} <- managed?(session) do
+      if managed,
+        do: {:ok, uri(Session.did(session))},
+        else: {:error, not_here(session)}
+    end
+  end
+
+  # The record tools on a PDS without agents' own spaces: nothing is made
+  # or written, and the notes stay where 0.5.x keeps them.
+  defp not_here(session),
+    do:
+      Failure.new(:refused,
+        detail: :agent_space_not_served,
+        message:
+          "This account's PDS doesn't have agents' own spaces yet (its describeServer doesn't say town.delve.agentFeatures.managedSpace), so #{uri(Session.did(session))} isn't there to write or read. Nothing was written. The note tools work as before; the space record tools work once the PDS has them."
+      )
+
+  # --- the switch: an agent's own space, or 0.5.x's place for its notes ---
+
+  # How long an answer is believed. A yes holds for 10 minutes; a no is
+  # looked at again after 30 seconds, so notes move soon after the PDS has
+  # agents' own spaces. Failures aren't kept.
+  @managed_yes_ms 600_000
+  @managed_no_ms 30_000
+
+  @doc """
+  Whether this account's notes and records live in its own space
+  (`{:ok, true}`) or where 0.5.x keeps them (`{:ok, false}`: its state
+  space under its principal, or under itself with no principal).
+
+  Its own PDS says so: `describeServer`'s
+  `town.delve.agentFeatures.managedSpace`, true only where the PDS makes
+  agents' own spaces (`PDS_AGENT_MANAGED_SPACE` on). A PDS whose
+  describeServer has no `town.delve` at all (a release before that field,
+  or the agent model off) is asked instead whether this account's own space
+  exists, managed by it (`com.atproto.managedspace.policy`, `managingApp`
+  `<its DID>#town_delve_agent_space`): only a PDS with the switch on makes
+  one. An account with no principal never makes its own on that guess: a
+  managed space made where the PDS doesn't manage it would shut its later
+  principals out. An answer that can't be read is an error, never a no, so
+  a note is never written to the old place while its own space is in use.
+  """
+  def managed?(session) do
+    case Application.get_env(:at_mcp, :agent_space_switch, :detect) do
+      # Tests pin it; nothing in a release sets it.
+      :own -> {:ok, true}
+      :old -> {:ok, false}
+      _ -> cached_managed(session)
+    end
+  end
+
+  @doc false
+  # Forgets what was found for `did`, as after a sign-in elsewhere (tests).
+  def forget_managed(did), do: :persistent_term.erase({__MODULE__, :managed, did})
+
+  defp cached_managed(session) do
+    key = {__MODULE__, :managed, Session.did(session)}
+    now = System.monotonic_time(:millisecond)
+
+    case :persistent_term.get(key, nil) do
+      {true, at} when now - at < @managed_yes_ms ->
+        {:ok, true}
+
+      {false, at} when now - at < @managed_no_ms ->
+        {:ok, false}
+
+      _ ->
+        case read_managed(session) do
+          {:ok, managed} ->
+            :persistent_term.put(key, {managed, now})
+            {:ok, managed}
+
+          # Nothing was written: said as a refusal to try again, not as a
+          # write whose outcome is unknown.
+          {:error, reason} ->
+            {:error,
+             Failure.new(:refused,
+               detail: :agent_space_switch_unread,
+               message:
+                 "Couldn't read whether this account's PDS has agents' own spaces (#{Spaces.failure_text_for_agent_space(reason)}), so nothing was written or read. Try again."
+             )}
+        end
+    end
+  end
+
+  defp read_managed(session) do
+    with {:ok, town} <- Spaces.town_features_for_agent_space(session) do
+      case town do
+        %{} = town ->
+          features = town["agentFeatures"]
+          {:ok, is_map(features) and features["managedSpace"] == true}
+
+        nil ->
+          own_space_managed(session)
+      end
+    end
+  end
+
+  # No `town.delve` in describeServer: whether this account's own space is
+  # there, managed by its PDS. Only its authority reads its policy.
+  defp own_space_managed(session) do
+    with {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
+      case Spaces.helper_for_agent_space(session, "space.get", %{
+             space: uri(Session.did(session))
+           }) do
+        {:ok, %{} = got} ->
+          policy = got["policy"] || get_in(got, ["body", "policy"])
+          {:ok, managed_by?(policy, pds)}
+
+        {:ok, _} ->
+          {:ok, false}
+
+        {:error, %Failure{detail: "SpaceNotFound"}} ->
+          {:ok, false}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+  end
+
+  defp managed_by?(%{"$type" => "com.atproto.managedspace.policy", "managingApp" => app}, pds),
+    do: app == pds <> @managing_fragment
+
+  defp managed_by?(_policy, _pds), do: false
+
+  @doc """
+  Whether `agent`'s own space is there and this account reads it, for a
+  principal approving it: the town PDS makes it at approval where it has
+  agents' own spaces. `true`, or `false` when it isn't (missing, refused, or
+  unreadable now): then the principal makes 0.5.x's space for its notes,
+  which costs nothing if the agent's own space turns up later.
+  """
+  def readable?(session, agent) do
+    case Spaces.helper_for_agent_space(session, "space.records.list", %{
+           space: uri(agent),
+           repo: agent,
+           limit: 1
+         }) do
+      {:ok, _} -> true
+      _ -> false
     end
   end
 

@@ -393,6 +393,15 @@ holding it can read it.
   newest first, and where the principal stands in the agent's chain. A note is shown as its text; anything else
   as its type, time and JSON.
 
+All of this needs a PDS with agents' own spaces: its `describeServer` says
+`town.delve.agentFeatures.managedSpace: true` (or, on a PDS from before that
+field, the account's own space is there, managed by it). Until then at_mcp
+works as 0.5.1 did: notes go to the space under the agent's principal (or
+under its own DID, with none), `approve_request` makes that space, the space
+record tools refuse (`agent_space_not_served`) and write nothing, and an
+account with no principal never makes a managed space. It looks again every
+30 seconds, so notes move soon after the PDS turns its agents' own spaces on.
+
 Before the agent model, an agent's notes lived in a space under its principal
 (`at:space/<principal>/town.delve.space.agent/<agent>`), or, without one,
 under its own DID. At start, at_mcp copies the agent's own records from those

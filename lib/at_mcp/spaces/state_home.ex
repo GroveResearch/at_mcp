@@ -30,7 +30,8 @@ defmodule AtMcp.Spaces.StateHome do
   moved (`AtMcp.Spaces.AgentSpace.migrate/2`).
   """
   def bind(did, principal) when is_binary(did) and is_binary(principal) do
-    if principal(did) == principal do
+    # A carry (0.5.x's hand-off, `carried!/3`) is forgotten once bound.
+    if principal(did) == principal and is_nil(row(did)["carrying"]) do
       :ok
     else
       now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -95,6 +96,45 @@ defmodule AtMcp.Spaces.StateHome do
       copied = row["copied"] || %{}
       keys = Enum.uniq([key | copied[from] || []])
       Map.put(data, did, Map.put(row, "copied", Map.put(copied, from, keys)))
+    end)
+  end
+
+  @doc """
+  0.5.x, for a PDS without agents' own spaces: the records already carried
+  for `did` during a hand-off still under way:
+  the space they came from, and their `collection/rkey` keys. A record
+  carried once is never carried again, so a note the agent deleted in its
+  new space can't come back from the old one.
+  """
+  def carried(did) do
+    case AtMcp.PrivateFile.read(path()) do
+      {:ok, contents} ->
+        case get_in(decode(contents), [did, "carrying"]) do
+          %{"from" => from, "keys" => keys} -> {from, MapSet.new(keys)}
+          _ -> {nil, MapSet.new()}
+        end
+
+      _ ->
+        {nil, MapSet.new()}
+    end
+  end
+
+  @doc "Records that `key` (`collection/rkey`) was carried for `did` from `from`."
+  def carried!(did, from, key) do
+    change(fn data ->
+      row = Map.get(data, did, %{})
+
+      keys =
+        case row["carrying"] do
+          %{"from" => ^from, "keys" => keys} -> keys
+          _ -> []
+        end
+
+      Map.put(
+        data,
+        did,
+        Map.put(row, "carrying", %{"from" => from, "keys" => Enum.uniq([key | keys])})
+      )
     end)
   end
 

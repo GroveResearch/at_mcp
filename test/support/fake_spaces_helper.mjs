@@ -129,7 +129,8 @@ const methods = {
     if (authority && authority !== did && (fixture().existing ?? []).includes(p.space)) {
       throw { class: 'refused', code: 'TypeError', message: `Only the space authority (${authority}) can manage ${p.space}` }
     }
-    if (spaces.has(p.space) || (fixture().existing ?? []).includes(p.space)) return { space: p.space, policy: {} }
+    // Its policy, where a test gives one (fixture.policies, by space).
+    if (spaces.has(p.space) || (fixture().existing ?? []).includes(p.space)) return { space: p.space, policy: (fixture().policies ?? {})[p.space] ?? {} }
     throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
   },
   'space.delegationToken': (p) => {
@@ -199,6 +200,8 @@ const methods = {
     // by space and collection.
     const listed = (fixture().lists ?? {})[`${space} ${p.collection ?? "*"}`]
     if (listed) return { records: listed }
+    // A space a test says isn't there (an agent's own, on a PDS without them).
+    if ((fixture().missing ?? []).includes(space)) throw { class: 'refused', code: 'SpaceNotFound', message: 'no such space' }
     // Another authority's state space a test describes: this account's own
     // records there, from its own repository, which stay readable after the
     // space is gone, as the Spaces proposal has it.
