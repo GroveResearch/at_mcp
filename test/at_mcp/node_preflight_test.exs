@@ -66,7 +66,6 @@ defmodule AtMcp.NodePreflightTest do
           ["login", "remote", "--begin"],
           ["login", "remote", "--finish", "--address-stdin"],
           ["setup", "scout", "--principal", "alice.test"],
-          ["repair", "scout"],
           ["key", "remote", "--key-file", "/abs/key.json"],
           ["add-agent", "scout", "--did", "did:plc:scout"],
           ["forget-password", "remote"]

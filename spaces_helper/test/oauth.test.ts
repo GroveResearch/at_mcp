@@ -87,6 +87,63 @@ test('the account key approves a login: preview, check, signed consent, code, to
   assert.ok(pds.userAgents.every((ua) => ua === 'at_mcp/9.9.9'), pds.userAgents.join(','))
 })
 
+test('a one-off sign-in for a wider scope replaces nothing, and endOnce revokes it at the PDS', async () => {
+  // delete_agent's sign-in for deleteAgent alone (at_mcp#501): the
+  // account's own session, its scope and the session file stay as they were.
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} rpc:town.delve.agent.deleteAgent?aud=did:web:pds.test%23atproto_pds`
+  const before = (await call('oauth.credentials', { did: pds.did })).result
+  const file = await readFile(join(dir, 'oauth-sessions.json'), 'utf8')
+  const consents = pds.consents
+  const revoked = pds.revoked
+
+  const once = await call('oauth.loginOnce', { account: pds.handle, keyFile, scope: wider })
+  assert.ifError(once.error)
+  assert.equal(once.result.did, pds.did)
+  assert.ok(once.result.handle)
+  assert.equal(once.result.scope, wider)
+  assert.ok(once.result.dpopJwk.d)
+  assert.notEqual(once.result.accessToken, before.accessToken)
+  assert.equal(pds.consents, consents + 1)
+
+  const after = (await call('oauth.credentials', { did: pds.did })).result
+  assert.equal(after.accessToken, before.accessToken)
+  assert.equal(after.scope, before.scope)
+  assert.equal(await readFile(join(dir, 'oauth-sessions.json'), 'utf8'), file)
+
+  const ended = await call('oauth.endOnce', { handle: once.result.handle })
+  assert.deepEqual(ended.result, { ended: true })
+  assert.equal(pds.revoked, revoked + 1)
+  // Once only: a second end is nothing.
+  assert.deepEqual((await call('oauth.endOnce', { handle: once.result.handle })).result, { ended: false })
+  // The account's own session still works.
+  assert.equal((await call('oauth.credentials', { did: pds.did })).result.accessToken, before.accessToken)
+})
+
+test('a one-off session whose revoke fails is retried once, and the failure logged at error', async () => {
+  // OAuthSession.signOut swallows a failed revoke (security review of
+  // at_mcp#501): endOnce revokes at the endpoint itself so a failure shows.
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} rpc:town.delve.agent.deleteAgent?aud=did:web:pds.test%23atproto_pds`
+  const once = await call('oauth.loginOnce', { account: pds.handle, keyFile, scope: wider })
+  assert.ifError(once.error)
+  const revoked = pds.revoked
+  const live = pds.liveRefreshTokens()
+  pds.refuseRevoke = true
+  try {
+    const ended = await call('oauth.endOnce', { handle: once.result.handle })
+    assert.deepEqual(ended.result, { ended: true })
+  } finally {
+    pds.refuseRevoke = false
+  }
+  assert.equal(pds.revoked, revoked)
+  assert.equal(pds.liveRefreshTokens(), live)
+  assert.ok(logs.some((l) => l.startsWith('error revoking a one-off session at its server failed twice')))
+  assert.ok(!logs.some((l) => l.includes(once.result.accessToken)), 'no token in the log')
+  // Forgotten here all the same.
+  assert.deepEqual((await call('oauth.endOnce', { handle: once.result.handle })).result, { ended: false })
+})
+
 test('credentials asked with refresh get a new token; the old one is not answered again', async () => {
   const before = (await call('oauth.credentials', { did: pds.did })).result.accessToken
   const fresh = await call('oauth.credentials', { did: pds.did, refresh: true })
@@ -256,6 +313,65 @@ test('a key the PDS refuses is auth_refused, and says a principal may have repla
   assert.equal(out.error.data.class, 'auth_refused')
   assert.equal(out.error.data.code, 'key_refused')
   assert.match(out.error.message, /principal may have stopped the agent or replaced its key, or its server.s operators may have taken the account down/)
+})
+
+test('a stopped account\'s key refusal carries who stopped it and since when, as the PDS says it', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.stop('This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)')
+  try {
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.equal(out.error.data.class, 'auth_refused')
+    assert.equal(out.error.data.code, 'key_refused')
+    assert.match(out.error.message, /\(AgentStopped\): This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z/)
+  } finally {
+    pds.stop(null)
+  }
+})
+
+test('AgentStopped is the key\'s refusal whatever the status: a 400 carries its description and status, never consent_failed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  const description = 'This account is stopped since 2026-12-08T04:00:00.000Z while its login key is replaced (started by did:plc:boss): send a key request with the code they gave you; a principal\'s approval of the new key lifts this stop'
+  for (const status of [400, 401]) {
+    pds.stop(description, status)
+    try {
+      const out = await call('oauth.credentials', {
+        did: pds.did,
+        refresh: true,
+        relogin: { account: pds.handle, keyFile, scope: SCOPE },
+      })
+      assert.equal(out.error.data.class, 'auth_refused', String(status))
+      assert.equal(out.error.data.code, 'key_refused', String(status))
+      assert.equal(out.error.data.error, 'AgentStopped')
+      assert.equal(out.error.data.status, status)
+      assert.equal(out.error.data.description, description)
+      assert.match(out.error.message, /\(AgentStopped\): This account is stopped since 2026-12-08T04:00:00.000Z while its login key is replaced \(started by did:plc:boss\)/)
+    } finally {
+      pds.stop(null)
+    }
+  }
+})
+
+test('a revoked key answered 400 invalid_token is the key\'s refusal, never consent_failed', async () => {
+  const keyFile = join(dir, 'agent.json')
+  pds.revokeKey()
+  pds.keyRefusalStatus = 400
+  try {
+    const out = await call('oauth.credentials', {
+      did: pds.did,
+      refresh: true,
+      relogin: { account: pds.handle, keyFile, scope: SCOPE },
+    })
+    assert.equal(out.error.data.class, 'auth_refused')
+    assert.equal(out.error.data.code, 'key_refused')
+    assert.match(out.error.message, /\(invalid_token\)/)
+    assert.match(out.error.message, /request-key/)
+  } finally {
+    pds.keyRefusalStatus = undefined
+  }
 })
 
 test('a paused agent (its principal deactivated) is refused AgentPaused, not key_refused, and keeps its key', async () => {

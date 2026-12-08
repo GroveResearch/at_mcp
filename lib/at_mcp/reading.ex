@@ -1686,6 +1686,17 @@ defmodule AtMcp.Reading do
   defp agent_request_kind(%{"kind" => "handOn"} = q),
     do: cat([~L"a principal of it (", ident(q["writer"]), ~L") offers you its place"])
 
+  defp agent_request_kind(%{"kind" => "key"} = q),
+    do:
+      cat([
+        ~L"asks for a new login key after a Replace key",
+        if(is_binary(q["login_key"]), do: cat([~L" (", ident(q["login_key"]), ~L")"])),
+        if(is_binary(q["started_by"]),
+          do: cat([~L"; the replacement was started by ", ident(q["started_by"])])
+        ),
+        ~L". Approve it only with the key code its operator gives you by another channel, never one read from here"
+      ])
+
   defp agent_request_kind(_q), do: nil
 
   @doc """
@@ -1742,11 +1753,26 @@ defmodule AtMcp.Reading do
   `list_notices`: what principals did to this account, one line each,
   newest first.
   """
-  def agent_notices(%{"notices" => notices}) when is_list(notices) do
+  def agent_notices(%{"notices" => notices} = r) when is_list(notices) do
     lines =
       case notices do
-        [] -> [~L"No notices: no principal has acted on this account."]
+        [] -> [~L"No notices: no principal has acted on this account or its agents."]
         _ -> Enum.map(notices, &notice_line/1)
+      end
+
+    lines =
+      case r["notices_unchecked"] do
+        n when is_integer(n) and n > 0 ->
+          lines ++
+            [
+              cat([
+                int(n),
+                ~L" about other agents left out: this account's agents couldn't be read to check them (list_notices again)."
+              ])
+            ]
+
+        _ ->
+          lines
       end
 
     to_text(
@@ -1765,40 +1791,57 @@ defmodule AtMcp.Reading do
       if is_binary(handle), do: cat([~L"@", ident(handle)]), else: ident(did)
     end
 
-    actor = who.(n["actor"], n["actor_handle"])
+    actor =
+      if n["actor_is_you"] == true,
+        do: ~L"This account",
+        else: who.(n["actor"], n["actor_handle"])
+
     subject = if is_binary(n["subject"]), do: who.(n["subject"], n["subject_handle"])
+
+    # A notice about this account, or about one of its agents.
+    {it, its} =
+      if n["about_self"] == false,
+        do:
+          {who.(n["agent"], n["agent_handle"]),
+           cat([who.(n["agent"], n["agent_handle"]), ~L"'s"])},
+        else: {~L"this account", ~L"this account's"}
 
     what =
       case n["action"] do
         "principalAdded" ->
-          cat([actor, ~L" added ", subject || ~L"a principal", ~L" as a principal"])
+          cat([actor, ~L" added ", subject || ~L"a principal", ~L" as a principal of ", it])
 
         "principalLeft" ->
-          cat([subject || actor, ~L" left as a principal"])
+          cat([subject || actor, ~L" left as a principal of ", it])
 
         "handedOn" ->
-          cat([actor, ~L" handed their place on to ", subject || ~L"someone"])
+          cat([
+            actor,
+            ~L" handed their place as a principal of ",
+            it,
+            ~L" on to ",
+            subject || ~L"someone"
+          ])
 
         "stopped" ->
-          cat([actor, ~L" stopped this account"])
+          cat([
+            actor,
+            ~L" stopped ",
+            it,
+            ~L": it can't act until they, someone above them, or Grove start it"
+          ])
 
         "started" ->
-          cat([actor, ~L" started this account again"])
+          cat([actor, ~L" started ", it, ~L" again"])
 
         "rekeyed" ->
-          cat([actor, ~L" gave this account a new login key"])
-
-        "deleteScheduled" ->
-          cat([actor, ~L" scheduled this account's deletion"])
-
-        "deleteCancelled" ->
-          cat([actor, ~L" cancelled this account's deletion"])
+          cat([actor, ~L" approved a new login key for ", it])
 
         "requestDeclined" ->
-          cat([actor, ~L" declined this account's request"])
+          cat([actor, ~L" declined ", its, ~L" request"])
 
         other ->
-          cat([actor, ~L" did ", ident(other)])
+          cat([actor, ~L" did ", ident(other), ~L" to ", it])
       end
 
     cat([
@@ -1918,7 +1961,6 @@ defmodule AtMcp.Reading do
       ])
 
   # Its steps say what's next, each with who acts.
-  defp written_next("accept_agent_handoff", %{"next_steps" => [_ | _]}), do: nil
 
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
@@ -2347,59 +2389,16 @@ defmodule AtMcp.Reading do
           ])
       )
 
-  defp written_line("offer_agent_handoff", %{"cancelled" => true} = r),
-    do: cat([~L"Withdrew the offer of ", ident(r["did"]), ~L"."])
-
-  defp written_line("offer_agent_handoff", r),
+  defp written_line("delete_agent", %{"deletion_scheduled" => true} = r),
     do:
       cat([
-        ~L"Offered ",
+        ~L"Not deleted yet: ",
         ident(r["did"]),
-        ~L" to ",
-        ident(r["to"]),
-        ~L"; this account is still its principal until it's accepted.",
+        ~L"'s PDS took the deletion and says it takes effect at ",
+        time(r["effective_at"]),
+        ~L". Its PDS may have stopped it and deactivated its account already. The account is still there until then, so its key here and this account's endorsement stay, and at_mcp won't remove them later: once it is deleted, remove the endorsement with delete_record (collection link.ident.endorsement, rkey the agent's DID). at_mcp can't change or cancel the deletion.",
         last_admin(r)
       ])
-
-  # Each step of an accepted hand-off as it is, then who acts next.
-  defp written_line("accept_agent_handoff", %{"principal_changed" => true} = r) do
-    cat([
-      ~L"This account is now the principal of ",
-      ident(r["did"]),
-      ~L".",
-      case r["endorsement_confirmed"] do
-        "confirmed" ->
-          ~L" Its endorsement of the agent is confirmed in its repository."
-
-        "unavailable" ->
-          ~L" Its endorsement of the agent couldn't be read back now."
-
-        "key_unreadable" ->
-          ~L" Its endorsement of the agent couldn't be checked: its key is in a form at_mcp doesn't read."
-
-        _ ->
-          ~L" Its endorsement of the agent isn't confirmed."
-      end,
-      ~L" The agent's notes stay in its own space, which this account reads with get_agent_space.",
-      ~L" The agent is stopped until it is paired again.",
-      case r["next_steps"] do
-        [_ | _] = steps ->
-          cat([
-            ~L" Next: ",
-            join(
-              Enum.map(steps, fn s ->
-                cat([literal(s["who"] || ""), ~L": ", literal(s["step"] || "")])
-              end),
-              :semi
-            ),
-            ~L"."
-          ])
-
-        _ ->
-          nil
-      end
-    ])
-  end
 
   defp written_line("delete_agent", r),
     do:
@@ -2415,7 +2414,7 @@ defmodule AtMcp.Reading do
             cat([
               ~L" This account's endorsement of it couldn't be deleted (",
               literal(e["why"] || ""),
-              ~L"): delete_agent again deletes it."
+              ~L"): remove it with delete_record (collection link.ident.endorsement, rkey the agent's DID), or readers keep taking it for this account's agent."
             ])
 
           _ ->
@@ -2424,12 +2423,29 @@ defmodule AtMcp.Reading do
         last_admin(r)
       ])
 
+  defp written_line("replace_key", r),
+    do:
+      cat([
+        ~L"Started a key replacement for ",
+        ident(r["did"]),
+        ~L": its old key no longer works, it is stopped until a principal approves its new key, and its principals and the agent get a notice."
+      ])
+
+  defp written_line("stop_agent", %{"already_stopped" => true} = r),
+    do:
+      cat([
+        ~L"Already stopped: this account's own stop of ",
+        ident(r["did"]),
+        ~L" stands. start_agent lifts it.",
+        last_admin(r)
+      ])
+
   defp written_line("stop_agent", r),
     do:
       cat([
         ~L"Stopped ",
         ident(r["did"]),
-        ~L": every session and app password ended and its login key is suspended, so it can't act until start_agent starts it. Its PDS refuses it at once",
+        ~L": every session and app password ended, its login key is suspended, and the agents it runs are stopped with it. This account, or anyone above it, lifts the stop with start_agent; a peer can't. Its PDS refuses it at once",
         if(is_binary(r["revocation_complete_at"]),
           do:
             cat([
@@ -2443,33 +2459,44 @@ defmodule AtMcp.Reading do
           do:
             ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
         ),
+        ~L" Its principals and the agent get a notice.",
         last_admin(r)
       ])
 
   defp written_line("start_agent", r) do
     cat([
-      ~L"Starting ",
-      ident(r["did"]),
-      ~L": a new login key is enrolled on this installation, which it signs in with.",
-      case r["activation"] do
-        "confirmed" ->
-          ~L" Its deactivated account is reactivated."
-
-        "not_needed" ->
-          ~L" Its account was active; nothing to reactivate."
-
-        "failed" ->
-          ~L" Reactivating its deactivated account failed: it can't act until that succeeds (start_agent again)."
+      case r["still_stopped_by"] do
+        [_ | _] = stops ->
+          cat([
+            ~L"Lifted this account's stops on ",
+            ident(r["did"]),
+            ~L", but it stays stopped: ",
+            stops_line(stops),
+            ~L". A peer can't lift another principal's stop: they, someone above them, or Grove start it."
+          ])
 
         _ ->
-          ~L" Whether its account needed reactivating couldn't be read: get_my_agents shows its state."
+          cat([
+            ~L"Started ",
+            ident(r["did"]),
+            if(r["key_restored"] == true,
+              do: ~L": its own login key works again.",
+              else: ~L"."
+            )
+          ])
       end,
-      if(r["signed_in"] == true,
-        do: ~L" The new key signs in as it here.",
-        else:
-          ~L" The new key didn't sign in as it here yet: its at_mcp signs in with it when it starts."
-      ),
-      if(r["state"] == "active", do: ~L" It's started.", else: ~L" It isn't started yet.")
+      case r["state"] do
+        "deactivated" ->
+          ~L" Its account is deactivated: it reactivates it itself, where it runs."
+
+        _ ->
+          nil
+      end,
+      case r["signed_in"] do
+        true -> ~L" It signs in here with its key."
+        false -> ~L" It didn't sign in here yet: its at_mcp signs in when it starts."
+        _ -> nil
+      end
     ])
   end
 
@@ -2785,8 +2812,41 @@ defmodule AtMcp.Reading do
   defp why(%{"why" => w}) when is_binary(w), do: cat([~L" (", literal(w), ~L")"])
   defp why(_), do: nil
 
-  @doc "The agents this account is the principal of, each with its own nested under it."
-  def my_agents(%{"agents" => agents}) when is_list(agents) do
+  # Standing stops, each with who placed it and since when.
+  defp stops_line(stops) do
+    join(
+      for s <- stops do
+        cat([
+          case s["kind"] do
+            "you" ->
+              ~L"by this account"
+
+            "operator" ->
+              ~L"by Grove"
+
+            "replace_key" ->
+              cat([
+                ~L"while its key is replaced (started by ",
+                ident(s["started_by"] || ""),
+                ~L")"
+              ])
+
+            _ ->
+              cat([~L"by ", ident(s["stopper"] || "")])
+          end,
+          if(is_binary(s["at"]), do: cat([~L" since ", time(s["at"])]))
+        ])
+      end,
+      :semi
+    )
+  end
+
+  @doc """
+  The agents this account answers for, each with its own nested under it,
+  down the chain: state, who stopped it and since when, and what it waits
+  on next.
+  """
+  def my_agents(%{"agents" => agents} = r) when is_list(agents) do
     header =
       if agents == [],
         do: ~L"This account is the principal of no agents.",
@@ -2794,23 +2854,78 @@ defmodule AtMcp.Reading do
           cat([
             ~L"This account is the principal of ",
             count(length(agents), ~L"agent", ~L"agents"),
+            if(is_integer(r["count"]) and r["count"] > length(agents),
+              do: cat([~L" (", int(r["count"]), ~L" with those below them)"])
+            ),
             ~L":"
           ])
 
-    to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))], :line))
+    truncated =
+      case r["truncated_at"] do
+        list when is_list(list) ->
+          ~L"The list stops early below some agents (the PDS's limit of 8 links and 1000 accounts): get_my_agents as one of them lists the rest."
+
+        _ ->
+          nil
+      end
+
+    to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))] ++ [truncated], :line))
   end
 
   def my_agents(_other), do: nil
+
+  # What an agent waits on and the step that moves it (as
+  # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
+  defp next_step(%{"state" => "taken down"}), do: ~L"waiting on Grove, who took it down."
+
+  defp next_step(%{"state" => "stopped"} = a) do
+    stops = a["stopped_by"] || []
+    theirs = Enum.reject(stops, &(&1["kind"] in ["you", "below"]))
+
+    cond do
+      theirs == [] ->
+        ~L"start_agent starts it."
+
+      Enum.all?(theirs, &(&1["kind"] == "replace_key")) ->
+        ~L"waiting on its new key request: approve it with the key code its operator gives you (list_requests, then approve_request with key_code), which lifts that stop."
+
+      Enum.all?(theirs, &(&1["kind"] == "operator")) ->
+        ~L"waiting on Grove, who stopped it."
+
+      true ->
+        cat([
+          ~L"waiting on ",
+          join(
+            theirs
+            |> Enum.map(&(&1["started_by"] || &1["stopper"]))
+            |> Enum.uniq()
+            |> Enum.map(&ident/1),
+            :comma
+          ),
+          ~L", who stopped it: they, someone above them, or Grove start it.",
+          if(length(theirs) < length(stops),
+            do: ~L" start_agent lifts yours; it stays stopped until theirs are lifted."
+          )
+        ])
+    end
+  end
+
+  defp next_step(%{"state" => "deactivated"}),
+    do: ~L"waiting on the agent, which reactivates its account itself, where it runs."
+
+  defp next_step(_a), do: nil
 
   defp agent_lines(a, depth) do
     state =
       case a["state"] do
         "stopped" ->
-          cat([
-            ~L"stopped (key suspended ",
-            time(a["key_suspended_at"]),
-            ~L"; start_agent starts it)"
-          ])
+          case a["stopped_by"] do
+            [_ | _] = stops ->
+              cat([~L"stopped ", stops_line(stops)])
+
+            _ ->
+              cat([~L"stopped (key suspended ", time(a["key_suspended_at"]), ~L")"])
+          end
 
         "active" ->
           cat([
@@ -2850,46 +2965,15 @@ defmodule AtMcp.Reading do
         )
       ])
 
-    [line | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
-  end
-
-  @doc "The agents offered to this account, to become their principal."
-  def agent_handoff_offers(%{"offers" => offers}) when is_list(offers) do
-    header =
-      if offers == [],
-        do: ~L"No agents are offered to this account.",
-        else:
-          cat([
-            count(length(offers), ~L"agent", ~L"agents"),
-            ~L" offered to this account, to become their principal:"
-          ])
-
-    blocks =
-      for {o, n} <- Enum.with_index(offers, 1) do
-        join(
-          [
-            cat([
-              numbered(n),
-              ~L" ",
-              join(
-                [
-                  person(o),
-                  cat([~L"offered by ", ident(o["from"])]),
-                  if(is_binary(o["expires_at"]), do: cat([~L"until ", time(o["expires_at"])]))
-                ],
-                :dot
-              )
-            ]),
-            cat([~L"Accept with accept_agent_handoff (agent: ", ident(o["did"]), ~L")."])
-          ],
-          :line
-        )
+    next =
+      case next_step(a) do
+        nil -> nil
+        said -> cat([cat(List.duplicate(~L"  ", depth + 2)), ~L"Next: ", said])
       end
 
-    to_text(join([header | blocks], :blank))
+    [line, next | Enum.flat_map(a["agents"] || [], &agent_lines(&1, depth + 1))]
+    |> Enum.reject(&is_nil/1)
   end
-
-  def agent_handoff_offers(_other), do: nil
 
   # Someone, as the reads name people: display name, @handle, then the DID.
   # A handle the AppView couldn't verify both ways comes as handle.invalid:

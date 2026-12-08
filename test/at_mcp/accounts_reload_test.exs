@@ -272,22 +272,20 @@ defmodule AtMcp.AccountsReloadTest do
     keyed = Map.put(a, "key_file", key)
     write(file, [keyed, b])
     assert {:ok, _} = Accounts.reload()
-    assert eventually(fn -> Store.ready(a["id"]) == :ok end)
-    a_pid = Identity.whereis(a["id"])
+    # An account with a key signs in with it, not its app password, and
+    # there's no Spaces helper here to do that: what reload decides is read
+    # from its answer, not from a running owner.
     b_pid = Identity.whereis(b["id"])
-    assert is_pid(a_pid)
+    assert is_pid(b_pid)
 
     # Nothing changed: nothing restarts.
-    assert {:ok, %{unchanged: unchanged}} = Accounts.reload()
+    assert {:ok, %{unchanged: unchanged, accounts: []}} = Accounts.reload()
     assert a["id"] in unchanged
-    assert Identity.whereis(a["id"]) == a_pid
 
     # The same path, a new key in it.
     File.write!(key, ~s({"kty":"EC","d":"new"}))
     assert {:ok, %{accounts: [%{id: id}]}} = Accounts.reload()
     assert id == a["id"]
-    assert eventually(fn -> is_pid(Identity.whereis(a["id"])) end)
-    assert Identity.whereis(a["id"]) != a_pid
     assert Identity.whereis(b["id"]) == b_pid
   end
 

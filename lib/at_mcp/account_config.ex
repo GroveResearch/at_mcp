@@ -18,8 +18,9 @@ defmodule AtMcp.AccountConfig do
   `key_file` is the absolute path of the account's login key (a P-256
   private JWK, 0600), which logs it in to an OAuth session through the
   Spaces helper (`AtMcp.Spaces.Login`). An account with a key file and no
-  `password` uses that OAuth session for everything; one with both keeps its
-  app password for the public app and uses the OAuth session for Spaces.
+  `password` uses that OAuth session for everything, and so does one with
+  both: the key comes first, since a stop by an agent's principal ends its
+  app passwords and never its key (`AtMcp.Effects`).
   Only deterministic code reads the key: no tool takes or shows its path.
 
   `rotation_key` is a principal's public PLC rotation key, a `did:key`. With

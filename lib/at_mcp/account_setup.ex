@@ -348,18 +348,23 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # A stopped agent's way back: a new login key here, a link for its
-  # principal to enroll it with, and the account's key file replaced once
-  # the new key signs in. On a machine with no entry for NAME, --did names
-  # the agent: its PDS and handle come from its DID document, and the
-  # account is saved once the new key signs in.
-  defp dispatch(["repair", id], opts, dependencies), do: repair_paired(id, opts, dependencies)
+  # Retired with the agent model: a principal no longer enrolls a key it
+  # chose for its agent (enrollKey), so the pairing link `repair` printed
+  # enrolls nothing. A stopped agent is started with its own key
+  # (start_agent); a lost or leaked one is replaced by Replace key and
+  # `request-key`. `repair NAME --cancel` still forgets a pairing an
+  # earlier release left waiting here.
+  defp dispatch(["repair", id], opts, dependencies) do
+    if opts[:cancel],
+      do: repair_paired(id, opts, dependencies),
+      else: {:error, {:repair_retired, id}}
+  end
 
   # A new login key for an agent whose key a principal replaced
   # (`AtMcp.KeyRequest`): filed with the principal's Replace key code;
   # --resume saves it once a principal approved it; --cancel forgets it.
   defp dispatch(["request-key", id], opts, dependencies) do
-    filing = opts[:code] || opts[:principal]
+    filing = opts[:code] || opts[:principal] || opts[:code_stdin]
 
     cond do
       # NAME names files in the key folder: checked before any path is made.
@@ -377,17 +382,24 @@ defmodule AtMcp.AccountSetup do
       opts[:password_stdin] ->
         {:error, :key_request_flags}
 
-      is_nil(opts[:resume] || opts[:cancel] || opts[:code]) ->
-        {:error, {:key_request_code_required, id}}
-
-      opts[:resume] ->
-        resume_key_request(id, opts, dependencies)
-
-      opts[:cancel] ->
-        cancel_key_request(id)
-
       true ->
-        with_key_request_lock(id, fn -> request_key(id, opts, dependencies) end)
+        # --code-stdin: the Replace key line from one line of standard
+        # input, out of the process list and shell history, as setup's.
+        with {:ok, opts} <- code_from_stdin(opts, dependencies) do
+          cond do
+            is_nil(opts[:resume] || opts[:cancel] || opts[:code]) ->
+              {:error, {:key_request_code_required, id}}
+
+            opts[:resume] ->
+              resume_key_request(id, opts, dependencies)
+
+            opts[:cancel] ->
+              cancel_key_request(id)
+
+            true ->
+              with_key_request_lock(id, fn -> request_key(id, opts, dependencies) end)
+          end
+        end
     end
   end
 
@@ -456,10 +468,27 @@ defmodule AtMcp.AccountSetup do
       old = current["key_file"]
       moved? = is_binary(old) and old != enrolled.key_file
 
+      # The stored app password removed once the key is saved and signs the
+      # account in (as forget-password does): the account signs in with the
+      # key, and a stop by its principal ends every app password anyway.
+      forgot? =
+        saved? and signs_in? and Map.has_key?(current, "password") and
+          match?(
+            {:ok, _},
+            # Only the password: enrollment saved key_file already, and
+            # anything else written to the entry meanwhile stays.
+            AccountConfig.change(path(opts), id, &{:ok, Map.delete(&1, "password")})
+          )
+
+      shown =
+        current
+        |> then(&if(saved?, do: Map.put(&1, "key_file", enrolled.key_file), else: &1))
+        |> then(&if(forgot?, do: Map.delete(&1, "password"), else: &1))
+
       {:ok,
        %{
-         account:
-           public(if(saved?, do: Map.put(current, "key_file", enrolled.key_file), else: current)),
+         account: public(shown),
+         password_forgotten: forgot?,
          key_file: enrolled.key_file,
          key_saved: saved?,
          fingerprint: enrolled.fingerprint,
@@ -478,7 +507,7 @@ defmodule AtMcp.AccountSetup do
                    if(opts[:keep_app_passwords],
                      do: " Every password session was signed out; the app passwords were kept.",
                      else:
-                       " Retiring it also signed out every password and app-password session and deleted the app passwords (--keep-app-passwords keeps them), so an app password stored here no longer works: forget-password #{id} removes it."
+                       " Retiring it also signed out every password and app-password session and deleted the app passwords (--keep-app-passwords keeps them)."
                    ) <>
                    " The account's email can still reset the password; if it is reset, this key stops working. A principal the PDS records can still stop the agent.",
                else:
@@ -488,6 +517,16 @@ defmodule AtMcp.AccountSetup do
                do: "",
                else:
                  " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+             ) <>
+             if(forgot?,
+               do:
+                 " The app password stored here is removed: the account signs in with its key. Revoke it at its host too, if nothing else uses it.",
+               else:
+                 if(Map.has_key?(current, "password"),
+                   do:
+                     " The app password stored here is kept until the key signs in: forget-password #{id} removes it then.",
+                   else: ""
+                 )
              ) <>
              if(signs_in?,
                do: "",
@@ -1235,9 +1274,31 @@ defmodule AtMcp.AccountSetup do
          :ok <- drop_stale_meta(id),
          :ok <- key_request_for(id, current["did"]),
          {:ok, filed} <- file_key_with_code(current, pending, principal, code, dependencies) do
+      # Each principal by the handle their DID document names and that
+      # resolves back to them; the DID where it can't be read.
+      # The key is filed by now: nothing here may fail the command, and no
+      # helper is started for it. Looked up at once, each within
+      # PrincipalName's 3 s.
+      get_json =
+        case Keyword.get(dependencies, :pairing) do
+          %{get_json: f} when is_function(f, 1) -> f
+          _ -> &AtMcp.Pairing.get_json/1
+        end
+
       who =
         if filed.principals != [],
-          do: Enum.join(filed.principals, ", "),
+          do:
+            filed.principals
+            |> Task.async_stream(
+              &principal_said(&1, AtMcp.MCP.PrincipalName.lookup(&1, get_json)),
+              timeout: 10_000,
+              on_timeout: :kill_task
+            )
+            |> Enum.zip(filed.principals)
+            |> Enum.map_join(", ", fn
+              {{:ok, said}, _did} -> said
+              {_, did} -> did
+            end),
           else: "its principals"
 
       {:ok,
@@ -1384,6 +1445,9 @@ defmodule AtMcp.AccountSetup do
   defp finish_key_request(opts, current, new?, pending, key_code, how) do
     did = current["did"]
     key_file = current["key_file"] || AtMcp.Spaces.key_path(did)
+    # Whether the entry holds an app password now (read again, since one may
+    # have been saved while the request waited): the save below removes it.
+    had_password? = is_binary(current["password"]) or password_saved?(path(opts), current["id"])
 
     # As repair's: under the DID's lock, over the account's own key when it
     # has one (the PDS revoked that one when it installed this), never over
@@ -1394,11 +1458,17 @@ defmodule AtMcp.AccountSetup do
              key_file,
              did,
              new? == false,
-             fn -> save_repaired(path(opts), Map.put(current, "key_file", key_file), new?) end,
-             fn -> saved_with(path(opts), did, key_file) end
+             fn ->
+               save_requested_key(path(opts), Map.put(current, "key_file", key_file), new?)
+             end,
+             # A save refused is that of an earlier run only if the entry
+             # already holds this key and no app password.
+             fn -> saved_with(path(opts), did, key_file, :no_password) end
            ) do
       File.rm(pending)
       File.rm(pending <> ".did")
+      # Saved (or found saved) with no app password: one it held is gone.
+      dropped? = had_password?
 
       {:ok,
        %{
@@ -1416,11 +1486,35 @@ defmodule AtMcp.AccountSetup do
 
              :stopped ->
                "Approved and saved as its key_file: the PDS holds this key for @#{current["handle"]} and the old one no longer works. The agent is still stopped by another stop, so it signs in only once its principal starts it (Start in the app)."
-           end,
+           end <> if(dropped?, do: app_password_dropped(current["handle"]), else: ""),
+         app_password_removed: dropped?,
          next: reload_message()
        }}
     end
   end
+
+  # A principal-approved key is the account's way in from now on. A saved
+  # app password would outrank it (an account with one signs in with it
+  # first), so it leaves the entry in the same write that saves the key.
+  defp save_requested_key(file, account, true),
+    do: save_repaired(file, Map.delete(account, "password"), true)
+
+  defp save_requested_key(file, account, mode) when mode in [:keyless, false] do
+    case AccountConfig.change(file, account["id"], fn
+           %{"key_file" => k} when mode == :keyless and is_binary(k) ->
+             {:error, :key_added_meanwhile}
+
+           row ->
+             {:ok, row |> Map.put("key_file", account["key_file"]) |> Map.delete("password")}
+         end) do
+      {:ok, _} = saved -> saved
+      {:error, reason} -> {:error, {:not_saved_repair, reason}}
+    end
+  end
+
+  defp app_password_dropped(handle),
+    do:
+      " The app password saved here for @#{handle} is removed from this installation, which now signs in with the key alone. at_mcp never knew the name it was given at the PDS, and the PDS may still accept it: revoke it there (the account's app passwords, in its settings)."
 
   # Forgets the requested key here. The PDS keeps the request until a
   # principal approves or declines it, or 7 days pass; approved after this,
@@ -2303,7 +2397,7 @@ defmodule AtMcp.AccountSetup do
                did: did,
                handle: handle,
                next:
-                 "Nothing to cancel: the agent's principal already enrolled this pairing's key, so it signs in with it. Run the same repair command again without --cancel to put it in place here."
+                 "Nothing to cancel: the agent's principal already enrolled this pairing's key, so it signs in with it. repair is retired, so it isn't put in place here: its key stays in the key folder's pending pairing. If this agent should run here with it, ask a principal to Replace key instead and run at_mcp-accounts request-key; to forget this one, run repair NAME --cancel --force."
              }}
 
           {:ok, did, handle} ->
@@ -2474,13 +2568,24 @@ defmodule AtMcp.AccountSetup do
   end
 
   # The agent saved already with its key at `key_file`.
-  defp saved_with(file, did, key_file) do
+  defp saved_with(file, did, key_file, password \\ :any) do
     with {:ok, accounts} <- AccountConfig.load(file),
          %{} = account <-
-           Enum.find(accounts, &(&1["did"] == did and &1["key_file"] == key_file)) do
+           Enum.find(
+             accounts,
+             &(&1["did"] == did and &1["key_file"] == key_file and
+                 (password == :any or not Map.has_key?(&1, "password")))
+           ) do
       {:ok, account}
     else
       _ -> :none
+    end
+  end
+
+  defp password_saved?(file, id) do
+    case AccountConfig.load(file) do
+      {:ok, accounts} -> Enum.any?(accounts, &(&1["id"] == id and is_binary(&1["password"])))
+      _ -> false
     end
   end
 
@@ -2678,6 +2783,9 @@ defmodule AtMcp.AccountSetup do
         :ok
     end
   end
+
+  defp principal_said(_did, handle) when is_binary(handle) and handle != "", do: "@" <> handle
+  defp principal_said(did, _handle), do: did
 
   # The handle the DID document names, if the directory answers.
   defp handle_of("did:plc:" <> _ = did) do
@@ -3146,13 +3254,15 @@ defmodule AtMcp.AccountSetup do
                  its wake command and connection)
       setup NAME --resume    (finishes it once the principal has approved it)
       setup NAME --cancel    (forgets a signup still waiting)
-      repair NAME [--did DID] [--principal HANDLE] [--wait-minutes N]
-                  [--cancel [--force]]
+      repair NAME --cancel [--force]   (repair is retired: this only forgets
+                  a pairing an earlier release left waiting; see request-key)
       request-key NAME --code "Code XXXX-XXXX-XXXX for @agent from @principal"
                   [--did DID] (a new login key, after a principal's Replace
                   key: the line its copy button gives, or a bare code with
-                  --principal HANDLE; no session needed; prints the key code
-                  they type to approve it)
+                  --principal HANDLE; --code-stdin reads it from one line of
+                  standard input instead, out of the process list and shell
+                  history; no session needed; prints the key code they type
+                  to approve it)
       request-key NAME --resume [--did DID]   (saves the key once approved)
       request-key NAME --cancel               (forgets the requested key here)
       rotation-key NAME --did-key did:key:...
@@ -3208,7 +3318,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:not_saved_repair, :not_found}),
     do:
-      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept: run repair NAME --did <its DID> to save it under a name again; it signs in with the same key."
+      "The account was removed from the accounts file while the pairing waited, so the new key wasn't saved. The pending pairing and its key are kept; repair is retired, so for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message({:not_saved_repair, :key_added_meanwhile}),
     do:
@@ -3255,20 +3365,20 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs repair."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled: run the same command again before #{day_clock(until)} to save it; after that it needs a new key (a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key)."
 
   defp message({:found_but_cancelled, "setup", id, handle, did, _}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: give it one with at_mcp-accounts repair #{id} --did #{did}."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: for a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --did #{did} --code \"…\"."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, until})
        when is_integer(until),
        do:
-         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled: run at_mcp-accounts repair #{id} again before #{day_clock(until)} to put it in place; until then #{id} keeps its old key."
+         "The new key for #{id} (#{did}) is enrolled, but this repair was cancelled, and repair is retired, so it isn't put in place: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --code \"…\"."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, _}),
     do:
-      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key, and at_mcp-accounts repair #{id} makes a new one."
+      "The new key for #{id} (#{did}) was enrolled, but this repair was cancelled and that key is gone: #{id} keeps its old key. For a new one, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key #{id} --code \"…\"."
 
   defp message({:pairing_stopped, id, key_file}),
     do:
@@ -3276,13 +3386,13 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
-      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited. Its key is kept until #{day_clock(until)}: if an agent was created from a link it printed, run the same command again before then and it finds and saves it. After that, such an agent has no key here: for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message({:pairing_cancelled, _}), do: message(:pairing_cancelled)
 
   defp message(:pairing_cancelled),
     do:
-      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: give it one with at_mcp-accounts repair NAME --did <its DID> --principal <the principal> (delve.town/agents lists its DID)."
+      "This pairing was cancelled (--cancel) while this command waited, and its key is gone. If the agent was created from a link after that, it has no key here: for a new key, a principal presses Replace key on its profile (an agent principal uses replace_key), then run at_mcp-accounts request-key NAME --did <its DID> --code \"…\"."
 
   defp message(:no_pending_pairing), do: "No pairing is pending for this name."
 
@@ -3387,11 +3497,11 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:key_request_code_required, id}),
     do:
-      "Nothing was made or sent: a new key starts with a principal's Replace key in the app, which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"). Once it is filed and approved: request-key #{id} --resume."
+      "Nothing was made or sent: a new key starts with a principal's Replace key (in the app, or an agent principal's replace_key), which gives them a code. Run request-key #{id} --code with the line its copy button gives (\"Code ABCD-EFGH-JKLM for @agent from @principal\"), or --code-stdin to read it from standard input. Once it is filed and approved: request-key #{id} --resume."
 
   defp message(:key_request_flags),
     do:
-      "Nothing was made or sent: request-key takes --code (with --principal for a bare code, --did if needed), or --resume or --cancel alone (with --did if needed). A key is never asked for with a password: it starts with a principal's Replace key."
+      "Nothing was made or sent: request-key takes --code or --code-stdin (with --principal for a bare code, --did if needed), or --resume or --cancel alone (with --did if needed). A key is never asked for with a password: it starts with a principal's Replace key."
 
   defp message({:key_request_meta_unusable, meta}),
     do:
@@ -3437,7 +3547,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:code_stdin_empty),
     do:
-      "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin."
+      "Nothing was made or sent: --code-stdin read no code. Pipe it in, for example: printf '%s\\n' \"$CODE\" | at_mcp-accounts setup NAME --code-stdin (or request-key NAME --code-stdin, with the line the principal's Replace key gave)."
 
   defp message({:plain_invite_made_unmarked, id, did, handle, key_file}),
     do:
@@ -3484,6 +3594,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:key_file_missing),
     do:
       "No login key at that path. For an agent this installation created, leave --key-file out: its key is in the key folder under its DID."
+
+  defp message({:repair_retired, id}),
+    do:
+      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost or leaked key, a principal presses Replace key on the agent's profile and gives you the line it copies; then run at_mcp-accounts request-key #{id} --code \"…\". A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
 
   defp message(:key_refused),
     do:

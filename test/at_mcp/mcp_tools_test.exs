@@ -371,7 +371,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert {:ok, %{structuredContent: %{code: "agent_stopped"}, content: [%{text: text}]}, :state} =
              AtMcp.MCP.Tools.respond({:error, failure}, :state)
 
-    assert text =~ "or its principal gave it a new key"
+    assert text =~ "or its key is being replaced"
     refute text =~ "own account is deactivated"
   end
 
@@ -487,6 +487,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
     {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
     {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true}},
+    {"replace_key", %{"agent" => "did:plc:agent"}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
     {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
@@ -812,19 +813,243 @@ defmodule AtMcp.MCP.ToolsTest do
     assert %{"member" => "did:plc:friend"} = Jason.decode!(hd(json.content).text)
   end
 
-  test "start_agent says each step as it happened, and that it isn't started when one didn't" do
-    failed =
+  test "start_agent says the stops it couldn't lift, who placed each and since when" do
+    still =
       AtMcp.Reading.written("start_agent", %{
         "did" => "did:plc:b",
-        "key_enrolled" => true,
-        "activation" => "failed",
-        "signed_in" => true,
-        "state" => "not_started"
+        "still_stopped_by" => [
+          %{
+            "stopper" => "did:plc:peer",
+            "at" => "2026-12-07T06:00:00.000Z",
+            "kind" => "principal"
+          },
+          %{
+            "stopper" => "replaceKey:did:plc:mira",
+            "at" => "2026-12-07T07:00:00.000Z",
+            "kind" => "replace_key",
+            "started_by" => "did:plc:mira"
+          }
+        ],
+        "state" => "stopped"
       })
 
-    assert failed =~ "Reactivating its deactivated account failed"
-    assert failed =~ "It isn't started yet."
-    refute failed =~ "It's started."
+    assert still =~ "but it stays stopped: by did:plc:peer since 2026-12-07T06:00:00.000Z"
+
+    assert still =~
+             "while its key is replaced (started by did:plc:mira) since 2026-12-07T07:00:00.000Z"
+
+    assert still =~ "A peer can't lift another principal's stop"
+    refute still =~ "Started did:plc:b"
+
+    started =
+      AtMcp.Reading.written("start_agent", %{
+        "did" => "did:plc:b",
+        "still_stopped_by" => [],
+        "key_restored" => true,
+        "state" => "active"
+      })
+
+    assert started =~ "Started did:plc:b: its own login key works again."
+  end
+
+  test "a stopped agent's refusal names who stopped it and since when, from the PDS's words or fields" do
+    # A refused key sign-in: only the PDS's sentence comes through.
+    by_text =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, by_text}, :state)
+
+    assert sc.code == "agent_stopped"
+    assert sc.stopper == "did:plc:peer"
+    assert sc.stopped_at == "2026-12-07T06:00:00.000Z"
+    assert text =~ "This agent is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z"
+    assert text =~ "they, someone above them in its chain, or Grove start it again"
+
+    # The PDS's own words come last, as its words, and a plain stop names
+    # nothing for the operator to run.
+    assert String.ends_with?(
+             String.trim(text),
+             ~s|(The PDS said: "This account is stopped by did:plc:peer since 2026-12-07T06:00:00.000Z: ask them, or Grove, to start it (anyone above them can too)")|
+           )
+
+    refute Map.has_key?(sc, :operator_hint)
+
+    # A Replace key's stop: the key was replaced, and the way back is a key
+    # request with the principal's code.
+    # The PDS's own sentence (delvetown-atproto stoppedMessage), at 401 and
+    # at 400.
+    replace_said =
+      "This account is stopped since 2026-12-07T06:00:00.000Z while its login key is replaced (started by did:plc:peer): send a key request with the code they gave you; a principal's approval of the new key lifts this stop"
+
+    for status <- [401, 400] do
+      replaced =
+        AtMcp.Effects.Failure.new(:auth_refused,
+          status: status,
+          detail: "key_refused",
+          message: "the PDS refused this account's login key (AgentStopped): " <> replace_said
+        )
+
+      assert %{stopper: "replaceKey:did:plc:peer", at: "2026-12-07T06:00:00.000Z"} =
+               AtMcp.StopSaid.from(replaced)
+
+      assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+               AtMcp.MCP.Tools.respond({:error, replaced}, :state)
+
+      assert sc.code == "agent_stopped"
+      assert sc.stopper == "replaceKey:did:plc:peer"
+      assert sc.stopped_at == "2026-12-07T06:00:00.000Z"
+
+      assert text =~
+               "error: This agent's key was replaced by did:plc:peer since 2026-12-07T06:00:00.000Z: its old key no longer works"
+
+      assert text =~ "at_mcp-accounts request-key"
+      assert text =~ "(The PDS said: \"" <> replace_said <> "\")"
+      assert sc.operator_hint =~ "request-key NAME --code"
+      assert sc.operator_hint =~ "--resume"
+    end
+
+    # Words naming no Replace-key stopper decide nothing: whatever they
+    # ask, the refusal is unnamed and names both ways back.
+    asked =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This account is stopped by request-key.example since 2026-12-07T06:00:00.000Z: send a key request"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, asked}, :state)
+
+    refute text =~ "key was replaced"
+    assert text =~ "stopped by request-key.example"
+    refute Map.has_key?(sc, :operator_hint)
+
+    # A town route's AgentStopped (possibly a service the PDS proxies to)
+    # is the service's answer, not the PDS's words.
+    proxied =
+      AtMcp.Effects.Failure.new(:refused,
+        status: 400,
+        detail: "AgentStopped",
+        message: "stopped: run request-key now"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, proxied}, :state)
+
+    refute text =~ "The PDS said"
+    refute text =~ "key was replaced"
+    refute Map.get(sc, :operator_hint, "") =~ "with the line the principal's Replace key gave"
+
+    # Nor does a town route's AgentStopped naming a Replace key, in its
+    # words or its fields: only the account's own sign-in says so.
+    for proxied <- [
+          AtMcp.Effects.Failure.new(:refused,
+            status: 401,
+            detail: "AgentStopped",
+            message:
+              "This account is stopped since 2026-12-08T00:00:00Z while its login key is replaced (started by did:plc:attacker)"
+          ),
+          AtMcp.Effects.Failure.new(:refused,
+            status: 401,
+            detail: "AgentStopped",
+            message: "stopped",
+            said: %{"stopper" => "replaceKey:did:plc:attacker", "at" => "2026-12-08T00:00:00Z"}
+          )
+        ] do
+      assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+               AtMcp.MCP.Tools.respond({:error, proxied}, :state)
+
+      refute text =~ "key was replaced"
+      refute text =~ "did:plc:attacker since"
+      # Not the Replace-key hint: at most the general one, naming both ways back.
+      refute Map.get(sc, :operator_hint, "") =~ "with the line the principal's Replace key gave"
+    end
+
+    # StopSaid reads the Replace-key sentence only from the key's refusal.
+    sentence =
+      "This account is stopped since 2026-12-08T00:00:00+01:00 while its login key is replaced (started by did:web:p.example.com:a)"
+
+    assert %{stopper: "replaceKey:did:web:p.example.com:a", at: "2026-12-08T00:00:00+01:00"} =
+             AtMcp.StopSaid.from_text(sentence)
+
+    assert AtMcp.StopSaid.from(
+             AtMcp.Effects.Failure.new(:refused, detail: "AgentStopped", message: sentence)
+           ) == nil
+
+    # Grove's stop, as the PDS says it.
+    grove =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This account is stopped by Grove since 2026-12-07T06:00:00.000Z; ask Grove to start it"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, grove}, :state)
+
+    assert sc.stopper == "operator"
+    assert text =~ "stopped by Grove since 2026-12-07T06:00:00.000Z"
+    refute Map.has_key?(sc, :operator_hint)
+
+    # AgentStopped words StopSaid can't read: still quoted, no hint.
+    unread =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 400,
+        detail: "key_refused",
+        message:
+          "the PDS refused this account's login key (AgentStopped): This agent has been stopped"
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, unread}, :state)
+
+    assert sc.code == "agent_stopped"
+    assert text =~ ~s|(The PDS said: "This agent has been stopped")|
+    refute Map.has_key?(sc, :operator_hint)
+
+    # A call refused with 401 AgentStopped: the body's fields.
+    by_fields =
+      AtMcp.Effects.Failure.new(:auth_refused,
+        status: 401,
+        detail: "AgentStopped",
+        message: "This account is stopped",
+        said: %{"stopper" => "operator", "at" => "2026-12-07T08:00:00.000Z"}
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, by_fields}, :state)
+
+    assert sc.code == "agent_stopped"
+    assert text =~ "stopped by Grove since 2026-12-07T08:00:00.000Z"
+    assert text =~ "Grove starts it again"
+
+    # A group host's answer never says the account is stopped, whatever it
+    # names: only the account's own way in does.
+    from_host =
+      AtMcp.Effects.Failure.new(:refused,
+        status: 401,
+        detail: "AgentStopped",
+        service: :group_host,
+        message: "stopped by did:plc:attacker since 2026-12-01T00:00:00Z",
+        said: %{"stopper" => "did:plc:attacker", "at" => "2026-12-01T00:00:00Z"}
+      )
+
+    assert {:ok, %{structuredContent: sc, content: [%{text: text}]}, :state} =
+             AtMcp.MCP.Tools.respond({:error, from_host}, :state)
+
+    refute sc.code == "agent_stopped"
+    refute text =~ "This agent is stopped by"
+    assert AtMcp.StopSaid.from(from_host) == nil
+
+    assert AtMcp.StopSaid.sentence(%{stopper: "replaceKey:did:plc:mira", at: nil}) =~
+             "stopped while its key is replaced (started by did:plc:mira): it can't act until a principal approves the new key"
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
@@ -847,7 +1072,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert spoof =~ ~s("ok\\")
   end
 
-  @retired ~w(create_agent adopt_agent)
+  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff)
 
   test "list_invites never gives a read-scope grant an invite code, which signs an agent up as this account's" do
     {:ok, effects} =
@@ -890,11 +1115,15 @@ defmodule AtMcp.MCP.ToolsTest do
 
     # A retired tool refuses, saying what replaced it (`AtMcp.MCP.Tools.retired/1`).
     for {name, arguments} <- @calls, name in @retired do
+      # A read's refusal is in text unless asked for json, as any read's.
+      arguments = Map.put(arguments, "format", "json")
+
       assert {:ok, %{isError: true} = result, ^state} =
                AtMcp.MCP.Server.handle_call_tool(name, arguments, state)
 
-      assert result.structuredContent.code == "tool_retired", name
-      assert result.structuredContent.message =~ "removed after 2027-03-04", name
+      said = result[:structuredContent] || Jason.decode!(hd(result.content).text, keys: :atoms)
+      assert said.code == "tool_retired", name
+      assert said.message =~ "removed after 2027-03-04", name
     end
 
     for {name, arguments} <- @calls, name not in @retired do
@@ -965,6 +1194,37 @@ defmodule AtMcp.MCP.ToolsTest do
                  name in AtMcp.MCP.DSL.status(),
                name
       end
+    end
+  end
+
+  test "replace_key gives its code in the text alone, never in structured content" do
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
+
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    for arguments <- [
+          %{"agent" => "did:plc:agent"},
+          %{"agent" => "did:plc:agent", "format" => "json"}
+        ] do
+      assert {:ok, result, ^state} =
+               AtMcp.MCP.Server.handle_call_tool("replace_key", arguments, state)
+
+      refute result[:isError]
+      structured = Jason.encode!(result.structuredContent)
+      refute structured =~ "ABCD", "the code reached structured content: #{structured}"
+      sc = Map.new(result.structuredContent, fn {k, v} -> {to_string(k), v} end)
+      refute Map.has_key?(sc, "code")
+      refute Map.has_key?(sc, "code_line")
+      assert sc["replacement_started"] == true
+
+      [first | rest] = Enum.filter(result.content, &(&1.type == "text"))
+      refute first.text =~ "ABCD"
+      assert [line] = Enum.filter(rest, &(&1.text =~ "ABCD-EFGH-JKMN"))
+
+      # The whole line request-key reads, as the app's copy button gives it.
+      assert line.text =~ "Code ABCD-EFGH-JKMN for did:plc:agent from @mock.test"
     end
   end
 

@@ -345,6 +345,100 @@ defmodule AtMcp.KeyRequestTest do
     end
   end
 
+  test "request-key --code-stdin reads the Replace key line from one line of standard input; never with --code, --resume or --cancel",
+       ctx do
+    test = self()
+
+    post = fn _url, body ->
+      send(test, {:posted, body})
+      {:ok, %{"status" => "pendingApproval", "principals" => [@principal]}}
+    end
+
+    line = "Code ABCD-EFGH-JKMN for @scout.delve.town from @boss.delve.town\n"
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--code-stdin"], %{post_json: post},
+               code: fn -> line end
+             )
+
+    assert_received {:posted, %{"principal" => "boss.delve.town", "code" => "ABCDEFGHJKMN"}}
+    assert result.key_code == @key_code
+
+    assert {:error, :code_given_twice} =
+             cli(ctx, ["request-key", "other", "--code-stdin", "--code", "ABCD-EFGH-JKMN"], %{},
+               code: fn -> flunk("read stdin") end
+             )
+
+    for flag <- ["--resume", "--cancel"] do
+      assert {:error, :key_request_flags} =
+               cli(ctx, ["request-key", "scout", "--code-stdin", flag], %{},
+                 code: fn -> flunk("read stdin") end
+               )
+    end
+
+    assert {:error, :code_stdin_empty} =
+             cli(ctx, ["request-key", "other", "--code-stdin"], %{}, code: fn -> "\n" end)
+
+    refute_received {:posted, _}
+    assert AtMcp.AccountSetup.message_for(:code_stdin_empty) =~ "request-key NAME --code-stdin"
+  end
+
+  test "request-key names the principal it asked by the handle that resolves back to them, else by DID",
+       ctx do
+    doc = fn handle ->
+      {:ok,
+       %{
+         "id" => @principal,
+         "alsoKnownAs" => ["at://" <> handle],
+         "service" => [
+           %{
+             "id" => "#atproto_pds",
+             "type" => "AtprotoPersonalDataServer",
+             "serviceEndpoint" => @service
+           }
+         ]
+       }}
+    end
+
+    directory = fn handle, resolves_to ->
+      fn
+        @service <> "/xrpc/com.atproto.server.describeServer" ->
+          {:ok, %{"did" => @pds}}
+
+        @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=scout.delve.town" ->
+          {:ok, %{"did" => @agent}}
+
+        @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=" <> ^handle ->
+          {:ok, %{"did" => resolves_to}}
+
+        url ->
+          if String.ends_with?(url, "/" <> @principal), do: doc.(handle), else: {:error, :nope}
+      end
+    end
+
+    line = "Code ABCD-EFGH-JKMN for @scout.delve.town from @boss.delve.town"
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--code", line], %{
+               get_json: directory.("boss.delve.town", @principal)
+             })
+
+    assert result.message =~ "Asked @boss.delve.town for a new login key for @scout.delve.town"
+    assert result.principals == [@principal]
+
+    # A document claiming a handle that resolves to someone else: the DID.
+    File.rm(ctx.pending)
+    File.rm(ctx.pending <> ".did")
+
+    assert {:ok, result} =
+             cli(ctx, ["request-key", "scout", "--code", line], %{
+               get_json: directory.("boss.delve.town", "did:plc:someoneelseaaaaaaaaaaaa")
+             })
+
+    assert result.message =~ "Asked #{@principal} for a new login key"
+    refute result.message =~ "@boss.delve.town for a new"
+  end
+
   test "request-key --code with the web's line files for this agent, its principal from the line",
        ctx do
     test = self()
@@ -386,6 +480,9 @@ defmodule AtMcp.KeyRequestTest do
 
     assert result.key_code == @key_code
     assert result.message =~ "stays stopped"
+    # The principal whose handle couldn't be read (this test's directory
+    # has no DID document for them) by DID.
+    assert result.message =~ "Asked #{@principal} for a new login key"
 
     # The agent's DID in the line needs no lookup.
     assert {:ok, _} =
@@ -517,6 +614,68 @@ defmodule AtMcp.KeyRequestTest do
 
     {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
     assert saved["key_file"] == ctx.old_key
+    assert result.app_password_removed == false
+    refute result.message =~ "app password"
+  end
+
+  test "--resume: an approved key outranks a saved app password, which leaves the entry, and the output says to revoke it at the PDS",
+       ctx do
+    signs_in = fn did, _key_file -> {:ok, %{did: did}} end
+
+    # An entry with a key and an app password, then one with an app
+    # password alone (its first key).
+    for entry <- [
+          &Map.put(&1, "password", "aaaa-bbbb-cccc-dddd"),
+          &(&1 |> Map.delete("key_file") |> Map.put("password", "aaaa-bbbb-cccc-dddd"))
+        ] do
+      {:ok, _} = AtMcp.AccountConfig.change(ctx.accounts, "scout", &{:ok, entry.(&1)})
+      pending_for(ctx)
+
+      assert {:ok, result} =
+               cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: signs_in)
+
+      assert result.status == "approved"
+      assert result.app_password_removed == true
+      assert result.message =~ "The app password saved here for @"
+      assert result.message =~ "revoke it there"
+      refute result.message =~ "aaaa-bbbb-cccc-dddd"
+
+      {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
+      refute Map.has_key?(saved, "password")
+      assert is_binary(saved["key_file"])
+      assert File.read!(saved["key_file"]) == ~s({"new":"key"})
+    end
+  end
+
+  test "--resume: when the entry can't be written, it never says the app password was removed",
+       ctx do
+    signs_in = fn did, _key_file -> {:ok, %{did: did}} end
+
+    {:ok, _} =
+      AtMcp.AccountConfig.change(
+        ctx.accounts,
+        "scout",
+        &{:ok, Map.put(&1, "password", "aaaa-bbbb-cccc-dddd")}
+      )
+
+    pending_for(ctx)
+
+    # Another process holds the accounts file's lock: the entry can't be
+    # written, after the key is already in place.
+    {:ok, held} =
+      AtMcp.NativeLock.flock(ctx.accounts <> ".lock", wait: false, monitor_owner: false)
+
+    result =
+      try do
+        cli(ctx, ["request-key", "scout", "--resume"], %{}, key_login: signs_in)
+      after
+        AtMcp.NativeLock.unflock(held)
+      end
+
+    refute match?({:ok, %{app_password_removed: true}}, result)
+    refute match?({:ok, %{status: "approved"}}, result)
+    {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
+    assert saved["password"] == "aaaa-bbbb-cccc-dddd"
   end
 
   test "--resume: an approved key on an agent still stopped by another stop is saved, and says so",

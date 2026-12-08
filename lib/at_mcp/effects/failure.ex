@@ -34,12 +34,16 @@ defmodule AtMcp.Effects.Failure do
   account's service's. nil otherwise.
 
   `status` and `message` carry what the service said, for an agent to act on.
+  `said` keeps the few structured fields a service's error body gives
+  beyond its name and message that a refusal names in its own words (a
+  stop's `stopper` and `at`, `startAgent`'s `stoppedBy`), or nil.
+
   `detail` is retained for logs, not published wholesale. Tool handlers may expose
   explicitly selected record references needed to reconcile an uncertain write.
   """
 
   @enforce_keys [:kind]
-  defstruct [:kind, :status, :message, :detail, :service, :retry_after]
+  defstruct [:kind, :status, :message, :detail, :service, :retry_after, :said]
 
   @type kind :: :refused | :auth_refused | :indeterminate | :unreadable
   @type t :: %__MODULE__{
@@ -48,7 +52,8 @@ defmodule AtMcp.Effects.Failure do
           message: String.t() | nil,
           detail: term(),
           service: :group_host | nil,
-          retry_after: pos_integer() | nil
+          retry_after: pos_integer() | nil,
+          said: map() | nil
         }
 
   @doc "Build a failure of one kind."
@@ -60,7 +65,8 @@ defmodule AtMcp.Effects.Failure do
       message: Keyword.get(opts, :message),
       detail: Keyword.get(opts, :detail),
       service: Keyword.get(opts, :service),
-      retry_after: Keyword.get(opts, :retry_after)
+      retry_after: Keyword.get(opts, :retry_after),
+      said: Keyword.get(opts, :said)
     }
   end
 

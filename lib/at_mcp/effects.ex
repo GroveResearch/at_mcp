@@ -66,6 +66,7 @@ defmodule AtMcp.Effects do
   """
 
   use GenServer
+  require Logger
 
   @type t :: pid() | atom() | {:via, module(), term()} | {atom(), node()}
 
@@ -133,13 +134,24 @@ defmodule AtMcp.Effects do
     credentials =
       case {Keyword.get(opts, :handle), Keyword.get(opts, :password),
             Keyword.get(opts, :key_file)} do
-        {h, p, _} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
-          %{handle: h, password: p}
-
-        # No app password: the account's login key logs it in to an OAuth
-        # session through the Spaces helper (`AtMcp.Spaces.Login`).
+        # The account's own login key, when it has one, over any saved app
+        # password: it logs in to an OAuth session through the Spaces helper
+        # (`AtMcp.Spaces.Login`), which serves the public app too. A stop by
+        # its principal ends every app password, never the key, so an agent
+        # its principal starts again signs in with what still works.
         {h, _, k} when is_binary(h) and h != "" and is_binary(k) and k != "" ->
           %{handle: h, key_file: k, did: Keyword.get(opts, :expected_did)}
+
+        # The DID rides along: a refused app password falls back to a key
+        # found for it (`key_instead/3`).
+        {h, p, _} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
+          %{handle: h, password: p}
+          |> Map.merge(
+            if(is_binary(Keyword.get(opts, :expected_did)),
+              do: %{did: Keyword.get(opts, :expected_did)},
+              else: %{}
+            )
+          )
 
         _ ->
           nil
@@ -154,6 +166,8 @@ defmodule AtMcp.Effects do
       # Why the account's own way in was last refused (its login key, or
       # the account deactivated), until it next signs in: `stopped/1`.
       stopped: nil,
+      # The refusal that said it, for who stopped it and when (`stopped_by/1`).
+      stopped_failure: nil,
       # The refusal of its login key and when (`key_refused`): a call doesn't
       # sign in again with that key for `@key_refused_hold_ms`.
       key_refused: nil,
@@ -256,6 +270,23 @@ defmodule AtMcp.Effects do
   signs in.
   """
   def stopped(effects), do: Map.get(state(effects), :stopped)
+
+  @doc """
+  Who stopped the account and since when, as its PDS said it in the
+  refusal kept with `stopped/1` (`AtMcp.StopSaid`), or nil.
+  """
+  def stopped_by(effects) do
+    state = state(effects)
+
+    kept =
+      case Map.get(state, :key_refused) do
+        {failure, _, _} -> AtMcp.StopSaid.from(failure)
+        _ -> nil
+      end
+
+    # The newer refusal names it where the key's didn't.
+    AtMcp.StopSaid.from(Map.get(state, :stopped_failure)) || kept
+  end
 
   @doc """
   A new login key for `did` was just enrolled on this installation (its
@@ -1200,7 +1231,6 @@ defmodule AtMcp.Effects do
     # at_mcp's housekeeping at an agent's start, not the agent's writing.
     :automation_label_if_agent,
     :get_my_agents,
-    :get_agent_handoff_offers,
     # Copies the agent's own records once after a hand-off: at_mcp's
     # housekeeping, not the agent's writing, so no quota.
     :carry_agent_state,
@@ -4631,6 +4661,7 @@ defmodule AtMcp.Effects do
       {:error, refresh_error} ->
         case relogin(backend, credentials, can_login?) do
           {:error, _} = failed -> {:relogin, failed, refresh_error}
+          {:keyed_error, _, _} = failed -> {:relogin, failed, refresh_error}
           signed_in -> {:relogin, signed_in}
         end
     end
@@ -4643,23 +4674,51 @@ defmodule AtMcp.Effects do
     ensure_http_apps!()
     login_opts = merge_credentials(opts, credentials)
 
-    with {:ok, session} <- backend.login(login_opts) do
-      credentials =
-        case {Keyword.get(login_opts, :handle), Keyword.get(login_opts, :password)} do
-          {h, p} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
-            %{handle: h, password: p}
+    case backend.login(login_opts) do
+      {:ok, session} ->
+        credentials =
+          case {Keyword.get(login_opts, :handle), Keyword.get(login_opts, :password)} do
+            {h, p} when is_binary(h) and h != "" and is_binary(p) and p != "" ->
+              Map.merge(%{handle: h, password: p}, Map.take(credentials || %{}, [:did]))
 
-          _ ->
-            credentials
+            _ ->
+              credentials
+          end
+
+        {:ok, session, retain_service(credentials, login_opts)}
+
+      {:error, reason} = refused ->
+        case key_instead(credentials, opts, reason) do
+          nil ->
+            refused
+
+          keyed ->
+            Logger.info(
+              "at_mcp: #{keyed.did}'s saved app password was refused; it is dropped, and the account signs in with its login key"
+            )
+
+            # The password is dropped whatever the key's sign-in answers:
+            # signing in with a password the PDS refused only spends its
+            # sign-in budget (`finish_session/2` keeps `keyed`).
+            case login(backend, keyed, Keyword.drop(opts, [:handle, :password])) do
+              {:error, reason} -> {:keyed_error, keyed, reason}
+              signed_in -> signed_in
+            end
         end
-
-      {:ok, session, retain_service(credentials, login_opts)}
     end
   rescue
     error -> {:error, {:login_failed, error.__struct__}}
   catch
     kind, reason -> {:error, {:login_failed, {kind, reason}}}
   end
+
+  # A saved app password the PDS refused, with the key's sign-in failing
+  # too: the password stays dropped (`login/3`), and the failure is the key's.
+  defp finish_session(state, {tag, {:keyed_error, keyed, reason}}),
+    do: finish_session(%{state | credentials: keyed}, {tag, {:error, reason}})
+
+  defp finish_session(state, {tag, {:keyed_error, keyed, reason}, refresh_error}),
+    do: finish_session(%{state | credentials: keyed}, {tag, {:error, reason}, refresh_error})
 
   defp finish_session(state, result) do
     %{work: work, waiters: waiters} = state.session_task
@@ -4715,7 +4774,7 @@ defmodule AtMcp.Effects do
   # A sign-in refused for the account itself (its principal stopped it or
   # replaced its key, or the account is deactivated) is kept until the
   # next one succeeds, for `at_mcp-accounts status`.
-  @stopped_details ~w(key_refused AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
+  @stopped_details ~w(key_refused AgentStopped AgentPaused AccountDeactivated AccountTakedown RepoDeactivated RepoTakendown)
 
   defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: "key_refused"} = failure}) do
     hold =
@@ -4731,9 +4790,13 @@ defmodule AtMcp.Effects do
     }
   end
 
-  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: d} = failure})
+       when d in ["agent_stopped", :agent_stopped],
+       do: note_stopped(state, {:error, %{failure | detail: "AgentStopped"}})
+
+  defp note_stopped(state, {:error, %AtMcp.Effects.Failure{detail: detail} = failure})
        when detail in @stopped_details,
-       do: %{state | stopped: detail}
+       do: %{state | stopped: detail, stopped_failure: failure}
 
   defp note_stopped(state, _answer), do: state
 
@@ -4741,14 +4804,24 @@ defmodule AtMcp.Effects do
   # hold. A hold starts only when a sign-in is refused (`finish_session`),
   # so a call answered from the hold, which carries the same refusal, never
   # moves the next try later.
-  defp note_stopped_by_call(state, {:error, %AtMcp.Effects.Failure{detail: detail}})
-       when detail in @stopped_details,
-       do: %{state | stopped: detail}
+  defp note_stopped_by_call(
+         state,
+         {:error, %AtMcp.Effects.Failure{detail: d, service: service} = failure}
+       )
+       when d in ["agent_stopped", :agent_stopped] and service != :group_host,
+       do: note_stopped_by_call(state, {:error, %{failure | detail: "AgentStopped"}})
+
+  defp note_stopped_by_call(
+         state,
+         {:error, %AtMcp.Effects.Failure{detail: detail, service: service} = failure}
+       )
+       when detail in @stopped_details and service != :group_host,
+       do: %{state | stopped: detail, stopped_failure: failure}
 
   # A call that worked: whatever stopped the account is over (a paused
   # agent's kept session acts again once its principal reactivates).
-  defp note_stopped_by_call(state, {:ok, _}), do: %{state | stopped: nil}
-  defp note_stopped_by_call(state, :ok), do: %{state | stopped: nil}
+  defp note_stopped_by_call(state, {:ok, _}), do: %{state | stopped: nil, stopped_failure: nil}
+  defp note_stopped_by_call(state, :ok), do: %{state | stopped: nil, stopped_failure: nil}
 
   defp note_stopped_by_call(state, _answer), do: state
 
@@ -4786,6 +4859,7 @@ defmodule AtMcp.Effects do
           logged_in?: true,
           identity_error: nil,
           stopped: nil,
+          stopped_failure: nil,
           key_refused: nil,
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
@@ -5038,6 +5112,31 @@ defmodule AtMcp.Effects do
   defp reject_identity(state) do
     %{state | backend_state: nil, logged_in?: false, identity_error: :account_identity_changed}
   end
+
+  # A saved app password the PDS refused, on an account with a login key
+  # here: the credentials to sign in with the key instead, the password
+  # dropped (a stop by its principal ends every app password, and a retry
+  # of it is refused the same way). Nil when the password was the caller's
+  # own (`login/2` with `:password`), when the refusal wasn't of the
+  # password, or when there's no key.
+  defp key_instead(%{handle: h, password: p, did: did} = credentials, opts, reason)
+       when is_binary(p) and is_binary(did) do
+    with false <- Keyword.has_key?(opts, :password),
+         true <- password_refused?(reason),
+         key when is_binary(key) <- AtMcp.Spaces.Login.key_file(did) do
+      credentials
+      |> Map.take([:service])
+      |> Map.merge(%{handle: h, key_file: key, did: did})
+    else
+      _ -> nil
+    end
+  end
+
+  defp key_instead(_credentials, _opts, _reason), do: nil
+
+  defp password_refused?(%AtMcp.Effects.Failure{kind: :auth_refused}), do: true
+  defp password_refused?(%AtMcp.Effects.Failure{status: 401}), do: true
+  defp password_refused?(_reason), do: false
 
   defp has_credentials?(%{credentials: %{handle: h, password: p}})
        when is_binary(h) and h != "" and is_binary(p) and p != "",

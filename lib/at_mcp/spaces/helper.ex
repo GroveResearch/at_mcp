@@ -69,7 +69,7 @@ defmodule AtMcp.Spaces.Helper do
   def why(reason), do: describe(reason)
 
   # Sign-in, which isn't a Spaces feature: served with Spaces switched off.
-  @sign_in ~w(oauth.login oauth.credentials oauth.status oauth.logout oauth.begin oauth.finish
+  @sign_in ~w(oauth.login oauth.loginOnce oauth.endOnce oauth.credentials oauth.status oauth.logout oauth.begin oauth.finish
               key.generate key.public key.prove)
 
   # The helper's methods that change nothing at any server.

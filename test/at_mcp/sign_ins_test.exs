@@ -245,10 +245,9 @@ defmodule AtMcp.SignInsTest do
                AtMcp.Spaces.sign_in_needed(session, helper_said)
 
       assert on_delve =~ "Sign it in with at_mcp-accounts login"
-      assert on_delve =~ "Or have its principal enroll a login key for it"
+      assert on_delve =~ "Or give it a login key of its own (at_mcp-accounts own-key)"
 
-      assert on_delve =~
-               "(enroll_agent_key), which signs it in with no browser and no password"
+      assert on_delve =~ "which signs it in with no browser and no password"
 
       refute on_delve =~ "adopt_agent"
     after

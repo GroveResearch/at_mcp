@@ -332,7 +332,7 @@ defmodule AtMcp.OwnKeyTest do
       assert Jason.decode!(Jason.encode!(body))["retirePassword"] == true
       assert result.message =~ "password is retired: it no longer signs in"
       assert result.message =~ "deleted the app passwords"
-      assert result.message =~ "forget-password scout"
+      assert result.message =~ "The app password stored here is removed"
       refute Map.has_key?(Jason.decode!(Jason.encode!(body)), "keepAppPasswords")
 
       # Keeping the app passwords is asked for in so many words.
@@ -435,7 +435,40 @@ defmodule AtMcp.OwnKeyTest do
 
       {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
       refute Jason.encode!(saved) =~ "the-account-password"
+
+      # The stored app password goes once the key signs the account in: a
+      # stop by its principal ends every app password, and the account signs
+      # in with its key from now on.
+      refute Map.has_key?(saved, "password")
+      assert saved["key_file"] == key
+      assert result.password_forgotten
+      refute Map.has_key?(result.account, "password")
+      assert result.message =~ "The app password stored here is removed"
+    end
+
+    test "own-key keeps the stored app password while the new key doesn't sign in yet", ctx do
+      answer(200, %{
+        "did" => @me,
+        "loginKey" => "did:key:zDnaeScoutKey",
+        "enrolledAt" => "2026-12-02T18:30:00.000Z"
+      })
+
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(["--file", ctx.accounts, "own-key", "scout"],
+                 node_check: fn -> :ok end,
+                 password: fn -> "pw\n" end,
+                 login: fn _, _, _ -> {:ok, ctx.session} end,
+                 pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+                 key_login: fn _, _ ->
+                   {:error, Failure.new(:indeterminate, message: "no answer")}
+                 end
+               )
+
+      {:ok, [saved]} = AtMcp.AccountConfig.load(ctx.accounts)
       assert saved["password"] == "app-password"
+      assert saved["key_file"] == Spaces.key_path(@me)
+      refute result.password_forgotten
+      assert result.message =~ "forget-password scout removes it then"
     end
 
     test "own-key sends the password it just signed in with in enrollKey, and never says, logs or stores it",
