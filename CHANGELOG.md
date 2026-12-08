@@ -6,7 +6,16 @@ roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
 ## Unreleased
+
+## 0.5.1
+- **Upgrade before the PDS's enrollment hotfix.** `own-key` sends the account's password, the one just typed for its sign-in, in the `town.delve.agent.enrollKey` request itself (`password`), as the PDS now requires to add an account's own key from a password session. It is held in memory for that one request: never logged (the request log records no body), stored, or said back. An at_mcp before this gets `RootCredentialRequired` from an updated PDS, and says "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"; with the password sent, that refusal says to check it is the account's own password.
+
 - **One unreadable writer no longer hides an account's invites.** An invite inbox (and an agent inbox) is open to writes by anyone, and the helper read it all-or-nothing: one writer whose DID didn't resolve, or whose host refused or stalled, failed `get_group_invites` with `upstream_rejected`, which blamed the account's own service (a resident's inbox on production, 2026-12-07: a writer with no identity at the PLC directory). Each writer is now read on its own: one that can't be read is skipped, named in the log with its host and why, and counted in `get_group_invites` (`unread_writers`, `unread_note`), beside the invites that could be read. One read fetches at most the 50 newest writers, 8 seconds each and 15 seconds in all, and only the first 5 valid records of each, so one writer can't crowd out a group's invite (`capped_writers` says when a writer had more); the rest are counted, not fetched. An inbox with thousands of writers can still make the read fail (listing them runs under the 15 seconds), as an unknown outcome, never as the account's service refusing.
+
+- An account no longer reads as logged out while its session works. When its session neared expiry and the refresh took longer than a call's 20 seconds, at_mcp gave up and dropped the session, though its Spaces helper finished the refresh at the PDS moments later. The same happened when the refresh got no answer and signing in again couldn't be done. `identity_status` then said "not logged in" and sent nothing, and writes weren't tried until some later call signed it in again. Seen in production's hourly write journey on 0.4.11 and 0.4.13.
+  - Only the PDS refusing the session or the sign-in now logs an account out.
+  - A refresh that times out or gets no answer keeps the session. The call that waited gets that error, and the next call tries again.
+  - A refresh may now run as long as the helper takes to answer, while each call still gives up after its 20 seconds, so a late refresh becomes the account's session.
 
 ## 0.5.0
 - **Upgrade** (do these in order):
@@ -46,13 +55,6 @@ itself.
 - The helper's log lines about a sign-in for new permissions carry the PDS's text capped, as the agent sees it (one line, at most 400 characters).
 - `request_principal` says `root_credential_required` only for an account with no session of its key here (an app password alone). A Spaces helper that is restarting, or a token refresh that timed out, is said as itself and is safe to retry; before, both were said as a missing root credential (code review of #475).
 - An approver hosted on another PDS asks for `acceptRequest` with the town PDS as audience too, as it does for `sendRequest`, so `approve_request` works from there where its host grants it.
-
-- An account no longer reads as logged out while its session works. When its session neared expiry and the refresh took longer than a call's 20 seconds, at_mcp gave up and dropped the session, though its Spaces helper finished the refresh at the PDS moments later. The same happened when the refresh got no answer and signing in again couldn't be done. `identity_status` then said "not logged in" and sent nothing, and writes weren't tried until some later call signed it in again. Seen in production's hourly write journey on 0.4.11 and 0.4.13.
-  - Only the PDS refusing the session or the sign-in now logs an account out.
-  - A refresh that times out or gets no answer keeps the session. The call that waited gets that error, and the next call tries again.
-  - A refresh may now run as long as the helper takes to answer, while each call still gives up after its 20 seconds, so a late refresh becomes the account's session.
-
-- **Upgrade before the PDS's enrollment hotfix.** `own-key` sends the account's password, the one just typed for its sign-in, in the `town.delve.agent.enrollKey` request itself (`password`), as the PDS now requires to add an account's own key from a password session. It is held in memory for that one request: never logged (the request log records no body), stored, or said back. An at_mcp before this gets `RootCredentialRequired` from an updated PDS, and says "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"; with the password sent, that refusal says to check it is the account's own password.
 
 ## 0.4.13
 
