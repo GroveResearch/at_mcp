@@ -3009,7 +3009,7 @@ defmodule AtMcp.MCP.Tools do
       Map.put(
         status,
         :starting,
-        "This account is still signing in for the first time since at_mcp started. It isn't logged out: calls that need it work once that sign-in ends, and one made before then says the account is starting, with nothing done."
+        "This account is still signing in for the first time since at_mcp started. It isn't logged out: calls that need it work once that sign-in succeeds, and one made before then says the account is starting, with nothing done."
       )
 
   defp logged_out(%{logged_in: false} = status),

@@ -188,6 +188,33 @@ defmodule AtMcp.SpacesUnavailableTest do
     refute Map.has_key?(Jason.decode!(Jason.encode!(result.structuredContent)), "logged_out")
   end
 
+  # Starting isn't logged out (`starting`), unless the helper can't run: then
+  # an account that signs in with its key can't sign in at all, and that is
+  # said, starting or not.
+  test "a starting account whose helper can't run is said to be logged out, with why" do
+    start(enabled: false, node: "/nonexistent/node")
+    Application.put_env(:at_mcp, :mock_login_delay_ms, 500)
+    on_exit(fn -> Application.delete_env(:at_mcp, :mock_login_delay_ms) end)
+
+    {:ok, effects} =
+      AtMcp.Test.QuotaFixture.start_effects(
+        backend: AtMcp.Test.MockBackend,
+        handle: "key.test",
+        key_file: "/nonexistent/key.json",
+        expected_did: "did:plc:mock"
+      )
+
+    login = Task.async(fn -> AtMcp.Effects.login(effects) end)
+    Process.sleep(100)
+
+    assert {:ok, %{state: "starting", logged_in: false} = status} =
+             AtMcp.MCP.Tools.identity_status(effects)
+
+    assert status.logged_out =~ "can't sign in"
+    refute Map.has_key?(status, :starting)
+    Task.await(login)
+  end
+
   # A release bundles Node.js (rel/node.exs); AT_MCP_NODE still wins, and a
   # build from source without one uses the PATH's.
   test "the helper runs on AT_MCP_NODE, else the bundled Node.js, else the PATH's" do
