@@ -53,6 +53,7 @@ ASKED_BY_NAME = [
     "sendRequest",
     "startAgent",
     "replaceKey",
+    "deleteAgent",
     "createAgentInvite",
     "listAgentInvites",
 ]
