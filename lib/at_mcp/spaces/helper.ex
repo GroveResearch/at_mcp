@@ -62,6 +62,9 @@ defmodule AtMcp.Spaces.Helper do
     end
   end
 
+  @doc "How long a call waits for the helper's answer, in milliseconds."
+  def call_timeout, do: @call_timeout
+
   @doc "Why the helper can't run, in words."
   def why(reason), do: describe(reason)
 
