@@ -1279,6 +1279,10 @@ back on a newer release, `setup NAME --resume` finishes it. An older release
 offers `create_agent`, `adopt_agent` and `repair --request` again, which the
 PDS may no longer serve.
 
+An older release has no `request-key`. A key it asked for stays in the key
+folder as `request-key-NAME.json`; back on a newer release,
+`request-key NAME --resume` saves it once a principal has approved it.
+
 Then stop the service, point `current` at the older release, and start it
 again:
 
