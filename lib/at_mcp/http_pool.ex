@@ -68,12 +68,19 @@ defmodule AtMcp.HTTPPool do
       Req.Finch.run(request)
     rescue
       # The pool was stopped between its lookup and the request (Finch's
-      # registry is gone): nothing was sent on it, said as a closed
-      # connection. Any other ArgumentError is raised as it was.
+      # registry is gone): said as a closed connection, so a GET is sent
+      # again on the pool started anew. Anything else is raised as it was.
       error in ArgumentError ->
         if pool_gone?(request),
           do: {request, %Req.TransportError{reason: :closed}},
           else: reraise(error, __STACKTRACE__)
+    catch
+      # Stopped while Finch was starting its pool for this host: the
+      # same, as an exit from the pool's supervisor.
+      :exit, reason ->
+        if pool_gone?(request),
+          do: {request, %Req.TransportError{reason: :closed}},
+          else: exit(reason)
     end
   end
 

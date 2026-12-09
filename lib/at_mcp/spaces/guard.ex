@@ -138,34 +138,53 @@ defmodule AtMcp.Spaces.Guard do
   # its own (the TLS name is part of the pool's options), which Req keeps
   # until it is stopped. At most 32 are kept, the least recently used
   # stopped first, so names any DID document can make up don't each keep
-  # one for good.
+  # one for good. A pool is marked used before its request, and a request
+  # here is cut off at 10 s (`@total_timeout`), so one
+  # unused for twice that has no request in flight: only such a pool is
+  # stopped (Finch doesn't make stopping a pool in use safe). Past the cap
+  # with none that old, the stop waits for a later request.
   @pools 32
+
+  defp pool_min_idle,
+    do:
+      System.convert_time_unit(
+        Application.get_env(:at_mcp, :guard_pool_min_idle_ms, 2 * @total_timeout),
+        :millisecond,
+        :native
+      )
 
   @doc false
   # Public for a test.
   def pool_used(connect_options, inet6?) do
     name = AtMcp.HTTPPool.pool_name(%{connect_options: connect_options, inet6: inet6?})
-
     table = AtMcp.Spaces.GroupHosts
     :ets.insert(table, {{:pool, name}, System.monotonic_time(), :pool})
-    pools = :ets.match(table, {{:pool, :"$1"}, :"$2", :pool})
+    stop_stale_pools(table)
+  rescue
+    _ -> :ok
+  end
 
-    if length(pools) > @pools do
-      [stale, _] = Enum.min_by(pools, fn [_name, at] -> at end)
+  # The least recently used pools past the cap, while they are old enough
+  # to have no request in flight.
+  defp stop_stale_pools(table) do
+    pools = :ets.match(table, {{:pool, :"$1"}, :"$2", :pool})
+    [stale, at] = Enum.min_by(pools, fn [_name, at] -> at end)
+
+    if length(pools) > @pools and System.monotonic_time() - at >= pool_min_idle() do
       :ets.delete(table, {:pool, stale})
 
-      # Finch registers the pool's supervisor (the child under Req.FinchSupervisor) as
-      # `<name>.Supervisor`; `<name>` itself is its Registry, which
-      # terminate_child doesn't know.
+      # Finch registers the pool's supervisor (the child under
+      # Req.FinchSupervisor) as `<name>.Supervisor`; `<name>` itself is
+      # its Registry, which terminate_child doesn't know.
       with pid when is_pid(pid) <- Process.whereis(Module.concat(stale, "Supervisor")),
            {:error, reason} <- DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid) do
         Logger.warning("the connection pool #{inspect(stale)} wasn't stopped: #{inspect(reason)}")
       end
-    end
 
-    :ok
-  rescue
-    _ -> :ok
+      stop_stale_pools(table)
+    else
+      :ok
+    end
   end
 
   @doc false

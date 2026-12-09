@@ -158,28 +158,9 @@ defmodule AtMcp.HTTPPoolTest do
     assert connections() == 2
   end
 
-  # Spaces.Guard's cap stops the least recently used pool; a request in
-  # flight on it loses its connection, and is sent again on the pool
-  # started anew, never crashing its caller.
-  test "a GET whose pool is stopped while it waits is sent again on a new pool" do
-    url = server(:silent)
-    assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool)
-    assert connections() == 1
-
-    waiting = Task.async(fn -> get(url, AtMcp.HTTPPool, receive_timeout: 5_000) end)
-    Process.sleep(200)
-
-    supervisor =
-      %{url_host: "127.0.0.1", retry: false, receive_timeout: 1_000}
-      |> AtMcp.HTTPPool.pool_name()
-      |> Module.concat("Supervisor")
-
-    :ok = DynamicSupervisor.terminate_child(Req.FinchSupervisor, Process.whereis(supervisor))
-
-    assert {:ok, %{status: 200}} = Task.await(waiting)
-    assert connections() == 1
-  end
-
+  # Spaces.Guard stops a pool only once no request can be in flight on it;
+  # should one still be gone between its lookup and the request, that is a
+  # failed request, never a crash of its caller.
   test "a pool gone before the request is a closed connection, not a crash" do
     url = server(:silent)
 

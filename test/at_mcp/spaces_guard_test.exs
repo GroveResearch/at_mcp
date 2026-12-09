@@ -227,9 +227,16 @@ defmodule AtMcp.SpacesGuardTest do
   test "at most 32 pinned pools are kept: past that, the least recently used one stops", ctx do
     table = AtMcp.Spaces.GroupHosts
     :ets.match_delete(table, {{:pool, :_}, :_, :pool})
-    names = for i <- 1..33, do: [timeout: 5_000, hostname: "pool#{i}.test"]
+    names = for i <- 1..34, do: [timeout: 5_000, hostname: "pool#{i}.test"]
+    previous = Application.fetch_env(:at_mcp, :guard_pool_min_idle_ms)
+    Application.put_env(:at_mcp, :guard_pool_min_idle_ms, 300)
 
     on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:at_mcp, :guard_pool_min_idle_ms, value)
+        :error -> Application.delete_env(:at_mcp, :guard_pool_min_idle_ms)
+      end
+
       :ets.match_delete(table, {{:pool, :_}, :_, :pool})
 
       for connect_options <- names,
@@ -241,28 +248,36 @@ defmodule AtMcp.SpacesGuardTest do
           do: DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
     end)
 
-    supervisors =
-      for i <- 1..33 do
-        connect_options = [timeout: 5_000, hostname: "pool#{i}.test"]
+    use_pool = fn connect_options ->
+      {:ok, %{status: 200}} =
+        Req.get(ctx.url <> "/ok",
+          adapter: AtMcp.HTTPPool,
+          connect_options: connect_options,
+          inet6: false,
+          retry: false
+        )
 
-        {:ok, %{status: 200}} =
-          Req.get(ctx.url <> "/ok",
-            adapter: AtMcp.HTTPPool,
-            connect_options: connect_options,
-            inet6: false,
-            retry: false
-          )
+      :ok = Guard.pool_used(connect_options, false)
 
-        :ok = Guard.pool_used(connect_options, false)
+      %{connect_options: connect_options, inet6: false}
+      |> AtMcp.HTTPPool.pool_name()
+      |> Module.concat("Supervisor")
+    end
 
-        %{connect_options: connect_options, inet6: false}
-        |> AtMcp.HTTPPool.pool_name()
-        |> Module.concat("Supervisor")
-      end
+    # 33 pools in quick succession: the oldest may still have a request in
+    # flight, so none is stopped yet.
+    supervisors = Enum.map(Enum.take(names, 33), use_pool)
+    assert Guard.pools() == 33
+    assert Enum.all?(supervisors, &Process.whereis/1)
+
+    # Once none can, the next pool past the cap stops the oldest two.
+    Process.sleep(400)
+    supervisors = supervisors ++ [use_pool.(List.last(names))]
 
     assert Guard.pools() == 32
-    refute Process.whereis(hd(supervisors))
-    assert Enum.all?(tl(supervisors), &Process.whereis/1)
+    {stopped, kept} = Enum.split(supervisors, 2)
+    refute Enum.any?(stopped, &Process.whereis/1)
+    assert Enum.all?(kept, &Process.whereis/1)
   end
 
   test "over https, the pinned address is verified against the host's name, not the address" do
