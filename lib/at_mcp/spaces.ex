@@ -769,15 +769,17 @@ defmodule AtMcp.Spaces do
 
   # The principal whose state space holds this account's notes:
   #
-  #   * `{:ok, principal}`: the one principal its DID document names
+  #   * `{:ok, principal}`: a principal its DID document names
   #     (`agent-of`) whose endorsement its repository proves
   #     (`endorsement/3`), recorded as the account's binding
-  #     (`AtMcp.Spaces.StateHome`);
+  #     (`AtMcp.Spaces.StateHome`); of several confirmed, the one bound
+  #     already, else the first in `alsoKnownAs` order
+  #     (`principal_from_identity/2`);
   #   * `:none`: its DID document names no principal: it governs itself;
   #   * `{:error, _}`: it can't be said now (the DID document or a
-  #     principal's repository unreadable, no claimed principal confirmed, or
-  #     more than one): notes are refused with what is wrong, never sent to
-  #     the account's own space instead. While the lookup is unavailable, the
+  #     principal's repository unreadable, or no claimed principal
+  #     confirmed): notes are refused with what is wrong, never sent to the
+  #     account's own space instead. While the lookup is unavailable, the
   #     binding recorded before holds.
   #
   # A result is kept for `@principal_ttl_ms`; a value put without a time
@@ -864,6 +866,33 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # The one principal an identity's confirmed ones come to, and the
+  # principal whose state space holds its notes on a PDS without agents'
+  # own spaces. An agent may have several (`agentFeatures.addPrincipal`);
+  # any one confirmed makes it an agent (`automation_label_if_agent/1`).
+  # Where several are confirmed, the place of its notes doesn't move
+  # between them:
+  #
+  #   * the principal already bound (`AtMcp.Spaces.StateHome`), while it is
+  #     among the confirmed ones;
+  #   * otherwise the first confirmed one in `alsoKnownAs` order: a choice
+  #     the identity decides, so two machines binding afresh bind the same
+  #     one. With nothing bound yet, the first choice waits, at most
+  #     `@first_bind_wait_ms` in this process, for a principal named before
+  #     the first confirmed one that doesn't answer now.
+  #
+  # Only a confirmed principal (its repository proves the endorsement)
+  # counts: one the identity names without an endorsement is never chosen.
+  # A bound principal still named whose repository doesn't answer now
+  # holds the binding (`resolve_principal/3` answers it), so an outage
+  # never moves the notes; nothing else does. A bound principal that isn't
+  # confirmed any more (endorsement withdrawn, or no longer named) is
+  # replaced at once, whatever the others answer. A principal whose
+  # account is gone (its DID deactivated at its directory, or its
+  # repository deleted or taken down) or whose key at_mcp can't read has
+  # answered: an agent is never pinned to a principal that won't come
+  # back. A repository deactivated or suspended may come back, so it is
+  # waited for.
   defp principal_from_identity(session, did) do
     case resolve_did_doc(session, did) do
       {:ok, doc} ->
@@ -872,35 +901,91 @@ defmodule AtMcp.Spaces do
         if claimed == [] do
           :none
         else
+          # `Enum.uniq/1` keeps the first of each, so `checked` and
+          # `confirmed` are in `alsoKnownAs` order.
           checked = for p <- Enum.uniq(claimed), do: {p, endorsement(session, p, did)}
+          confirmed = for {p, "confirmed"} <- checked, do: p
+          bound = AtMcp.Spaces.StateHome.principal(did)
+          # Named, its endorsement unreadable now, its account not gone: it
+          # may answer shortly.
+          waiting = fn p ->
+            match?({_, "unavailable"}, List.keyfind(checked, p, 0)) and
+              not principal_gone?(session, p)
+          end
 
-          case for({p, "confirmed"} <- checked, do: p) do
-            [principal] ->
-              {:ok, principal}
+          cond do
+            bound in confirmed ->
+              {:ok, bound}
 
-            [_, _ | _] = several ->
+            is_binary(bound) and waiting.(bound) ->
+              principal_unavailable([bound])
+
+            confirmed != [] ->
+              first = hd(confirmed)
+              before = for {p, _} <- Enum.take_while(checked, &(elem(&1, 0) != first)), do: p
+              # Only with nothing bound: `resolve_principal/3` turns
+              # `principal_unavailable` into the binding, which must never
+              # be one that isn't confirmed any more.
+              unanswered = if is_nil(bound), do: Enum.filter(before, waiting), else: []
+
+              if unanswered == [] or waited_long_enough?(did) do
+                :persistent_term.erase({__MODULE__, :first_bind_since, did})
+                {:ok, first}
+              else
+                first_bind_waits(unanswered)
+              end
+
+            Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end) ->
+              principal_unavailable(Enum.map(checked, &elem(&1, 0)))
+
+            true ->
               {:error,
                Failure.new(:refused,
-                 detail: :principal_conflict,
+                 detail: :principal_unconfirmed,
                  message:
-                   "This account's identity names more than one confirmed principal (#{Enum.join(several, ", ")}), so where its notes go can't be said: its principals settle which one is its principal."
+                   "This account's identity names #{Enum.join(claimed, ", ")} as its principal, but no endorsement its repository proves confirms it, so its notes aren't written: its principal writes the endorsement (endorse_agent)."
                )}
-
-            [] ->
-              if Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end),
-                do: principal_unavailable(Enum.map(checked, &elem(&1, 0))),
-                else:
-                  {:error,
-                   Failure.new(:refused,
-                     detail: :principal_unconfirmed,
-                     message:
-                       "This account's identity names #{Enum.join(claimed, ", ")} as its principal, but no endorsement its repository proves confirms it, so its notes aren't written: its principal writes the endorsement (endorse_agent)."
-                   )}
           end
         end
 
       _ ->
         principal_unavailable([did])
+    end
+  end
+
+  # How long, at most, an agent with nothing bound waits for a principal
+  # named before its first confirmed one to answer: long enough for a
+  # restart or a short outage, short enough that one that never answers
+  # can't keep its notes refused.
+  @first_bind_wait_ms 60 * 60_000
+
+  defp waited_long_enough?(did) do
+    key = {__MODULE__, :first_bind_since, did}
+    now = System.monotonic_time(:millisecond)
+    since = :persistent_term.get(key, nil) || tap(now, &:persistent_term.put(key, &1))
+    now - since >= Application.get_env(:at_mcp, :first_bind_wait_ms, @first_bind_wait_ms)
+  end
+
+  # Nothing bound, so nothing for `resolve_principal/3` to fall back on:
+  # the note is refused, and says why and for how long.
+  defp first_bind_waits(unanswered),
+    do: {
+      :error,
+      Failure.new(:refused,
+        detail: :principal_unavailable,
+        message:
+          "This account's identity names #{Enum.join(unanswered, ", ")} before its first confirmed principal, and couldn't be read now, so which principal holds its notes waits for an answer (at most an hour); nothing was written. Try again shortly, or take that principal off the identity."
+      )
+    }
+
+  # Its DID deactivated at its directory, or its repository deleted or
+  # taken down (`repo_state/1`). A repository deactivated or suspended may
+  # come back, and a lookup that fails isn't an answer.
+  defp principal_gone?(session, principal) do
+    case resolve_did_doc(session, principal) do
+      {:ok, doc} -> repo_state(doc) in ["deleted", "takendown"]
+      {:error, %Failure{detail: d}} when d in [:did_deactivated, :no_such_did] -> true
+      _ -> false
     end
   end
 
@@ -7564,9 +7649,6 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: :principal_unavailable}} ->
           %{status: "unavailable"}
 
-        {:error, %Failure{detail: :principal_conflict, message: m}} ->
-          %{status: "conflict", why: m}
-
         {:error, %Failure{detail: :principal_unconfirmed, message: m}} ->
           %{status: "unconfirmed", why: m}
 
@@ -7722,8 +7804,36 @@ defmodule AtMcp.Spaces do
   """
   def automation_label_if_agent(session) do
     case principal_of(session) do
-      {:ok, _principal} -> ensure_automation_label(session)
-      _ -> {:ok, :not_an_agent}
+      {:ok, _principal} ->
+        ensure_automation_label(session)
+
+      # Which principal holds its notes can wait for one that doesn't
+      # answer now (`principal_from_identity/2`); that it is an agent
+      # needn't.
+      {:error, %Failure{detail: :principal_unavailable}} ->
+        if any_confirmed_principal?(session),
+          do: ensure_automation_label(session),
+          else: {:ok, :not_an_agent}
+
+      _ ->
+        {:ok, :not_an_agent}
+    end
+  end
+
+  defp any_confirmed_principal?(session) do
+    me = Session.did(session)
+    Enum.any?(claimed_principals(session), &(endorsement(session, &1, me) == "confirmed"))
+  end
+
+  # The principals this account's identity names (agent-of), in order; none
+  # when it can't be read.
+  defp claimed_principals(session) do
+    case resolve_did_doc(session, Session.did(session)) do
+      {:ok, doc} ->
+        Enum.uniq(for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)
+
+      _ ->
+        []
     end
   end
 
@@ -12162,20 +12272,33 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # Any of this account's confirmed principals, not only the one its notes
+  # are bound to (`principal_from_identity/2`): an agent may have several.
   defp not_own_principal(session, agent) do
-    case principal_of(session) do
-      # A check of at_mcp's own, before anything is sent, as the others are.
-      {:ok, ^agent} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :own_principal,
-           message:
-             "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
-         )}
+    own? =
+      case principal_of(session) do
+        {:ok, ^agent} -> true
+        _ -> confirmed_principal?(session, agent)
+      end
 
-      _ ->
-        :ok
+    # A check of at_mcp's own, before anything is sent, as the others are.
+    if own? do
+      {:error,
+       Failure.new(:refused,
+         detail: :own_principal,
+         message:
+           "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
+       )}
+    else
+      :ok
     end
+  end
+
+  # Whether this account's identity names `principal` (agent-of) and its
+  # repository proves the endorsement. A lookup that fails is not a yes.
+  defp confirmed_principal?(session, principal) do
+    principal in claimed_principals(session) and
+      endorsement(session, principal, Session.did(session)) == "confirmed"
   end
 
   # The agent's half of the pair, which the endorsement completes: its
@@ -12704,6 +12827,15 @@ defmodule AtMcp.Spaces do
   # (`com.atproto.sync.getRepoStatus`): "active", "deleted" (RepoNotFound),
   # "deactivated", or "unknown" when the PDS couldn't be read.
   defp account_state(doc) do
+    case repo_state(doc) do
+      s when s in ["takendown", "suspended"] -> "deactivated"
+      s -> s
+    end
+  end
+
+  # As `account_state/1`, with a repository taken down or suspended said as
+  # such.
+  defp repo_state(doc) do
     pds =
       Enum.find_value(doc["service"] || [], fn s ->
         if is_binary(s["id"]) and String.ends_with?(s["id"], "#atproto_pds"),
@@ -12724,7 +12856,7 @@ defmodule AtMcp.Spaces do
 
       {:ok, %{"active" => false, "status" => s}}
       when s in ["deactivated", "takendown", "suspended"] ->
-        "deactivated"
+        s
 
       {:ok, %{"active" => false}} ->
         "deactivated"

@@ -2601,9 +2601,6 @@ defmodule AtMcp.Reading do
                 "unconfirmed" ->
                   ~L"named in its identity but not confirmed by an endorsement."
 
-                "conflict" ->
-                  ~L"more than one confirmed."
-
                 "not_here" ->
                   ~L"not on this network."
 

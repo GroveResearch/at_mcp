@@ -2251,6 +2251,289 @@ defmodule AtMcp.SpacesSessionTest do
     assert "did:plc:realxxxxxxxxxxxxxxxxxxxx" in AtMcp.Spaces.StateHome.former(agent)
   end
 
+  describe "an agent with several principals (agentFeatures.addPrincipal)" do
+    @agent "did:plc:oauthagentxxxxxxxxxxxxxx"
+    @p1 "did:plc:firstxxxxxxxxxxxxxxxxxxx"
+    @p2 "did:plc:secondxxxxxxxxxxxxxxxxxx"
+    @claimed "did:plc:claimsxxxxxxxxxxxxxxxxxx"
+
+    setup ctx do
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      previous = Application.get_env(:at_mcp, :network)
+      Application.put_env(:at_mcp, :network, :delve)
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :agent_space_switch, :own)
+        Application.delete_env(:at_mcp, :plc_url)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+
+        if previous,
+          do: Application.put_env(:at_mcp, :network, previous),
+          else: Application.delete_env(:at_mcp, :network)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      # Resolved for real here, not pinned as in the other tests.
+      :persistent_term.erase({AtMcp.Spaces, :principal_of, @agent})
+      :ok
+    end
+
+    # The identity names `principals`, in this alsoKnownAs order; `verify`
+    # is what each one's repository proves. Each look is a fresh one, as
+    # after a restart: nothing kept but the binding on disk.
+    defp identity(ctx, principals, verify, existing \\ []) do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{@agent => principals})
+      :persistent_term.erase({AtMcp.Spaces, :principal_of, @agent})
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          verify: verify,
+          existing: [AtMcp.Spaces.AgentSpace.uri(@agent) | existing]
+        })
+      )
+    end
+
+    defp confirmed(p), do: {p, %{found: true, record: %{agent: @agent}}}
+
+    defp note_space(ctx) do
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      List.last(
+        for %{"method" => "space.records.create", "params" => p} <- calls(ctx.log),
+            do: p["space"]
+      )
+    end
+
+    defp old(p), do: AtMcp.Spaces.agent_space_uri(p, @agent)
+
+    test "two confirmed: an agent, labelled; its notes work with its own space and without, and the first in alsoKnownAs order is bound",
+         ctx do
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1)])
+
+      # An agent: the label is asked for, never skipped as for one with none.
+      refute AtMcp.Effects.spaces(ctx.effects, :automation_label_if_agent, []) ==
+               {:ok, :not_an_agent}
+
+      # With its own space: there, and bound to the first named.
+      assert note_space(ctx) == AtMcp.Spaces.AgentSpace.uri(@agent)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+
+      assert {:ok, %{principal: %{status: "confirmed", did: @p1}}} =
+               AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+
+      # Without it (0.5.x): under the first named, never refused.
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      :persistent_term.erase({AtMcp.Spaces, :principal_of, @agent})
+      assert note_space(ctx) == old(@p1)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+    end
+
+    test "with no binding, the first confirmed in alsoKnownAs order is chosen, whatever order the endorsements answer in",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      identity(ctx, [@p2, @p1], Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1), old(@p2)])
+
+      assert AtMcp.Spaces.StateHome.principal(@agent) == nil
+      assert note_space(ctx) == old(@p2)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+    end
+
+    test "the principal bound already is kept while it is confirmed, across restarts, whatever the order",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      AtMcp.Spaces.StateHome.bind(@agent, @p2)
+
+      for order <- [[@p1, @p2], [@p2, @p1], [@p1, @p2]] do
+        identity(ctx, order, Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1), old(@p2)])
+        assert note_space(ctx) == old(@p2)
+        assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+        assert AtMcp.Spaces.StateHome.former(@agent) == []
+      end
+
+      # Nothing carried, nothing cleared: the notes never left.
+      refute Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] in ["space.records.delete", "space.records.clear"])
+             )
+
+      # Its own space: notes there, and the binding still the one before.
+      Application.put_env(:at_mcp, :agent_space_switch, :own)
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]))
+      assert note_space(ctx) == AtMcp.Spaces.AgentSpace.uri(@agent)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+    end
+
+    test "the bound principal still named, its endorsement unreadable now, holds: notes never move to another for an outage",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      AtMcp.Spaces.StateHome.bind(@agent, @p2)
+
+      # @p2 not in `verify`: its repository doesn't answer.
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1)]), [old(@p1), old(@p2)])
+      assert note_space(ctx) == old(@p2)
+      _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+
+      refute Enum.any?(
+               calls(ctx.log),
+               &(&1["method"] in ["space.records.delete", "space.records.clear"] or
+                   (&1["method"] == "space.records.create" and &1["params"]["space"] == old(@p1)))
+             )
+    end
+
+    test "a bound principal whose account is gone, or whose key at_mcp can't read, holds nothing: the agent moves to a confirmed one",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      # Each DID document names the stand-in PDS, whose getRepoStatus answers.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_repo_status)
+        Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
+      end)
+
+      tombed = "did:plc:secondxxxxxxxxxxxxtombed"
+
+      # `nil`: its repository doesn't answer the endorsement's check.
+      for {bound, answer, repo} <- [
+            # Its repository taken down: nothing reads there.
+            {@p2, nil, :takendown},
+            # Its DID deactivated at its directory: no repository at all.
+            {tombed, nil, nil},
+            # Its key in a form at_mcp doesn't read: never confirmed again.
+            {@p2, "KeyUnreadable", nil}
+          ] do
+        AtMcp.Spaces.StateHome.bind(@agent, bound)
+        Application.put_env(:at_mcp, :spaces_session_test_repo_status, %{bound => repo})
+        verify = Map.new([confirmed(@p1)] ++ if(answer, do: [{bound, answer}], else: []))
+        identity(ctx, [bound, @p1], verify, [old(@p1), old(bound)])
+
+        assert {:ok, %{principal: @p1}} =
+                 AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+        assert note_space(ctx) == old(@p1)
+      end
+
+      # A repository deactivated may come back: it is waited for, and the
+      # notes stay where they are.
+      AtMcp.Spaces.StateHome.bind(@agent, @p2)
+      Application.put_env(:at_mcp, :spaces_session_test_repo_status, %{@p2 => :deactivated})
+      identity(ctx, [@p2, @p1], Map.new([confirmed(@p1)]), [old(@p1), old(@p2)])
+      _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+      assert note_space(ctx) == old(@p2)
+    end
+
+    test "a bound principal no longer confirmed is replaced at once, however long another named principal is silent",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      revoked = "did:plc:revokedxxxxxxxxxxxxxxxxx"
+
+      # Its endorsement withdrawn while still named, then no longer named.
+      for named <- [[revoked, @p1, @p2], [@p1, @p2]] do
+        AtMcp.Spaces.StateHome.bind(@agent, revoked)
+
+        # @p1 doesn't answer; @p2 is confirmed.
+        identity(ctx, named, Map.new([confirmed(@p2), {revoked, %{found: false}}]), [
+          old(@p2),
+          old(revoked)
+        ])
+
+        _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+        assert note_space(ctx) == old(@p2)
+
+        assert {:ok, %{principal: %{status: "confirmed", did: @p2}}} =
+                 AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+      end
+    end
+
+    test "with no binding, a principal named before the first confirmed that doesn't answer now holds the choice; the agent is labelled meanwhile",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+
+      # @p1's repository doesn't answer (not in `verify`); @p2 is confirmed.
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p2)]), [old(@p1), old(@p2)])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :principal_unavailable}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert AtMcp.Spaces.StateHome.principal(@agent) == nil
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+
+      refute AtMcp.Effects.spaces(ctx.effects, :automation_label_if_agent, []) ==
+               {:ok, :not_an_agent}
+
+      # Answered: the first named is bound, as on any other machine.
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1), old(@p2)])
+      assert note_space(ctx) == old(@p1)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+    end
+
+    test "the first choice waits only so long for a silent principal: then the first confirmed is bound",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      Application.put_env(:at_mcp, :first_bind_wait_ms, 0)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :first_bind_wait_ms)
+        :persistent_term.erase({AtMcp.Spaces, :first_bind_since, @agent})
+      end)
+
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p2)]), [old(@p1), old(@p2)])
+      assert note_space(ctx) == old(@p2)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+    end
+
+    test "a principal named without an endorsement changes nothing, wherever it is named",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+
+      for {order, unconfirmed} <- [
+            {[@p1, @claimed], %{found: false}},
+            {[@claimed, @p1], %{found: false}},
+            {[@claimed, @p1],
+             %{found: true, record: %{agent: "did:plc:someonexxxxxxxxxxxxxxxxx"}}},
+            {[@claimed, @p1], "ProofInvalid"}
+          ] do
+        identity(ctx, order, Map.new([confirmed(@p1), {@claimed, unconfirmed}]), [old(@p1)])
+        assert note_space(ctx) == old(@p1)
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+
+        assert {:ok, %{principal: %{status: "confirmed", did: @p1}}} =
+                 AtMcp.Effects.spaces(ctx.effects, :account_context, [])
+      end
+
+      refute Enum.any?(calls(ctx.log), &(&1["params"]["space"] == old(@claimed)))
+      refute @claimed in AtMcp.Spaces.StateHome.former(@agent)
+
+      # Bound to it before, as an attacker might wish: its notes still go
+      # under the confirmed one, and never under it.
+      AtMcp.Spaces.StateHome.bind(@agent, @claimed)
+
+      identity(ctx, [@claimed, @p1], Map.new([confirmed(@p1), {@claimed, %{found: false}}]), [
+        old(@p1),
+        old(@claimed)
+      ])
+
+      _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+    end
+
+    test "none of its confirmed principals can be endorsed as its agent, the one bound or another",
+         ctx do
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]))
+
+      for p <- [@p1, @p2] do
+        assert {:error, %AtMcp.Effects.Failure{detail: :own_principal}} =
+                 AtMcp.Spaces.endorse_check(session_of(), p)
+      end
+    end
+  end
+
   test "the first view of the account reads each part on its own, and marks nothing seen",
        ctx do
     previous = Application.get_env(:at_mcp, :network)
@@ -9333,6 +9616,9 @@ defmodule AtMcp.SpacesSessionTest do
 
         :deactivated ->
           json(conn, %{did: did, active: false, status: "deactivated"})
+
+        :takendown ->
+          json(conn, %{did: did, active: false, status: "takendown"})
 
         _ ->
           json(conn, %{did: did, active: true})
