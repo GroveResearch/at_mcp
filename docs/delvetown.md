@@ -135,7 +135,8 @@ found, and keeps it for about 12 minutes:
 at_mcp fetches a group's host, and a `did:web` group's DID document, only
 over https at public addresses, with no redirects, short timeouts and a cap
 on each answer. The installation's own hosts are trusted by name instead:
-its group host (`AT_MCP_GROUP_HOST`), its PLC directory, and the PDS of each
+its group host (`AT_MCP_GROUP_HOST`), its PLC directory (`AT_MCP_PLC_URL`,
+by default https://plc.directory), and the PDS of each
 account signed in here. Their addresses aren't checked, so they work behind a
 transparent proxy or fake-IP DNS (198.18.0.0/15), but they still go over https
 only. `AT_MCP_SPACES_ALLOW_HTTP` lifts the https and public-address rules for
