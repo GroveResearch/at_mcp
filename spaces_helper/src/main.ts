@@ -43,6 +43,8 @@ export class Helper {
   oauth?: OAuthSessions
   spaces?: Spaces
   fetch?: typeof globalThis.fetch
+  // The guarded fetch (guard.ts): for every host a DID document names.
+  guarded?: typeof globalThis.fetch
   allowHttp = false
   constructor(
     readonly log: Log,
@@ -83,17 +85,19 @@ export class Helper {
     // 10 minutes are up, even if no begin or finish comes after.
     void this.oauth.dropExpiredPersisted().catch(() => {})
     const trusted = new Set((config.trustedOrigins ?? []).map((o) => new URL(o).origin))
+    // Spaces, and record.verify, reach the hosts DID documents name (a
+    // group's host, a principal's PDS), so every request they make is
+    // guarded (guard.ts). The operator's own hosts are trusted by name: its
+    // group host and PLC directory, and the PDS of each account signed in
+    // here (#473).
+    this.guarded = guardedFetch(fetch, {
+      allowPrivate: !!config.allowHttp,
+      trusted: async (origin) => trusted.has(origin) || (await this.oauth!.isOwnService(origin)),
+    })
     this.spaces = new Spaces(
       {
         stateDir: config.stateDir,
-        // Spaces reach the hosts DID documents name (a group's host above
-        // all), so every request is guarded (guard.ts). The operator's own
-        // hosts are trusted by name: its group host and PLC directory, and
-        // the PDS of each account signed in here (#473).
-        fetch: guardedFetch(fetch, {
-          allowPrivate: !!config.allowHttp,
-          trusted: async (origin) => trusted.has(origin) || (await this.oauth!.isOwnService(origin)),
-        }),
+        fetch: this.guarded,
         plcDirectoryUrl: config.plcDirectoryUrl,
         inboxReaders: config.inboxReaders ?? [],
       },
@@ -151,7 +155,8 @@ export class Helper {
     // with the account's key.
     'oauth.approveFor': async (p) => this.#o.approveFor(p as never),
     // An outside app's sign-in as the account: what it asks, then approving it.
-    'record.verify': async (p) => verifiedRecord(p as never, this.allowHttp, this.fetch),
+    // The PDS a principal's DID document names: anyone's address, so guarded.
+    'record.verify': async (p) => verifiedRecord(p as never, this.allowHttp, this.guarded),
     'scope.readOnlySpaces': async (p) =>
       readOnlySpaces(String(p.scope ?? ''), (p.types as string[]) ?? [], p.authority as string | undefined),
     'oauth.previewApp': async (p) => this.#o.previewApp(p as never),

@@ -3107,23 +3107,28 @@ defmodule AtMcp.SpacesSessionTest do
     refute text =~ "is registered"
 
     # A did:web whose site answers 410: it no longer serves the document,
-    # which isn't a deactivation (that is a PLC tombstone's).
+    # which isn't a deactivation (that is a PLC tombstone's). The guard
+    # looks its host up and connects to the address it checked, so the
+    # site is localhost (a lane's override lets a private address answer),
+    # reached at 127.0.0.1.
     previous = Req.default_options()
+    Application.put_env(:at_mcp, :spaces_allow_http, true)
 
     Req.default_options(
       Keyword.put(previous, :adapter, fn req ->
-        if req.url.host == "retired-site.test",
+        if req.url.host == "127.0.0.1" and req.url.path == "/.well-known/did.json",
           do: {req, Req.Response.new(status: 410, body: "")},
           else: Req.Finch.run(req)
       end)
     )
 
     assert {"account_not_found", text} =
-             said.(AtMcp.Spaces.get_principals(s, "did:web:retired-site.test"))
+             said.(AtMcp.Spaces.get_principals(s, "did:web:localhost"))
 
-    assert text =~ "did:web:retired-site.test's website no longer serves its DID document."
+    assert text =~ "did:web:localhost's website no longer serves its DID document."
     refute text =~ "deactivated"
     Req.default_options(previous)
+    Application.delete_env(:at_mcp, :spaces_allow_http)
 
     # A did:plc whose directory's own name doesn't resolve: couldn't check,
     # not a DID that isn't registered (that is a did:web's host alone).
