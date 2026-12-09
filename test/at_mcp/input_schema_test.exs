@@ -252,6 +252,18 @@ defmodule AtMcp.InputSchemaTest do
              result.structuredContent.problems
   end
 
+  # The town AppView's join reasons are filters get_notifications takes.
+  test "get_notifications' reasons take the town's join reasons, and refuse one it doesn't name" do
+    schema = published()["get_notifications"]
+
+    for reason <- ~w(space-join-approved space-group-join) do
+      assert reason in schema["properties"]["reasons"]["items"]["enum"]
+      assert :ok = AtMcp.MCP.Input.validate(%{"reasons" => [reason]}, schema)
+    end
+
+    assert {:error, _} = AtMcp.MCP.Input.validate(%{"reasons" => ["space-joined"]}, schema)
+  end
+
   test "every failure is named, up to five" do
     args = %{"text" => 1, "langs" => Enum.to_list(1..7)}
 

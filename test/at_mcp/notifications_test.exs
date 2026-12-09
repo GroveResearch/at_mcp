@@ -119,7 +119,8 @@ defmodule AtMcp.NotificationsTest do
     assert_receive {:delivered, %{reason: "space-invite"} = delivered}, 2_000
     refute Map.has_key?(delivered, :thread_root_uri)
 
-    for reason <- ~w(space-mention space-reply space-post space-invite),
+    for reason <-
+          ~w(space-mention space-reply space-post space-invite space-join-approved space-group-join),
         do: assert(reason in AtMcp.Notifications.reasons())
   end
 
