@@ -12358,16 +12358,32 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert record["codeHash"] == AtMcp.Join.code_hash(made.code)
 
-      # The field missing: the PDS is asked, and its invite is the answer.
-      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
-        "agentModel" => true,
-        "agentFeatures" => %{"managedSpace" => true}
-      })
+      # The field missing, true, or a describeServer that can't be read: the
+      # PDS is asked, and its invite is the answer.
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_describe_fails) end)
 
-      assert {:ok, %{code: "delve-town-abcd2-efgh3", uri: nil}} =
-               AtMcp.Effects.spaces(ctx.effects, :make_code, [])
+      for features <- [
+            %{"managedSpace" => true},
+            %{"managedSpace" => true, "namedInvites" => true},
+            :unreadable
+          ] do
+        if features == :unreadable do
+          Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+        else
+          Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+            "agentModel" => true,
+            "agentFeatures" => features
+          })
+        end
 
-      assert_received {:agent_invite_route, :create, _, _}
+        assert {:ok, %{code: "delve-town-abcd2-efgh3", uri: nil}} =
+                 AtMcp.Effects.spaces(ctx.effects, :make_code, []),
+               inspect(features)
+
+        assert_received {:agent_invite_route, :create, _, _}
+      end
+
+      Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
     end
 
     test "list_invites lists the agent invites with where each stands, spent ones when asked",
