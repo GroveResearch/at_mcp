@@ -5,7 +5,7 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
-## Unreleased
+## 0.5.5
 
 - The address guard says a host name doesn't exist only when both its IPv4 and IPv6 lookups say so. Before, when the IPv4 lookup said no such name and the IPv6 one failed another way (a timeout), the name was taken not to exist, so a did:web principal on an IPv6-only host could read as gone during a brief DNS outage; that is now "couldn't be looked up just now".
 - A missing or unwritable keys folder no longer stops at_mcp (#545). The process that keeps the town AppView reading inboxes raised on every look for a login key, was restarted at once and raised again, until the application's supervisor gave up and stopped every account. Now that account has no key to use for the moment, the step is logged and skipped, and the next pass, 100 s on, tries again.
