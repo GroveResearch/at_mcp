@@ -139,8 +139,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   @impl true
   def handle_info(:vouch, state) do
     Process.send_after(self(), :vouch, state.every)
-    {last, state} = vouch_all(state)
-    {:noreply, %{state | last: last}}
+
+    safely(state, :vouch, fn ->
+      {last, state} = vouch_all(state)
+      {:noreply, %{state | last: last}}
+    end)
   end
 
   # A session established anew for an account with no inbox yet (its first
@@ -151,6 +154,38 @@ defmodule AtMcp.Spaces.InboxTokens do
   # for again each second, a few times. Only accounts with no inbox yet are
   # asked their DID here; the list of running accounts is read each try.
   def handle_info({:inbox_now, did, tries}, state) do
+    safely(state, :inbox_now, fn -> inbox_now(did, tries, state) end)
+  end
+
+  # One account's inbox, tried again after a failure, until it exists. Only
+  # the retry still due counts: one whose timer was cancelled after it fired
+  # (a new session tried at once) or that an attempt since replaced is
+  # dropped, so no account ever has two retries running.
+  def handle_info({:prepare, id, tag}, state) do
+    safely(state, :prepare, fn -> prepare_due(id, tag, state) end)
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # A step that raises (the state folder gone or unwritable, say) is
+  # logged and dropped, and the state kept: the next pass, 100 s on, tries
+  # again. Crashing instead would restart this process at once, retry the
+  # same step, and crash again, until the application's supervisor gave up
+  # and stopped every account with it.
+  defp safely(state, step, fun) do
+    fun.()
+  rescue
+    error -> skipped(state, step, Exception.message(error))
+  catch
+    :exit, reason -> skipped(state, step, inspect(reason, limit: 5))
+  end
+
+  defp skipped(state, step, why) do
+    Logger.warning("AtMcp inbox tokens: #{step} skipped, tried again at the next pass: #{why}")
+    {:noreply, state}
+  end
+
+  defp inbox_now(did, tries, state) do
     found =
       on?() &&
         Enum.find(accounts(state), fn {id, e} ->
@@ -169,11 +204,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  # One account's inbox, tried again after a failure, until it exists. Only
-  # the retry still due counts: one whose timer was cancelled after it fired
-  # (a new session tried at once) or that an attempt since replaced is
-  # dropped, so no account ever has two retries running.
-  def handle_info({:prepare, id, tag}, state) do
+  defp prepare_due(id, tag, state) do
     case state.retries[id] do
       %{tag: ^tag} ->
         state = %{state | retries: Map.update!(state.retries, id, &%{&1 | timer: nil, tag: nil})}
@@ -187,8 +218,6 @@ defmodule AtMcp.Spaces.InboxTokens do
         {:noreply, state}
     end
   end
-
-  def handle_info(_other, state), do: {:noreply, state}
 
   @doc "Whether AtMcp keeps the AppView reading inboxes: town spaces and Spaces on."
   def on? do
@@ -204,9 +233,23 @@ defmodule AtMcp.Spaces.InboxTokens do
       now = now_ms(state)
       state = tell_sign_ins(state, now)
 
+      # One account's pass that raises or exits is said (once per run of
+      # failures) and skipped; the others' passes, before and after, keep
+      # what they did.
       Enum.reduce(accounts || accounts(state), {%{}, state}, fn {id, effects}, {last, state} ->
-        {did_now, state} = pass(state, id, effects, now)
-        {Map.put(last, id, did_now), state}
+        try do
+          {did_now, state} = pass(state, id, effects, now)
+          told(id, :pass, :ok, nil)
+          {Map.put(last, id, did_now), state}
+        rescue
+          error ->
+            told(id, :pass, {:error, Exception.message(error)}, "the inbox pass for #{id}")
+            {last, state}
+        catch
+          :exit, reason ->
+            told(id, :pass, {:error, reason}, "the inbox pass for #{id}")
+            {last, state}
+        end
       end)
     else
       {%{}, state}
@@ -549,11 +592,22 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp accounts(_state), do: running()
 
   defp running do
-    for id <- AtMcp.Identities.list_ids(),
-        effects = AtMcp.Identity.effects_name(id),
-        effects != nil,
+    for(
+      id <- AtMcp.Identities.list_ids(),
+      effects = AtMcp.Identity.effects_name(id),
+      effects != nil,
+      do: {id, effects}
+    )
+    |> with_key_or_sign_in()
+  end
+
+  @doc false
+  # Of `accounts` (`[{id, effects}]`), those with a login key or a browser
+  # sign-in: the ones a pass works for. Public for a test.
+  def with_key_or_sign_in(accounts) do
+    for {_id, effects} = account <- accounts,
         key?(effects) or signed_in?(effects),
-        do: {id, effects}
+        do: account
   end
 
   # An account with no login key, signed in in a browser
@@ -599,7 +653,7 @@ defmodule AtMcp.Spaces.InboxTokens do
         effects != nil,
         did = did_of(effects),
         is_binary(did),
-        not key?(effects),
+        key_state(effects) == false,
         reduce: state do
       state ->
         told = state.told[did]
@@ -639,13 +693,42 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  defp key?(effects) do
+  defp key?(effects), do: key_state(effects) == true
+
+  # Whether the account has a login key: true, false, or :unknown where the
+  # keys folder can't be made or read (gone, or a file in its place). An
+  # unknown key isn't used, and isn't taken for no key either (no "sign in
+  # in a browser" for an account that has one). Said once, and again only
+  # after a read has worked.
+  defp key_state(effects) do
     case AtMcp.Effects.session_did(effects) do
-      did when is_binary(did) -> AtMcp.Spaces.Login.key?(did)
+      did when is_binary(did) -> key_state_for(did)
       _ -> false
     end
   catch
-    :exit, _ -> false
+    # The session didn't answer: not known to have no key.
+    :exit, _ -> :unknown
+  end
+
+  # Warned once per account while its key stays unreadable; said again only
+  # after a look at it has worked.
+  defp key_state_for(did) do
+    known = AtMcp.Spaces.Login.key?(did)
+    Process.delete({__MODULE__, :keys_unreadable, did})
+    known
+  rescue
+    error ->
+      unless Process.get({__MODULE__, :keys_unreadable, did}) do
+        Process.put({__MODULE__, :keys_unreadable, did}, true)
+
+        Logger.warning(
+          "AtMcp inbox tokens: the login key of #{did} can't be read: #{Exception.message(error)} (said once; looked for again each pass, and said again only after it has worked)"
+        )
+      end
+
+      :unknown
+  catch
+    :exit, _ -> :unknown
   end
 
   defp label(id, effects) do
@@ -766,5 +849,6 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp said(%AtMcp.Effects.Failure{message: m}) when is_binary(m) and m != "", do: m
   defp said(%AtMcp.Effects.Failure{detail: d}) when not is_nil(d), do: to_string(d)
   defp said(reason) when is_atom(reason), do: to_string(reason)
+  defp said(reason) when is_binary(reason), do: reason
   defp said(reason), do: inspect(reason, limit: 5)
 end

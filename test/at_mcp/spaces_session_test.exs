@@ -3714,6 +3714,90 @@ defmodule AtMcp.SpacesSessionTest do
       assert ensures.() == tried + 1
     end
 
+    # The state folder's keys folder gone, or a file in its place: before,
+    # InboxTokens raised on every look for a key, was restarted at once,
+    # raised again, until the application's supervisor gave up and stopped
+    # every account (seen as whole test runs failing after one test removed
+    # its keys folder). Now the account has no key to use for now, the step
+    # is logged, and the process carries on.
+    test "a keys folder that can't be made doesn't crash the inbox tokens", ctx do
+      alias AtMcp.Spaces.InboxTokens
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      # The app's own InboxTokens would look at the same folder after the
+      # login and log the same line: held until the folder is put back.
+      global = Process.whereis(InboxTokens)
+      if global, do: :sys.suspend(global)
+      on_exit(fn -> if global && Process.alive?(global), do: :sys.resume(global) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      file = Path.join(System.tmp_dir!(), "keys-file-#{System.unique_integer([:positive])}")
+      File.write!(file, "not a folder")
+      previous = Application.fetch_env(:at_mcp, :keys_dir)
+      Application.put_env(:at_mcp, :keys_dir, Path.join(file, "keys"))
+
+      on_exit(fn ->
+        File.rm(file)
+
+        case previous do
+          {:ok, value} -> Application.put_env(:at_mcp, :keys_dir, value)
+          :error -> Application.delete_env(:at_mcp, :keys_dir)
+        end
+      end)
+
+      # Other processes can log the same line, and accounts other tests left
+      # behind are each said once too: only this process's lines about this
+      # account count.
+      log =
+        ExUnit.CaptureLog.capture_log([metadata: [:pid]], fn ->
+          state =
+            InboxTokens.initial(
+              running: fn -> InboxTokens.with_key_or_sign_in([{:agent, ctx.effects}]) end
+            )
+
+          assert {:noreply, state} = InboxTokens.handle_info({:inbox_now, did, 1}, state)
+          assert {:noreply, state} = InboxTokens.handle_info(:vouch, state)
+          assert {:noreply, _} = InboxTokens.handle_info({:inbox_now, did, 1}, state)
+        end)
+
+      # Said once while the folder stays unreadable, not at every look.
+      mine = "pid=#{:erlang.pid_to_list(self())} "
+
+      said =
+        log
+        |> String.split("\n")
+        |> Enum.count(&(&1 =~ mine and &1 =~ "the login key of #{did} can't be read"))
+
+      assert said == 1
+    end
+
+    # Whatever a step raises, the process keeps running, and the next pass
+    # comes as due. (This describe has Spaces on and the helper running, so
+    # the pass looks at the accounts at all.)
+    test "a step that raises is logged and skipped; the inbox tokens keep running" do
+      alias AtMcp.Spaces.InboxTokens
+      name = :"inbox_tokens_#{System.unique_integer([:positive])}"
+      me = self()
+
+      running = fn ->
+        send(me, :looked)
+        raise File.Error, reason: :enoent, action: "change mode for", path: "/gone/keys"
+      end
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, pid} =
+            InboxTokens.start_link(name: name, running: running, first_ms: 10, every_ms: 50)
+
+          send(pid, {:inbox_now, "did:plc:nobody", 1})
+          for _ <- 1..3, do: assert_receive(:looked, 1_000)
+          assert Process.alive?(pid)
+          assert Process.whereis(name) == pid
+          GenServer.stop(pid)
+        end)
+
+      assert log =~ "skipped, tried again at the next pass"
+      assert log =~ "/gone/keys"
+    end
+
     # The same through the pass alone, with the accounts handed to it: a
     # pass after a new session doesn't wait out the backoff either.
     test "a pass after a new session makes a missing inbox, whatever the backoff", ctx do
