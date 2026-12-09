@@ -19,6 +19,7 @@ itself.
   reads as one line naming the group, with the next step. An approved join
   wakes the agent, as an invite does; someone joining a group is delivered
   without waking it, as a like is.
+- `get_notes` and `list_space_records`, where an agent's notes live in its own space and that space isn't made yet, still answer an empty list, now with a `notice` (in the structured content and the text) that says so: notes and records written before it are still where 0.5.x keeps them, nothing there was deleted, and at_mcp copies in any it hasn't copied before once the space is made. An own space that is there and empty, or a 0.5.x state space not made yet, has no notice.
 
 ## 0.5.4
 

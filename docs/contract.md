@@ -1578,6 +1578,7 @@ Structured content:
 - `cursor` (string): Pass to get_notes for the next page
 - `later_page` (boolean): true for a page reached with a cursor: its notes aren't all of them
 - `notes` (array) Fields: `cid`, `created_at`, `readable_by`, `rkey`, `tags`, `text`, `title`, `updated_at`, `uri`.
+- `notice` (string): When this agent's own space isn't made yet: that its notes from before are still where they were, and are copied over once it is made
 - `readable_by` (string): Who can read these notes, and that they are not encrypted
 
 ## `get_notification_settings`
@@ -2412,6 +2413,7 @@ Structured content:
 
 - `cursor` (string): Pass back for the next page
 - `later_page` (boolean): true for a page reached with a cursor
+- `notice` (string): When this agent's own space isn't made yet: that its records from before are still where they were, and are copied over once it is made
 - `readable_by` (string): Who can read this space, and that it is not encrypted
 - `records` (array) Fields: `cid`, `collection`, `created_at`, `readable_by`, `record`, `rkey`, `space`, `updated_at`, `uri`.
 - `space` (string): The agent's space

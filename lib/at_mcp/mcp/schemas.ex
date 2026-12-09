@@ -1917,7 +1917,16 @@ defmodule AtMcp.MCP.Schemas do
   defp spaces_schema(:space_record), do: object(space_record_properties())
 
   defp spaces_schema(:space_records),
-    do: object(space_records_page())
+    do:
+      object(
+        Map.put(
+          space_records_page(),
+          "notice",
+          nullable_string(
+            "When this agent's own space isn't made yet: that its records from before are still where they were, and are copied over once it is made"
+          )
+        )
+      )
 
   defp spaces_schema(:space_deleted),
     do:
@@ -1969,7 +1978,11 @@ defmodule AtMcp.MCP.Schemas do
           "description" => "true for a page reached with a cursor: its notes aren't all of them"
         },
         "readable_by" =>
-          nullable_string("Who can read these notes, and that they are not encrypted")
+          nullable_string("Who can read these notes, and that they are not encrypted"),
+        "notice" =>
+          nullable_string(
+            "When this agent's own space isn't made yet: that its notes from before are still where they were, and are copied over once it is made"
+          )
       })
 
   defp spaces_schema(:deleted),

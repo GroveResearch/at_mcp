@@ -447,36 +447,49 @@ defmodule AtMcp.Spaces do
 
   def list_notes(session, limit, cursor) do
     with {:ok, names} <- names(),
-         {:ok, space} <- notes_space(session),
-         {:ok, page} <-
-           helper(session, "space.records.list", %{
+         {:ok, space} <- notes_space(session) do
+      case helper(session, "space.records.list", %{
              space: space,
              collection: names.note,
              limit: limit || AtMcp.Effects.page_limits().default,
              cursor: cursor
            }) do
-      {:ok,
-       %{
-         notes:
-           for r <- page["records"] || [] do
-             note_summary(
-               note_uri(space, session, names, r["uri"], r["rkey"]),
-               r["cid"],
-               r["value"] || %{}
-             )
-           end,
-         cursor: page["cursor"],
-         # A page after the first: its notes aren't all of them.
-         later_page: is_binary(cursor) and cursor != "",
-         readable_by: @readable_by
-       }}
-    else
-      {:error, %Failure{detail: "SpaceNotFound"}} ->
-        {:ok, %{notes: [], cursor: nil, readable_by: @readable_by}}
+        {:ok, page} ->
+          {:ok,
+           %{
+             notes:
+               for r <- page["records"] || [] do
+                 note_summary(
+                   note_uri(space, session, names, r["uri"], r["rkey"]),
+                   r["cid"],
+                   r["value"] || %{}
+                 )
+               end,
+             cursor: page["cursor"],
+             # A page after the first: its notes aren't all of them.
+             later_page: is_binary(cursor) and cursor != "",
+             readable_by: @readable_by
+           }}
 
-      error ->
-        error
+        {:error, %Failure{detail: "SpaceNotFound"}} ->
+          {:ok,
+           own_space_missing(%{notes: [], cursor: nil, readable_by: @readable_by}, session, space)}
+
+        error ->
+          error
+      end
     end
+  end
+
+  # An empty list because this account's own space isn't made yet: said, so
+  # it isn't read as its notes gone. A 0.5.x state space not made yet is
+  # just no notes.
+  defp own_space_missing(page, session, space) do
+    did = Session.did(session)
+
+    if space == AtMcp.Spaces.AgentSpace.uri(did),
+      do: Map.put(page, :notice, AtMcp.Spaces.AgentSpace.missing_notice(session)),
+      else: page
   end
 
   def update_note(session, rkey, fields) do
