@@ -5,6 +5,19 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
+## 0.5.4
+
+- **The macOS download carries the Spaces helper.** No `macos-arm64`
+  tarball before 0.5.4 had `lib/at_mcp-*/priv/spaces_helper/` (checked back
+  to 0.4.0), so on a Mac every Spaces call (key sign-in, group feeds,
+  invites, notices, requests) failed. The Linux tarballs were complete. The macOS build now builds the helper, and the
+  release check refuses any tarball without `at_mcp-spaces.mjs` and its
+  license notices.
+
+  **Upgrade:** on a Mac, install 0.5.4 over the release you have. If you
+  copied `priv/spaces_helper/` in by hand from a Linux tarball, the new
+  release replaces it; nothing else changes.
+
 ## 0.5.3
 
 This release uses none of the PDS's old principal routes (`enrollKey` for another account, `offerTransfer`, `acceptTransfer`), so the PDS can switch them off once it is on Hex and residents run it. It needs the PDS's agent model on.
