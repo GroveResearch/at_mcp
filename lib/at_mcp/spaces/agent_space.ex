@@ -59,11 +59,21 @@ defmodule AtMcp.Spaces.AgentSpace do
   @doc """
   Said beside an empty list of this account's notes or records when its own
   space isn't made yet: what it has from before is still where 0.5.x keeps
-  it, and `migrate/2` copies it there once the space is made.
+  it, and `migrate/2` copies what it hasn't copied before once the space is
+  made. Who makes the space is said as `not_made/2` says it.
   """
-  def missing_notice(did) when is_binary(did),
-    do:
-      "This agent's own space (#{uri(did)}) isn't made yet, so it has nothing to list. Notes and records written before it are still where 0.5.x keeps them (the agent's state space under its principal, or under itself with no principal); nothing there was deleted. at_mcp copies them into its own space once the space is made, and keeps the originals. The town makes an agent's space when its principal approves it; an account with no principal makes its own at its first note."
+  def missing_notice(session) do
+    did = Session.did(session)
+
+    "This agent's own space (#{uri(did)}) isn't made yet, so it has nothing to list. Notes and records written before it are still where 0.5.x keeps them (the agent's state space under its principal, or under itself with no principal); nothing there was deleted. Once the space is made, at_mcp copies in any it hasn't copied before, and keeps the originals. " <>
+      case Spaces.principal_for_agent_space(session) do
+        :none ->
+          "It's made at this account's first write there, or when at_mcp copies its earlier notes in."
+
+        _ ->
+          "The town makes it when the agent's principal approves it."
+      end
+  end
 
   @doc "The space's key."
   def key, do: @key
@@ -507,7 +517,7 @@ defmodule AtMcp.Spaces.AgentSpace do
              cursor: nil,
              space: space,
              readable_by: Spaces.readable_by(),
-             notice: missing_notice(Session.did(session))
+             notice: missing_notice(session)
            }}
 
         error ->

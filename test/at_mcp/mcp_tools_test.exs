@@ -102,6 +102,24 @@ defmodule AtMcp.MCP.ToolsTest do
     assert structured == %{"count" => 1}
   end
 
+  test "get_notes and list_space_records carry a notice in the structured content and the text" do
+    state = %{effects: :unused}
+
+    notice =
+      "This agent's own space (at:space/did:plc:a/town.delve.space.agent/self) isn't made yet."
+
+    for {page, kind} <- [
+          {%{notes: [], cursor: nil, readable_by: "This agent.", notice: notice}, :notes},
+          {%{records: [], cursor: nil, readable_by: "This agent.", notice: notice},
+           :space_records}
+        ] do
+      assert {:ok, %{content: [%{text: text}], structuredContent: %{"notice" => ^notice}}, ^state} =
+               AtMcp.MCP.Tools.respond({:ok, page}, state, kind)
+
+      assert text =~ "isn't made yet"
+    end
+  end
+
   test "quota and connection failures give stable codes alongside their guidance" do
     for {reason, code, guidance, retry} <- [
           {:not_connected, "not_connected", "not connected", "no"},

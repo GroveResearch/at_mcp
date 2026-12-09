@@ -488,7 +488,7 @@ defmodule AtMcp.Spaces do
     did = Session.did(session)
 
     if space == AtMcp.Spaces.AgentSpace.uri(did),
-      do: Map.put(page, :notice, AtMcp.Spaces.AgentSpace.missing_notice(did)),
+      do: Map.put(page, :notice, AtMcp.Spaces.AgentSpace.missing_notice(session)),
       else: page
   end
 

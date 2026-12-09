@@ -689,7 +689,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert notice =~ "This agent's own space (#{own}) isn't made yet"
       assert notice =~ "still where 0.5.x keeps them"
-      assert notice =~ "copies them into its own space once the space is made"
+      assert notice =~ "Once the space is made, at_mcp copies in any it hasn't copied before"
+      assert notice =~ "The town makes it when the agent's principal approves it."
 
       assert {:ok, %{records: [], cursor: nil, space: ^own, notice: ^notice} = records} =
                AtMcp.Effects.spaces(ctx.effects, :list_space_records, [nil, nil, nil])
@@ -704,6 +705,30 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "isn't made yet"
 
       # Nothing made by reading.
+      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    test "get_notes and list_space_records on an own space not made yet, with no principal: the notice says it's made at its first write",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, "did:plc:oauthagentxxxxxxxxxxxxxx"},
+        :none
+      )
+
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:ok, %{notes: [], notice: notice}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      assert notice =~ "isn't made yet"
+      assert notice =~ "It's made at this account's first write there"
+      refute notice =~ "principal approves it"
+
+      assert {:ok, %{records: [], notice: ^notice}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_space_records, [nil, nil, nil])
+
       refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
