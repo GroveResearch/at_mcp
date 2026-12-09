@@ -76,6 +76,29 @@ export const unmappedLookupWith = (base: typeof dnsLookup) =>
 
 export const unmappedLookup = unmappedLookupWith(((...a: unknown[]) => (dnsLookup as (...x: unknown[]) => void)(...a)) as never)
 
+/**
+ * Whether an address is public, by the rule at_mcp's own guard has
+ * (`AtMcp.Spaces.Guard.public?/1`): an IPv4 address carried in IPv6
+ * (`unmapAddress`) is judged as that IPv4 address; any other IPv6 address
+ * only within 2000::/3, less documentation (2001:db8::/32, 3fff::/20),
+ * 6to4 (2002::/16) and the IETF protocol assignments (2001::/23).
+ */
+export function publicAddress(address: string): boolean {
+  let un: { address: string; family: 4 | 6 }
+  try {
+    un = unmapAddress(address)
+    if (un.family === 4) return ipaddr.IPv4.parse(un.address).range() === 'unicast'
+    const [a, b] = ipaddr.IPv6.parse(un.address).parts
+    return (
+      a >= 0x2000 &&
+      a <= 0x3fff &&
+      !((a === 0x2001 && b === 0x0db8) || (a === 0x2001 && b < 0x0200) || a === 0x2002 || (a === 0x3fff && b < 0x1000))
+    )
+  } catch {
+    return false
+  }
+}
+
 export const SPACES_MAX_ANSWER = 8 * 1024 * 1024
 export const SPACES_TIMEOUT_MS = 10_000
 
@@ -116,6 +139,17 @@ export function guardedFetch(
     const sent = { ...(init ?? {}), redirect: 'manual' as const }
     if (await isTrusted(url)) {
       return fetch(input as never, { ...sent, signal: init?.signal ?? AbortSignal.timeout(timeout) } as never)
+    }
+    // A literal IPv6 host is never looked up, so `unmappedLookup` never
+    // sees it, and fetch-node's literal check takes ipaddr.js's word, which
+    // calls the IPv4-compatible `::7f00:1` unicast. Judged here instead, as
+    // at_mcp's own guard judges it (`publicAddress`).
+    if (!allowPrivate && url.hostname.startsWith('[') && !publicAddress(url.hostname.slice(1, -1))) {
+      throw refused(
+        'host_refused',
+        `at_mcp didn't connect to ${url.host}: Hostname is a non-unicast address. A host named by a DID document is reached only over https at a public address; nothing was sent.`,
+        { host: url.host },
+      )
     }
     try {
       return await safe(input as never, sent as never)

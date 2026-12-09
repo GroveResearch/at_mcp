@@ -104,72 +104,130 @@ defmodule AtMcp.Actors do
   A well-formed DID's document, from its directory, or why not: none is
   registered (404), a did:plc is deactivated (410) or a did:web's site no
   longer serves it (410), or it couldn't be read.
+
+  Fetched through `AtMcp.Spaces.Guard`, as every address someone else names
+  is: a DID comes from whoever wrote it (a model, a record, a document), and
+  a did:web names its own host. The PLC directory is the operator's
+  (`AtMcp.Network.plc_url/0`), so it is trusted by name; a did:web's host
+  gets every check: https, public addresses only, no redirect followed. A
+  did:web whose host or path isn't one (a path, user info, a query in it) is
+  refused with nothing sent, and so is one whose host is refused.
   """
   def did_document(did) do
     case directory_url(did) do
       nil ->
         {:error, unchecked(did, "at_mcp looks up only did:plc and did:web identities")}
 
-      url ->
-        case Req.get(url, redirect: false, retry: false, receive_timeout: 10_000) do
-          {:ok, %{status: 200, body: %{} = doc}} ->
-            {:ok, doc}
+      :malformed ->
+        {:error,
+         Failure.new(:refused,
+           detail: :host_refused,
+           message:
+             "at_mcp doesn't fetch #{did}'s document: it doesn't name a directory or host at_mcp can ask (a did:plc's identifier, or a did:web's host and path, isn't one)."
+         )}
 
-          {:ok, %{status: 200, body: body}} when is_binary(body) ->
-            case Jason.decode(body) do
-              {:ok, %{} = doc} -> {:ok, doc}
-              _ -> {:error, unchecked(did, "its directory's answer wasn't a DID document")}
-            end
-
-          {:ok, %{status: 404}} ->
-            {:error, no_such_did(did)}
-
-          # A PLC tombstone: the DID was registered, and is deactivated. A
-          # did:web's site answering 410 says only that it no longer serves
-          # the document.
-          {:ok, %{status: 410}} ->
-            if String.starts_with?(did, "did:plc:"),
-              do:
-                {:error,
-                 Failure.new(:refused,
-                   detail: :did_deactivated,
-                   message: "#{did} has been deactivated at its directory."
-                 )},
-              else:
-                {:error,
-                 Failure.new(:refused,
-                   detail: :no_such_did,
-                   message: "#{did}'s website no longer serves its DID document."
-                 )}
-
-          {:ok, %{status: status}} ->
-            {:error, unchecked(did, answered(status))}
-
-          # A did:web's host DNS has no name for: the resolver's own no. For
-          # a did:plc it is the directory's own host that didn't resolve.
-          {:error, %{reason: :nxdomain}} ->
-            if String.starts_with?(did, "did:web:"),
-              do: {:error, no_such_did(did)},
-              else: {:error, unchecked(did, "its directory's address doesn't resolve")}
-
-          {:error, _reason} ->
-            {:error, unchecked(did, answered(nil))}
-        end
+      {url, trusted?} ->
+        [method: :get, url: url]
+        |> AtMcp.Spaces.Guard.request(cap: AtMcp.Spaces.Guard.cap(:document), trusted: trusted?)
+        |> did_answer(did)
     end
   end
 
-  defp directory_url("did:plc:" <> _ = did),
-    do:
-      String.trim_trailing(AtMcp.Network.plc_url(), "/") <>
-        "/" <> did
+  defp did_answer(answer, did) do
+    case answer do
+      {:ok, %{status: 200, body: %{} = doc}} ->
+        {:ok, doc}
 
+      {:ok, %{status: 200}} ->
+        {:error, unchecked(did, "its directory's answer wasn't a DID document")}
+
+      {:ok, %{status: 404}} ->
+        {:error, no_such_did(did)}
+
+      # A PLC tombstone: the DID was registered, and is deactivated. A
+      # did:web's site answering 410 says only that it no longer serves
+      # the document.
+      {:ok, %{status: 410}} ->
+        if String.starts_with?(did, "did:plc:"),
+          do:
+            {:error,
+             Failure.new(:refused,
+               detail: :did_deactivated,
+               message: "#{did} has been deactivated at its directory."
+             )},
+          else:
+            {:error,
+             Failure.new(:refused,
+               detail: :no_such_did,
+               message: "#{did}'s website no longer serves its DID document."
+             )}
+
+      {:ok, %{status: status}} ->
+        {:error, unchecked(did, answered(status))}
+
+      # A did:web's host DNS has no name for (the guard looks it up before
+      # it connects): the resolver's own no. For a did:plc it is the
+      # directory's own host that didn't resolve.
+      {:error, %Failure{detail: :no_such_host}} ->
+        no_host(did)
+
+      {:error, %{reason: :nxdomain}} ->
+        no_host(did)
+
+      # A host the guard refused (not https, not public), before anything
+      # was sent: said as the guard says it, and never as a DID that isn't
+      # registered.
+      {:error, %Failure{detail: :host_refused} = refused} ->
+        {:error, refused}
+
+      # Sent, and answered with more than a DID document can be: couldn't
+      # check, not refused before sending.
+      {:error, %Failure{detail: :answer_too_large}} ->
+        {:error,
+         unchecked(
+           did,
+           "its document was larger than at_mcp reads (#{div(AtMcp.Spaces.Guard.cap(:document), 1024)} KiB)"
+         )}
+
+      {:error, _reason} ->
+        {:error, unchecked(did, answered(nil))}
+    end
+  end
+
+  defp no_host("did:web:" <> _ = did), do: {:error, no_such_did(did)}
+  defp no_host(did), do: {:error, unchecked(did, "its directory's address doesn't resolve")}
+
+  # A did:plc is checked for its form here too, whatever its caller did: the
+  # directory is trusted, so nothing but an identifier goes in its path.
+  defp directory_url("did:plc:" <> _ = did) do
+    if Regex.match?(@plc, did),
+      do: {String.trim_trailing(AtMcp.Network.plc_url(), "/") <> "/" <> did, true},
+      else: :malformed
+  end
+
+  # did:web: its host (a name, with a port written %3A), then a path of
+  # colon-separated segments. Each is percent-decoded once, and must stay
+  # what it was meant to be: a host is a name or IPv4 address and a port,
+  # and a segment one path segment, so nothing decoded can add a path, user
+  # info, a query or a fragment to the address the guard checks.
   defp directory_url("did:web:" <> rest) do
     [host | path] = String.split(rest, ":")
     host = URI.decode(host)
+    path = Enum.map(path, &URI.decode/1)
 
-    case path do
-      [] -> "https://#{host}/.well-known/did.json"
-      parts -> "https://#{host}/#{Enum.map_join(parts, "/", &URI.decode/1)}/did.json"
+    cond do
+      not Regex.match?(~r/\A[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\z/, host) ->
+        :malformed
+
+      not Enum.all?(path, &Regex.match?(~r/\A[A-Za-z0-9._~!$&'()*+,;=@-]+\z/, &1)) or
+          Enum.any?(path, &(&1 in [".", ".."])) ->
+        :malformed
+
+      path == [] ->
+        {"https://#{host}/.well-known/did.json", false}
+
+      true ->
+        {"https://#{host}/#{Enum.join(path, "/")}/did.json", false}
     end
   end
 

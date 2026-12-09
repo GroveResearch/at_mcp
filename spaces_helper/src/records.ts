@@ -7,7 +7,7 @@
 import { parseDidKey, P256_JWT_ALG, SECP256K1_JWT_ALG } from '@atproto/crypto'
 import { verifyRecords } from '@atproto/repo'
 import { lexToJson, type LexValue } from '@atproto/lex'
-import { indeterminate, refused } from './errors.ts'
+import { HelperError, indeterminate, refused } from './errors.ts'
 
 export type VerifyArgs = {
   pds: string
@@ -53,6 +53,9 @@ export async function verifiedRecord(
   try {
     res = await fetchImpl(url, { redirect: 'error' })
   } catch (err) {
+    // The guard's refusal (an address that isn't public) is a refusal,
+    // made before anything was sent: said as itself.
+    if (err instanceof HelperError) throw err
     throw indeterminate('transport', `${url.host} didn't answer: ${String(err)}`)
   }
   if (res.status === 400 || res.status === 404) {

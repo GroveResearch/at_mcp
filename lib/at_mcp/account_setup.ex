@@ -1282,7 +1282,8 @@ defmodule AtMcp.AccountSetup do
       get_json =
         case Keyword.get(dependencies, :pairing) do
           %{get_json: f} when is_function(f, 1) -> f
-          _ -> &AtMcp.Pairing.get_json/1
+          # Guarded: the principal's DID document names the PDS asked.
+          _ -> &AtMcp.MCP.PrincipalName.get_json/1
         end
 
       who =

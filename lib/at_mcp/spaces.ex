@@ -45,6 +45,7 @@ defmodule AtMcp.Spaces do
 
   alias AtMcp.Effects.Failure
   alias AtMcp.Spaces.GroupHosts
+  alias AtMcp.Spaces.Guard
   alias AtMcp.Spaces.Helper
   alias ProtoRune.Session
 
@@ -979,11 +980,11 @@ defmodule AtMcp.Spaces do
     }
 
   # Its DID deactivated at its directory, or its repository deleted or
-  # taken down (`repo_state/1`). A repository deactivated or suspended may
+  # taken down (`repo_state/2`). A repository deactivated or suspended may
   # come back, and a lookup that fails isn't an answer.
   defp principal_gone?(session, principal) do
     case resolve_did_doc(session, principal) do
-      {:ok, doc} -> repo_state(doc) in ["deleted", "takendown"]
+      {:ok, doc} -> repo_state(session, doc) in ["deleted", "takendown"]
       {:error, %Failure{detail: d}} when d in [:did_deactivated, :no_such_did] -> true
       _ -> false
     end
@@ -12742,7 +12743,7 @@ defmodule AtMcp.Spaces do
 
       # An agent whose account is gone isn't anyone's agent, whatever its
       # identity and an endorsement left behind still say.
-      account = account_state(doc)
+      account = account_state(session, doc)
 
       principals =
         for principal <- claimed do
@@ -12812,7 +12813,7 @@ defmodule AtMcp.Spaces do
         # repository nothing can be read from now: that isn't a missing
         # endorsement, and no one needs to write one.
         {:ok, %{"found" => _}} ->
-          if account_state(doc) == "deactivated", do: "unavailable", else: "not_endorsed"
+          if account_state(session, doc) == "deactivated", do: "unavailable", else: "not_endorsed"
 
         {:error, %Failure{detail: "ProofInvalid"}} ->
           "proof_invalid"
@@ -12832,51 +12833,67 @@ defmodule AtMcp.Spaces do
   # Whether the account its DID document names is there at its PDS
   # (`com.atproto.sync.getRepoStatus`): "active", "deleted" (RepoNotFound),
   # "deactivated", or "unknown" when the PDS couldn't be read.
-  defp account_state(doc) do
-    case repo_state(doc) do
+  @doc false
+  def account_state(session, doc) do
+    case repo_state(session, doc) do
       s when s in ["takendown", "suspended"] -> "deactivated"
       s -> s
     end
   end
 
-  # As `account_state/1`, with a repository taken down or suspended said as
+  # As `account_state/2`, with a repository taken down or suspended said as
   # such.
-  defp repo_state(doc) do
+  #
+  # The PDS is whatever the document names, so it is reached through the
+  # guard (`AtMcp.Spaces.Guard`): https, public addresses only, no redirect.
+  # This account's own PDS is the operator's, so it is trusted by name.
+  defp repo_state(session, doc) do
     pds =
       Enum.find_value(doc["service"] || [], fn s ->
         if is_binary(s["id"]) and String.ends_with?(s["id"], "#atproto_pds"),
           do: s["serviceEndpoint"]
       end)
 
-    case is_binary(pds) &&
-           http(
-             :get,
-             String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.sync.getRepoStatus",
-             nil,
-             %{
-               "did" => doc["id"]
-             }
-           ) do
-      {:ok, %{"active" => true}} ->
-        "active"
+    with true <- is_binary(pds) and is_binary(doc["id"]),
+         origin when is_binary(origin) <- GroupHosts.origin(pds) do
+      trusted? = origin == own_pds(session)
 
-      {:ok, %{"active" => false, "status" => s}}
-      when s in ["deactivated", "takendown", "suspended"] ->
-        s
-
-      {:ok, %{"active" => false}} ->
-        "deactivated"
-
-      {:error, %Failure{detail: "RepoNotFound"}} ->
-        "deleted"
-
-      {:error, %Failure{} = f} ->
-        if String.contains?(f.message || "", "RepoNotFound"), do: "deleted", else: "unknown"
-
-      _ ->
-        "unknown"
+      [
+        method: :get,
+        url: String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.sync.getRepoStatus",
+        params: [did: doc["id"]]
+      ]
+      |> Guard.request(cap: Guard.cap(:document), trusted: trusted?)
+      |> repo_status()
+    else
+      _ -> "unknown"
     end
   end
+
+  # This account's own PDS, as an origin; nil without a session.
+  defp own_pds(%_{} = session) do
+    case Session.service_url(session) do
+      url when is_binary(url) -> GroupHosts.origin(url)
+      _ -> nil
+    end
+  end
+
+  defp own_pds(_session), do: nil
+
+  defp repo_status({:ok, %{status: 200, body: %{"active" => true}}}), do: "active"
+
+  defp repo_status({:ok, %{status: 200, body: %{"active" => false, "status" => s}}})
+       when s in ["deactivated", "takendown", "suspended"],
+       do: s
+
+  defp repo_status({:ok, %{status: 200, body: %{"active" => false}}}), do: "deactivated"
+
+  defp repo_status({:ok, %{status: status, body: body}}) when status in 400..499 do
+    said = if is_map(body), do: "#{body["error"]} #{body["message"]}", else: ""
+    if String.contains?(said, "RepoNotFound"), do: "deleted", else: "unknown"
+  end
+
+  defp repo_status(_answer), do: "unknown"
 
   # The account's PDS and its repository's signing key (a did:key), from its
   # DID document.

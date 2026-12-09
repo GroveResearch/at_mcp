@@ -124,3 +124,69 @@ test("a signing key that isn't a point on its curve is unreadable, never a proof
   }
   assert.equal(fetched, 0)
 })
+
+// record.verify reaches the PDS a principal's DID document names, which
+// anyone can write: the helper sends it through the guard, so a private
+// address is refused before any connection, as a refusal naming the host.
+test("record.verify refuses a PDS at an address that isn't public, with no connection made", async () => {
+  const { Helper } = await import('../src/main.ts')
+  const { mkdtemp } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { createServer } = await import('node:net')
+  // A listener on loopback: any connection the guard let through lands here.
+  let connections = 0
+  const server = createServer((socket) => {
+    connections++
+    socket.destroy()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  try {
+    const helper = new Helper(() => {})
+    const stateDir = await mkdtemp(join(tmpdir(), 'spaces-records-'))
+    helper.init({ stateDir, userAgent: 'at_mcp/9.9.9', plcDirectoryUrl: 'https://plc.example' } as never)
+
+    for (const pds of [`https://127.0.0.1:${port}`, `https://[::ffff:127.0.0.1]:${port}`, 'https://10.0.0.5:8443']) {
+      const out = JSON.parse(
+        (await helper.handle(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'record.verify', params: { ...args(VALID_KEY), pds } }),
+        ))!,
+      )
+      assert.equal(out.error?.data?.code, 'host_refused', pds)
+      assert.equal(out.error?.data?.class, 'refused', pds)
+    }
+    assert.equal(connections, 0)
+  } finally {
+    server.close()
+  }
+})
+
+// Before init there is no guard, so record.verify sends nothing at all.
+test('record.verify before init fails closed, with no connection made', async () => {
+  const { Helper } = await import('../src/main.ts')
+  const { createServer } = await import('node:net')
+  let connections = 0
+  const server = createServer((socket) => {
+    connections++
+    socket.destroy()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  try {
+    const out = JSON.parse(
+      (await new Helper(() => {}).handle(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'record.verify',
+          params: { ...args(VALID_KEY), pds: `https://127.0.0.1:${port}` },
+        }),
+      ))!,
+    )
+    assert.ok(out.error, 'refused')
+    assert.equal(connections, 0)
+  } finally {
+    server.close()
+  }
+})

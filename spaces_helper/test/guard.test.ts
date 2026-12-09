@@ -163,3 +163,22 @@ test("a refusal wrapped by a library's fetch error is still classified as the re
   assert.equal(out.data.class, 'refused')
   assert.equal(out.data.code, 'host_refused')
 })
+
+// A literal IPv6 host isn't looked up, so it is judged as written: the
+// IPv4-compatible form of a private address is that private address.
+test('a literal IPv4-compatible or other non-public IPv6 host is refused, with nothing sent', async () => {
+  let sent = 0
+  const counting = (async () => {
+    sent++
+    return new Response('', { status: 200 })
+  }) as unknown as typeof globalThis.fetch
+  const fetch = guardedFetch(counting)
+  for (const url of ['https://[::7f00:1]/x', 'https://[::a9fe:a9fe]/x', 'https://[::a00:5]:8443/x', 'https://[2001:db8::1]/x', 'https://[fc00::1]/x']) {
+    await assert.rejects(fetch(url), (err: Error & { code?: string }) => err.code === 'host_refused', url)
+  }
+  assert.equal(sent, 0)
+  const { publicAddress } = await import('../src/guard.ts')
+  assert.equal(publicAddress('2606:4700::1111'), true)
+  assert.equal(publicAddress('::808:808'), true)
+  assert.equal(publicAddress('::ffff:10.0.0.1'), false)
+})
