@@ -138,7 +138,9 @@ defmodule AtMcp.Spaces.Guard do
   # one for good.
   @pools 32
 
-  defp pool_used(connect_options, inet6?) do
+  @doc false
+  # Public for a test.
+  def pool_used(connect_options, inet6?) do
     name = AtMcp.HTTPPool.pool_name(%{connect_options: connect_options, inet6: inet6?})
 
     table = AtMcp.Spaces.GroupHosts
@@ -149,7 +151,10 @@ defmodule AtMcp.Spaces.Guard do
       [stale, _] = Enum.min_by(pools, fn [_name, at] -> at end)
       :ets.delete(table, {:pool, stale})
 
-      case Process.whereis(stale) do
+      # Finch registers the pool's supervisor (the child under Req.FinchSupervisor) as
+      # `<name>.Supervisor`; `<name>` itself is its Registry, which
+      # terminate_child doesn't know.
+      case Process.whereis(Module.concat(stale, "Supervisor")) do
         nil -> :ok
         pid -> DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
       end

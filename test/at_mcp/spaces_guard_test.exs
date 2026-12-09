@@ -221,6 +221,43 @@ defmodule AtMcp.SpacesGuardTest do
     _ = ctx
   end
 
+  # Each pinned name gets a pool of its own (AtMcp.HTTPPool's, as
+  # UserAgent.install makes it Req's adapter); past 32, the least recently
+  # used is stopped, so names DID documents make up don't each keep one.
+  test "at most 32 pinned pools are kept: past that, the least recently used one stops", ctx do
+    table = AtMcp.Spaces.GroupHosts
+    :ets.match_delete(table, {{:pool, :_}, :_, :pool})
+
+    supervisors =
+      for i <- 1..33 do
+        connect_options = [timeout: 5_000, hostname: "pool#{i}.test"]
+
+        {:ok, %{status: 200}} =
+          Req.get(ctx.url <> "/ok",
+            adapter: AtMcp.HTTPPool,
+            connect_options: connect_options,
+            inet6: false,
+            retry: false
+          )
+
+        :ok = Guard.pool_used(connect_options, false)
+
+        %{connect_options: connect_options, inet6: false}
+        |> AtMcp.HTTPPool.pool_name()
+        |> Module.concat("Supervisor")
+      end
+
+    assert Guard.pools() == 32
+    refute Process.whereis(hd(supervisors))
+    assert Enum.all?(tl(supervisors), &Process.whereis/1)
+
+    on_exit(fn ->
+      for sup <- supervisors,
+          pid = Process.whereis(sup),
+          do: DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
+    end)
+  end
+
   test "over https, the pinned address is verified against the host's name, not the address" do
     Application.put_env(:at_mcp, :spaces_allow_http, true)
     {:ok, _} = Application.ensure_all_started(:ssl)
