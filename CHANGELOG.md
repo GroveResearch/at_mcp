@@ -10,8 +10,7 @@ itself.
 - **The macOS download carries the Spaces helper.** No `macos-arm64`
   tarball before 0.5.4 had `lib/at_mcp-*/priv/spaces_helper/` (checked back
   to 0.4.0), so on a Mac every Spaces call (key sign-in, group feeds,
-  invites, notices, requests) failed; it showed from 0.5.1, when key
-  sign-in came to depend on it. The Linux tarballs were complete. The macOS build now builds the helper, and the
+  invites, notices, requests) failed. The Linux tarballs were complete. The macOS build now builds the helper, and the
   release check refuses any tarball without `at_mcp-spaces.mjs` and its
   license notices.
 
