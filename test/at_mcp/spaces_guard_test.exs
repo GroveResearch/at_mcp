@@ -227,6 +227,19 @@ defmodule AtMcp.SpacesGuardTest do
   test "at most 32 pinned pools are kept: past that, the least recently used one stops", ctx do
     table = AtMcp.Spaces.GroupHosts
     :ets.match_delete(table, {{:pool, :_}, :_, :pool})
+    names = for i <- 1..33, do: [timeout: 5_000, hostname: "pool#{i}.test"]
+
+    on_exit(fn ->
+      :ets.match_delete(table, {{:pool, :_}, :_, :pool})
+
+      for connect_options <- names,
+          pid =
+            %{connect_options: connect_options, inet6: false}
+            |> AtMcp.HTTPPool.pool_name()
+            |> Module.concat("Supervisor")
+            |> Process.whereis(),
+          do: DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
+    end)
 
     supervisors =
       for i <- 1..33 do
@@ -250,12 +263,6 @@ defmodule AtMcp.SpacesGuardTest do
     assert Guard.pools() == 32
     refute Process.whereis(hd(supervisors))
     assert Enum.all?(tl(supervisors), &Process.whereis/1)
-
-    on_exit(fn ->
-      for sup <- supervisors,
-          pid = Process.whereis(sup),
-          do: DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
-    end)
   end
 
   test "over https, the pinned address is verified against the host's name, not the address" do

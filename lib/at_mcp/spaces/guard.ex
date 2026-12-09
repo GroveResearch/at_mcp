@@ -32,6 +32,7 @@ defmodule AtMcp.Spaces.Guard do
   """
 
   alias AtMcp.Effects.Failure
+  require Logger
 
   @connect_timeout 5_000
   @total_timeout 10_000
@@ -117,8 +118,10 @@ defmodule AtMcp.Spaces.Guard do
         end
       )
 
-    result = Req.request(req_options)
+    # Marked used before the request, so the pool in use is the most
+    # recent and the cap stops another (`pool_used/2`).
     if connect.address != uri.host, do: pool_used(connect_options, inet6?)
+    result = Req.request(req_options)
 
     case result do
       {:ok, %Req.Response{} = resp} ->
@@ -154,9 +157,9 @@ defmodule AtMcp.Spaces.Guard do
       # Finch registers the pool's supervisor (the child under Req.FinchSupervisor) as
       # `<name>.Supervisor`; `<name>` itself is its Registry, which
       # terminate_child doesn't know.
-      case Process.whereis(Module.concat(stale, "Supervisor")) do
-        nil -> :ok
-        pid -> DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid)
+      with pid when is_pid(pid) <- Process.whereis(Module.concat(stale, "Supervisor")),
+           {:error, reason} <- DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid) do
+        Logger.warning("the connection pool #{inspect(stale)} wasn't stopped: #{inspect(reason)}")
       end
     end
 
