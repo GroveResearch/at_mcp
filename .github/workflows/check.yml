@@ -682,9 +682,9 @@ jobs:
 
       - run: mix deps.get
 
-      # The Spaces helper, as in release: without it the Mac tarball shipped
-      # no priv/spaces_helper/, and key sign-in failed on every Mac (0.5.1 to
-      # 0.5.3). release_executables_check.sh now refuses a release without it.
+      # The Spaces helper, as in release: without it no Mac tarball before
+      # 0.5.4 shipped priv/spaces_helper/, and Spaces (key sign-in among it)
+      # failed on every Mac. release_executables_check.sh now refuses a release without it.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
