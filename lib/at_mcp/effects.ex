@@ -4302,14 +4302,23 @@ defmodule AtMcp.Effects do
     ended = if how == :start, do: ["key_refused", "AgentStopped"], else: ["AgentStopped"]
 
     # Only a stop's hold: a start doesn't bring a refused app password back.
+    # Ended, not forgotten: its length stays, so a sign-in refused again
+    # soon after still doubles it (a listing that disagrees with the
+    # sign-in can't keep it at 30 s).
+    now = System.monotonic_time(:millisecond)
+
     sign_in_hold =
       case state.sign_in_hold do
-        {failure, _, _} = held -> if AtMcp.StopSaid.stopped?(failure), do: nil, else: held
-        nil -> nil
+        {failure, _, hold} = held ->
+          if AtMcp.StopSaid.stopped?(failure), do: {failure, now - hold, hold}, else: held
+
+        nil ->
+          nil
       end
 
     if bound == did and
-         not (key_refused == state.key_refused and sign_in_hold == state.sign_in_hold),
+         not (key_refused == state.key_refused and sign_in_hold == state.sign_in_hold and
+                state.stopped not in ended),
        do:
          {:noreply,
           %{
@@ -4667,13 +4676,25 @@ defmodule AtMcp.Effects do
   defp session_work(state, work, {from, style} = waiter) do
     case not priority?(work) && holding(state) do
       %AtMcp.Effects.Failure{} = failure ->
-        GenServer.reply(from, session_answer(state, {:error, failure}, style))
+        GenServer.reply(from, session_answer(state, {:error, said_held(state, failure)}, style))
         state
 
       _ ->
         start_session_work(state, work, waiter)
     end
   end
+
+  # A password the PDS refused because the agent is stopped (its stop ends
+  # app passwords, and createSession says only "Invalid identifier or
+  # password"): held calls say the stop a call saw, with who and when.
+  defp said_held(
+         %{stopped: "AgentStopped", stopped_failure: %AtMcp.Effects.Failure{} = stop},
+         held
+       ) do
+    if AtMcp.StopSaid.stopped?(held), do: held, else: stop
+  end
+
+  defp said_held(_state, held), do: held
 
   defp holding(state) do
     now = System.monotonic_time(:millisecond)
@@ -4833,7 +4854,7 @@ defmodule AtMcp.Effects do
            {:error, {:login_failed, {:exit, reason}}}}
       end
 
-    state = state |> note_stopped(answer) |> note_sign_in_hold(answer)
+    state = state |> note_stopped(answer) |> note_sign_in_hold(answer, work)
     for {from, style} <- waiters, do: GenServer.reply(from, session_answer(state, answer, style))
     state
   end
@@ -4870,15 +4891,21 @@ defmodule AtMcp.Effects do
   # A sign-in the PDS answered with the account's stop, or a saved app
   # password it refused: no sign-in again for a while (`sign_in_hold`), the
   # hold doubling each time it is refused again.
-  defp note_sign_in_hold(state, {:error, %AtMcp.Effects.Failure{} = failure}) do
+  # Not a password its operator typed for this login (`login/2` with
+  # `:password`): their typo holds off nothing.
+  defp note_sign_in_hold(state, {:error, %AtMcp.Effects.Failure{} = failure}, work) do
     cond do
       AtMcp.StopSaid.stopped?(failure) -> hold_sign_in(state, failure)
+      typed_password?(work) -> state
       password_refused_here?(state, failure) -> hold_sign_in(state, failure)
       true -> state
     end
   end
 
-  defp note_sign_in_hold(state, _answer), do: state
+  defp note_sign_in_hold(state, _answer, _work), do: state
+
+  defp typed_password?({:login, opts}), do: Keyword.has_key?(opts, :password)
+  defp typed_password?(_work), do: false
 
   defp password_refused_here?(%{credentials: %{password: p} = c}, failure) when is_binary(p),
     do: not is_binary(Map.get(c, :key_file)) and password_refused?(failure)

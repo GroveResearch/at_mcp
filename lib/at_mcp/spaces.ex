@@ -9300,8 +9300,9 @@ defmodule AtMcp.Spaces do
         end
 
       # An agent listed active is started: its runtime here, if it runs
-      # here, stops holding off its sign-ins (#524). Not one merely listed
-      # with no stop (a PDS before the agent model, or one deactivated).
+      # here, ends a stop's hold on its sign-ins (#524), keeping the hold's
+      # length so a listing that disagrees with the sign-in can't keep it
+      # short. Not a stopped, deactivated or taken-down one.
       for %{did: did, state: "active"} <- views, do: AtMcp.Effects.started(did, :listed)
 
       by_principal = Enum.group_by(views, & &1.principal)

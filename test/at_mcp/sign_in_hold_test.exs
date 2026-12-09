@@ -30,15 +30,32 @@ defmodule AtMcp.SignInHoldTest do
       end
     end
 
-    def refresh(session), do: {:ok, session}
+    def refresh(session) do
+      case Application.get_env(:at_mcp, :sign_in_hold_test_refresh) do
+        {:error, _} = refused -> refused
+        _ -> {:ok, session}
+      end
+    end
+
     def requires_credentials?, do: true
 
-    def get_profile(session, actor), do: {:ok, %{did: session.did, handle: actor}}
+    def get_profile(session, actor) do
+      case Application.get_env(:at_mcp, :sign_in_hold_test_call) do
+        {:error, _} = refused -> refused
+        _ -> {:ok, %{did: session.did, handle: actor}}
+      end
+    end
   end
 
   setup do
     saved =
-      for key <- [:sign_in_hold_test_owner, :sign_in_hold_test_answer, :key_refused_hold_ms],
+      for key <- [
+            :sign_in_hold_test_owner,
+            :sign_in_hold_test_answer,
+            :key_refused_hold_ms,
+            :sign_in_hold_test_call,
+            :sign_in_hold_test_refresh
+          ],
           do: {key, Application.fetch_env(:at_mcp, key)}
 
     Application.put_env(:at_mcp, :sign_in_hold_test_owner, self())
@@ -173,22 +190,22 @@ defmodule AtMcp.SignInHoldTest do
   end
 
   test "a hold refused again long after it ended starts over, as RouteHold does" do
-    Application.put_env(:at_mcp, :key_refused_hold_ms, 100)
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 300)
     answer(password_refused())
     effects = owner(password: "saved-app-password")
 
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
-    Process.sleep(110)
-    # Refused again just after: doubled, to 200 ms.
+    Process.sleep(350)
+    # Refused again just after: doubled, to 600 ms.
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
     assert [_, _] = logins()
 
-    # Refused again long after that ended: back to 100 ms, so a call 120 ms
-    # later signs in (doubling would have held it for 400).
-    Process.sleep(450)
+    # Refused again long after that ended: back to 300 ms, so a call 350 ms
+    # later signs in (doubling would have held it for 1200).
+    Process.sleep(1_300)
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
     assert [_] = logins()
-    Process.sleep(120)
+    Process.sleep(350)
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
     assert [_] = logins()
   end
@@ -201,6 +218,67 @@ defmodule AtMcp.SignInHoldTest do
     assert_receive {:"$gen_cast", {:started, @did, :listed}}
     assert :ok = AtMcp.Effects.started(@did)
     assert_receive {:"$gen_cast", {:started, @did, :start}}
+  end
+
+  # Story 501's case: the PDS answers a stopped agent's call AgentStopped,
+  # and its createSession only "Invalid identifier or password" (the stop
+  # ended the app password).
+  test "a stopped agent whose app password is then refused: held calls say the stop, with who and when" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+    Application.put_env(:at_mcp, :sign_in_hold_test_call, stopped())
+
+    Application.put_env(
+      :at_mcp,
+      :sign_in_hold_test_refresh,
+      {:error, Failure.new(:auth_refused, status: 400, detail: "ExpiredToken")}
+    )
+
+    answer(password_refused())
+
+    effects =
+      owner(
+        password: "saved-app-password",
+        backend_state: %{did: @did},
+        logged_in: true
+      )
+
+    # The call's stop, its recovery's one sign-in with the password, refused.
+    assert {:error, %Failure{detail: "AgentStopped"}} = AtMcp.Effects.get_profile(effects, "me")
+    assert [%{password: "saved-app-password"}] = logins()
+
+    # Held: nothing sent, and the stop said, not the password's refusal.
+    for _ <- 1..3 do
+      assert {:error, %Failure{detail: "AgentStopped", message: m}} =
+               AtMcp.Effects.get_profile(effects, "me")
+
+      assert m =~ "stopped by did:plc:principal since 2026-12-08T19:21:41.980Z"
+    end
+
+    assert logins() == []
+
+    # A listing showing it active ends a stop's hold, never a refused
+    # password's: the password the stop ended isn't tried again.
+    GenServer.cast(effects, {:started, @did, :listed})
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert logins() == []
+  end
+
+  test "an operator's wrong password, typed for a login, holds off nothing" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+    answer(password_refused())
+    effects = owner(password: "saved-app-password")
+
+    assert {:error, _} =
+             GenServer.call(
+               effects,
+               {:login, [handle: "hold.delve.town", password: "typo", priority: true]}
+             )
+
+    assert [%{password: "typo"}] = logins()
+
+    answer(:works)
+    assert {:ok, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [%{password: "saved-app-password"}] = logins()
   end
 
   test "an operator's login (start, reconnect, reload) isn't held" do
@@ -218,7 +296,7 @@ defmodule AtMcp.SignInHoldTest do
   end
 
   test "a refused app password backs off, doubling: repeated sign-ins are spaced by the hold" do
-    Application.put_env(:at_mcp, :key_refused_hold_ms, 150)
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 400)
     answer(password_refused())
     effects = owner(password: "saved-app-password")
 
@@ -233,15 +311,15 @@ defmodule AtMcp.SignInHoldTest do
     assert logins() == []
 
     # After it: one try, refused again, and the hold doubles.
-    Process.sleep(170)
+    Process.sleep(450)
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
     assert [_] = logins()
 
-    Process.sleep(170)
+    Process.sleep(400)
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
-    assert logins() == [], "the second hold is 300 ms: not yet over"
+    assert logins() == [], "the second hold is 800 ms: not yet over"
 
-    Process.sleep(160)
+    Process.sleep(450)
     assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
     assert [_] = logins()
   end

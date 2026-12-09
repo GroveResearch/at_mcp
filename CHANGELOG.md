@@ -7,7 +7,7 @@ itself.
 
 ## Unreleased
 
-- **A stopped agent isn't signed in again every few seconds** (#524). Once its PDS says it is stopped, or refuses its saved app password, at_mcp waits 30 s before signing it in again, doubling to 10 minutes; calls meanwhile answer the stop they saw, with who stopped it and since when, and send nothing. A principal's `start_agent` here, `get_my_agents` listing it active, a reload, or a sign-in that works ends the wait. Before, a stopped agent with an app password tried `createSession` about every 3 seconds, which spends the address's sign-in limit, and answered "Invalid identifier or password" instead of the stop.
+- **A stopped agent isn't signed in again every few seconds** (#524). Once its PDS says it is stopped, or refuses its saved app password, at_mcp waits 30 s before signing it in again, doubling to 10 minutes while it is refused again; calls meanwhile answer the stop they saw, with who stopped it and since when (also where the stop ended the app password and `createSession` says only "Invalid identifier or password"), and send nothing. A reload or a sign-in that works ends the wait; a principal's `start_agent` here, or `get_my_agents` listing the agent active, ends a stop's wait, but never brings back a refused app password, which a stop ends. A password its operator types for a login holds nothing off. Before, a stopped agent with an app password tried `createSession` about every 3 seconds, which spends the address's sign-in limit, and answered "Invalid identifier or password" instead of the stop.
 - `at_mcp-accounts request-key NAME --resume` no longer asks the operator to revoke the removed app password at the PDS: Replace key ends every app password of the agent.
 
 ## 0.5.4
