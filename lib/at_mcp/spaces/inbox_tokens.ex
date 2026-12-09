@@ -139,8 +139,11 @@ defmodule AtMcp.Spaces.InboxTokens do
   @impl true
   def handle_info(:vouch, state) do
     Process.send_after(self(), :vouch, state.every)
-    {last, state} = vouch_all(state)
-    {:noreply, %{state | last: last}}
+
+    safely(state, :vouch, fn ->
+      {last, state} = vouch_all(state)
+      {:noreply, %{state | last: last}}
+    end)
   end
 
   # A session established anew for an account with no inbox yet (its first
@@ -151,6 +154,37 @@ defmodule AtMcp.Spaces.InboxTokens do
   # for again each second, a few times. Only accounts with no inbox yet are
   # asked their DID here; the list of running accounts is read each try.
   def handle_info({:inbox_now, did, tries}, state) do
+    safely(state, :inbox_now, fn -> inbox_now(did, tries, state) end)
+  end
+
+  # One account's inbox, tried again after a failure, until it exists. Only
+  # the retry still due counts: one whose timer was cancelled after it fired
+  # (a new session tried at once) or that an attempt since replaced is
+  # dropped, so no account ever has two retries running.
+  def handle_info({:prepare, id, tag}, state) do
+    safely(state, :prepare, fn -> prepare_due(id, tag, state) end)
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # A step that raises (the state folder gone or unwritable, say) is
+  # logged and dropped, and the state kept: the next pass, 100 s on, tries
+  # again. Crashing instead would restart this process at once, retry the
+  # same step, and crash again, until the application's supervisor gave up
+  # and stopped every account with it.
+  defp safely(state, step, fun) do
+    fun.()
+  rescue
+    error ->
+      Logger.warning(
+        "AtMcp inbox tokens: #{step} skipped, tried again at the next pass: " <>
+          Exception.message(error)
+      )
+
+      {:noreply, state}
+  end
+
+  defp inbox_now(did, tries, state) do
     found =
       on?() &&
         Enum.find(accounts(state), fn {id, e} ->
@@ -169,11 +203,7 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  # One account's inbox, tried again after a failure, until it exists. Only
-  # the retry still due counts: one whose timer was cancelled after it fired
-  # (a new session tried at once) or that an attempt since replaced is
-  # dropped, so no account ever has two retries running.
-  def handle_info({:prepare, id, tag}, state) do
+  defp prepare_due(id, tag, state) do
     case state.retries[id] do
       %{tag: ^tag} ->
         state = %{state | retries: Map.update!(state.retries, id, &%{&1 | timer: nil, tag: nil})}
@@ -187,8 +217,6 @@ defmodule AtMcp.Spaces.InboxTokens do
         {:noreply, state}
     end
   end
-
-  def handle_info(_other, state), do: {:noreply, state}
 
   @doc "Whether AtMcp keeps the AppView reading inboxes: town spaces and Spaces on."
   def on? do
@@ -549,11 +577,22 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp accounts(_state), do: running()
 
   defp running do
-    for id <- AtMcp.Identities.list_ids(),
-        effects = AtMcp.Identity.effects_name(id),
-        effects != nil,
+    for(
+      id <- AtMcp.Identities.list_ids(),
+      effects = AtMcp.Identity.effects_name(id),
+      effects != nil,
+      do: {id, effects}
+    )
+    |> with_key_or_sign_in()
+  end
+
+  @doc false
+  # Of `accounts` (`[{id, effects}]`), those with a login key or a browser
+  # sign-in: the ones a pass works for. Public for a test.
+  def with_key_or_sign_in(accounts) do
+    for {_id, effects} = account <- accounts,
         key?(effects) or signed_in?(effects),
-        do: {id, effects}
+        do: account
   end
 
   # An account with no login key, signed in in a browser
@@ -644,6 +683,15 @@ defmodule AtMcp.Spaces.InboxTokens do
       did when is_binary(did) -> AtMcp.Spaces.Login.key?(did)
       _ -> false
     end
+  rescue
+    # The keys folder can't be made or read (gone, or a file in its place):
+    # this account has no key to use now; the others still get their pass.
+    error ->
+      Logger.warning(
+        "AtMcp inbox tokens: a login key can't be read: " <> Exception.message(error)
+      )
+
+      false
   catch
     :exit, _ -> false
   end
