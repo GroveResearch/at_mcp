@@ -149,7 +149,7 @@ defmodule AtMcp.HTTPPoolTest do
     assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool, inet6: false)
   end
 
-  test "Finch pool options under :finch get the cap; a named pool is left as it is" do
+  test "Finch pool options under :finch get the cap" do
     Application.put_env(:at_mcp, :http_conn_max_idle_ms, 200)
     url = server(:silent)
     assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool, finch: [pool_timeout: 1_000])
