@@ -438,8 +438,9 @@ taken down), or its signing key is in a form at_mcp doesn't read.
 The first time an agent's notes are placed, a principal listed before the
 first confirmed one whose repository can't be read now is waited for, so
 that every machine running the agent chooses the same one: notes wait
-(`principal_unavailable`, naming it) for at most an hour, then go under the
-first confirmed principal. Taking that principal off the identity ends the
+(`principal_unavailable`, naming it) for at most an hour of the running
+at_mcp (a restart starts the hour again), then go under the first confirmed
+principal. Taking that principal off the identity ends the
 wait.
 
 ## What you hear from a group
