@@ -156,7 +156,11 @@ export class Helper {
     'oauth.approveFor': async (p) => this.#o.approveFor(p as never),
     // An outside app's sign-in as the account: what it asks, then approving it.
     // The PDS a principal's DID document names: anyone's address, so guarded.
-    'record.verify': async (p) => verifiedRecord(p as never, this.allowHttp, this.guarded),
+    'record.verify': async (p) => {
+      // Never unguarded: before init there is no guard, so nothing is sent.
+      if (!this.guarded) throw new Error('not initialized')
+      return verifiedRecord(p as never, this.allowHttp, this.guarded)
+    },
     'scope.readOnlySpaces': async (p) =>
       readOnlySpaces(String(p.scope ?? ''), (p.types as string[]) ?? [], p.authority as string | undefined),
     'oauth.previewApp': async (p) => this.#o.previewApp(p as never),

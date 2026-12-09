@@ -189,4 +189,60 @@ defmodule AtMcp.DidDocumentGuardTest do
     assert AtMcp.Spaces.account_state(nil, doc) == "active"
     assert_received {:request, "/xrpc/com.atproto.sync.getRepoStatus"}
   end
+
+  test "a did:plc whose identifier isn't one is refused, with nothing sent to the trusted directory" do
+    for did <- [
+          "did:plc:aaaa%2F..%2Fadmin",
+          "did:plc:../../admin",
+          "did:plc:AAAAAAAAAAAAAAAAAAAAAAAA"
+        ] do
+      assert {:error, %Failure{detail: :host_refused}} = Actors.did_document(did), did
+    end
+
+    refute_received {:request, _}
+  end
+
+  test "a principal's handle is looked up through the guard: its document and PDS can't point at a private address",
+       ctx do
+    alias AtMcp.MCP.PrincipalName
+
+    # A did:web on loopback, and one whose decoded tail smuggles a path and
+    # query: refused, with nothing sent.
+    for did <- [
+          "did:web:localhost%3A#{ctx.port}",
+          "did:web:localhost%3A#{ctx.port}%2Finternal%2Fadmin%3Fx%3D"
+        ] do
+      assert PrincipalName.lookup(did, &PrincipalName.get_json/1) == nil
+    end
+
+    refute_received {:request, _}
+
+    # A did:plc from the trusted directory whose document names a PDS on
+    # loopback: the directory is asked, the PDS never is.
+    principal = "did:plc:dddddddddddddddddddddddd"
+
+    Application.put_env(:at_mcp, :did_guard_test_docs, %{
+      principal => %{
+        id: principal,
+        alsoKnownAs: ["at://maya.test"],
+        service: [
+          %{
+            id: "#atproto_pds",
+            type: "AtprotoPersonalDataServer",
+            serviceEndpoint: ctx.url <> "/bounce"
+          }
+        ]
+      }
+    })
+
+    assert PrincipalName.lookup(principal, &PrincipalName.get_json/1) == nil
+    assert_received {:request, "/plc/" <> ^principal}
+    refute_received {:request, _}
+
+    # The same, on a lane whose override allows loopback: the PDS is asked.
+    Application.put_env(:at_mcp, :spaces_allow_http, true)
+    assert PrincipalName.lookup(principal, &PrincipalName.get_json/1) == nil
+    assert_received {:request, "/plc/" <> ^principal}
+    assert_received {:request, "/bounce/xrpc/com.atproto.identity.resolveHandle"}
+  end
 end

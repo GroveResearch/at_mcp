@@ -35,7 +35,7 @@ defmodule AtMcp.MCP.PrincipalName do
   principal's handle doesn't resolve, and `agent_paused` is said exactly
   then: the handle verified while the account was active still names them.
   """
-  def named(did, principal, get_json \\ &AtMcp.Pairing.get_json/1) do
+  def named(did, principal, get_json \\ &get_json/1) do
     case cached(principal, get_json) do
       {handle, verified_at} when is_binary(handle) ->
         # Kept for this account with the time it was verified (the lookup's
@@ -114,6 +114,35 @@ defmodule AtMcp.MCP.PrincipalName do
       handle
     else
       _ -> nil
+    end
+  end
+
+  @doc false
+  # A JSON GET for the lookup, through the guard (`AtMcp.Spaces.Guard`):
+  # the principal's DID document, and the PDS it names, are whatever the
+  # principal writes, so each host gets the full guard (https, public
+  # addresses only, no redirect followed). The PLC directory is the
+  # operator's, trusted by name. Answers as `AtMcp.Pairing.get_json/1`
+  # does, which stays the operator's CLI's.
+  def get_json(url) do
+    # Trusted only for a did:plc's document there: a did:web, or a PDS a
+    # document names, on the directory's own host gets the full guard too.
+    plc = String.trim_trailing(AtMcp.Network.plc_url(), "/") <> "/"
+
+    trusted? =
+      case String.split_at(url, String.length(plc)) do
+        {^plc, did} -> Regex.match?(~r/\Adid:plc:[a-z2-7]{24}\z/, did)
+        _ -> false
+      end
+
+    case AtMcp.Spaces.Guard.request([method: :get, url: url],
+           cap: AtMcp.Spaces.Guard.cap(:document),
+           trusted: trusted?
+         ) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) -> Jason.decode(body)
+      {:ok, %{status: 200, body: body}} -> {:ok, body}
+      {:ok, %{status: status}} -> {:error, {:http, status}}
+      {:error, reason} -> {:error, reason}
     end
   end
 

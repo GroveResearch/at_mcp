@@ -161,3 +161,32 @@ test("record.verify refuses a PDS at an address that isn't public, with no conne
     server.close()
   }
 })
+
+// Before init there is no guard, so record.verify sends nothing at all.
+test('record.verify before init fails closed, with no connection made', async () => {
+  const { Helper } = await import('../src/main.ts')
+  const { createServer } = await import('node:net')
+  let connections = 0
+  const server = createServer((socket) => {
+    connections++
+    socket.destroy()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  try {
+    const out = JSON.parse(
+      (await new Helper(() => {}).handle(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'record.verify',
+          params: { ...args(VALID_KEY), pds: `https://127.0.0.1:${port}` },
+        }),
+      ))!,
+    )
+    assert.ok(out.error, 'refused')
+    assert.equal(connections, 0)
+  } finally {
+    server.close()
+  }
+})

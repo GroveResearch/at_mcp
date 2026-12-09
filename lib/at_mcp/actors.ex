@@ -123,7 +123,7 @@ defmodule AtMcp.Actors do
          Failure.new(:refused,
            detail: :host_refused,
            message:
-             "at_mcp doesn't fetch #{did}'s document: its host or path isn't one a did:web can name."
+             "at_mcp doesn't fetch #{did}'s document: it doesn't name a directory or host at_mcp can ask (a did:plc's identifier, or a did:web's host and path, isn't one)."
          )}
 
       {url, trusted?} ->
@@ -174,12 +174,20 @@ defmodule AtMcp.Actors do
       {:error, %{reason: :nxdomain}} ->
         no_host(did)
 
-      # A host the guard refused (not https, not public) or an answer past
-      # its cap: said as the guard says it, and never as a DID that isn't
+      # A host the guard refused (not https, not public), before anything
+      # was sent: said as the guard says it, and never as a DID that isn't
       # registered.
-      {:error, %Failure{detail: detail} = refused}
-      when detail in [:host_refused, :answer_too_large] ->
+      {:error, %Failure{detail: :host_refused} = refused} ->
         {:error, refused}
+
+      # Sent, and answered with more than a DID document can be: couldn't
+      # check, not refused before sending.
+      {:error, %Failure{detail: :answer_too_large}} ->
+        {:error,
+         unchecked(
+           did,
+           "its document was larger than at_mcp reads (#{div(AtMcp.Spaces.Guard.cap(:document), 1024)} KiB)"
+         )}
 
       {:error, _reason} ->
         {:error, unchecked(did, answered(nil))}
@@ -189,8 +197,13 @@ defmodule AtMcp.Actors do
   defp no_host("did:web:" <> _ = did), do: {:error, no_such_did(did)}
   defp no_host(did), do: {:error, unchecked(did, "its directory's address doesn't resolve")}
 
-  defp directory_url("did:plc:" <> _ = did),
-    do: {String.trim_trailing(AtMcp.Network.plc_url(), "/") <> "/" <> did, true}
+  # A did:plc is checked for its form here too, whatever its caller did: the
+  # directory is trusted, so nothing but an identifier goes in its path.
+  defp directory_url("did:plc:" <> _ = did) do
+    if Regex.match?(@plc, did),
+      do: {String.trim_trailing(AtMcp.Network.plc_url(), "/") <> "/" <> did, true},
+      else: :malformed
+  end
 
   # did:web: its host (a name, with a port written %3A), then a path of
   # colon-separated segments. Each is percent-decoded once, and must stay

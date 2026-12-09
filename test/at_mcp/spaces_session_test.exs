@@ -3114,6 +3114,11 @@ defmodule AtMcp.SpacesSessionTest do
     previous = Req.default_options()
     Application.put_env(:at_mcp, :spaces_allow_http, true)
 
+    on_exit(fn ->
+      Req.default_options(previous)
+      Application.delete_env(:at_mcp, :spaces_allow_http)
+    end)
+
     Req.default_options(
       Keyword.put(previous, :adapter, fn req ->
         if req.url.host == "127.0.0.1" and req.url.path == "/.well-known/did.json",
