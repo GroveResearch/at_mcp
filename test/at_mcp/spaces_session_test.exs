@@ -3727,6 +3727,7 @@ defmodule AtMcp.SpacesSessionTest do
       # login and log the same line: held until the folder is put back.
       global = Process.whereis(InboxTokens)
       if global, do: :sys.suspend(global)
+      on_exit(fn -> if global && Process.alive?(global), do: :sys.resume(global) end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       file = Path.join(System.tmp_dir!(), "keys-file-#{System.unique_integer([:positive])}")
       File.write!(file, "not a folder")
@@ -3740,12 +3741,12 @@ defmodule AtMcp.SpacesSessionTest do
           {:ok, value} -> Application.put_env(:at_mcp, :keys_dir, value)
           :error -> Application.delete_env(:at_mcp, :keys_dir)
         end
-
-        if global && Process.alive?(global), do: :sys.resume(global)
       end)
 
+      # Other tests' processes run meanwhile and can log the same line: only
+      # this process's lines count (each carries its pid).
       log =
-        ExUnit.CaptureLog.capture_log(fn ->
+        ExUnit.CaptureLog.capture_log([metadata: [:pid]], fn ->
           state =
             InboxTokens.initial(
               running: fn -> InboxTokens.with_key_or_sign_in([{:agent, ctx.effects}]) end
@@ -3757,7 +3758,14 @@ defmodule AtMcp.SpacesSessionTest do
         end)
 
       # Said once while the folder stays unreadable, not at every look.
-      assert length(String.split(log, "a login key can't be read")) == 2
+      mine = "pid=#{:erlang.pid_to_list(self())} "
+
+      said =
+        log
+        |> String.split("\n")
+        |> Enum.count(&(&1 =~ mine and &1 =~ "a login key can't be read"))
+
+      assert said == 1
     end
 
     # Whatever a step raises, the process keeps running, and the next pass
