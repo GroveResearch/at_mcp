@@ -172,9 +172,10 @@ defmodule AtMcp.Spaces.Guard do
     [stale, at] = Enum.min_by(pools, fn [_name, at] -> at end)
 
     if length(pools) > @pools and System.monotonic_time() - at >= pool_min_idle() do
-      # Taken, not deleted: of two callers picking the same pool, only the
-      # one that took its entry stops it.
-      taken = :ets.take(table, {:pool, stale}) != []
+      # Deleted only as it was read, in one step: of two callers picking the
+      # same pool, only one stops it, and none stops a pool marked used
+      # again since it was read.
+      taken = :ets.select_delete(table, [{{{:pool, stale}, at, :pool}, [], [true]}]) == 1
 
       # Finch registers the pool's supervisor (the child under
       # Req.FinchSupervisor) as `<name>.Supervisor`; `<name>` itself is
