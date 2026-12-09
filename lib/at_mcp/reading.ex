@@ -3869,6 +3869,72 @@ defmodule AtMcp.Reading do
     join([header | body(item)] ++ [next, ids(item)], :line)
   end
 
+  # The town AppView's join notifications are about a group's membership
+  # record (`at:space/<group>/org.atgrp.members/...`), with no text: an
+  # approved request names the group as its author, a join to one of the
+  # account's groups (for its admins) names the member who joined.
+  defp notification(%{"reason" => "space-join-approved"} = item, label) do
+    group = member_group(item)
+
+    named =
+      if is_binary(item["author"]) and item["author"] != "handle.invalid", do: who(item)
+
+    header =
+      cat([
+        label,
+        ~L" ",
+        join(
+          [
+            cat([
+              ident(item["reason"]),
+              ~L": the group ",
+              join([named, if(group, do: ident(group))], :space),
+              ~L" let this account in"
+            ]),
+            time(item["indexed_at"]),
+            if(item["is_read"] == false, do: ~L"unread")
+          ],
+          :dot
+        )
+      ])
+
+    next = ~L"Next: get_my_groups lists the group and its feeds; read them with get_space_feed."
+    join([header, next, ids(item)], :line)
+  end
+
+  defp notification(%{"reason" => "space-group-join"} = item, label) do
+    group = member_group(item)
+
+    header =
+      cat([
+        label,
+        ~L" ",
+        join(
+          [
+            join(
+              [
+                ident(item["reason"]),
+                who(item),
+                ~L"joined the group",
+                if(group, do: ident(group))
+              ],
+              :space
+            ),
+            time(item["indexed_at"]),
+            if(item["is_read"] == false, do: ~L"unread")
+          ],
+          :dot
+        )
+      ])
+
+    next =
+      if group,
+        do: cat([~L"Next: get_group_members (group: ", ident(group), ~L") lists its members."]),
+        else: ~L"Next: get_group_members lists the group's members."
+
+    join([header, next, ids(item)], :line)
+  end
+
   defp notification(%{"withheld" => "unknown"} = item, label) do
     join(
       [
@@ -3984,6 +4050,14 @@ defmodule AtMcp.Reading do
   # The group an invite is from: the repo its record sits under in the inbox
   # (`at:space/<me>/org.atgrp.inbox/self/<group>/org.atgrp.invite/<rkey>`),
   # else the notification's author.
+  # The group whose members space a join notification's record is in.
+  defp member_group(item) do
+    case String.split(item["uri"] || "", "/") do
+      ["at:space", "did:" <> _ = group | _] -> group
+      _ -> nil
+    end
+  end
+
   defp invite_group(item) do
     case String.split(item["uri"] || "", "/") do
       ["at:space", _me, "org.atgrp.inbox", _skey, "did:" <> _ = group | _] -> group

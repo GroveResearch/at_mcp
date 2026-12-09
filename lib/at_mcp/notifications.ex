@@ -36,7 +36,9 @@ defmodule AtMcp.Notifications do
   @hold_unknown_us 3_600_000_000
   # The town AppView adds Spaces activity to the same list, under the same
   # seen marker (`space-*`): mentions, replies and posts in an account's
-  # groups, and group invites; and from the account's agent inbox, an agent's
+  # groups, group invites, a request to join a group approved
+  # (`space-join-approved`) and someone joining one of the account's groups
+  # (`space-group-join`); and from the account's agent inbox, an agent's
   # request to it (`agent-request`) and a notice of what a principal did
   # (`agent-notice`).
   @space_reasons [
@@ -44,6 +46,8 @@ defmodule AtMcp.Notifications do
     "space-reply",
     "space-post",
     "space-invite",
+    "space-join-approved",
+    "space-group-join",
     "agent-request",
     "agent-notice"
   ]

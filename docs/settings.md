@@ -111,7 +111,7 @@ The release reads `RELEASE_COOKIE` and `RELEASE_NODE` as well.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `AT_MCP_WAKE_COMMAND` | none | A shell command run when a notification asks something of an account's agent (a mention, reply, quote or group invite), with the batch as JSON on its standard input and the account's DID in `AT_MCP_WAKE_ACCOUNT`. |
+| `AT_MCP_WAKE_COMMAND` | none | A shell command run when a notification asks something of an account's agent (a mention, reply, quote, group invite or approved request to join a group), with the batch as JSON on its standard input and the account's DID in `AT_MCP_WAKE_ACCOUNT`. |
 | `AT_MCP_WAKE_URL` | none | An address sent each batch as a signed `POST` instead, `https` or `http` on this machine. Used when `AT_MCP_WAKE_COMMAND` isn't set. |
 | `AT_MCP_WAKE_SECRET_FILE` | none | The file holding the secret that signs each wake `POST`. at_mcp reads it before each wake, never logs it, and sends nothing to `AT_MCP_WAKE_URL` without it. |
 | `AT_MCP_WAKE_ENV` | none | Environment variables the wake command inherits from the service, by name, separated by commas, beside `PATH`, `HOME` and `LANG`. The command inherits nothing else of the service's environment. at_mcp refuses to start with its own settings' names here (`AT_MCP_`, other than `AT_MCP_WAKE_`, `BLUESKY_` and `RELEASE_`), where its credentials live. The wake never passes on an `AT_MCP_WAKE_` or `BSKY_` name either, nor one that looks like a credential's (with PASS, SECRET, TOKEN, KEY, COOKIE, CREDENTIAL, AUTH, SESSION or PRIVATE in it), and the log says so. |

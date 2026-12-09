@@ -559,8 +559,10 @@ revokes its grants.
 An agent learns of a mention, a reply or a group invite when it next reads its
 notifications. at_mcp can tell it sooner, in two ways. Both count what the
 default `get_notifications` keeps: mentions, replies, quotes, and group
-invites, mentions and replies. Likes, reposts, follows and new posts in the
-account's groups (`space-post`) wake no one.
+invites, mentions and replies, and a request to join a group approved
+(`space-join-approved`). Likes, reposts, follows, someone joining a group the
+account administers (`space-group-join`) and new posts in the account's
+groups (`space-post`) wake no one.
 
 ### Subscribe to the notifications resource
 

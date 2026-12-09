@@ -66,15 +66,17 @@ defmodule AtMcp.WakeTest do
     pid
   end
 
-  test "mentions, replies, quotes and group invites wake an agent, and a group post the AppView answers; likes and reposts don't" do
+  test "mentions, replies, quotes, group invites and approved joins wake an agent, and a group post the AppView answers; likes, reposts and others joining a group don't" do
     did = "did:plc:agent"
 
     # A group post in the notifications is one the AppView answered for a
     # group the account set to all (L40): it wakes, with the rest.
-    for reason <- ~w(mention reply quote space-mention space-reply space-invite space-post),
+    for reason <-
+          ~w(mention reply quote space-mention space-reply space-invite space-join-approved space-post),
         do: assert(Wake.wakes?(event(did, reason, 1)), reason)
 
-    for reason <- ~w(like repost follow),
+    # Someone joining one of the account's groups asks nothing of it.
+    for reason <- ~w(like repost follow space-group-join),
         do: refute(Wake.wakes?(event(did, reason, 1)), reason)
 
     refute Wake.wakes?(%{source: :other, matched_did: did, reason: "mention"})

@@ -118,7 +118,9 @@ defmodule AtMcp.ToolSetTest do
   # (with key_code); full set only: 150,831 on Bluesky with the above.
   # +133 for delete_agent saying a browser-signed account deletes in the
   # app (delete_needs_app): 150,964.
-  @full_bound 151_000
+  # 2026-12-09: +100 for get_notifications' reasons naming the town's join
+  # notifications (space-join-approved, space-group-join): 151,005.
+  @full_bound 151_100
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
