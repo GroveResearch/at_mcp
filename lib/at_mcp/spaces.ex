@@ -869,20 +869,26 @@ defmodule AtMcp.Spaces do
   # The one principal an identity's confirmed ones come to, and the
   # principal whose state space holds its notes on a PDS without agents'
   # own spaces. An agent may have several (`agentFeatures.addPrincipal`);
-  # any one confirmed makes it an agent. Where several are confirmed, the
-  # place of its notes doesn't move between them:
+  # any one confirmed makes it an agent (`automation_label_if_agent/1`).
+  # Where several are confirmed, the place of its notes doesn't move
+  # between them:
   #
   #   * the principal already bound (`AtMcp.Spaces.StateHome`), while it is
   #     among the confirmed ones;
-  #   * otherwise the first confirmed one in `alsoKnownAs` order, a choice
-  #     the identity alone decides, the same on every machine and restart.
+  #   * otherwise the first confirmed one in `alsoKnownAs` order, once every
+  #     principal named before it has answered: so the identity alone
+  #     decides it, and two machines binding afresh bind the same one.
   #
   # Only a confirmed principal (its repository proves the endorsement)
-  # counts: one the identity names without an endorsement changes nothing.
-  # A bound principal still named whose endorsement can't be read now is
-  # not a no: the lookup is unavailable, and the binding holds
-  # (`resolve_principal/3`), so a moment's outage of its repository never
-  # moves the notes to another principal.
+  # counts: one the identity names without an endorsement is never chosen.
+  # What can't be read now isn't a no, and the binding holds through it
+  # (`resolve_principal/3` answers the bound principal): the bound
+  # principal still named whose repository doesn't answer, or, with no
+  # usable binding, one named before the first confirmed. A principal
+  # whose account is gone (its DID deactivated at its directory, or its
+  # repository deactivated, taken down or deleted) or whose key at_mcp
+  # can't read has answered, so it holds nothing: an agent is never pinned
+  # to a principal that will not come back.
   defp principal_from_identity(session, did) do
     case resolve_did_doc(session, did) do
       {:ok, doc} ->
@@ -891,22 +897,33 @@ defmodule AtMcp.Spaces do
         if claimed == [] do
           :none
         else
-          # `Enum.uniq/1` keeps the first of each, so `confirmed` is in
-          # `alsoKnownAs` order.
+          # `Enum.uniq/1` keeps the first of each, so `checked` and
+          # `confirmed` are in `alsoKnownAs` order.
           checked = for p <- Enum.uniq(claimed), do: {p, endorsement(session, p, did)}
           confirmed = for {p, "confirmed"} <- checked, do: p
           bound = AtMcp.Spaces.StateHome.principal(did)
-          bound_status = List.keyfind(checked, bound, 0)
+          # Named, its endorsement unreadable now, its account not gone: it
+          # may answer shortly.
+          waiting = fn p ->
+            match?({_, "unavailable"}, List.keyfind(checked, p, 0)) and
+              not principal_gone?(session, p)
+          end
 
           cond do
-            confirmed != [] and bound in confirmed ->
+            bound in confirmed ->
               {:ok, bound}
 
-            match?({_, s} when s in ["unavailable", "key_unreadable"], bound_status) ->
+            is_binary(bound) and waiting.(bound) ->
               principal_unavailable([bound])
 
             confirmed != [] ->
-              {:ok, hd(confirmed)}
+              first = hd(confirmed)
+              before = for {p, _} <- Enum.take_while(checked, &(elem(&1, 0) != first)), do: p
+
+              case Enum.filter(before, waiting) do
+                [] -> {:ok, hd(confirmed)}
+                unanswered -> principal_unavailable(unanswered)
+              end
 
             Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end) ->
               principal_unavailable(Enum.map(checked, &elem(&1, 0)))
@@ -923,6 +940,16 @@ defmodule AtMcp.Spaces do
 
       _ ->
         principal_unavailable([did])
+    end
+  end
+
+  # Its DID deactivated at its directory, or its repository deactivated,
+  # taken down or deleted (`account_state/1`). A lookup that fails isn't.
+  defp principal_gone?(session, principal) do
+    case resolve_did_doc(session, principal) do
+      {:ok, doc} -> account_state(doc) in ["deactivated", "deleted"]
+      {:error, %Failure{detail: d}} when d in [:did_deactivated, :no_such_did] -> true
+      _ -> false
     end
   end
 
@@ -7741,8 +7768,35 @@ defmodule AtMcp.Spaces do
   """
   def automation_label_if_agent(session) do
     case principal_of(session) do
-      {:ok, _principal} -> ensure_automation_label(session)
-      _ -> {:ok, :not_an_agent}
+      {:ok, _principal} ->
+        ensure_automation_label(session)
+
+      # Which principal holds its notes can wait for one that doesn't
+      # answer now (`principal_from_identity/2`); that it is an agent can't.
+      {:error, %Failure{detail: :principal_unavailable}} ->
+        if any_confirmed_principal?(session),
+          do: ensure_automation_label(session),
+          else: {:ok, :not_an_agent}
+
+      _ ->
+        {:ok, :not_an_agent}
+    end
+  end
+
+  defp any_confirmed_principal?(session) do
+    me = Session.did(session)
+    Enum.any?(claimed_principals(session), &(endorsement(session, &1, me) == "confirmed"))
+  end
+
+  # The principals this account's identity names (agent-of), in order; none
+  # when it can't be read.
+  defp claimed_principals(session) do
+    case resolve_did_doc(session, Session.did(session)) do
+      {:ok, doc} ->
+        Enum.uniq(for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)
+
+      _ ->
+        []
     end
   end
 
@@ -12206,16 +12260,8 @@ defmodule AtMcp.Spaces do
   # Whether this account's identity names `principal` (agent-of) and its
   # repository proves the endorsement. A lookup that fails is not a yes.
   defp confirmed_principal?(session, principal) do
-    me = Session.did(session)
-
-    case resolve_did_doc(session, me) do
-      {:ok, doc} ->
-        ("https://ident.link/agent-of/" <> principal) in (doc["alsoKnownAs"] || []) and
-          endorsement(session, principal, me) == "confirmed"
-
-      _ ->
-        false
-    end
+    principal in claimed_principals(session) and
+      endorsement(session, principal, Session.did(session)) == "confirmed"
   end
 
   # The agent's half of the pair, which the endorsement completes: its

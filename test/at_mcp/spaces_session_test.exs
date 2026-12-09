@@ -2383,6 +2383,55 @@ defmodule AtMcp.SpacesSessionTest do
              )
     end
 
+    test "a bound principal whose account is gone, or whose key at_mcp can't read, holds nothing: the agent moves to a confirmed one",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_repo_status) end)
+      tombed = "did:plc:secondxxxxxxxxxxxxtombed"
+
+      for {bound, answer, repo} <- [
+            # Its repository deactivated (or taken down): nothing reads there.
+            {@p2, %{found: false}, :deactivated},
+            # Its DID deactivated at its directory: no repository at all.
+            {tombed, nil, nil},
+            # Its key in a form at_mcp doesn't read: never confirmed again.
+            {@p2, "KeyUnreadable", nil}
+          ] do
+        AtMcp.Spaces.StateHome.bind(@agent, bound)
+        Application.put_env(:at_mcp, :spaces_session_test_repo_status, %{bound => repo})
+        verify = Map.new([confirmed(@p1)] ++ if(answer, do: [{bound, answer}], else: []))
+        identity(ctx, [bound, @p1], verify, [old(@p1), old(bound)])
+
+        assert {:ok, %{principal: @p1}} =
+                 AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+        assert note_space(ctx) == old(@p1)
+      end
+    end
+
+    test "with no binding, a principal named before the first confirmed that doesn't answer now holds the choice; the agent is labelled meanwhile",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+
+      # @p1's repository doesn't answer (not in `verify`); @p2 is confirmed.
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p2)]), [old(@p1), old(@p2)])
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :principal_unavailable}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert AtMcp.Spaces.StateHome.principal(@agent) == nil
+      refute Enum.any?(calls(ctx.log), &(&1["method"] == "space.records.create"))
+
+      refute AtMcp.Effects.spaces(ctx.effects, :automation_label_if_agent, []) ==
+               {:ok, :not_an_agent}
+
+      # Answered: the first named is bound, as on any other machine.
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1), old(@p2)])
+      assert note_space(ctx) == old(@p1)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+    end
+
     test "a principal named without an endorsement changes nothing, wherever it is named",
          ctx do
       Application.put_env(:at_mcp, :agent_space_switch, :old)

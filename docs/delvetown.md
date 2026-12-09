@@ -425,12 +425,18 @@ at_mcp records which (`agent-state-spaces.json` in the state folder):
 
 - the principal they are under already, while it is still confirmed;
 - otherwise, the first confirmed principal in the order its identity lists
-  them (`alsoKnownAs`).
+  them (`alsoKnownAs`), once every principal listed before it has answered.
 
-Adding or confirming another principal doesn't move them. While the
-principal they are under is still named but its repository can't be read,
-they stay where they are, and notes go there; they move only once the
-identity no longer names it, or its endorsement is gone.
+Adding or confirming another principal doesn't move them. A principal
+whose repository can't be read now hasn't answered: while the one they are
+under is still named and doesn't answer, they stay where they are and notes
+go there; with none chosen yet, notes wait (`principal_unavailable`) until
+the principals listed first answer. They move once the identity no longer
+names the principal they are under, its endorsement is gone, its account is
+gone (deactivated, taken down or deleted), or its signing key is in a form
+at_mcp doesn't read. A principal listed before the confirmed ones that never
+answers holds back the first choice; take it off the identity, or let it
+endorse the agent.
 
 Before the agent model, an agent's notes lived in a space under its principal
 (`at:space/<principal>/town.delve.space.agent/<agent>`), or, without one,

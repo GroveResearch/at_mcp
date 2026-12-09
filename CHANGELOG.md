@@ -29,10 +29,11 @@ itself.
   where notes live doesn't depend on the principal. On one without, notes
   stay under the principal they are bound to while it is confirmed;
   otherwise they go under the first confirmed principal in the identity's
-  `alsoKnownAs` order. A principal named without an endorsement changes
-  nothing. A bound principal still named whose repository can't be read now
-  keeps the binding; the notes don't move to another principal during an
-  outage. `endorse_agent` refuses any of the account's confirmed principals
+  `alsoKnownAs` order, once every principal listed before it has answered.
+  A principal named without an endorsement changes nothing. A bound
+  principal still named whose repository can't be read now keeps the
+  binding, so the notes don't move to another principal during an outage;
+  one whose account is gone, or whose key at_mcp can't read, doesn't. `endorse_agent` refuses any of the account's confirmed principals
   (`own_principal`), not only the bound one. `get_account_context` no longer
   answers the principal status `conflict`.
 
