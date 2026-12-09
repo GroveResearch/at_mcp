@@ -229,7 +229,7 @@ defmodule AtMcp.SpacesGuardTest do
     :ets.match_delete(table, {{:pool, :_}, :_, :pool})
     names = for i <- 1..34, do: [timeout: 5_000, hostname: "pool#{i}.test"]
     previous = Application.fetch_env(:at_mcp, :guard_pool_min_idle_ms)
-    Application.put_env(:at_mcp, :guard_pool_min_idle_ms, 300)
+    Application.put_env(:at_mcp, :guard_pool_min_idle_ms, 60_000)
 
     on_exit(fn ->
       case previous do
@@ -271,6 +271,7 @@ defmodule AtMcp.SpacesGuardTest do
     assert Enum.all?(supervisors, &Process.whereis/1)
 
     # Once none can, the next pool past the cap stops the oldest two.
+    Application.put_env(:at_mcp, :guard_pool_min_idle_ms, 300)
     Process.sleep(400)
     supervisors = supervisors ++ [use_pool.(List.last(names))]
 

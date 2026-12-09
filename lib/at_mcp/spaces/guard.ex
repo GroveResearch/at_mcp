@@ -142,7 +142,8 @@ defmodule AtMcp.Spaces.Guard do
   # here is cut off at 10 s (`@total_timeout`), so one
   # unused for twice that has no request in flight: only such a pool is
   # stopped (Finch doesn't make stopping a pool in use safe). Past the cap
-  # with none that old, the stop waits for a later request.
+  # with none that old, the stop waits for a later request: the cap is
+  # soft, over by at most the names first used in the last 20 s.
   @pools 32
 
   defp pool_min_idle,
@@ -171,12 +172,15 @@ defmodule AtMcp.Spaces.Guard do
     [stale, at] = Enum.min_by(pools, fn [_name, at] -> at end)
 
     if length(pools) > @pools and System.monotonic_time() - at >= pool_min_idle() do
-      :ets.delete(table, {:pool, stale})
+      # Taken, not deleted: of two callers picking the same pool, only the
+      # one that took its entry stops it.
+      taken = :ets.take(table, {:pool, stale}) != []
 
       # Finch registers the pool's supervisor (the child under
       # Req.FinchSupervisor) as `<name>.Supervisor`; `<name>` itself is
       # its Registry, which terminate_child doesn't know.
-      with pid when is_pid(pid) <- Process.whereis(Module.concat(stale, "Supervisor")),
+      with true <- taken,
+           pid when is_pid(pid) <- Process.whereis(Module.concat(stale, "Supervisor")),
            {:error, reason} <- DynamicSupervisor.terminate_child(Req.FinchSupervisor, pid) do
         Logger.warning("the connection pool #{inspect(stale)} wasn't stopped: #{inspect(reason)}")
       end
