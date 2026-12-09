@@ -245,4 +245,36 @@ defmodule AtMcp.DidDocumentGuardTest do
     assert_received {:request, "/plc/" <> ^principal}
     assert_received {:request, "/bounce/xrpc/com.atproto.identity.resolveHandle"}
   end
+
+  test "a principal's name is looked up with the guarded fetch when none is given", ctx do
+    alias AtMcp.MCP.PrincipalName
+
+    dir = Path.join(System.tmp_dir!(), "did-guard-named-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    Application.put_env(:at_mcp, :state_home_path, Path.join(dir, "agent-state-spaces.json"))
+
+    principal = "did:plc:eeeeeeeeeeeeeeeeeeeeeeee"
+
+    on_exit(fn ->
+      Application.delete_env(:at_mcp, :state_home_path)
+      :persistent_term.erase({PrincipalName, principal})
+      File.rm_rf!(dir)
+    end)
+
+    # The directory (trusted) names a PDS on loopback, which answers
+    # anything with 200: an unguarded fetch would ask it.
+    Application.put_env(:at_mcp, :did_guard_test_docs, %{
+      principal => %{
+        id: principal,
+        alsoKnownAs: ["at://maya.test"],
+        service: [
+          %{id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: ctx.url}
+        ]
+      }
+    })
+
+    assert PrincipalName.named("did:plc:ffffffffffffffffffffffff", principal) == nil
+    assert_received {:request, "/plc/" <> ^principal}
+    refute_received {:request, _}
+  end
 end
