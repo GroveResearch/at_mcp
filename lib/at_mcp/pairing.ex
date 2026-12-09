@@ -717,10 +717,18 @@ defmodule AtMcp.Pairing do
     deps.get_json.(String.trim_trailing(plc, "/") <> "/" <> did)
   end
 
+  # A did:web of a host alone (a name or IPv4 address, and a port written
+  # %3A): decoded, it must still be only that, so nothing in it adds a
+  # path, user info, a query or a fragment to the address asked.
   defp did_doc("did:web:" <> host, deps) do
     host = URI.decode(host)
-    scheme = if String.starts_with?(host, "localhost"), do: "http", else: "https"
-    deps.get_json.("#{scheme}://#{host}/.well-known/did.json")
+
+    if Regex.match?(~r/\A[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\z/, host) do
+      scheme = if String.starts_with?(host, "localhost"), do: "http", else: "https"
+      deps.get_json.("#{scheme}://#{host}/.well-known/did.json")
+    else
+      {:error, :unsupported_did}
+    end
   end
 
   defp did_doc(_, _), do: {:error, :unsupported_did}

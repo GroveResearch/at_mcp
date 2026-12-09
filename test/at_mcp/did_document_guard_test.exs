@@ -206,14 +206,30 @@ defmodule AtMcp.DidDocumentGuardTest do
        ctx do
     alias AtMcp.MCP.PrincipalName
 
-    # A did:web on loopback, and one whose decoded tail smuggles a path and
-    # query: refused, with nothing sent.
-    for did <- [
-          "did:web:localhost%3A#{ctx.port}",
-          "did:web:localhost%3A#{ctx.port}%2Finternal%2Fadmin%3Fx%3D"
-        ] do
-      assert PrincipalName.lookup(did, &PrincipalName.get_json/1) == nil
+    # A did:web on loopback: the guard refuses it, with nothing sent.
+    assert PrincipalName.lookup("did:web:localhost%3A#{ctx.port}", &PrincipalName.get_json/1) ==
+             nil
+
+    # One whose decoded host smuggles a path, query, user info or fragment,
+    # even on a public host: refused before any fetch is asked for.
+    test = self()
+
+    asking = fn url ->
+      send(test, {:asked, url})
+      {:error, :not_here}
     end
+
+    for did <- [
+          "did:web:localhost%3A#{ctx.port}%2Finternal%2Fadmin%3Fx%3D",
+          "did:web:example.com%2Finternal%3Fx%3D",
+          "did:web:example.com%3Fx%3D",
+          "did:web:user%40example.com",
+          "did:web:example.com%23x"
+        ] do
+      assert PrincipalName.lookup(did, asking) == nil, did
+    end
+
+    refute_received {:asked, _}
 
     refute_received {:request, _}
 
