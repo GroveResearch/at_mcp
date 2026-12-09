@@ -769,15 +769,17 @@ defmodule AtMcp.Spaces do
 
   # The principal whose state space holds this account's notes:
   #
-  #   * `{:ok, principal}`: the one principal its DID document names
+  #   * `{:ok, principal}`: a principal its DID document names
   #     (`agent-of`) whose endorsement its repository proves
   #     (`endorsement/3`), recorded as the account's binding
-  #     (`AtMcp.Spaces.StateHome`);
+  #     (`AtMcp.Spaces.StateHome`); of several confirmed, the one bound
+  #     already, else the first in `alsoKnownAs` order
+  #     (`principal_from_identity/2`);
   #   * `:none`: its DID document names no principal: it governs itself;
   #   * `{:error, _}`: it can't be said now (the DID document or a
-  #     principal's repository unreadable, no claimed principal confirmed, or
-  #     more than one): notes are refused with what is wrong, never sent to
-  #     the account's own space instead. While the lookup is unavailable, the
+  #     principal's repository unreadable, or no claimed principal
+  #     confirmed): notes are refused with what is wrong, never sent to the
+  #     account's own space instead. While the lookup is unavailable, the
   #     binding recorded before holds.
   #
   # A result is kept for `@principal_ttl_ms`; a value put without a time
@@ -864,6 +866,23 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # The one principal an identity's confirmed ones come to, and the
+  # principal whose state space holds its notes on a PDS without agents'
+  # own spaces. An agent may have several (`agentFeatures.addPrincipal`);
+  # any one confirmed makes it an agent. Where several are confirmed, the
+  # place of its notes doesn't move between them:
+  #
+  #   * the principal already bound (`AtMcp.Spaces.StateHome`), while it is
+  #     among the confirmed ones;
+  #   * otherwise the first confirmed one in `alsoKnownAs` order, a choice
+  #     the identity alone decides, the same on every machine and restart.
+  #
+  # Only a confirmed principal (its repository proves the endorsement)
+  # counts: one the identity names without an endorsement changes nothing.
+  # A bound principal still named whose endorsement can't be read now is
+  # not a no: the lookup is unavailable, and the binding holds
+  # (`resolve_principal/3`), so a moment's outage of its repository never
+  # moves the notes to another principal.
   defp principal_from_identity(session, did) do
     case resolve_did_doc(session, did) do
       {:ok, doc} ->
@@ -872,30 +891,33 @@ defmodule AtMcp.Spaces do
         if claimed == [] do
           :none
         else
+          # `Enum.uniq/1` keeps the first of each, so `confirmed` is in
+          # `alsoKnownAs` order.
           checked = for p <- Enum.uniq(claimed), do: {p, endorsement(session, p, did)}
+          confirmed = for {p, "confirmed"} <- checked, do: p
+          bound = AtMcp.Spaces.StateHome.principal(did)
+          bound_status = List.keyfind(checked, bound, 0)
 
-          case for({p, "confirmed"} <- checked, do: p) do
-            [principal] ->
-              {:ok, principal}
+          cond do
+            confirmed != [] and bound in confirmed ->
+              {:ok, bound}
 
-            [_, _ | _] = several ->
+            match?({_, s} when s in ["unavailable", "key_unreadable"], bound_status) ->
+              principal_unavailable([bound])
+
+            confirmed != [] ->
+              {:ok, hd(confirmed)}
+
+            Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end) ->
+              principal_unavailable(Enum.map(checked, &elem(&1, 0)))
+
+            true ->
               {:error,
                Failure.new(:refused,
-                 detail: :principal_conflict,
+                 detail: :principal_unconfirmed,
                  message:
-                   "This account's identity names more than one confirmed principal (#{Enum.join(several, ", ")}), so where its notes go can't be said: its principals settle which one is its principal."
+                   "This account's identity names #{Enum.join(claimed, ", ")} as its principal, but no endorsement its repository proves confirms it, so its notes aren't written: its principal writes the endorsement (endorse_agent)."
                )}
-
-            [] ->
-              if Enum.any?(checked, fn {_, s} -> s in ["unavailable", "key_unreadable"] end),
-                do: principal_unavailable(Enum.map(checked, &elem(&1, 0))),
-                else:
-                  {:error,
-                   Failure.new(:refused,
-                     detail: :principal_unconfirmed,
-                     message:
-                       "This account's identity names #{Enum.join(claimed, ", ")} as its principal, but no endorsement its repository proves confirms it, so its notes aren't written: its principal writes the endorsement (endorse_agent)."
-                   )}
           end
         end
 
@@ -7564,9 +7586,6 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: :principal_unavailable}} ->
           %{status: "unavailable"}
 
-        {:error, %Failure{detail: :principal_conflict, message: m}} ->
-          %{status: "conflict", why: m}
-
         {:error, %Failure{detail: :principal_unconfirmed, message: m}} ->
           %{status: "unconfirmed", why: m}
 
@@ -12162,19 +12181,40 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # Any of this account's confirmed principals, not only the one its notes
+  # are bound to (`principal_from_identity/2`): an agent may have several.
   defp not_own_principal(session, agent) do
-    case principal_of(session) do
-      # A check of at_mcp's own, before anything is sent, as the others are.
-      {:ok, ^agent} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :own_principal,
-           message:
-             "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
-         )}
+    own? =
+      case principal_of(session) do
+        {:ok, ^agent} -> true
+        _ -> confirmed_principal?(session, agent)
+      end
+
+    # A check of at_mcp's own, before anything is sent, as the others are.
+    if own? do
+      {:error,
+       Failure.new(:refused,
+         detail: :own_principal,
+         message:
+           "That DID is this account's own principal: an endorsement says this account answers for an agent of its own, not for its principal."
+       )}
+    else
+      :ok
+    end
+  end
+
+  # Whether this account's identity names `principal` (agent-of) and its
+  # repository proves the endorsement. A lookup that fails is not a yes.
+  defp confirmed_principal?(session, principal) do
+    me = Session.did(session)
+
+    case resolve_did_doc(session, me) do
+      {:ok, doc} ->
+        ("https://ident.link/agent-of/" <> principal) in (doc["alsoKnownAs"] || []) and
+          endorsement(session, principal, me) == "confirmed"
 
       _ ->
-        :ok
+        false
     end
   end
 

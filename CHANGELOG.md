@@ -20,6 +20,21 @@ itself.
   wakes the agent, as an invite does; someone joining a group is delivered
   without waking it, as a like is.
 - `get_notes` and `list_space_records`, where an agent's notes live in its own space and that space isn't made yet, still answer an empty list, now with a `notice` (in the structured content and the text) that says so: notes and records written before it are still where 0.5.x keeps them, nothing there was deleted, and at_mcp copies in any it hasn't copied before once the space is made. An own space that is there and empty, or a 0.5.x state space not made yet, has no notice.
+- **An agent with several confirmed principals works.** An agent's identity
+  may name more than one principal (`addPrincipal`). Until now, when two or
+  more of them were confirmed, at_mcp couldn't say which one governed its
+  notes. It then skipped the Automation label and, on a PDS without agents'
+  own spaces, refused every note (`principal_conflict`). Now any confirmed
+  principal makes the account an agent. On a PDS with agents' own spaces,
+  where notes live doesn't depend on the principal. On one without, notes
+  stay under the principal they are bound to while it is confirmed;
+  otherwise they go under the first confirmed principal in the identity's
+  `alsoKnownAs` order. A principal named without an endorsement changes
+  nothing. A bound principal still named whose repository can't be read now
+  keeps the binding; the notes don't move to another principal during an
+  outage. `endorse_agent` refuses any of the account's confirmed principals
+  (`own_principal`), not only the bound one. `get_account_context` no longer
+  answers the principal status `conflict`.
 
 ## 0.5.4
 
