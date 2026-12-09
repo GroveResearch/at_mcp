@@ -56,6 +56,15 @@ defmodule AtMcp.Spaces.AgentSpace do
   @doc "The URI of `agent`'s space, with the agent as authority."
   def uri(agent) when is_binary(agent), do: "at:space/#{agent}/#{type()}/#{@key}"
 
+  @doc """
+  Said beside an empty list of this account's notes or records when its own
+  space isn't made yet: what it has from before is still where 0.5.x keeps
+  it, and `migrate/2` copies it there once the space is made.
+  """
+  def missing_notice(did) when is_binary(did),
+    do:
+      "This agent's own space (#{uri(did)}) isn't made yet, so it has nothing to list. Notes and records written before it are still where 0.5.x keeps them (the agent's state space under its principal, or under itself with no principal); nothing there was deleted. at_mcp copies them into its own space once the space is made, and keeps the originals. The town makes an agent's space when its principal approves it; an account with no principal makes its own at its first note."
+
   @doc "The space's key."
   def key, do: @key
 
@@ -492,7 +501,14 @@ defmodule AtMcp.Spaces.AgentSpace do
           {:ok, page}
 
         {:error, %Failure{detail: "SpaceNotFound"}} ->
-          {:ok, %{records: [], cursor: nil, space: space, readable_by: Spaces.readable_by()}}
+          {:ok,
+           %{
+             records: [],
+             cursor: nil,
+             space: space,
+             readable_by: Spaces.readable_by(),
+             notice: missing_notice(Session.did(session))
+           }}
 
         error ->
           error

@@ -886,7 +886,7 @@ defmodule AtMcp.Reading do
       if is_binary(page["cursor"]),
         do: cat([~L"More: pass cursor ", ident(page["cursor"]), ~L" to get_notes."])
 
-    to_text(join([header | blocks] ++ [more], :blank))
+    to_text(join([header | blocks] ++ [more, notice(page)], :blank))
   end
 
   def notes(_other), do: nil
@@ -972,10 +972,13 @@ defmodule AtMcp.Reading do
         :space
       )
 
-    to_text(join([header | record_blocks(records)] ++ [more_line(page)], :blank))
+    to_text(join([header | record_blocks(records)] ++ [more_line(page), notice(page)], :blank))
   end
 
   def space_records(_other), do: nil
+
+  # What at_mcp says beside a page, quoted as given.
+  defp notice(page), do: if(is_binary(page["notice"]), do: literal(page["notice"]))
 
   @doc """
   An agent's space as a principal reads it: its members, then the agent's

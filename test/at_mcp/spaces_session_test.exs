@@ -678,6 +678,78 @@ defmodule AtMcp.SpacesSessionTest do
       refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
+    test "get_notes and list_space_records on an own space not made yet: an empty list, and a notice that the notes from before are safe",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      write_fixture(ctx, %{agent_space_missing: true})
+
+      assert {:ok, %{notes: [], cursor: nil, notice: notice} = notes} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      assert notice =~ "This agent's own space (#{own}) isn't made yet"
+      assert notice =~ "still where 0.5.x keeps them"
+      assert notice =~ "copies them into its own space once the space is made"
+
+      assert {:ok, %{records: [], cursor: nil, space: ^own, notice: ^notice} = records} =
+               AtMcp.Effects.spaces(ctx.effects, :list_space_records, [nil, nil, nil])
+
+      # The text says it too, beside the empty list.
+      text = AtMcp.Reading.notes(Jason.decode!(Jason.encode!(notes)))
+      assert text =~ "0 notes kept for this agent."
+      assert text =~ "isn't made yet"
+
+      text = AtMcp.Reading.space_records(Jason.decode!(Jason.encode!(records)))
+      assert text =~ "0 records in this agent's space"
+      assert text =~ "isn't made yet"
+
+      # Nothing made by reading.
+      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+    end
+
+    test "get_notes and list_space_records on an own space that is there and empty: an empty list, no notice",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      write_fixture(ctx, %{existing: [own]})
+
+      assert {:ok, %{notes: []} = notes} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      refute Map.has_key?(notes, :notice)
+
+      assert {:ok, %{records: [], space: ^own} = records} =
+               AtMcp.Effects.spaces(ctx.effects, :list_space_records, [nil, nil, nil])
+
+      refute Map.has_key?(records, :notice)
+      refute AtMcp.Reading.notes(Jason.decode!(Jason.encode!(notes))) =~ "isn't made yet"
+    end
+
+    test "get_notes where the PDS has no agents' own spaces: a 0.5.x state space not made yet is no notes, no notice",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      on_exit(fn -> Application.put_env(:at_mcp, :agent_space_switch, :own) end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      write_fixture(ctx, %{
+        errors: %{
+          "space.records.list" => %{
+            status: 404,
+            code: "SpaceNotFound",
+            message: "Space not found"
+          }
+        }
+      })
+
+      assert {:ok, %{notes: []} = notes} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
+
+      refute Map.has_key?(notes, :notice)
+
+      [listed] = for %{"method" => "space.records.list", "params" => p} <- calls(ctx.log), do: p
+      refute listed["space"] =~ "/town.delve.space.agent/self"
+    end
+
     test "an account with no principal makes its own space at its first write, a keyed one too",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
