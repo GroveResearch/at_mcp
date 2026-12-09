@@ -12415,7 +12415,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     # describeServer that can't be read keeps today's behaviour: the PDS is
     # asked, and answers for itself.
-    test "an unreadable describeServer still asks listAgentInvites", ctx do
+    test "an unreadable describeServer still asks listAgentInvites, at both sites", ctx do
       Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{invites: []})
       Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
 
@@ -12426,6 +12426,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       receive_all()
       assert {:ok, %{invites: []}} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+      assert_received {:agent_invite_route, :list, _, _}
+
+      write_fixture(ctx, %{all: %{@my_inbox => []}})
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
       assert_received {:agent_invite_route, :list, _, _}
     end
 
