@@ -44,18 +44,50 @@ defmodule AtMcp.HTTPPool do
 
   @doc "Runs `request` (a `Req.Request`) as `Req.Finch.run/1` does, on a capped pool."
   def run(%Req.Request{} = request) do
+    case run_once(request) do
+      {sent, %Req.TransportError{reason: reason}} = failed when reason in @dead_connection ->
+        # Sent again from the request as given, so a pool stopped meanwhile
+        # (`AtMcp.Spaces.Guard`'s cap) is started again.
+        if resendable?(sent),
+          do: run_once(Req.Request.put_private(request, :at_mcp_resent, true)),
+          else: failed
+
+      result ->
+        result
+    end
+  end
+
+  defp run_once(request) do
     request =
       case request.options[:finch] do
         nil -> on_capped_pool(request)
         finch -> capped_finch(request, finch)
       end
 
-    case Req.Finch.run(request) do
-      {request, %Req.TransportError{reason: reason}} = failed when reason in @dead_connection ->
-        if resendable?(request), do: resend(request), else: failed
+    try do
+      Req.Finch.run(request)
+    rescue
+      # The pool was stopped between its lookup and the request (Finch's
+      # registry is gone): said as a closed connection, so a GET is sent
+      # again on the pool started anew. Anything else is raised as it was.
+      error in ArgumentError ->
+        if pool_gone?(request),
+          do: {request, %Req.TransportError{reason: :closed}},
+          else: reraise(error, __STACKTRACE__)
+    catch
+      # Stopped while Finch was starting its pool for this host: the
+      # same, as an exit from the pool's supervisor.
+      :exit, reason ->
+        if pool_gone?(request),
+          do: {request, %Req.TransportError{reason: :closed}},
+          else: exit(reason)
+    end
+  end
 
-      result ->
-        result
+  defp pool_gone?(request) do
+    case request.options[:finch] do
+      [name: name] -> is_nil(Process.whereis(name))
+      _ -> false
     end
   end
 
@@ -78,12 +110,6 @@ defmodule AtMcp.HTTPPool do
   end
 
   defp capped_finch(request, _name), do: request
-
-  defp resend(request) do
-    request
-    |> Req.Request.put_private(:at_mcp_resent, true)
-    |> Req.Finch.run()
-  end
 
   @doc """
   The Finch pool options a request with Req `options` runs on: Req's own

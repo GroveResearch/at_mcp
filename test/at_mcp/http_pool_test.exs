@@ -158,6 +158,16 @@ defmodule AtMcp.HTTPPoolTest do
     assert connections() == 2
   end
 
+  # Spaces.Guard stops a pool only once no request can be in flight on it;
+  # should one still be gone between its lookup and the request, that is a
+  # failed request, never a crash of its caller.
+  test "a pool gone before the request is a closed connection, not a crash" do
+    url = server(:silent)
+
+    assert {:error, %Req.TransportError{reason: :closed}} =
+             get(url, AtMcp.HTTPPool, finch: [name: AtMcp.HTTPPoolTest.NoSuchPool])
+  end
+
   test "a POST is never sent twice" do
     url = server(:close)
     post = fn -> Req.post(url, adapter: AtMcp.HTTPPool, retry: false, json: %{}) end
