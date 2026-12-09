@@ -2386,12 +2386,20 @@ defmodule AtMcp.SpacesSessionTest do
     test "a bound principal whose account is gone, or whose key at_mcp can't read, holds nothing: the agent moves to a confirmed one",
          ctx do
       Application.put_env(:at_mcp, :agent_space_switch, :old)
-      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_repo_status) end)
+      # Each DID document names the stand-in PDS, whose getRepoStatus answers.
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_repo_status)
+        Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
+      end)
+
       tombed = "did:plc:secondxxxxxxxxxxxxtombed"
 
+      # `nil`: its repository doesn't answer the endorsement's check.
       for {bound, answer, repo} <- [
-            # Its repository deactivated (or taken down): nothing reads there.
-            {@p2, %{found: false}, :deactivated},
+            # Its repository taken down: nothing reads there.
+            {@p2, nil, :takendown},
             # Its DID deactivated at its directory: no repository at all.
             {tombed, nil, nil},
             # Its key in a form at_mcp doesn't read: never confirmed again.
@@ -2407,6 +2415,39 @@ defmodule AtMcp.SpacesSessionTest do
 
         assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
         assert note_space(ctx) == old(@p1)
+      end
+
+      # A repository deactivated may come back: it is waited for, and the
+      # notes stay where they are.
+      AtMcp.Spaces.StateHome.bind(@agent, @p2)
+      Application.put_env(:at_mcp, :spaces_session_test_repo_status, %{@p2 => :deactivated})
+      identity(ctx, [@p2, @p1], Map.new([confirmed(@p1)]), [old(@p1), old(@p2)])
+      _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+      assert note_space(ctx) == old(@p2)
+    end
+
+    test "a bound principal no longer confirmed is replaced at once, however long another named principal is silent",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      revoked = "did:plc:revokedxxxxxxxxxxxxxxxxx"
+
+      # Its endorsement withdrawn while still named, then no longer named.
+      for named <- [[revoked, @p1, @p2], [@p1, @p2]] do
+        AtMcp.Spaces.StateHome.bind(@agent, revoked)
+
+        # @p1 doesn't answer; @p2 is confirmed.
+        identity(ctx, named, Map.new([confirmed(@p2), {revoked, %{found: false}}]), [
+          old(@p2),
+          old(revoked)
+        ])
+
+        _ = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+        assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
+        assert note_space(ctx) == old(@p2)
+
+        assert {:ok, %{principal: %{status: "confirmed", did: @p2}}} =
+                 AtMcp.Effects.spaces(ctx.effects, :account_context, [])
       end
     end
 
@@ -2430,6 +2471,21 @@ defmodule AtMcp.SpacesSessionTest do
       identity(ctx, [@p1, @p2], Map.new([confirmed(@p1), confirmed(@p2)]), [old(@p1), old(@p2)])
       assert note_space(ctx) == old(@p1)
       assert AtMcp.Spaces.StateHome.principal(@agent) == @p1
+    end
+
+    test "the first choice waits only so long for a silent principal: then the first confirmed is bound",
+         ctx do
+      Application.put_env(:at_mcp, :agent_space_switch, :old)
+      Application.put_env(:at_mcp, :first_bind_wait_ms, 0)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :first_bind_wait_ms)
+        :persistent_term.erase({AtMcp.Spaces, :first_bind_since, @agent})
+      end)
+
+      identity(ctx, [@p1, @p2], Map.new([confirmed(@p2)]), [old(@p1), old(@p2)])
+      assert note_space(ctx) == old(@p2)
+      assert AtMcp.Spaces.StateHome.principal(@agent) == @p2
     end
 
     test "a principal named without an endorsement changes nothing, wherever it is named",
@@ -9560,6 +9616,9 @@ defmodule AtMcp.SpacesSessionTest do
 
         :deactivated ->
           json(conn, %{did: did, active: false, status: "deactivated"})
+
+        :takendown ->
+          json(conn, %{did: did, active: false, status: "takendown"})
 
         _ ->
           json(conn, %{did: did, active: true})

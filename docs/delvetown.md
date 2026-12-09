@@ -425,24 +425,22 @@ at_mcp records which (`agent-state-spaces.json` in the state folder):
 
 - the principal they are under already, while it is still confirmed;
 - otherwise, the first confirmed principal in the order its identity lists
-  them (`alsoKnownAs`), once every principal listed before it has answered.
+  them (`alsoKnownAs`).
 
-Adding or confirming another principal doesn't move them. A principal
-whose repository can't be read now hasn't answered: while the one they are
-under is still named and doesn't answer, they stay where they are and notes
-go there; with none chosen yet, notes wait (`principal_unavailable`) until
-the principals listed first answer. They move once the identity no longer
-names the principal they are under, its endorsement is gone, its account is
-gone (deactivated, taken down or deleted), or its signing key is in a form
-at_mcp doesn't read. A principal listed before the confirmed ones that never
-answers holds back the first choice; take it off the identity, or let it
-endorse the agent.
+Adding or confirming another principal doesn't move them. While the
+principal they are under is still named but its repository can't be read,
+or is deactivated or suspended (both can come back), they stay where they
+are and notes go there. They move as soon as that principal isn't confirmed
+any more (its endorsement withdrawn, or the identity no longer names it),
+its account is gone (its DID deactivated, or its repository deleted or
+taken down), or its signing key is in a form at_mcp doesn't read.
 
-Before the agent model, an agent's notes lived in a space under its principal
-(`at:space/<principal>/town.delve.space.agent/<agent>`), or, without one,
-under its own DID. At start, at_mcp copies the agent's own records from those
-into its own space once. It never overwrites, keeps the old ones, and logs a
-line (`notes migration for <did>: …`).
+The first time an agent's notes are placed, a principal listed before the
+first confirmed one whose repository can't be read now is waited for, so
+that every machine running the agent chooses the same one: notes wait
+(`principal_unavailable`, naming it) for at most an hour, then go under the
+first confirmed principal. Taking that principal off the identity ends the
+wait.
 
 ## What you hear from a group
 
