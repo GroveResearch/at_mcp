@@ -3743,8 +3743,9 @@ defmodule AtMcp.SpacesSessionTest do
         end
       end)
 
-      # Other tests' processes run meanwhile and can log the same line: only
-      # this process's lines count (each carries its pid).
+      # Other processes can log the same line, and accounts other tests left
+      # behind are each said once too: only this process's lines about this
+      # account count.
       log =
         ExUnit.CaptureLog.capture_log([metadata: [:pid]], fn ->
           state =
@@ -3763,7 +3764,7 @@ defmodule AtMcp.SpacesSessionTest do
       said =
         log
         |> String.split("\n")
-        |> Enum.count(&(&1 =~ mine and &1 =~ "a login key can't be read"))
+        |> Enum.count(&(&1 =~ mine and &1 =~ "the login key of #{did} can't be read"))
 
       assert said == 1
     end

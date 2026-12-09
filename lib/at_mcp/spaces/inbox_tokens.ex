@@ -722,7 +722,7 @@ defmodule AtMcp.Spaces.InboxTokens do
         Process.put({__MODULE__, :keys_unreadable, did}, true)
 
         Logger.warning(
-          "AtMcp inbox tokens: a login key can't be read: #{Exception.message(error)} (said once; looked for again each pass, and said again only after it has worked)"
+          "AtMcp inbox tokens: the login key of #{did} can't be read: #{Exception.message(error)} (said once; looked for again each pass, and said again only after it has worked)"
         )
       end
 
