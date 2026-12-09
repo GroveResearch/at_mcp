@@ -139,10 +139,7 @@ defmodule AtMcp.Spaces.Guard do
   @pools 32
 
   defp pool_used(connect_options, inet6?) do
-    name =
-      Req.Finch.pool_name(
-        Req.Finch.pool_options(%{connect_options: connect_options, inet6: inet6?})
-      )
+    name = AtMcp.HTTPPool.pool_name(%{connect_options: connect_options, inet6: inet6?})
 
     table = AtMcp.Spaces.GroupHosts
     :ets.insert(table, {{:pool, name}, System.monotonic_time(), :pool})
