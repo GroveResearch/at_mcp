@@ -273,7 +273,7 @@ defmodule AtMcp.Spaces.GroupHosts do
 
   defp doc_url("did:plc:" <> _ = did) do
     plc =
-      String.trim_trailing(Application.get_env(:at_mcp, :plc_url) || "https://plc.directory", "/")
+      String.trim_trailing(AtMcp.Network.plc_url(), "/")
 
     {:ok, plc <> "/" <> did, true}
   end
@@ -358,7 +358,7 @@ defmodule AtMcp.Spaces.GroupHosts do
 
   defp resolve("did:plc:" <> _ = did) do
     plc =
-      String.trim_trailing(Application.get_env(:at_mcp, :plc_url) || "https://plc.directory", "/")
+      String.trim_trailing(AtMcp.Network.plc_url(), "/")
 
     with {:ok, doc} <- fetch_doc(did, plc <> "/" <> did, true),
          {:ok, url} <- pds_of(did, doc),

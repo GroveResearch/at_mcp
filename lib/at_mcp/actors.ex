@@ -160,7 +160,7 @@ defmodule AtMcp.Actors do
 
   defp directory_url("did:plc:" <> _ = did),
     do:
-      String.trim_trailing(Application.get_env(:at_mcp, :plc_url) || "https://plc.directory", "/") <>
+      String.trim_trailing(AtMcp.Network.plc_url(), "/") <>
         "/" <> did
 
   defp directory_url("did:web:" <> rest) do

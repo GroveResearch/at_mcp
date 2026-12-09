@@ -333,6 +333,20 @@ defmodule AtMcp.Network do
   end
 
   @doc """
+  The PLC directory at_mcp resolves `did:plc` DIDs with:
+  `AT_MCP_PLC_URL`, or `https://plc.directory`. The default is written
+  only here: the Spaces helper is always given this URL and trusts its
+  origin by name (`AtMcp.Spaces.Helper`), so what the helper resolves
+  with and what its guard trusts can't differ.
+  """
+  def plc_url do
+    case Application.get_env(:at_mcp, :plc_url) do
+      url when is_binary(url) and url != "" -> url
+      _ -> "https://plc.directory"
+    end
+  end
+
+  @doc """
   The configured network's name: `AT_MCP_NETWORK`, or the one
   `AtMcp.Network.Detect` found from the accounts (delve with none) before
   the service, `at_mcp-accounts` or `at_mcp-stdio` started. A process that

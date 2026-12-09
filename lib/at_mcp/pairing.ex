@@ -289,7 +289,7 @@ defmodule AtMcp.Pairing do
   end
 
   defp directory("did:plc:" <> _),
-    do: Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
+    do: AtMcp.Network.plc_url()
 
   defp directory("did:web:" <> host), do: URI.decode(host)
   defp directory(_), do: "its directory"
@@ -713,7 +713,7 @@ defmodule AtMcp.Pairing do
   end
 
   defp did_doc("did:plc:" <> _ = did, deps) do
-    plc = Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
+    plc = AtMcp.Network.plc_url()
     deps.get_json.(String.trim_trailing(plc, "/") <> "/" <> did)
   end
 

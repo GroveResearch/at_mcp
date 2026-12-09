@@ -2789,7 +2789,7 @@ defmodule AtMcp.AccountSetup do
 
   # The handle the DID document names, if the directory answers.
   defp handle_of("did:plc:" <> _ = did) do
-    plc = Application.get_env(:at_mcp, :plc_url) || "https://plc.directory"
+    plc = AtMcp.Network.plc_url()
 
     with {:ok, %{status: 200, body: body}} <-
            Req.get(String.trim_trailing(plc, "/") <> "/" <> did, retry: false, decode_body: false),

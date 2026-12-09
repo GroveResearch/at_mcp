@@ -420,13 +420,21 @@ defmodule AtMcp.Spaces.Helper do
     _, _ -> %{state | port: nil}
   end
 
-  defp init_config(opts) do
+  @doc false
+  # The helper's `init` parameters; public for a test.
+  def init_config(opts) do
     state_dir =
       Keyword.get(opts, :state_dir, Path.join(AtMcp.Inbound.Store.default_dir(), "spaces"))
 
     File.mkdir_p!(state_dir)
     File.chmod!(state_dir, 0o700)
-    plc = Keyword.get(opts, :plc_url, Application.get_env(:at_mcp, :plc_url))
+    # Always given, the default included, so the directory the helper
+    # resolves with is the one its guard trusts (#473).
+    plc =
+      case Keyword.get(opts, :plc_url) do
+        url when is_binary(url) and url != "" -> url
+        _ -> AtMcp.Network.plc_url()
+      end
 
     handle_resolver =
       Keyword.get(opts, :handle_resolver, Application.get_env(:at_mcp, :handle_resolver))
@@ -438,7 +446,7 @@ defmodule AtMcp.Spaces.Helper do
       allowHttp:
         Keyword.get(opts, :allow_http, Application.get_env(:at_mcp, :spaces_allow_http, false))
     }
-    |> put_present(:plcDirectoryUrl, plc)
+    |> Map.put(:plcDirectoryUrl, plc)
     # This installation's own group host and PLC directory are the
     # operator's addresses, not ones a DID document named: the helper's
     # guard trusts them by name (no address check, so a transparent proxy's
@@ -450,7 +458,7 @@ defmodule AtMcp.Spaces.Helper do
       Enum.reject(
         [
           AtMcp.Spaces.GroupHosts.founding_url(),
-          plc && AtMcp.Spaces.GroupHosts.origin(plc)
+          AtMcp.Spaces.GroupHosts.origin(plc)
         ],
         &is_nil/1
       )

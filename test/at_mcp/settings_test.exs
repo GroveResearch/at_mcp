@@ -92,6 +92,19 @@ defmodule AtMcp.SettingsTest do
     end
   end
 
+  # #473: the PLC directory and group host are trusted by name, so Elixir
+  # and the helper's URL parser must agree on their host.
+  test "a trusted host's URL with a backslash or user info refuses to start" do
+    for name <- ["AT_MCP_PLC_URL", "AT_MCP_GROUP_HOST"],
+        value <- ["https://plc.directory\\@evil.example", "https://u:p@plc.directory"] do
+      error = assert_raise ArgumentError, fn -> boot(%{name => value}) end
+      assert error.message =~ "#{name} must be an http or https URL without a backslash"
+    end
+
+    assert boot(%{"AT_MCP_PLC_URL" => "https://plc.example:8443"})[:plc_url] ==
+             "https://plc.example:8443"
+  end
+
   test "a bad value refuses to start, naming the variable" do
     error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WRITE_LIMIT" => "ten"}) end
     assert error.message =~ "AT_MCP_WRITE_LIMIT must be a positive integer"
