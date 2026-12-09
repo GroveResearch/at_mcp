@@ -307,22 +307,25 @@ defmodule AtMcp.Spaces.Guard do
           {:ok, [ip]}
 
         _ ->
-          v4 = :inet.getaddrs(charhost, :inet)
-          v6 = :inet.getaddrs(charhost, :inet6)
-
-          case {v4, v6} do
-            {{:ok, a}, {:ok, b}} -> {:ok, a ++ b}
-            {{:ok, a}, _} -> {:ok, a}
-            {_, {:ok, b}} -> {:ok, b}
-            {{:error, :nxdomain}, {:error, :nxdomain}} -> {:error, :nxdomain}
-            {{:error, reason}, _} -> {:error, reason}
-          end
+          lookups(:inet.getaddrs(charhost, :inet), :inet.getaddrs(charhost, :inet6))
       end
 
     # An IPv4 address written as IPv6 is that IPv4 address: checked as one,
     # and connected to as one.
     with {:ok, ips} <- found, do: {:ok, ips |> Enum.map(&unmap/1) |> Enum.uniq()}
   end
+
+  @doc false
+  # One answer from a name's A and AAAA lookups. The name doesn't exist only
+  # when both say so: an AAAA lookup that timed out after the A lookup said
+  # no such name may be an IPv6-only host's, so it is unknown (#533's
+  # review: a did:web principal there would otherwise read as gone).
+  def lookups({:ok, a}, {:ok, b}), do: {:ok, a ++ b}
+  def lookups({:ok, a}, _), do: {:ok, a}
+  def lookups(_, {:ok, b}), do: {:ok, b}
+  def lookups({:error, :nxdomain}, {:error, :nxdomain}), do: {:error, :nxdomain}
+  def lookups({:error, :nxdomain}, {:error, reason}), do: {:error, reason}
+  def lookups({:error, reason}, _), do: {:error, reason}
 
   @doc """
   An IPv4 address carried in IPv6 as itself: IPv4-mapped

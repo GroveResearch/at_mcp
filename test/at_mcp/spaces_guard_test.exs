@@ -462,6 +462,24 @@ defmodule AtMcp.SpacesGuardTest do
         do: refute(GroupHosts.moved?(f), inspect(f))
   end
 
+  # A name doesn't exist only when both its A and AAAA lookups say so: an
+  # IPv6-only host whose AAAA lookup timed out is unknown, not gone.
+  test "a name is said not to exist only when both its lookups say so" do
+    v4 = {:ok, [{192, 0, 2, 1}]}
+    v6 = {:ok, [{0x2001, 0xDB8, 0, 0, 0, 0, 0, 1}]}
+
+    assert Guard.lookups(v4, v6) == {:ok, [{192, 0, 2, 1}, {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1}]}
+    assert Guard.lookups(v4, {:error, :timeout}) == {:ok, [{192, 0, 2, 1}]}
+    assert Guard.lookups({:error, :nxdomain}, v6) == v6
+    assert Guard.lookups({:error, :nxdomain}, {:error, :nxdomain}) == {:error, :nxdomain}
+
+    for reason <- [:timeout, :servfail, :refused, :formerr] do
+      assert Guard.lookups({:error, :nxdomain}, {:error, reason}) == {:error, reason}
+      assert Guard.lookups({:error, reason}, {:error, :nxdomain}) == {:error, reason}
+      assert Guard.lookups({:error, reason}, {:error, reason}) == {:error, reason}
+    end
+  end
+
   defp receive_plc(acc \\ []) do
     receive do
       {:plc, did} -> receive_plc([did | acc])
