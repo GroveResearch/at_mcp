@@ -430,7 +430,11 @@ defmodule AtMcp.Spaces.Helper do
     File.chmod!(state_dir, 0o700)
     # Always given, the default included, so the directory the helper
     # resolves with is the one its guard trusts (#473).
-    plc = Keyword.get(opts, :plc_url) || AtMcp.Network.plc_url()
+    plc =
+      case Keyword.get(opts, :plc_url) do
+        url when is_binary(url) and url != "" -> url
+        _ -> AtMcp.Network.plc_url()
+      end
 
     handle_resolver =
       Keyword.get(opts, :handle_resolver, Application.get_env(:at_mcp, :handle_resolver))

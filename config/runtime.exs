@@ -81,6 +81,23 @@ if config_env() != :test do
     end
   end
 
+  # A host at_mcp and the Spaces helper trust by name (the PLC directory,
+  # the group host): a URL without user info or a backslash, which Elixir
+  # and the helper's WHATWG URL parser would read as different hosts
+  # (`https://plc.directory\\@evil.example`), so the host trusted is the one
+  # called.
+  trusted_url = fn name, value ->
+    case URI.parse(value) do
+      %URI{userinfo: nil} ->
+        if String.contains?(value, "\\"),
+          do: invalid.(name, value, "an http or https URL without a backslash or user info"),
+          else: url.(name, value)
+
+      _ ->
+        invalid.(name, value, "an http or https URL without a backslash or user info")
+    end
+  end
+
   # An origin alone: scheme, host and port, no path, query or fragment.
   # http only on this machine (localhost or a loopback address): the setup
   # link's fragment carries the login key's proof, which must not cross a
@@ -157,12 +174,12 @@ if config_env() != :test do
     # (AtMcp.Spaces.Helper): off with false, or with no Node 22 to run it.
     {"AT_MCP_SPACES", flag, true},
     {"AT_MCP_NODE", text, nil},
-    {"AT_MCP_PLC_URL", url, nil},
+    {"AT_MCP_PLC_URL", trusted_url, nil},
     # Unset, the network's own (AtMcp.Network.default_group_host/1):
     # https://groups.delve.town on delve, none on bluesky. With
     # AT_MCP_NETWORK unset too, the detected network's, when it is used
     # (AtMcp.Spaces.group_host/0).
-    {"AT_MCP_GROUP_HOST", url,
+    {"AT_MCP_GROUP_HOST", trusted_url,
      AtMcp.Network.default_group_host(System.get_env("AT_MCP_NETWORK"))},
     {"AT_MCP_KEYS_DIR", text, nil},
     {"AT_MCP_SPACES_ALLOW_HTTP", flag, false},
