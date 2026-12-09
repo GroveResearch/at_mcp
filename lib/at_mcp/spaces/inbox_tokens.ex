@@ -701,18 +701,25 @@ defmodule AtMcp.Spaces.InboxTokens do
   # in a browser" for an account that has one). Said once, and again only
   # after a read has worked.
   defp key_state(effects) do
-    known =
-      case AtMcp.Effects.session_did(effects) do
-        did when is_binary(did) -> AtMcp.Spaces.Login.key?(did)
-        _ -> false
-      end
+    case AtMcp.Effects.session_did(effects) do
+      did when is_binary(did) -> key_state_for(did)
+      _ -> false
+    end
+  catch
+    # The session didn't answer: not known to have no key.
+    :exit, _ -> :unknown
+  end
 
-    Process.delete({__MODULE__, :keys_unreadable})
+  # Warned once per account while its key stays unreadable; said again only
+  # after a look at it has worked.
+  defp key_state_for(did) do
+    known = AtMcp.Spaces.Login.key?(did)
+    Process.delete({__MODULE__, :keys_unreadable, did})
     known
   rescue
     error ->
-      unless Process.get({__MODULE__, :keys_unreadable}) do
-        Process.put({__MODULE__, :keys_unreadable}, true)
+      unless Process.get({__MODULE__, :keys_unreadable, did}) do
+        Process.put({__MODULE__, :keys_unreadable, did}, true)
 
         Logger.warning(
           "AtMcp inbox tokens: a login key can't be read: #{Exception.message(error)} (said once; looked for again each pass, and said again only after it has worked)"
@@ -721,7 +728,7 @@ defmodule AtMcp.Spaces.InboxTokens do
 
       :unknown
   catch
-    :exit, _ -> false
+    :exit, _ -> :unknown
   end
 
   defp label(id, effects) do

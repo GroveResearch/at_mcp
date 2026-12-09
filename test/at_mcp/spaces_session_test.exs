@@ -3723,6 +3723,10 @@ defmodule AtMcp.SpacesSessionTest do
     test "a keys folder that can't be made doesn't crash the inbox tokens", ctx do
       alias AtMcp.Spaces.InboxTokens
       did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      # The app's own InboxTokens would look at the same folder after the
+      # login and log the same line: held until the folder is put back.
+      global = Process.whereis(InboxTokens)
+      if global, do: :sys.suspend(global)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       file = Path.join(System.tmp_dir!(), "keys-file-#{System.unique_integer([:positive])}")
       File.write!(file, "not a folder")
@@ -3736,6 +3740,8 @@ defmodule AtMcp.SpacesSessionTest do
           {:ok, value} -> Application.put_env(:at_mcp, :keys_dir, value)
           :error -> Application.delete_env(:at_mcp, :keys_dir)
         end
+
+        if global && Process.alive?(global), do: :sys.resume(global)
       end)
 
       log =
