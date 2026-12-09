@@ -3746,14 +3746,17 @@ defmodule AtMcp.SpacesSessionTest do
             )
 
           assert {:noreply, state} = InboxTokens.handle_info({:inbox_now, did, 1}, state)
-          assert {:noreply, _} = InboxTokens.handle_info(:vouch, state)
+          assert {:noreply, state} = InboxTokens.handle_info(:vouch, state)
+          assert {:noreply, _} = InboxTokens.handle_info({:inbox_now, did, 1}, state)
         end)
 
-      assert log =~ "a login key can't be read"
+      # Said once while the folder stays unreadable, not at every look.
+      assert length(String.split(log, "a login key can't be read")) == 2
     end
 
     # Whatever a step raises, the process keeps running, and the next pass
-    # comes as due.
+    # comes as due. (This describe has Spaces on and the helper running, so
+    # the pass looks at the accounts at all.)
     test "a step that raises is logged and skipped; the inbox tokens keep running" do
       alias AtMcp.Spaces.InboxTokens
       name = :"inbox_tokens_#{System.unique_integer([:positive])}"

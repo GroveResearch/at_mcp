@@ -175,13 +175,14 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp safely(state, step, fun) do
     fun.()
   rescue
-    error ->
-      Logger.warning(
-        "AtMcp inbox tokens: #{step} skipped, tried again at the next pass: " <>
-          Exception.message(error)
-      )
+    error -> skipped(state, step, Exception.message(error))
+  catch
+    :exit, reason -> skipped(state, step, inspect(reason, limit: 5))
+  end
 
-      {:noreply, state}
+  defp skipped(state, step, why) do
+    Logger.warning("AtMcp inbox tokens: #{step} skipped, tried again at the next pass: #{why}")
+    {:noreply, state}
   end
 
   defp inbox_now(did, tries, state) do
@@ -232,9 +233,23 @@ defmodule AtMcp.Spaces.InboxTokens do
       now = now_ms(state)
       state = tell_sign_ins(state, now)
 
+      # One account's pass that raises or exits is said (once per run of
+      # failures) and skipped; the others' passes, before and after, keep
+      # what they did.
       Enum.reduce(accounts || accounts(state), {%{}, state}, fn {id, effects}, {last, state} ->
-        {did_now, state} = pass(state, id, effects, now)
-        {Map.put(last, id, did_now), state}
+        try do
+          {did_now, state} = pass(state, id, effects, now)
+          told(id, :pass, :ok, nil)
+          {Map.put(last, id, did_now), state}
+        rescue
+          error ->
+            told(id, :pass, {:error, Exception.message(error)}, "the inbox pass for #{id}")
+            {last, state}
+        catch
+          :exit, reason ->
+            told(id, :pass, {:error, reason}, "the inbox pass for #{id}")
+            {last, state}
+        end
       end)
     else
       {%{}, state}
@@ -638,7 +653,7 @@ defmodule AtMcp.Spaces.InboxTokens do
         effects != nil,
         did = did_of(effects),
         is_binary(did),
-        not key?(effects),
+        key_state(effects) == false,
         reduce: state do
       state ->
         told = state.told[did]
@@ -678,20 +693,33 @@ defmodule AtMcp.Spaces.InboxTokens do
     end
   end
 
-  defp key?(effects) do
-    case AtMcp.Effects.session_did(effects) do
-      did when is_binary(did) -> AtMcp.Spaces.Login.key?(did)
-      _ -> false
-    end
-  rescue
-    # The keys folder can't be made or read (gone, or a file in its place):
-    # this account has no key to use now; the others still get their pass.
-    error ->
-      Logger.warning(
-        "AtMcp inbox tokens: a login key can't be read: " <> Exception.message(error)
-      )
+  defp key?(effects), do: key_state(effects) == true
 
-      false
+  # Whether the account has a login key: true, false, or :unknown where the
+  # keys folder can't be made or read (gone, or a file in its place). An
+  # unknown key isn't used, and isn't taken for no key either (no "sign in
+  # in a browser" for an account that has one). Said once, and again only
+  # after a read has worked.
+  defp key_state(effects) do
+    known =
+      case AtMcp.Effects.session_did(effects) do
+        did when is_binary(did) -> AtMcp.Spaces.Login.key?(did)
+        _ -> false
+      end
+
+    Process.delete({__MODULE__, :keys_unreadable})
+    known
+  rescue
+    error ->
+      unless Process.get({__MODULE__, :keys_unreadable}) do
+        Process.put({__MODULE__, :keys_unreadable}, true)
+
+        Logger.warning(
+          "AtMcp inbox tokens: a login key can't be read: #{Exception.message(error)} (said once; looked for again each pass, and said again only after it has worked)"
+        )
+      end
+
+      :unknown
   catch
     :exit, _ -> false
   end
@@ -814,5 +842,6 @@ defmodule AtMcp.Spaces.InboxTokens do
   defp said(%AtMcp.Effects.Failure{message: m}) when is_binary(m) and m != "", do: m
   defp said(%AtMcp.Effects.Failure{detail: d}) when not is_nil(d), do: to_string(d)
   defp said(reason) when is_atom(reason), do: to_string(reason)
+  defp said(reason) when is_binary(reason), do: reason
   defp said(reason), do: inspect(reason, limit: 5)
 end
