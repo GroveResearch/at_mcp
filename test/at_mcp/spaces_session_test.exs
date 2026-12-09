@@ -12325,6 +12325,51 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # A PDS that says namedInvites: false in its describeServer isn't asked
+    # for an agent invite at all: make_code goes straight to the inbox code.
+    # Without the field, createAgentInvite is asked as before.
+    test "make_code sends no createAgentInvite where the PDS says namedInvites: false, and makes an inbox code",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invite, %{
+        code: "delve-town-abcd2-efgh3",
+        expiresAt: "2026-12-14T06:00:00.000Z"
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invite) end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "agentModel" => true,
+        "agentFeatures" => %{"managedSpace" => true, "namedInvites" => false}
+      })
+
+      receive_all()
+      before = Enum.count(calls(ctx.log), &(&1["method"] == "space.records.create"))
+
+      assert {:ok, made} = AtMcp.Effects.spaces(ctx.effects, :make_code, [])
+      refute_received {:agent_invite_route, :create, _, _}
+      assert AtMcp.Join.code?(made.code), made.code
+      assert is_binary(made.uri)
+      assert made.next =~ "--principal"
+
+      assert [%{"params" => %{"collection" => "town.delve.agent.code", "record" => record}}] =
+               calls(ctx.log)
+               |> Enum.filter(&(&1["method"] == "space.records.create"))
+               |> Enum.drop(before)
+
+      assert record["codeHash"] == AtMcp.Join.code_hash(made.code)
+
+      # The field missing: the PDS is asked, and its invite is the answer.
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "agentModel" => true,
+        "agentFeatures" => %{"managedSpace" => true}
+      })
+
+      assert {:ok, %{code: "delve-town-abcd2-efgh3", uri: nil}} =
+               AtMcp.Effects.spaces(ctx.effects, :make_code, [])
+
+      assert_received {:agent_invite_route, :create, _, _}
+    end
+
     test "list_invites lists the agent invites with where each stands, spent ones when asked",
          ctx do
       Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{

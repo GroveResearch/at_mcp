@@ -10792,9 +10792,15 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names() do
       method = "#{names.agent}.createAgentInvite"
 
+      # A PDS that says it names no invites for agents isn't asked: it
+      # would refuse, and the inbox code below is the answer there.
       result =
-        with {:ok, oauth} <- privileged_session(session, method),
-             do: AtMcp.ATProto.agent_route(oauth, method, %{}, %{}, raw: true)
+        if named_invites_off?(session) do
+          {:error, Failure.new(:refused, detail: :agent_invites_not_served)}
+        else
+          with {:ok, oauth} <- privileged_session(session, method),
+               do: AtMcp.ATProto.agent_route(oauth, method, %{}, %{}, raw: true)
+        end
 
       case result do
         {:ok, %{"code" => code, "expiresAt" => expires}} when is_binary(code) ->
