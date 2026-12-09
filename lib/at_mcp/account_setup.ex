@@ -1514,7 +1514,7 @@ defmodule AtMcp.AccountSetup do
 
   defp app_password_dropped(handle),
     do:
-      " The app password saved here for @#{handle} is removed from this installation, which now signs in with the key alone. at_mcp never knew the name it was given at the PDS, and the PDS may still accept it: revoke it there (the account's app passwords, in its settings)."
+      " The app password saved here for @#{handle} is removed from this installation, which now signs in with the key alone. The PDS ended it already: Replace key ends every app password of the agent."
 
   # Forgets the requested key here. The PDS keeps the request until a
   # principal approves or declines it, or 7 days pass; approved after this,

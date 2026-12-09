@@ -9218,6 +9218,10 @@ defmodule AtMcp.Spaces do
         named -> above_marked(session, named)
       end
 
+    # The agent's own runtime here, if it runs here, drops its sign-in
+    # holds: it was held off signing in while stopped (#524).
+    if still == [], do: AtMcp.Effects.started(agent, :start)
+
     # Its key is here only where it runs on this installation; an agent
     # that runs elsewhere signs in there, with its own key.
     signed_in =
@@ -9294,6 +9298,12 @@ defmodule AtMcp.Spaces do
           view = agent_view(a, me, listed_dids)
           Map.put(view, :credentials_here, credentials_here?(view.did))
         end
+
+      # An agent listed active is started: its runtime here, if it runs
+      # here, ends a stop's hold on its sign-ins (#524), keeping the hold's
+      # length so a listing that disagrees with the sign-in can't keep it
+      # short. Not a stopped, deactivated or taken-down one.
+      for %{did: did, state: "active"} <- views, do: AtMcp.Effects.started(did, :listed)
 
       by_principal = Enum.group_by(views, & &1.principal)
 
