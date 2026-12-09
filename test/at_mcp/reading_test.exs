@@ -1023,6 +1023,60 @@ defmodule AtMcp.ReadingTest do
              "on #{liked} via your repost #{repost}"
   end
 
+  # The town AppView's join notifications are about the group's membership
+  # record and carry no text: an approved request is authored by the group,
+  # a new member (to the group's admins) by the member.
+  test "an approved join names the group, someone joining names them and the group" do
+    uri = "at:space/did:plc:grp/org.atgrp.members/self/org.atgrp.membership/did:plc:me"
+
+    preview = %{
+      "$type" => "town.delve.notification.defs#spacePreview",
+      "space" => "at:space/did:plc:grp/org.atgrp.members/self",
+      "collection" => "org.atgrp.membership",
+      "createdAt" => "2026-10-01T00:00:00.000Z"
+    }
+
+    approved = %{
+      "reason" => "space-join-approved",
+      "uri" => uri,
+      "cid" => "bafymember",
+      "author" => %{
+        "did" => "did:plc:grp",
+        "handle" => "garden.groups.test",
+        "displayName" => "Garden"
+      },
+      "record" => preview,
+      "isRead" => false,
+      "indexedAt" => "2026-10-01T00:00:00.000Z"
+    }
+
+    text =
+      AtMcp.Reading.notifications(%{"items" => [json(Summary.extract(:notification, approved))]})
+
+    assert text =~ ~s|the group "Garden" (@garden.groups.test) did:plc:grp let this account in|
+    assert text =~ "get_my_groups"
+    refute text =~ "replying to"
+
+    # Without the group's profile, its DID still comes from the uri.
+    bare = Map.put(approved, "author", %{"did" => "did:plc:grp"})
+    text = AtMcp.Reading.notifications(%{"items" => [json(Summary.extract(:notification, bare))]})
+    assert text =~ "the group did:plc:grp let this account in"
+
+    joined =
+      Map.merge(approved, %{
+        "reason" => "space-group-join",
+        "uri" => "at:space/did:plc:grp/org.atgrp.members/self/org.atgrp.membership/did:plc:new",
+        "author" => %{"did" => "did:plc:new", "handle" => "newcomer.test"}
+      })
+
+    text =
+      AtMcp.Reading.notifications(%{"items" => [json(Summary.extract(:notification, joined))]})
+
+    assert text =~ "space-group-join @newcomer.test joined the group did:plc:grp"
+    assert text =~ "get_group_members (group: did:plc:grp)"
+    refute text =~ "replying to"
+  end
+
   # The town AppView's invite names the group as its author and carries the
   # invite's message as a preview: the line says which group, and how to join.
   test "a group invite names the group and the next step" do

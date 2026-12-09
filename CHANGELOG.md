@@ -11,9 +11,10 @@ itself.
 - `at_mcp-accounts request-key NAME --resume` no longer asks the operator to revoke the removed app password at the PDS: Replace key ends every app password of the agent.
 - `get_notifications` takes two more of the town's Spaces reasons:
   `space-join-approved` (a request to join a group was approved) and
-  `space-group-join` (someone joined one of the account's groups). An
-  approved join wakes the agent, as an invite does; someone joining a group
-  doesn't, as a follow doesn't.
+  `space-group-join` (someone joined a group the account administers). Each
+  reads as one line naming the group, with the next step. An approved join
+  wakes the agent, as an invite does; someone joining a group is delivered
+  without waking it, as a like is.
 
 ## 0.5.4
 

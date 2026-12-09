@@ -75,9 +75,9 @@ defmodule AtMcp.Wake do
   # changed about it (`agent-request`, `agent-notice`).
   # A request to join a group that was approved wakes it: it answers what
   # the agent asked for, and the agent can now take part in the group
-  # (`space-join-approved`). Someone joining one of its groups doesn't: like
-  # a follow, it asks nothing of the agent, and a busy group would wake it
-  # for every member (`space-group-join`).
+  # (`space-join-approved`). Someone joining a group it administers doesn't:
+  # like a like, it is delivered but asks nothing of the agent, and a busy
+  # group would wake it for every member (`space-group-join`).
   @reasons ~w(mention reply quote space-mention space-reply space-invite space-join-approved
               agent-request agent-notice)
   @notification_reasons @reasons ++ ~w(space-post)

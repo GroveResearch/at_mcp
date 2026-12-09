@@ -124,6 +124,43 @@ defmodule AtMcp.NotificationsTest do
         do: assert(reason in AtMcp.Notifications.reasons())
   end
 
+  # The town's join notifications go out like any other; only an approved
+  # join asks something of the agent.
+  test "the town's join notifications are delivered, and only an approved join wakes", ctx do
+    members = "at:space/did:plc:group/org.atgrp.members/self/org.atgrp.membership"
+
+    approved =
+      Map.merge(item("approved", -20), %{
+        reason: "space-join-approved",
+        uri: "#{members}/#{@did}",
+        reply_parent_uri: nil,
+        subject_uri: nil
+      })
+
+    joined =
+      Map.merge(item("joined", -10), %{
+        reason: "space-group-join",
+        uri: "#{members}/did:plc:newcomer",
+        reply_parent_uri: nil,
+        subject_uri: nil
+      })
+
+    pages(%{nil => page([joined, approved])})
+    parent = self()
+
+    AtMcp.Deliver.set_callback(@did, fn event ->
+      send(parent, {:delivered, event})
+      :ok
+    end)
+
+    send(poller(ctx), :poll)
+
+    assert_receive {:delivered, %{reason: "space-join-approved"} = approved_event}, 2_000
+    assert_receive {:delivered, %{reason: "space-group-join"} = joined_event}, 2_000
+    assert AtMcp.Wake.wakes?(approved_event)
+    refute AtMcp.Wake.wakes?(joined_event)
+  end
+
   # A group post's notification shown without its URI (the group took the
   # post down, or it couldn't be checked) wakes no one, and the sweep moves
   # past it rather than stopping at it.
