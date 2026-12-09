@@ -26,10 +26,11 @@ defmodule AtMcp.HTTPPoolTest do
   # answers, keeping the socket open (a connection dropped on the way, seen
   # from the client), `:close` closes at once. Every accepted connection is
   # reported to the test.
-  defp server(after_that, answered \\ 1) do
+  defp server(after_that, answered \\ 1, family \\ :inet) do
     owner = self()
-    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, family, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listen)
+    host = if family == :inet6, do: "[::1]", else: "127.0.0.1"
 
     acceptor =
       spawn_link(fn -> accept(listen, owner, after_that, answered) end)
@@ -40,7 +41,7 @@ defmodule AtMcp.HTTPPoolTest do
       :gen_tcp.close(listen)
     end)
 
-    "http://127.0.0.1:#{port}/xrpc/com.atproto.server.describeServer"
+    "http://#{host}:#{port}/xrpc/com.atproto.server.describeServer"
   end
 
   defp accept(listen, owner, after_that, answered) do
@@ -127,6 +128,33 @@ defmodule AtMcp.HTTPPoolTest do
     url = server(:close)
     assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool)
     assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool)
+    assert connections() == 2
+  end
+
+  # A proof sent twice is refused as a replay (AtMcp.ProtoRuneHTTP).
+  test "a GET carrying a DPoP proof is never sent twice" do
+    url = server(:close)
+    assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool)
+
+    assert {:error, %Req.TransportError{reason: :closed}} =
+             get(url, AtMcp.HTTPPool, headers: [{"dpop", "proof"}])
+
+    assert connections() == 1
+  end
+
+  # Spaces.Guard's trusted path passes inet6: false; Req connects to an IPv6
+  # literal over IPv6 whatever it says, and so must the pool started here.
+  test "an IPv6 literal host is reached over IPv6, even with inet6: false" do
+    url = server(:close, 1, :inet6)
+    assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool, inet6: false)
+  end
+
+  test "Finch pool options under :finch get the cap; a named pool is left as it is" do
+    Application.put_env(:at_mcp, :http_conn_max_idle_ms, 200)
+    url = server(:silent)
+    assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool, finch: [pool_timeout: 1_000])
+    Process.sleep(400)
+    assert {:ok, %{status: 200}} = get(url, AtMcp.HTTPPool, finch: [pool_timeout: 1_000])
     assert connections() == 2
   end
 
