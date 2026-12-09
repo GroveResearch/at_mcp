@@ -9957,10 +9957,21 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_status) end)
 
+      # Stands for an agent's runtime here, which hears that it was seen
+      # started (#524): only the active one, and only its stop's hold.
+      {:ok, _} =
+        Registry.register(
+          AtMcp.Identity.Registry,
+          {:effects, "started-probe-#{System.unique_integer([:positive])}"},
+          %{}
+        )
+
       assert {:ok, %{count: 2, agents: [a]}} =
                AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
 
       assert_received {:agent_route, :list, %{"includeDescendants" => "true"}}
+      assert_receive {:"$gen_cast", {:started, "did:plc:newagentxxxxxxxxxxxxxxxx", :listed}}
+      refute_received {:"$gen_cast", {:started, "did:plc:subxxxxxxxxxxxxxxxxxxxxx", _}}
       assert %{did: "did:plc:newagentxxxxxxxxxxxxxxxx", state: "active", sessions: 1} = a
 
       assert [
@@ -10020,9 +10031,18 @@ defmodule AtMcp.SpacesSessionTest do
         Application.delete_env(:at_mcp, :spaces_session_test_agent_status)
       end)
 
+      {:ok, _} =
+        Registry.register(
+          AtMcp.Identity.Registry,
+          {:effects, "started-probe-#{System.unique_integer([:positive])}"},
+          %{}
+        )
+
       assert {:ok, started} = AtMcp.Effects.spaces(ctx.effects, :start_agent, [agent])
       assert started.key_restored == true
       assert started.still_stopped_by == []
+      # The agent's runtime here, if any, hears it was started (#524).
+      assert_receive {:"$gen_cast", {:started, ^agent, :start}}
       # Its key isn't on this installation (it runs elsewhere): not signed in
       # here, and not said as failing to.
       assert started.signed_in == nil

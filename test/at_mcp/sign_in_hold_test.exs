@@ -119,15 +119,88 @@ defmodule AtMcp.SignInHoldTest do
     assert [_] = logins()
 
     # Another account's start, or this one's seen elsewhere, changes nothing.
-    AtMcp.Effects.started(effects, "did:plc:someoneelsexxxxxxxxxxxx")
+    GenServer.cast(effects, {:started, "did:plc:someoneelsexxxxxxxxxxxx", :start})
     assert {:error, %Failure{detail: "AgentStopped"}} = AtMcp.Effects.get_profile(effects, "me")
     assert logins() == []
 
     answer(:works)
-    AtMcp.Effects.started(effects, @did)
+    GenServer.cast(effects, {:started, @did, :start})
     assert {:ok, %{handle: "me"}} = AtMcp.Effects.get_profile(effects, "me")
     assert [_] = logins()
     assert AtMcp.Effects.stopped(effects) == nil
+  end
+
+  test "a start ends a stop's hold, never a refused app password's" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+    answer(password_refused())
+    effects = owner(password: "saved-app-password")
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_] = logins()
+
+    GenServer.cast(effects, {:started, @did, :start})
+
+    assert {:error, %Failure{message: "Invalid identifier or password"}} =
+             AtMcp.Effects.get_profile(effects, "me")
+
+    assert logins() == []
+  end
+
+  test "an agent listed active drops a stop's hold, but not a refused key's: an approved Replace key leaves the key here revoked" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+
+    answer(
+      {:error,
+       Failure.new(:auth_refused,
+         status: 401,
+         detail: "key_refused",
+         message: "the key was refused"
+       )}
+    )
+
+    effects = owner(key_file: "/nonexistent/login.json")
+    assert {:error, %Failure{detail: "key_refused"}} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_] = logins()
+
+    GenServer.cast(effects, {:started, @did, :listed})
+    assert {:error, %Failure{detail: "key_refused"}} = AtMcp.Effects.get_profile(effects, "me")
+    assert logins() == []
+
+    # A principal's start here restores the key: it drops that hold too.
+    answer(:works)
+    GenServer.cast(effects, {:started, @did, :start})
+    assert {:ok, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_] = logins()
+  end
+
+  test "a hold refused again long after it ended starts over, as RouteHold does" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 100)
+    answer(password_refused())
+    effects = owner(password: "saved-app-password")
+
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    Process.sleep(110)
+    # Refused again just after: doubled, to 200 ms.
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_, _] = logins()
+
+    # Refused again long after that ended: back to 100 ms, so a call 120 ms
+    # later signs in (doubling would have held it for 400).
+    Process.sleep(450)
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_] = logins()
+    Process.sleep(120)
+    assert {:error, _} = AtMcp.Effects.get_profile(effects, "me")
+    assert [_] = logins()
+  end
+
+  test "Effects.started/2 reaches the runtimes registered here" do
+    probe = "sign-in-hold-probe-#{System.unique_integer([:positive])}"
+    {:ok, _} = Registry.register(AtMcp.Identity.Registry, {:effects, probe}, %{})
+
+    assert :ok = AtMcp.Effects.started(@did, :listed)
+    assert_receive {:"$gen_cast", {:started, @did, :listed}}
+    assert :ok = AtMcp.Effects.started(@did)
+    assert_receive {:"$gen_cast", {:started, @did, :start}}
   end
 
   test "an operator's login (start, reconnect, reload) isn't held" do
