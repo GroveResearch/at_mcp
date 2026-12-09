@@ -10926,9 +10926,15 @@ defmodule AtMcp.Spaces do
       method = "#{names.agent}.listAgentInvites"
       params = if include_spent, do: %{includeSpent: true}, else: %{}
 
+      # A PDS that says it names no invites for agents isn't asked: it
+      # would refuse, and nobody signs in afresh for that.
       result =
-        with {:ok, oauth} <- privileged_session(session, method),
-             do: AtMcp.ATProto.agent_route(oauth, method, nil, params, raw: true)
+        if named_invites_off?(session) do
+          {:error, Failure.new(:refused, detail: :agent_invites_not_served)}
+        else
+          with {:ok, oauth} <- privileged_session(session, method),
+               do: AtMcp.ATProto.agent_route(oauth, method, nil, params, raw: true)
+        end
 
       case result do
         {:ok, %{"invites" => invites}} when is_list(invites) ->
@@ -11061,13 +11067,15 @@ defmodule AtMcp.Spaces do
   # signed up with one (a join from one of them is invited), and how many are
   # open. Only with a session that holds listAgentInvites already: a read
   # never signs the account in afresh for it (an account hosted elsewhere
-  # never holds it). An invite list that can't be read leaves the requests
-  # listed from the inbox alone.
+  # never holds it), and never where its PDS says it names no invites for
+  # agents. An invite list that can't be read leaves the requests listed
+  # from the inbox alone.
   defp agent_invites_seen(session) do
     with {:ok, names} <- names(),
          method = "#{names.agent}.listAgentInvites",
          {:ok, oauth} <- oauth_session(session),
          true <- holds_method?(oauth, method),
+         false <- named_invites_off?(session),
          {:ok, %{"invites" => invites}} when is_list(invites) <-
            AtMcp.ATProto.agent_route(oauth, method, nil, %{}, raw: true) do
       invites = Enum.filter(invites, &is_map/1)
@@ -11082,6 +11090,18 @@ defmodule AtMcp.Spaces do
     else
       _ -> {MapSet.new(), 0}
     end
+  end
+
+  # Whether this account's PDS says in so many words that it names no
+  # invites for agents (describeServer's
+  # `town.delve.agentFeatures.namedInvites: false`). Only an explicit false
+  # counts: a missing field, or a describeServer that can't be read, leaves
+  # listAgentInvites to answer for itself.
+  defp named_invites_off?(session) do
+    match?(
+      {:ok, %{"agentFeatures" => %{"namedInvites" => false}}},
+      town_features_for_agent_space(session)
+    )
   end
 
   # The requests to believe, the agents declined, and this account's codes.

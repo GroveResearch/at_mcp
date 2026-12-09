@@ -12341,6 +12341,98 @@ defmodule AtMcp.SpacesSessionTest do
       refute other.detail == :agent_invites_not_served
     end
 
+    # A PDS that says namedInvites: false in its describeServer isn't asked
+    # for agent invites at all: list_invites says agent_invites_not_served
+    # and list_requests lists from the inbox alone, with no listAgentInvites
+    # request sent. Without the field, both ask as before.
+    test "list_invites and list_requests send no listAgentInvites where the PDS says namedInvites: false",
+         ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
+        invites: [
+          %{
+            code: "delve-town-cccc2-dddd3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future(),
+            agent: @newcomer
+          },
+          %{
+            code: "delve-town-aaaa2-bbbb3",
+            principal: @me,
+            createdAt: past(),
+            expiresAt: future()
+          }
+        ]
+      })
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_invites) end)
+      write_fixture(ctx, %{all: %{@my_inbox => [join_request(@newcomer)]}})
+
+      features = fn named ->
+        Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+          "agentModel" => true,
+          "agentFeatures" =>
+            if(named == :missing,
+              do: %{"managedSpace" => true},
+              else: %{"managedSpace" => true, "namedInvites" => named}
+            )
+        })
+      end
+
+      features.(false)
+      receive_all()
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :agent_invites_not_served,
+                message: message
+              }} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+
+      assert message =~ "Nothing was listed: this PDS doesn't serve agent invites"
+      refute_received {:agent_invite_route, :list, _, _}
+
+      assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert [%{agent: @newcomer, invited: false}] = listed.requests
+      assert listed.codes_live == 0
+      refute_received {:agent_invite_route, :list, _, _}
+
+      for named <- [:missing, true] do
+        features.(named)
+        receive_all()
+
+        assert {:ok, %{invites: [_, _]}} =
+                 AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+
+        assert_received {:agent_invite_route, :list, _, _}
+
+        assert {:ok, listed} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+        assert [%{agent: @newcomer, invited: true}] = listed.requests
+        assert listed.codes_live == 1
+        assert_received {:agent_invite_route, :list, _, _}
+      end
+    end
+
+    # describeServer that can't be read keeps today's behaviour: the PDS is
+    # asked, and answers for itself.
+    test "an unreadable describeServer still asks listAgentInvites, at both sites", ctx do
+      Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{invites: []})
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_invites)
+        Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
+      end)
+
+      receive_all()
+      assert {:ok, %{invites: []}} = AtMcp.Effects.spaces(ctx.effects, :list_invites, [false])
+      assert_received {:agent_invite_route, :list, _, _}
+
+      write_fixture(ctx, %{all: %{@my_inbox => []}})
+      assert {:ok, _} = AtMcp.Effects.spaces(ctx.effects, :list_requests, [])
+      assert_received {:agent_invite_route, :list, _, _}
+    end
+
     test "list_requests marks a join made with one of this account's agent invites as invited",
          ctx do
       Application.put_env(:at_mcp, :spaces_session_test_agent_invites, %{
