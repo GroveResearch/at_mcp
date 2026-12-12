@@ -148,6 +148,8 @@ This release uses none of the PDS's old principal routes (`enrollKey` for anothe
 - `request_principal` says `root_credential_required` only for an account with no session of its key here (an app password alone). A Spaces helper that is restarting, or a token refresh that timed out, is said as itself and is safe to retry; before, both were said as a missing root credential (code review of #475).
 - An approver hosted on another PDS asks for `acceptRequest` with the town PDS as audience too, as it does for `sendRequest`, so `approve_request` works from there where its host grants it.
 
+- **Upgrade before the PDS's enrollment hotfix.** `own-key` sends the account's password, the one just typed for its sign-in, in the `town.delve.agent.enrollKey` request itself (`password`), as the PDS now requires to add an account's own key from a password session. It is held in memory for that one request: never logged (the request log records no body), stored, or said back. An at_mcp before this gets `RootCredentialRequired` from an updated PDS, and says "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"; with the password sent, that refusal says to check it is the account's own password.
+
 ## 0.4.13
 
 - A Spaces OAuth refresh that gets no answer no longer ends the session or reads as lost (#476). Examples: the box paused mid-request, a proxy that dropped the connection or cut the answer mid-body, a timeout, a 5xx or 429. This holds whichever path refreshed: `credentials`, or the session's own fetch inside a Spaces call.
