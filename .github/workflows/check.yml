@@ -1,4 +1,5 @@
-# OTP 28.5.0.9 fixes CVE-2026-124286 in the bundled TLS client.
+# OTP 28.5.0.10 includes the TLS certificate-processing fix for
+# GHSA-2h93-86rm-vw2c, in addition to the earlier certificate-validation fix.
 name: check
 
 # What runs, and when:
@@ -95,7 +96,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       # The cache holds compiled dependencies only, for one runner image: the
       # key names the image the jobs below run on, and `_build/*/rel` is kept
@@ -185,7 +186,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - uses: actions/setup-node@v7
         with:
@@ -278,7 +279,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - uses: actions/setup-node@v7
         with:
@@ -353,7 +354,7 @@ jobs:
         if: env.CREDENTIAL == 'true'
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - uses: actions/setup-node@v7
         if: env.CREDENTIAL == 'true'
@@ -426,7 +427,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - uses: actions/setup-node@v7
         with:
@@ -540,7 +541,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       # Building must not depend on the operator's environment. config/runtime.exs
       # reads AT_MCP_* at boot, not at build, and this fails loudly if that ever
@@ -670,7 +671,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - name: Confirm no AtMcp variables are set
         run: |
@@ -838,7 +839,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
+          otp-version: "28.5.0.10"
 
       - run: mix deps.get
 
