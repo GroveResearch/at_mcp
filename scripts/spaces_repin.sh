@@ -36,7 +36,7 @@
 # one not checked out is refused (exit 2). --pr also pushes it and opens a draft
 # pull request. Nothing is merged, tagged or released.
 #
-# Needs Node 22 and npm; for mix, Elixir 1.19.6 on OTP 28.5.0.9 (check.yml's
+# Needs Node 22 and npm; for mix, Elixir 1.19.6 on OTP 28.5.0.10 (check.yml's
 # pins); for e2e, what scripts/e2e.sh needs.
 set -uo pipefail
 

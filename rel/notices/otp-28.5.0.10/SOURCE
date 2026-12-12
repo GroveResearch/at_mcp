@@ -1,6 +1,6 @@
-Unmodified upstream notice texts from https://github.com/erlang/otp/tree/OTP-28.5.0.9
-Source archive URL: https://api.github.com/repos/erlang/otp/tarball/OTP-28.5.0.9
-Source archive SHA256: 19865681bd212140c82482a4dd70343d5cb96de1e6cd10141d0d38f2240de873
+Unmodified upstream notice texts from https://github.com/erlang/otp/tree/OTP-28.5.0.10
+Source archive URL: https://api.github.com/repos/erlang/otp/tarball/OTP-28.5.0.10
+Source archive SHA256: 9d3aa0a37e4540889fd26838e2a2c1040c354ec3863a6353dd2e8add4e440c5e
 Runtime-wide license set retained as upstream distributes it. Some terms apply only to optional components.
 AUTHORS
 LICENSE.txt
@@ -22,6 +22,6 @@ erts/emulator/openssl/LICENSE.txt
 erts/emulator/pcre/LICENCE
 erts/emulator/ryu/LICENSE-Apache2
 erts/emulator/ryu/LICENSE-Boost
-erts/emulator/zlib/zlib.h (opening notice)
+erts/emulator/zlib/zlib.h (opening notice retained as NOTICE)
 erts/emulator/zstd/COPYING
 erts/emulator/zstd/LICENSE
