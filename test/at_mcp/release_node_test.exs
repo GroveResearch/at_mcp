@@ -79,7 +79,7 @@ defmodule AtMcp.ReleaseNodeTest do
     end
 
     for strict <- [true, false] do
-      assert_raise RuntimeError, ~r/not the pinned c54118104acc/, fn ->
+      assert_raise RuntimeError, ~r/not the pinned 041b90ba23e6/, fn ->
         AtMcp.ReleaseNode.install(ctx.release,
           strict: strict,
           platform: {:linux, :x86_64},

@@ -12,13 +12,13 @@ defmodule AtMcp.ReleaseNode do
   # can't ship without its notices. A Node security release is a pin bump and
   # a patch release (CONTRIBUTING.md, "Publish a release").
 
-  @version "22.23.5"
+  @version "22.24.0"
 
   @archives %{
     {:linux, :x86_64} =>
-      {"linux-x64", "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1"},
+      {"linux-x64", "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463"},
     {:darwin, :aarch64} =>
-      {"darwin-arm64", "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d"}
+      {"darwin-arm64", "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"}
   }
 
   def version, do: @version
