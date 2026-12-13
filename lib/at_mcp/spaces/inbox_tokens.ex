@@ -402,7 +402,7 @@ defmodule AtMcp.Spaces.InboxTokens do
 
                 {:error, reason} ->
                   Logger.info(
-                    "checking the AppView's reading of #{g}: #{inspect(reason, limit: 5)}"
+                    "checking the AppView's reading of #{g} for #{did_of(effects) || "an account"}: #{inspect(reason, limit: 5)}"
                   )
 
                   false
@@ -811,7 +811,7 @@ defmodule AtMcp.Spaces.InboxTokens do
 
       {:error, reason} ->
         Logger.info(
-          "handing the town AppView an inbox token failed: #{inspect(reason, limit: 5)}"
+          "handing the town AppView an inbox token for #{did_of(effects) || "an account"} failed: #{inspect(reason, limit: 5)}"
         )
 
         :failed

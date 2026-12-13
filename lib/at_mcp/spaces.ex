@@ -2553,7 +2553,7 @@ defmodule AtMcp.Spaces do
   def recheck_appview(session, group, members) when is_binary(group) and is_binary(members) do
     case hearing(session, group, register_space(session, %{space: members})) do
       {:ok, _} -> {:ok, AtMcp.Spaces.Hearing.get(Session.did(session), group)}
-      error -> error
+      {:error, reason} -> {:error, to_failure(reason)}
     end
   end
 
@@ -13390,10 +13390,19 @@ defmodule AtMcp.Spaces do
 
   defp to_failure(%Failure{} = f), do: f
 
+  # A PDS answers an expired access JWT with 400 `ExpiredToken` ("Token has
+  # expired"), not 401: that is a refused credential all the same, so the
+  # call's session is refreshed and the call made once more
+  # (`AtMcp.Effects`), as `AtMcp.Effects.ProtoRune` classifies it. Said as
+  # `:refused`, an app-password session used only by the background passes
+  # (`AtMcp.Spaces.InboxTokens`) was never refreshed, and every pass failed.
+  @auth_reasons [:expired_token, :invalid_token, :token_required]
+
   defp to_failure(%ProtoRune.XRPC.Error{} = e) do
     kind =
       cond do
         e.http_status == 401 -> :auth_refused
+        e.http_status == 400 and e.reason in @auth_reasons -> :auth_refused
         is_integer(e.http_status) and e.http_status in 400..499 -> :refused
         true -> :indeterminate
       end
