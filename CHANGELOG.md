@@ -5,6 +5,10 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
+## Unreleased
+
+- **The invite inbox's AppView hand-offs and keep-alive refresh an expired session** (#556). For an account on an app-password session, once its access token expired, the background job that keeps the town AppView reading its invite inbox and groups (the inbox token hand-off, the keep-alive registration, group tokens and the AppView check) failed on every pass with `Token has expired`, until a tool call happened to refresh the session. The PDS answers an expired token with 400 `ExpiredToken`, which these calls took for a refused request; it is now a refused credential, so the session is refreshed and the call made once more, as every other call already does. The log lines for a failed hand-off and AppView check now name the account's DID. Accounts signed in with a login key (OAuth) were not affected.
+
 ## 0.5.5
 
 - The address guard says a host name doesn't exist only when both its IPv4 and IPv6 lookups say so. Before, when the IPv4 lookup said no such name and the IPv6 one failed another way (a timeout), the name was taken not to exist, so a did:web principal on an IPv6-only host could read as gone during a brief DNS outage; that is now "couldn't be looked up just now".
