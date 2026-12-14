@@ -157,6 +157,9 @@ defmodule AtMcp.MixProject do
       {:plug_cowboy, "~> 2.9"},
       {:plug_crypto, "~> 2.1"},
       {:req, "~> 0.7"},
+      # Mint 1.12 fixes costly parsing of hostile HTTP responses (GHSA-jcq9-7987-wwqq).
+      # Keep the floor for Hex consumers too; they do not inherit this lockfile.
+      {:mint, "~> 1.12"},
       {:jason, "~> 1.4"}
     ]
   end
