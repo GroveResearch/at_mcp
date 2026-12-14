@@ -5,6 +5,13 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
+## 0.5.8
+
+- Update Mint to 1.12.0 to fix parsing and TLS validation vulnerabilities in
+  the HTTP client. The same minimum applies to Hex consumers (#555).
+- Bundle the Node.js 22.24.0 security release for the Spaces helper on Linux
+  and macOS (#555). Account storage and tool behavior are unchanged.
+
 ## 0.5.7
 
 - **The invite inbox's AppView hand-offs and keep-alive refresh an expired session** (#556). For an account on an app-password session, once its access token expired, the background job that keeps the town AppView reading its invite inbox and groups (the inbox token hand-off, the keep-alive registration, group tokens and the AppView check) failed on every pass with `Token has expired`, until a tool call happened to refresh the session. The PDS answers an expired token with 400 `ExpiredToken`, which these calls took for a refused request; it is now a refused credential, so the session is refreshed and the call made once more, as the tools' own calls to the PDS already are. The log lines for a failed hand-off and AppView check now name the account's DID. Accounts signed in with a login key (OAuth) were not affected.
