@@ -692,12 +692,14 @@ defmodule AtMcp.ATProto do
   # (`AtMcp.ATProto.ServiceAuth`); writes never do. Delete `execute/3` and call
   # `ProtoRune.XRPC.query/5` and `procedure/5` once they accept a `:headers`
   # option.
-  defp query(session, method, schema, params) do
+  defp query(session, method, schema, params, route \\ %{}) do
     if Network.direct_read?(method, session) do
       ServiceAuth.query(session, method, schema, params)
     else
       query = Query.new(method, from: schema, base_url: base_url(session))
-      with {:ok, query} <- Query.add_params(query, params), do: execute(session, query, "GET")
+
+      with {:ok, query} <- Query.add_params(query, params),
+           do: execute(session, query, "GET", route)
     end
   end
 
@@ -708,9 +710,11 @@ defmodule AtMcp.ATProto do
          do: execute(session, proc, "POST")
   end
 
-  # `route` replaces where the PDS forwards the call, for the one method whose
-  # service is not the AppView (`send_interactions/3`). A read names the
-  # labelers whose labels it asks for (`accept_labelers/3`).
+  # `route` sets or replaces where the PDS forwards the call, for calls whose
+  # target service depends on the parameters (`send_interactions/3`,
+  # `create_report/3`, and foreign `getRecord` reads in this network's
+  # namespace). A read names the labelers whose labels it asks for
+  # (`accept_labelers/3`).
   defp execute(session, request, http_method, route \\ %{}) do
     url = Path.join(request.base_url, request.method)
 
@@ -991,7 +995,14 @@ defmodule AtMcp.ATProto do
 
   @doc "Read one record out of a repository."
   def get_record(session, params),
-    do: query(session, "com.atproto.repo.getRecord", @repo_get, params)
+    do:
+      query(
+        session,
+        "com.atproto.repo.getRecord",
+        @repo_get,
+        params,
+        record_route(session, params)
+      )
 
   @doc """
   An authenticated call to the account's own PDS of a `com.atproto.*`
@@ -1082,13 +1093,36 @@ defmodule AtMcp.ATProto do
       )
 
     with {:ok, query} <- Query.add_params(query, params),
-         {:ok, %{body: body}} <- execute(session, query, "GET") do
+         {:ok, %{body: body}} <- execute(session, query, "GET", record_route(session, params)) do
       case Jason.decode(body) do
         {:ok, %{} = decoded} -> {:ok, decoded}
         _ -> {:error, :unreadable_record}
       end
     end
   end
+
+  # Another account's record in this network's namespace lives on their PDS,
+  # not this account's. An external PDS forwards an unproxied
+  # `com.atproto.repo.getRecord` for a foreign repository to its own default
+  # AppView (such as Bluesky's), which does not index another network's
+  # collections and answers RecordNotFound. Sending `atproto-proxy` for
+  # foreign reads in this network's namespace routes them to this network's
+  # AppView, while reads of this account's own repository (or collections
+  # outside this network's namespace) stay on the home PDS directly.
+  defp record_route(session, params) when is_map(params) do
+    repo = Map.get(params, :repo) || Map.get(params, "repo")
+    collection = Map.get(params, :collection) || Map.get(params, "collection")
+
+    if is_binary(collection) and
+         String.starts_with?(collection, Network.namespace() <> ".") and
+         not AtMcp.Interactions.own_repo?(session, repo) do
+      %{"atproto-proxy" => Network.appview_service()}
+    else
+      %{}
+    end
+  end
+
+  defp record_route(_session, _params), do: %{}
 
   @repo_list %{
     repo: {:required, :string},
