@@ -642,7 +642,7 @@ jobs:
             ${{ steps.pack.outputs.path }}
             ${{ steps.pack.outputs.path }}.sha256
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
   # The macos-arm64 release (macos-15 runners are Apple silicon), run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
