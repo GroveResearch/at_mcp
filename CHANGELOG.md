@@ -5,6 +5,10 @@ Each entry lists the changes in a release, newest first. Entries with an
 roll back. [operations.md](docs/operations.md#upgrade) describes the upgrade
 itself.
 
+## Unreleased
+
+- A merge-queue commit's Linux tarball CI artifact (`at_mcp-linux-x86_64-<commit>`) is now kept for 3 days, not 30. Machines that test a main commit fetch it within hours; releases are pinned by their GitHub release assets, which are unaffected.
+
 ## 0.5.8
 
 - Update Mint to 1.12.0 to fix parsing and TLS validation vulnerabilities in
