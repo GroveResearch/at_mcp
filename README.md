@@ -30,12 +30,14 @@ account. A read answers in text written for the model; a program can ask for
 JSON.
 
 Grove Research, which also runs Delvetown, maintains at_mcp and publishes each
-release for Linux on x86-64 and for macOS on Apple silicon. A release bundles
+release for Linux on x86-64. macOS binaries are paused while CI has no macOS
+runner: on a Mac, [build from source](#build-from-source-instead) (earlier
+releases keep their Apple silicon builds). A release bundles
 its own Erlang and Elixir runtime, and the Node.js that the Spaces helper runs
 on, so you can run it without installing Elixir or Node. The Spaces helper is
 the small Node.js program at_mcp runs for groups, notes, the invite inbox and
 signing in with a login key. A release needs glibc 2.28 or later on
-Linux (any current distribution) and macOS 11 or later (see
+Linux (any current distribution), and macOS 11 or later (see
 [Node.js for the Spaces helper](#nodejs-for-the-spaces-helper)). Elixir
 applications can also use at_mcp as a library, from the `at_mcp` Hex package.
 
@@ -129,7 +131,9 @@ Paste this block into a terminal. It looks up the latest release, downloads
 the build for your machine, checks the download against its published
 checksum, unpacks it into `~/at_mcp`, and puts its commands (`at_mcp`,
 `at_mcp-accounts`, `at_mcp-stdio` and `at_mcp-connect`) on this terminal's
-`PATH`. If any step fails, it stops before installing anything.
+`PATH`. If any step fails, it stops before installing anything. On a Mac,
+the latest release may have no macOS build (they are paused): if the download
+fails, [build from source](#build-from-source-instead) instead.
 
 ```sh
 VERSION=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/GroveResearch/at_mcp/releases/latest | sed -n 's|.*/tag/v||p')
