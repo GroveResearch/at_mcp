@@ -101,6 +101,7 @@ defmodule AtMcp.PublishingQuotaTest do
     "withdraw_principal_name" => %{},
     "make_code" => %{},
     "approve_request" => %{"agent" => "did:plc:agent"},
+    "approve_key" => %{"agent" => "did:plc:agent", "key_code" => "DWPJ-X65Z-KTP7-B6DR"},
     "decline_request" => %{"agent" => "did:plc:agent"},
     "hand_on" => %{"agent" => "did:plc:agent", "to" => "mira.test"},
     "enroll_agent_key" => %{"agent" => "did:plc:agent"},

@@ -125,6 +125,10 @@ defmodule AtMcp.ToolSetTest do
   # taking the name back), less request_principal's, make_code's and
   # list_invites' descriptions, which now only say what replaced them; full
   # set only: 151,561.
+  # 2026-12-16: -500 for key recovery: approve_key (a presented key approved
+  # by its key code), less list_requests', approve_request's and
+  # decline_request's descriptions, which now only say what replaced them,
+  # and replace_key's shorter steps; full set only: 151,063.
   # 2026-12-16: +150 for get_my_agents naming the accounts that name this
   # one and aren't endorsed yet (naming_me); full set only: 151,700.
   @full_bound 151_800

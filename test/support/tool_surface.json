@@ -87,6 +87,16 @@
         "member"
       ]
     },
+    "approve_key": {
+      "arguments": {
+        "agent": "string",
+        "key_code": "string"
+      },
+      "required": [
+        "agent",
+        "key_code"
+      ]
+    },
     "approve_request": {
       "arguments": {
         "agent": "string",
@@ -96,7 +106,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-16"
     },
     "block": {
       "arguments": {
@@ -195,7 +206,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-16"
     },
     "delete_agent": {
       "arguments": {
@@ -955,7 +967,8 @@
       "arguments": {
         "format": "string"
       },
-      "required": []
+      "required": [],
+      "remove_after": "2027-03-16"
     },
     "list_space_records": {
       "arguments": {

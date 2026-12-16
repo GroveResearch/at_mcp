@@ -96,9 +96,9 @@ defmodule AtMcp.Network do
       appview_url: "https://api.delve.town/xrpc",
       web_origin: "https://delve.town",
       default_service: "https://pds.delve.town",
-      # The town PDS's own DID, where every Delvetown person is: the audience
-      # an agent hosted elsewhere names for sendRequest (its describeServer,
-      # checked 2026-12-04). AT_MCP_TOWN_PDS_DID sets a lane's.
+      # The town PDS's own DID, where every Delvetown person is: what tells an
+      # account hosted there from one elsewhere (its describeServer, checked
+      # 2026-12-04). AT_MCP_TOWN_PDS_DID sets a lane's.
       town_pds_did: "did:web:pds.delve.town",
       lexicon_dir: "town/delve",
       label: "delve.town",

@@ -1341,7 +1341,6 @@ defmodule AtMcp.Effects do
     :space_feed,
     :get_principals,
     :list_notices,
-    :list_requests,
     # at_mcp's housekeeping after AtMcp starts, as the invite inbox is.
     :prepare_agent_inbox,
     :get_my_group_moderation,
@@ -1368,7 +1367,6 @@ defmodule AtMcp.Effects do
   # said as retryable with nothing sent, never as an unknown outcome.
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
-    approve_request: {:approve_check, :approve_write},
     hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join}

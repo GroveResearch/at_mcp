@@ -2335,7 +2335,7 @@ defmodule AtMcp.MCP.Schemas do
               "at" => nullable_string("Since when"),
               "kind" =>
                 nullable_string(
-                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by start_agent from the principal who started it or someone above them)"
                 ),
               "started_by" => nullable_string("replace_key: the principal who started it")
             }
@@ -2352,7 +2352,7 @@ defmodule AtMcp.MCP.Schemas do
               "at" => nullable_string("Since when"),
               "kind" =>
                 nullable_string(
-                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                  "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by start_agent from the principal who started it or someone above them)"
                 ),
               "started_by" => nullable_string("replace_key: the principal who started it")
             }
@@ -2528,7 +2528,7 @@ defmodule AtMcp.MCP.Schemas do
                     "at" => nullable_string("Since when"),
                     "kind" =>
                       nullable_string(
-                        "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by approving the new key)"
+                        "you (this account's own), below (placed by an agent below this account: this account may lift it), principal (another principal's), above (someone above this account), operator (Grove's), or replace_key (a Replace key's, lifted by start_agent from the principal who started it or someone above them)"
                       ),
                     "started_by" => nullable_string("replace_key: the principal who started it")
                   }
@@ -2644,15 +2644,38 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string()
       })
 
-  # The code itself is never here: it is in the result's text alone
-  # (`AtMcp.MCP.Tools.respond_with_code/2`).
   defp spaces_schema(:agent_key_replacement),
     do:
       object(%{
         "did" => nullable_string("The agent"),
-        "replacement_started" =>
-          nullable_boolean("Its key is revoked, it is stopped, and a code was given in the text"),
-        "expires_at" => nullable_string("When the code lapses (24 hours)"),
+        "replacement_started" => nullable_boolean("Its key is revoked, and it is stopped"),
+        "next" => nullable_string()
+      })
+
+  defp spaces_schema(:agent_key_approved),
+    do:
+      object(%{
+        "did" => nullable_string("The agent"),
+        "approved" => nullable_boolean("The presented key is the agent's login key now"),
+        "state" =>
+          nullable_string("The agent's state after the approval, as its PDS lists it, or unknown"),
+        "stopped_by" => %{
+          "type" => ["array", "null"],
+          "description" => "What still stops it: approving a key lifts no stop",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "stopper" =>
+                nullable_string("Who placed it: a DID, operator, or replaceKey:<principal DID>"),
+              "at" => nullable_string("Since when"),
+              "kind" =>
+                nullable_string(
+                  "you, below, principal, above, operator or replace_key, as get_my_agents says"
+                ),
+              "started_by" => nullable_string("replace_key: the principal who started it")
+            }
+          }
+        },
         "next" => nullable_string()
       })
 
@@ -2725,7 +2748,7 @@ defmodule AtMcp.MCP.Schemas do
         },
         "declined" => %{
           "type" => ["array", "null"],
-          "description" => "Agents this account declined (decline_request with undo lifts it)",
+          "description" => "Agents this account declined",
           "items" => %{"type" => "string"}
         },
         "codes_live" => %{

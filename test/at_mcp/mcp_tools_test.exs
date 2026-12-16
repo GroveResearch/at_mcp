@@ -503,6 +503,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"list_requests", %{}},
     {"list_invites", %{}},
     {"approve_request", %{"agent" => "did:plc:agent"}},
+    {"approve_key", %{"agent" => "did:plc:agent", "key_code" => "DWPJ-X65Z-KTP7-B6DR"}},
     {"decline_request", %{"agent" => "did:plc:agent"}},
     {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"}},
     {"enroll_agent_key", %{"agent" => "did:plc:agent"}},
@@ -705,7 +706,6 @@ defmodule AtMcp.MCP.ToolsTest do
     "preview_group_app" => :group_app,
     "get_principals" => :principals,
     "list_notices" => :agent_notices,
-    "list_requests" => :agent_requests,
     "get_my_agents" => :my_agents,
     "get_account_context" => :account_context,
     "get_agent_handoff_offers" => :agent_handoff_offers
@@ -928,7 +928,8 @@ defmodule AtMcp.MCP.ToolsTest do
 
       assert text =~ "at_mcp-accounts request-key"
       assert text =~ "(The PDS said: \"" <> replace_said <> "\")"
-      assert sc.operator_hint =~ "request-key NAME --code"
+      assert sc.operator_hint =~ "request-key NAME"
+      refute sc.operator_hint =~ "--code"
       assert sc.operator_hint =~ "--resume"
     end
 
@@ -1068,7 +1069,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert AtMcp.StopSaid.from(from_host) == nil
 
     assert AtMcp.StopSaid.sentence(%{stopper: "replaceKey:did:plc:mira", at: nil}) =~
-             "stopped while its key is replaced (started by did:plc:mira): it can't act until a principal approves the new key"
+             "stopped while its key is replaced (started by did:plc:mira): it can't act until its operator presents a new key (at_mcp-accounts request-key), a principal approves it with its key code, and a principal starts it"
   end
 
   test "a write's sentences that at_mcp composed are plain; anything that could pass for more is quoted" do
@@ -1091,7 +1092,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert spoof =~ ~s("ok\\")
   end
 
-  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites)
+  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request)
 
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
@@ -1190,35 +1191,50 @@ defmodule AtMcp.MCP.ToolsTest do
     end
   end
 
-  test "replace_key gives its code in the text alone, never in structured content" do
+  test "replace_key gives no code, in text or structured content, and names request-key, approve_key and start_agent" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
 
     assert {:ok, _} = AtMcp.Effects.login(effects)
     state = %{effects: effects, tools: "full"}
 
-    for arguments <- [
-          %{"agent" => "did:plc:agent"},
-          %{"agent" => "did:plc:agent", "format" => "json"}
-        ] do
-      assert {:ok, result, ^state} =
-               AtMcp.MCP.Server.handle_call_tool("replace_key", arguments, state)
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+    description = Enum.find(tools, &(&1.name == "replace_key")).description
+    assert description =~ "request-key NAME"
+    assert description =~ "approve_key"
+    assert description =~ "start_agent"
+    refute description =~ "--code"
+    refute description =~ "approve_request"
 
-      refute result[:isError]
-      structured = Jason.encode!(result.structuredContent)
-      refute structured =~ "ABCD", "the code reached structured content: #{structured}"
-      sc = Map.new(result.structuredContent, fn {k, v} -> {to_string(k), v} end)
-      refute Map.has_key?(sc, "code")
-      refute Map.has_key?(sc, "code_line")
-      assert sc["replacement_started"] == true
+    assert {:ok, result, ^state} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "replace_key",
+               %{"agent" => "did:plc:agent"},
+               state
+             )
 
-      [first | rest] = Enum.filter(result.content, &(&1.type == "text"))
-      refute first.text =~ "ABCD"
-      assert [line] = Enum.filter(rest, &(&1.text =~ "ABCD-EFGH-JKMN"))
+    refute result[:isError]
+    sc = Map.new(result.structuredContent, fn {k, v} -> {to_string(k), v} end)
+    refute Map.has_key?(sc, "code")
+    refute Map.has_key?(sc, "code_line")
+    assert sc["replacement_started"] == true
+    assert [_] = Enum.filter(result.content, &(&1.type == "text"))
+  end
 
-      # The whole line request-key reads, as the app's copy button gives it.
-      assert line.text =~ "Code ABCD-EFGH-JKMN for did:plc:agent from @mock.test"
-    end
+  test "approve_key is a manage tool that changes the agent's key, and says so" do
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+    tool = Enum.find(tools, &(&1.name == "approve_key"))
+
+    assert tool.annotations[:destructiveHint] == true
+    assert tool.annotations[:idempotentHint] == false
+    assert tool.description =~ "key code"
+    assert tool.description =~ "lifts no stop"
+    assert tool.description =~ "Signs in once with this account's own login key"
+
+    assert tool.inputSchema.required |> Enum.map(&to_string/1) |> Enum.sort() == [
+             "agent",
+             "key_code"
+           ]
   end
 
   test "a declared schema rejects a shape from a different tool" do
