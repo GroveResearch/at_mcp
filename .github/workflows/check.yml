@@ -31,8 +31,9 @@ name: check
 # GitHub-hosted runners and artifact storage are gone for this organisation,
 # for good, so no job may need either: jobs of a run hand files to each other
 # on grove's own disk (scripts/ci_handoff.sh), a queued commit's tarball is
-# kept in GHCR, and a release's tarballs go to its GitHub release. macos
-# needs a Mac, so it is off (see there) and a release is Linux only.
+# kept on grove's disk with a receipt in the run's log, and a release's
+# tarballs go to its GitHub release. macos needs a Mac, so it is off (see
+# there) and a release is Linux only.
 #
 # Publishing is a deliberate act: CONTRIBUTING.md's "Publish a release"
 # says how to push a tag. The tag is the version: a `vX.Y.Z` tag builds and
@@ -548,12 +549,10 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: [self-hosted, grove]
     timeout-minutes: 45
-    # actions: read lets a tag's run find the passing run of its commit;
-    # packages: write keeps a queued commit's tarball in GHCR.
+    # actions: read lets a tag's run find the passing run of its commit.
     permissions:
       contents: read
       actions: read
-      packages: write
     outputs:
       tarball-sha256: ${{ steps.handoff.outputs.sha256 }}
       checksum-sha256: ${{ steps.handoff.outputs.checksum }}
@@ -713,33 +712,45 @@ jobs:
       # the Linux tarball it built and tested, with its sha256, named by the
       # commit: so every machine that runs a main commit before it is
       # released runs these same bytes, and none builds its own. Not a
-      # release: nothing is published. It goes to GHCR, as a one-layer image
-      # holding the two files, ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>
-      # (artifact storage is gone for this organisation). To fetch it:
-      #   docker pull ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>
-      #   id=$(docker create ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit> x)
-      #   docker cp "$id":/ out/ && docker rm "$id"
-      # The registry login lives in a DOCKER_CONFIG of this step's own,
-      # removed when it ends: every job on grove has root on the machine.
-      - name: Keep the Linux tarball of a queued commit in GHCR
+      # release: nothing is published. Artifact storage is gone for this
+      # organisation (and GHCR refuses a new package from grove), so the
+      # tarball stays on grove's own disk, in
+      # /var/tmp/at_mcp-ci-commits/<commit>/, for three days (each keep
+      # removes older ones). The receipt that says which bytes those are is
+      # carried by this run itself (field-station's tools/ops_receipt.py
+      # pattern): a small JSON file (commit, tarball name, its sha256, its
+      # path on grove), printed base64 between `ops-receipt-begin
+      # at_mcp-linux-x86_64` and `ops-receipt-end`, whose own sha256 names the
+      # next step. A reader takes the digest from that step's name (jobs API,
+      # per attempt), the receipt from the log block that matches it, and
+      # the tarball from grove only if its sha256 is the receipt's.
+      - name: Keep the Linux tarball of a queued commit on grove
+        id: keep
         if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
         env:
           TARBALL: ${{ steps.pack.outputs.path }}
-          IMAGE: ghcr.io/groveresearch/at_mcp-linux-x86_64:${{ github.sha }}
+          KEEP: /var/tmp/at_mcp-ci-commits
         run: |
           set -euo pipefail
-          DOCKER_CONFIG=$(mktemp -d); export DOCKER_CONFIG
-          context=$(mktemp -d)
-          trap 'rm -rf "$DOCKER_CONFIG" "$context"' EXIT
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          cp "$TARBALL" "$TARBALL.sha256" "$context/"
-          printf 'FROM scratch\nCOPY *.tar.gz *.tar.gz.sha256 /\n' > "$context/Dockerfile"
-          docker buildx build --provenance=false --push --tag "$IMAGE" \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.description=at_mcp linux-x86_64 tarball of a queued commit; not a release" \
-            "$context"
-          echo "kept $(cat "$TARBALL.sha256") as $IMAGE"
+          mkdir -p "$KEEP"
+          find "$KEEP" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} +
+          dir="$KEEP/$GITHUB_SHA"
+          rm -rf "$dir.part" && mkdir -p "$dir.part"
+          cp "$TARBALL" "$TARBALL.sha256" "$dir.part/"
+          rm -rf "$dir" && mv "$dir.part" "$dir"
+          name=$(basename "$TARBALL")
+          sha=$(cut -d' ' -f1 "$TARBALL.sha256")
+          (cd "$dir" && sha256sum -c "$name.sha256")
+          jq -n --arg commit "$GITHUB_SHA" --arg name "$name" --arg sha256 "$sha" --arg path "$dir/$name" \
+            '{commit: $commit, tarball: $name, sha256: $sha256, grove_path: $path}' > "$RUNNER_TEMP/receipt.json"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/receipt.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "ops-receipt-begin at_mcp-linux-x86_64"
+          base64 -w 76 "$RUNNER_TEMP/receipt.json"
+          echo "ops-receipt-end"
+
+      - name: ops-receipt at_mcp-linux-x86_64 sha256=${{ steps.keep.outputs.sha256 }}
+        if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+        run: echo "the receipt above names the tarball kept on grove for three days"
 
   # The macos-arm64 release (macos-15 runners are Apple silicon), run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
@@ -748,10 +759,12 @@ jobs:
   #
   # Off: it cannot run. It needs a macOS machine, GitHub's hosted runners are
   # gone for good for this organisation, and grove (its one machine) is
-  # Linux. Kept, so the Mac checks stay written down, and `false &&` keeps it
-  # from ever queuing; nothing waits for it, and publish ships Linux alone.
-  # Turning it back on takes a non-GitHub macOS runner, and a way to hand its
-  # tarball to the release that is not an artifact.
+  # Linux. Until there is a macOS runner of our own, macOS binaries are
+  # paused (CHANGELOG): build from source on a Mac. Kept, so the Mac checks
+  # stay written down; `false &&` below is the one line that keeps it from
+  # ever queuing. To turn it back on: point runs-on at that runner, drop
+  # `false &&`, and add its tarball to publish (needs, and the files it
+  # takes) as release's is.
   macos:
     needs: test
     if: ${{ false && !cancelled() && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && needs.test.result == 'success')) }}

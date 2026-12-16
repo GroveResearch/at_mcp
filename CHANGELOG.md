@@ -7,8 +7,8 @@ itself.
 
 ## Unreleased
 
-- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are kept in GHCR as `ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>` (a one-layer image holding the two files; `docker create` and `docker cp` take them out), no longer as the `at_mcp-linux-x86_64-<commit>` CI artifact. Releases are pinned by their GitHub release assets, which are unaffected.
-- Releases are Linux only (`linux-x86_64`) until CI has a macOS runner again: a tag publishes no `macos-arm64` tarball. Earlier releases keep theirs.
+- **macOS binaries are paused.** CI has no macOS runner (GitHub-hosted runners are gone for this organisation), so a release publishes the `linux-x86_64` tarball only, and no `macos-arm64` one, until there is a macOS runner again. On a Mac, build from source (README, "Build from source instead"). Earlier releases keep their macOS tarballs.
+- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are no longer the `at_mcp-linux-x86_64-<commit>` CI artifact: they are kept on the runner for three days, and the run's log carries a receipt naming their sha256 (an `ops-receipt at_mcp-linux-x86_64 sha256=…` step). Releases are pinned by their GitHub release assets, which are unaffected.
 
 ## 0.5.1
 - **A 12-character code from the app's Create an agent, pasted alone, is said to need its person's handle** (`principal_needed`: "add --principal THEIR_HANDLE, or paste \"Code XXXX-XXXX-XXXX for @their.handle\""), not "unknown, spent or expired", which sent newcomers back for codes that failed the same way (#515). The code is kept in its person's inbox under its hash, so at_mcp can't find the person from it.
