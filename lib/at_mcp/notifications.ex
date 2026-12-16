@@ -139,7 +139,10 @@ defmodule AtMcp.Notifications do
              # The largest page the account allows, so a sweep takes the fewest reads.
              limit: AtMcp.Effects.page_limits().max,
              cursor: state.cursor,
-             reasons: @reasons
+             reasons: @reasons,
+             # A group post older than the sweep's window is dropped
+             # (`events/3`), so its group's spaces aren't read to check it.
+             decide_since: state.sweep && state.sweep.since
            ),
          did when is_binary(did) and did != "" <- AtMcp.Effects.session_did(state.effects),
          {:ok, sweep} <- sweep(state, did, started_at),
@@ -155,8 +158,10 @@ defmodule AtMcp.Notifications do
           unknown: sweep.unknown ++ unchecked(dated, sweep)
       }
 
+      # Pages run newest first: once a page reaches back past the window,
+      # the next one holds only notifications the sweep would drop.
       if is_nil(page[:cursor]) or
-           (dated != [] and Enum.all?(dated, fn {_, at} -> at < sweep.since end)) do
+           (dated != [] and elem(List.last(dated), 1) < sweep.since) do
         with :ok <- accept_sweep(state, sweep),
              held = still_held(sweep),
              :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark, held) do
