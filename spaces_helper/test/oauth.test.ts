@@ -1,3 +1,4 @@
+import { calculateJwkThumbprint } from 'jose'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, stat, writeFile, chmod, readFile } from 'node:fs/promises'
@@ -103,6 +104,14 @@ test('a one-off sign-in for a wider scope replaces nothing, and endOnce revokes 
   assert.ok(once.result.handle)
   assert.equal(once.result.scope, wider)
   assert.ok(once.result.dpopJwk.d)
+  // Bound to the login key itself, so the PDS takes it as the account's own
+  // key session (approveKey's service auth needs one); the account's saved
+  // session keeps a DPoP key of its own.
+  const { result: key } = await call('key.public', { keyFile })
+  assert.equal(pds.lastTokenJkt, key.jkt)
+  const thumb = ({ kty, crv, x, y }: Record<string, string>) => calculateJwkThumbprint({ kty, crv, x, y }, 'sha256')
+  assert.equal(await thumb(once.result.dpopJwk), key.jkt)
+  assert.notEqual(await thumb(before.dpopJwk), key.jkt)
   assert.notEqual(once.result.accessToken, before.accessToken)
   assert.equal(pds.consents, consents + 1)
 

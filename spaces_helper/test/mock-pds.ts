@@ -63,6 +63,8 @@ export type MockPds = {
   liveRefreshTokens(): number
   userAgents: string[]
   lastAccessToken?: string
+  /** The thumbprint of the DPoP key the last code exchange was bound to (the token's `jkt`). */
+  lastTokenJkt?: string
   close(): Promise<void>
 }
 
@@ -138,6 +140,8 @@ export async function startMockPds(): Promise<MockPds> {
           codes.delete(params.get('code')!)
           const challenge = createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url')
           if (challenge !== code.challenge) return send(400, { error: 'invalid_grant', error_description: 'pkce' })
+          const { jwk } = decodeProtectedHeader(String(req.headers.dpop ?? ''))
+          state.lastTokenJkt = jwk ? await calculateJwkThumbprint(jwk, 'sha256') : undefined
           return send(200, tokens(code.scope, code.clientId, code.sub))
         }
         if (params.get('grant_type') === 'refresh_token') {

@@ -23,7 +23,7 @@ import { buildAtprotoLoopbackClientId } from '@atproto/oauth-types'
 import { JoseKey } from '@atproto/jwk-jose'
 import { createHash, randomBytes } from 'node:crypto'
 import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
-import { dpopProof, loadKey, type LoginKey, wmToken } from './keys.ts'
+import { dpopProof, loadKey, type LoginKey, sessionKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
 import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
@@ -160,6 +160,7 @@ export class OAuthSessions {
     sessionStore: { get(k: string): Promise<NodeSavedSession | undefined>; set(k: string, v: NodeSavedSession): Promise<void>; del(k: string): Promise<void> },
     stateStore: MemoryStore<NodeSavedState>,
     shared = false,
+    dpopKey?: JoseKey,
   ): NodeOAuthClient {
     const clientId = buildAtprotoLoopbackClientId({
       scope,
@@ -217,7 +218,7 @@ export class OAuthSessions {
           if (!algs.includes('ES256')) {
             throw new Error(`the authorization server does not take ES256 DPoP proofs (${algs.join(', ')})`)
           }
-          return JoseKey.generate(['ES256'])
+          return dpopKey ?? JoseKey.generate(['ES256'])
         },
         getRandomValues: randomBytes,
         digest: (bytes: Uint8Array, algorithm: { name: string }) =>
@@ -378,10 +379,16 @@ export class OAuthSessions {
    * use (minting service auth for a route the account's own session
    * doesn't hold, such as deleteAgent), and is revoked by `endOnce`, or
    * after ONCE_MS. Answers its credentials and a handle.
+   *
+   * Its DPoP key is the login key itself, so its token's `jkt` is the
+   * login key's: the PDS mints service auth for approveKey (a hand-over
+   * of the agent's account) only from a first-party session or such an
+   * own key session, where every request proves the login key, not just
+   * the sign-in. The account's saved session keeps a DPoP key of its own.
    */
   async loginOnce({ account, keyFile, scope, priority = false }: Relogin) {
     const sessions = new MemoryStore<NodeSavedSession>()
-    const client = this.#make(scope, sessions, new MemoryStore<NodeSavedState>())
+    const client = this.#make(scope, sessions, new MemoryStore<NodeSavedState>(), false, await sessionKey(keyFile))
     const session = await this.#signIn(client, { account, keyFile, scope, priority })
     const saved = await sessions.get(session.did)
     if (!saved) throw indeterminate('no_session', `the one-off session for ${session.did} disappeared`)
