@@ -421,6 +421,37 @@ defmodule AtMcp.NotificationsTest do
     refute_receive {:page, "older"}, 300
   end
 
+  # A page out of order (the town AppView merges Spaces activity in) says
+  # nothing about the next page: it goes on until a page is wholly older.
+  test "a page out of order doesn't end the sweep unless all of it is before the window",
+       ctx do
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(ctx.store, @did, @now - 600_000_000)
+
+    pages(%{
+      nil =>
+        page(
+          [
+            item("new", -10),
+            item("before", -1000),
+            item("merged", -20),
+            item("older-merged", -1100)
+          ],
+          "older"
+        ),
+      "older" => page([item("ancient", -2000), item("late-merged", -30)], "oldest"),
+      "oldest" => page([item("old", -3000)], "must-not-fetch")
+    })
+
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:page, "older"}, 2_000
+    assert_receive {:page, "oldest"}, 2_000
+    :sys.get_state(poller)
+    # new, merged and late-merged: the one on the second page isn't skipped.
+    assert AtMcp.Inbound.Store.status(ctx.store).pending == 3
+    refute_receive {:page, "must-not-fetch"}, 300
+  end
+
   # A group post the sweep drops (indexed before its window) isn't checked:
   # checking reads its group's feed and members space whole, every sweep.
   test "a group post before the sweep's window isn't checked", ctx do
