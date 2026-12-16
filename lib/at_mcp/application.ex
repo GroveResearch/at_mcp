@@ -184,6 +184,8 @@ defmodule AtMcp.Application do
         # The Spaces helper, before the identities whose OAuth sessions it holds.
         {AtMcp.Spaces.Helper, []},
         {AtMcp.WriteQuota, Application.get_env(:at_mcp, :write_quota, [])},
+        # Each server's last DPoP nonce, for the next proof to it.
+        AtMcp.DPoPNonces,
         # Which labelers each account's reads ask the AppView for.
         AtMcp.AcceptLabelers,
         # Each account's saved settings for a new post's gates, kept briefly.
