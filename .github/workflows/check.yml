@@ -18,24 +18,30 @@ name: check
 #                  here, and main then moves to exactly the commit that
 #                  passed, so main is not tested again (cache.yml only keeps
 #                  main's dependency cache).
-#   push a v* tag  release (Linux) and macos build the tagged commit as the
-#                  tag's version, then publish both tarballs only if both
-#                  passed, then the package goes to Hex only if that GitHub
-#                  release was published. build, suite, package, e2e and
-#                  test do not run: the commit already passed them in the
-#                  merge queue.
-#   on request     as in the merge queue, and macos; nothing is published
+#   push a v* tag  release (Linux) builds the tagged commit as the tag's
+#                  version, then publish puts its tarball on the tag's
+#                  GitHub release only if it passed, then the package goes
+#                  to Hex only if that GitHub release was published. build,
+#                  suite, package, e2e and test do not run: the commit
+#                  already passed them in the merge queue.
+#   on request     as in the merge queue; nothing is published
+#
+# Every job but macos runs on grove, the organisation's one self-hosted
+# machine (`[self-hosted, grove]`, one job at a time, so jobs queue).
+# GitHub-hosted runners and artifact storage are gone for this organisation,
+# for good, so no job may need either: jobs of a run hand files to each other
+# on grove's own disk (scripts/ci_handoff.sh), a queued commit's tarball is
+# kept in GHCR, and a release's tarballs go to its GitHub release. macos
+# needs a Mac, so it is off (see there) and a release is Linux only.
 #
 # Publishing is a deliberate act: CONTRIBUTING.md's "Publish a release"
 # says how to push a tag. The tag is the version: a `vX.Y.Z` tag builds and
 # publishes X.Y.Z (scripts/release_version.sh sets RELEASE_VERSION, which
 # mix.exs reads), and nothing in the repository is changed to cut one.
-# `release` and `macos` refuse any other tag, and a tag on a commit that is
-# not on main or has no passing run of this workflow in the merge queue (or a
-# requested run on main), before anything is built. Both advertised platforms must pass before a
-# release can be created or updated.
-# macOS runs only on a tag or on request because macOS runner minutes cost ten
-# times Linux's.
+# `release` (and `macos`, when it runs) refuses any other tag, and a tag on a
+# commit that is not on main or has no passing run of this workflow in the
+# merge queue (or a requested run on main), before anything is built. Every
+# platform CI builds must pass before a release can be created or updated.
 #
 # build, suite and package keep compiled dependencies between runs, keyed on
 # mix.lock, because compiling them three times was most of a run. `release`,
@@ -68,14 +74,16 @@ jobs:
   # against, built once and handed to every suite partition.
   build:
     if: github.ref_type != 'tag'
-    # The same runner as the release job, so the release the suite tests is
-    # built as the published one is: on the oldest Ubuntu GitHub still runs,
-    # with the system OpenSSL the release job's notices name. ubuntu-latest
-    # moves under us (it became 26.04, OpenSSL 3.5.5, and the release refused
-    # to build without that notice). Moving the release to a newer Ubuntu is
-    # its own change: the release job, these jobs and rel/notices together.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    # Every Linux job runs on grove, the organisation's one self-hosted
+    # machine (Ubuntu 24.04, one job at a time): GitHub-hosted runners and
+    # artifact storage are gone for this organisation. The release the suite
+    # tests is built as the published one is, in an Ubuntu 22.04 container
+    # (scripts/build_release_in_container.sh), so it links the glibc and
+    # OpenSSL the release job's notices name.
+    runs-on: [self-hosted, grove]
+    timeout-minutes: 30
+    outputs:
+      test-release-sha256: ${{ steps.handoff.outputs.sha256 }}
     env:
       MIX_ENV: test
     steps:
@@ -86,6 +94,7 @@ jobs:
           python3 scripts/release_platform_contract_test.py
           python3 scripts/published_release_test.py
           scripts/release_version_test.sh
+          scripts/ci_handoff_test.sh
 
       # The runtime is pinned to a version whose upstream license notices are
       # in rel/notices/, because the release refuses to build without them
@@ -108,8 +117,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       - run: mix deps.get
       # The Spaces helper, a Node program the release ships built
@@ -136,32 +145,35 @@ jobs:
           test "${#files[@]}" -gt 0
           mix test --warnings-as-errors "${files[@]}"
 
-      # `--overwrite`: the cache restores `_build` with whatever release an
-      # earlier run left in `_build/prod/rel`, and without a terminal
-      # `mix release` takes its "Overwrite? [Yn]" prompt as no and keeps that
-      # old release, so the suite tested an older server than this commit's
-      # (#210's first merge-queue run).
+      # In the Ubuntu 22.04 container, as the release job builds it. The
+      # cache's `_build/prod` holds dependencies compiled on this runner
+      # (24.04), whose native code would raise the release's glibc floor, so
+      # the production build starts without it. `--overwrite`: without a
+      # terminal `mix release` takes its "Overwrite? [Yn]" prompt as no and
+      # keeps any older release, so the suite tested an older server than
+      # this commit's (#210's first merge-queue run).
       - name: Build the release the tests run
         if: github.event_name != 'pull_request'
-        run: mix release --overwrite
+        timeout-minutes: 15
         env:
-          MIX_ENV: prod
+          OTP_VERSION: "28.5.0.9"
+          ELIXIR_VERSION: "1.19.6"
+        run: |
+          rm -rf _build/prod
+          scripts/build_release_in_container.sh 'mix deps.get && mix release --overwrite'
 
-      # Packed, because an artifact does not keep the executable bits.
-      - name: Pack the release for the suite
-        if: github.event_name != 'pull_request'
-        run: tar -C _build/prod/rel -czf "$RUNNER_TEMP/test-release.tar.gz" at_mcp
-
+      # Packed, to keep the executable bits, and handed to the suite on
+      # grove's own disk (scripts/ci_handoff.sh): the suite takes exactly this
+      # file, by its sha256, from this run.
       - name: Hand the release to the suite
+        id: handoff
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-release
-          path: ${{ runner.temp }}/test-release.tar.gz
-          if-no-files-found: error
-          retention-days: 1
+        run: |
+          tar -C _build/prod/rel -czf "$RUNNER_TEMP/test-release.tar.gz" at_mcp
+          echo "sha256=$(scripts/ci_handoff.sh put test-release.tar.gz "$RUNNER_TEMP/test-release.tar.gz")" >> "$GITHUB_OUTPUT"
 
-  # The whole suite, in partitions that run at once: `mix test --partitions`
+  # The whole suite, in partitions, one job each (on grove's single slot they
+  # queue and run one after another): `mix test --partitions`
   # gives each one every Nth test file, in a fixed order, so together they run
   # every file once. Each partition gets every gate's environment: the
   # official MCP client packages, and the release build made, for the tests
@@ -171,8 +183,8 @@ jobs:
   suite:
     needs: build
     if: github.event_name != 'pull_request' && github.ref_type != 'tag'
-    # The release job's runner, as build's: the suite runs that release.
-    runs-on: ubuntu-22.04
+    # On grove, beside the release build made, which it runs.
+    runs-on: [self-hosted, grove]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -197,8 +209,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       - run: mix deps.get
 
@@ -216,13 +228,11 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/mcp" --ignore-scripts --no-audit --no-fund \
             @modelcontextprotocol/sdk@1.29.0 @modelcontextprotocol/client@2.0.0
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: test-release
-          path: ${{ runner.temp }}
-
       - name: Unpack the release the tests run
+        env:
+          SHA256: ${{ needs.build.outputs.test-release-sha256 }}
         run: |
+          scripts/ci_handoff.sh get test-release.tar.gz "$SHA256" "$RUNNER_TEMP/test-release.tar.gz"
           rm -rf _build/prod/rel/at_mcp
           mkdir -p _build/prod/rel
           tar -C _build/prod/rel -xzf "$RUNNER_TEMP/test-release.tar.gz"
@@ -268,8 +278,9 @@ jobs:
   # rather than start a minute later with build's.
   package:
     if: github.event_name != 'pull_request' && github.ref_type != 'tag'
-    # The release job's runner, as build's: this job builds and runs a release.
-    runs-on: ubuntu-22.04
+    # On grove: this job builds and runs a release of its own, on the host,
+    # as someone following the README there would.
+    runs-on: [self-hosted, grove]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -290,8 +301,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       - run: mix deps.get
 
@@ -333,8 +344,8 @@ jobs:
   # job says so and runs nothing. `test` does not wait for it.
   hosts:
     if: github.ref_type != 'tag'
-    # On build's runner, to share its dependency cache, whose key names it.
-    runs-on: ubuntu-22.04
+    # On grove, as build, to share its dependency cache, whose key names it.
+    runs-on: [self-hosted, grove]
     timeout-minutes: 15
     env:
       MIX_ENV: test
@@ -367,8 +378,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       - name: Install Claude Code
         if: env.CREDENTIAL == 'true'
@@ -400,7 +411,7 @@ jobs:
   # to the queue's temporary branch), and a run that finds none builds it.
   e2e:
     if: github.event_name != 'pull_request' && github.ref_type != 'tag'
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, grove]
     timeout-minutes: 45
     services:
       postgres:
@@ -441,8 +452,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       # The built atproto checkout, keyed on the commit scripts/e2e.sh names;
       # cache.yml's key is the same.
@@ -452,7 +463,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: _build/e2e/atproto
-          key: e2e-atproto-${{ runner.os }}-ubuntu-22.04-${{ steps.atproto.outputs.commit }}
+          key: e2e-atproto-${{ runner.os }}-grove-ubuntu-24.04-${{ steps.atproto.outputs.commit }}
 
       - run: mix deps.get
 
@@ -486,7 +497,7 @@ jobs:
   test:
     needs: [build, suite, package, e2e]
     if: ${{ always() && github.ref_type != 'tag' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, grove]
     timeout-minutes: 5
     steps:
       - name: Everything this event runs passed
@@ -505,13 +516,29 @@ jobs:
             test "$E2E" = success
           fi
 
+      # The last job to read build's release: once everything passed, nothing
+      # re-runs onto it, so its copy on grove's disk goes. A failed run keeps
+      # it for a re-run of the failed jobs (ci_handoff.sh drops it after three
+      # days). The checkout is only for the script.
+      - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request'
+        with:
+          sparse-checkout: scripts/ci_handoff.sh
+          sparse-checkout-cone-mode: false
+      - name: Remove build's release from grove's disk
+        if: github.event_name != 'pull_request'
+        run: scripts/ci_handoff.sh clean
+
   # The linux-x86_64 release, built the way it is published and run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
   # against it, and under the example systemd unit, upgraded to from the newest
   # published release and rolled back to it. Built on the oldest Ubuntu GitHub
   # still runs, because a release links the glibc it was built against and
-  # refuses to start on an older one: Ubuntu 22.04, Debian 12 or later. On a
-  # tag, the tarball that passed is published.
+  # refuses to start on an older one: Ubuntu 22.04, Debian 12 or later. Since
+  # GitHub's runners are gone for this organisation it is built on grove in
+  # an Ubuntu 22.04 container (scripts/build_release_in_container.sh), and
+  # every check after the build runs on grove itself. On a tag, the tarball
+  # that passed is published.
   #
   # Branch protection requires `release`. On a pull request it is skipped, which
   # GitHub counts as passing, and it runs in the merge queue before anything
@@ -519,15 +546,22 @@ jobs:
   # merges only when both pass, and a tag's run has no suite to wait for.
   release:
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, grove]
     timeout-minutes: 45
-    # actions: read lets a tag's run find the passing run of its commit.
+    # actions: read lets a tag's run find the passing run of its commit;
+    # packages: write keeps a queued commit's tarball in GHCR.
     permissions:
       contents: read
       actions: read
+      packages: write
+    outputs:
+      tarball-sha256: ${{ steps.handoff.outputs.sha256 }}
+      checksum-sha256: ${{ steps.handoff.outputs.checksum }}
     env:
       MIX_ENV: prod
       GH_TOKEN: ${{ github.token }}
+      OTP_VERSION: "28.5.0.9"
+      ELIXIR_VERSION: "1.19.6"
     steps:
       - uses: actions/checkout@v7
 
@@ -535,12 +569,6 @@ jobs:
       # not vX.Y.Z on a commit of main that passed this workflow stops here.
       - name: Take the version from the tag
         run: scripts/release_version.sh --from-green-main >> "$GITHUB_ENV"
-
-      # Pinned with the test job's runtime; see the reason there.
-      - uses: erlef/setup-beam@v1
-        with:
-          elixir-version: "1.19.6"
-          otp-version: "28.5.0.9"
 
       # Building must not depend on the operator's environment. config/runtime.exs
       # reads AT_MCP_* at boot, not at build, and this fails loudly if that ever
@@ -553,7 +581,6 @@ jobs:
             exit 1
           fi
 
-      - run: mix deps.get
       # The Spaces helper, a Node program the release ships built
       # (spaces_helper/, decisions.md "Spaces"): its type check and tests,
       # then the bundle in priv/spaces_helper/ that `mix release` copies.
@@ -562,7 +589,39 @@ jobs:
           node-version: "22"
       - run: scripts/build_spaces_helper.sh
 
-      - run: mix release --overwrite
+      # The runtime of OTP_VERSION and ELIXIR_VERSION (this job's env, pinned
+      # with build's), installed in the container from the builds setup-beam
+      # takes on ubuntu-22.04. RELEASE_VERSION, from the tag, goes in with it.
+      - name: Build the release in an Ubuntu 22.04 container
+        timeout-minutes: 25
+        run: scripts/build_release_in_container.sh 'mix deps.get && mix release --overwrite'
+
+      # Every library a native file needs resolves to the system's own (/lib,
+      # /usr/lib), never to a runtime or build folder of the machine that
+      # built it. The newest glibc symbol version any of them needs is the
+      # oldest glibc the release runs on, and it may not pass 2.35 (Ubuntu
+      # 22.04, and Debian 12 at 2.36).
+      - name: Confirm the release links nothing outside the system, and glibc 2.35 at most
+        shell: bash
+        run: |
+          rel=_build/prod/rel/at_mcp
+          bad=0
+          while IFS= read -r f; do
+            outside=$(ldd "$f" 2>/dev/null | awk '/=>/ {print $3} /not found/ {print "not-found:" $1}' |
+              grep -v -e '^/lib/' -e '^/lib64/' -e '^/usr/lib/' -e '^/usr/lib64/' || true)
+            if [ -n "$outside" ]; then
+              echo "$f links: $outside"; bad=1
+            fi
+          done < <(find "$rel" -type f \( -name '*.so' -o -perm -u+x \) \
+            -exec sh -c 'file -b "$1" | grep -q ELF' _ {} \; -print)
+          newest=$(find "$rel" -type f \( -name '*.so' -o -perm -u+x \) \
+            -exec sh -c 'file -b "$1" | grep -q ELF && objdump -T "$1"' _ {} \; 2>/dev/null |
+            grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -u -V | tail -n 1)
+          echo "newest glibc symbol needed: $newest"
+          if [ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -n 1)" != 2.35 ]; then
+            echo "the release needs glibc $newest, newer than 2.35"; bad=1
+          fi
+          [ "$bad" = 0 ] || exit 1
 
       # On a tag, the release must be the tag's version.
       - name: Name the release and check it is the tag's version
@@ -589,6 +648,18 @@ jobs:
 
       - run: python3 scripts/foreground_boot_check.py "$RUNNER_TEMP/at_mcp-release"
 
+      # grove is shared and not disposable: remove what the systemd check
+      # installs, before (a killed run may have left it) and after, so it
+      # never outlives the job.
+      - name: Remove any leftover example at_mcp service, user and directories
+        run: |
+          sudo systemctl stop at_mcp.service 2>/dev/null || true
+          sudo rm -f /etc/systemd/system/at_mcp.service
+          sudo systemctl daemon-reload
+          sudo systemctl reset-failed at_mcp.service 2>/dev/null || true
+          sudo userdel at_mcp 2>/dev/null || true
+          sudo rm -rf /opt/at_mcp /etc/at_mcp /var/lib/at_mcp
+
       # As root, because it installs the example unit in /etc/systemd/system,
       # makes the `at_mcp` user and writes /opt/at_mcp, /etc/at_mcp and
       # /var/lib/at_mcp, as docs/operations.md does on a server.
@@ -597,6 +668,16 @@ jobs:
           old=$(python3 scripts/published_release.py linux-x86_64 "$RUNNER_TEMP/old")
           sudo --preserve-env=CI python3 scripts/upgrade_rollback_check.py --systemd \
             "$old" "$RUNNER_TEMP/at_mcp-release"
+
+      - name: Remove the example at_mcp service, user and directories
+        if: always()
+        run: |
+          sudo systemctl stop at_mcp.service 2>/dev/null || true
+          sudo rm -f /etc/systemd/system/at_mcp.service
+          sudo systemctl daemon-reload
+          sudo systemctl reset-failed at_mcp.service 2>/dev/null || true
+          sudo userdel at_mcp 2>/dev/null || true
+          sudo rm -rf /opt/at_mcp /etc/at_mcp /var/lib/at_mcp
 
       # The tarball is named by version and holds one directory, `at_mcp-X.Y.Z`
       # (BUILD, inside it, still names the commit). It records root (0/0) as
@@ -616,41 +697,64 @@ jobs:
           (cd "$stage" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
           echo "path=$stage/$name" >> "$GITHUB_OUTPUT"
 
+      # On grove's own disk (scripts/ci_handoff.sh), not an artifact: publish
+      # takes exactly these two files, by their sha256, from this run.
       - name: Hand the Linux tarball to the publish job
+        id: handoff
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-x86_64
-          path: |
-            ${{ steps.pack.outputs.path }}
-            ${{ steps.pack.outputs.path }}.sha256
-          if-no-files-found: error
-          retention-days: 1
+        env:
+          TARBALL: ${{ steps.pack.outputs.path }}
+        run: |
+          name=$(basename "$TARBALL")
+          echo "sha256=$(scripts/ci_handoff.sh put "$name" "$TARBALL")" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(scripts/ci_handoff.sh put "$name.sha256" "$TARBALL.sha256")" >> "$GITHUB_OUTPUT"
 
       # A commit the merge queue lands on main (or one run by hand) keeps
       # the Linux tarball it built and tested, with its sha256, named by the
       # commit: so every machine that runs a main commit before it is
       # released runs these same bytes, and none builds its own. Not a
-      # release: nothing is published.
-      - name: Keep the Linux tarball of a queued commit
+      # release: nothing is published. It goes to GHCR, as a one-layer image
+      # holding the two files, ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>
+      # (artifact storage is gone for this organisation). To fetch it:
+      #   docker pull ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>
+      #   id=$(docker create ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit> x)
+      #   docker cp "$id":/ out/ && docker rm "$id"
+      # The registry login lives in a DOCKER_CONFIG of this step's own,
+      # removed when it ends: every job on grove has root on the machine.
+      - name: Keep the Linux tarball of a queued commit in GHCR
         if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
-        with:
-          name: at_mcp-linux-x86_64-${{ github.sha }}
-          path: |
-            ${{ steps.pack.outputs.path }}
-            ${{ steps.pack.outputs.path }}.sha256
-          if-no-files-found: error
-          retention-days: 30
+        env:
+          TARBALL: ${{ steps.pack.outputs.path }}
+          IMAGE: ghcr.io/groveresearch/at_mcp-linux-x86_64:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          DOCKER_CONFIG=$(mktemp -d); export DOCKER_CONFIG
+          context=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG" "$context"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cp "$TARBALL" "$TARBALL.sha256" "$context/"
+          printf 'FROM scratch\nCOPY *.tar.gz *.tar.gz.sha256 /\n' > "$context/Dockerfile"
+          docker buildx build --provenance=false --push --tag "$IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.description=at_mcp linux-x86_64 tarball of a queued commit; not a release" \
+            "$context"
+          echo "kept $(cat "$TARBALL.sha256") as $IMAGE"
 
   # The macos-arm64 release (macos-15 runners are Apple silicon), run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
   # against it, and under the example launchd plist, upgraded to from the
-  # newest published release and rolled back to it. On a tag, the tarball that
-  # passed is published only when Linux passed too.
+  # newest published release and rolled back to it.
+  #
+  # Off: it cannot run. It needs a macOS machine, GitHub's hosted runners are
+  # gone for good for this organisation, and grove (its one machine) is
+  # Linux. Kept, so the Mac checks stay written down, and `false &&` keeps it
+  # from ever queuing; nothing waits for it, and publish ships Linux alone.
+  # Turning it back on takes a non-GitHub macOS runner, and a way to hand its
+  # tarball to the release that is not an artifact.
   macos:
     needs: test
-    if: ${{ !cancelled() && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && needs.test.result == 'success')) }}
+    if: ${{ false && !cancelled() && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && needs.test.result == 'success')) }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
@@ -756,34 +860,38 @@ jobs:
           (cd "$stage" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
           echo "path=$stage/$name" >> "$GITHUB_OUTPUT"
 
-      - name: Hand the macOS tarball to the publish job
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-arm64
-          path: |
-            ${{ steps.pack.outputs.path }}
-            ${{ steps.pack.outputs.path }}.sha256
-          if-no-files-found: error
-          retention-days: 1
-
-  # A tag publishes the complete pair of advertised platforms. Failed,
-  # cancelled, skipped or missing builds cannot create or overwrite a release.
-  # A successful rerun can replace assets only after both platforms pass again.
+  # A tag publishes every platform CI can build: today linux-x86_64 alone
+  # (macos is off; see there). A failed, cancelled, skipped or missing Linux
+  # build cannot create or overwrite a release. A successful rerun can
+  # replace assets only after the Linux build passes again. The tarball and
+  # its sha256 come from release on grove's own disk, by their sha256, and
+  # go to the tag's GitHub release, which is where servers fetch them.
   publish:
-    needs: [release, macos]
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' && needs.macos.result == 'success' }}
-    runs-on: ubuntu-latest
+    needs: [release]
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
+    runs-on: [self-hosted, grove]
     timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
         with:
-          path: artifacts
-          merge-multiple: true
+          sparse-checkout: scripts/ci_handoff.sh
+          sparse-checkout-cone-mode: false
+          path: src
+
+      - name: Take the Linux tarball release built
+        env:
+          TARBALL_SHA256: ${{ needs.release.outputs.tarball-sha256 }}
+          CHECKSUM_SHA256: ${{ needs.release.outputs.checksum-sha256 }}
+        run: |
+          name="at_mcp-${GITHUB_REF_NAME#v}-linux-x86_64.tar.gz"
+          mkdir -p artifacts
+          src/scripts/ci_handoff.sh get "$name" "$TARBALL_SHA256" "artifacts/$name"
+          src/scripts/ci_handoff.sh get "$name.sha256" "$CHECKSUM_SHA256" "artifacts/$name.sha256"
+          (cd artifacts && sha256sum -c "$name.sha256")
 
       - name: Publish the tag's release
         run: |
@@ -793,15 +901,13 @@ jobs:
           files=(
             "artifacts/at_mcp-${tag#v}-linux-x86_64.tar.gz"
             "artifacts/at_mcp-${tag#v}-linux-x86_64.tar.gz.sha256"
-            "artifacts/at_mcp-${tag#v}-macos-arm64.tar.gz"
-            "artifacts/at_mcp-${tag#v}-macos-arm64.tar.gz.sha256"
           )
           for file in "${files[@]}"; do
             test -s "$file" || { echo "Missing release asset: $file"; exit 1; }
           done
           notes="AtMcp ${tag#v}, built from $GITHUB_SHA.
           - linux-x86_64: Ubuntu 22.04, Debian 12 or later
-          - macos-arm64: Apple silicon
+          - macos-arm64: not built (CI has no macOS runner)
 
           To run it: see the README."
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
@@ -812,6 +918,11 @@ jobs:
               --title "AtMcp ${tag#v}" --notes "$notes"
           fi
 
+      # The run's last reader of grove's disk: once published, nothing
+      # re-runs onto it.
+      - name: Remove the run's files from grove's disk
+        run: src/scripts/ci_handoff.sh clean
+
   # The Hex package and its docs, from the tagged commit, once its GitHub
   # release is published, as the tag's version. The package carries that
   # version in VERSION, so an application depending on it compiles it as the
@@ -820,7 +931,7 @@ jobs:
   hex:
     needs: publish
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, grove]
     timeout-minutes: 15
     environment: hex
     steps:

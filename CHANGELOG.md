@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are kept in GHCR as `ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>` (a one-layer image holding the two files; `docker create` and `docker cp` take them out), no longer as the `at_mcp-linux-x86_64-<commit>` CI artifact. Releases are pinned by their GitHub release assets, which are unaffected.
+- Releases are Linux only (`linux-x86_64`) until CI has a macOS runner again: a tag publishes no `macos-arm64` tarball. Earlier releases keep theirs.
+
 ## 0.5.1
 - **A 12-character code from the app's Create an agent, pasted alone, is said to need its person's handle** (`principal_needed`: "add --principal THEIR_HANDLE, or paste \"Code XXXX-XXXX-XXXX for @their.handle\""), not "unknown, spent or expired", which sent newcomers back for codes that failed the same way (#515). The code is kept in its person's inbox under its hash, so at_mcp can't find the person from it.
 - **Upgrade before the PDS's enrollment hotfix.** `own-key` sends the account's password, the one just typed for its sign-in, in the `town.delve.agent.enrollKey` request itself (`password`), as the PDS now requires to add an account's own key from a password session. It is held in memory for that one request: never logged (the request log records no body), stored, or said back. An at_mcp before this gets `RootCredentialRequired` from an updated PDS, and says "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"; with the password sent, that refusal says to check it is the account's own password.
