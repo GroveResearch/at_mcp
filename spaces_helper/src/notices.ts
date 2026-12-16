@@ -31,7 +31,9 @@ export function noticed(url: string, sent: Promise<Response>, names: string[]): 
   return sent.then((res) => {
     const store = NoticeHeard.getStore()
     if (store) {
-      const notice = noticeOf(url, res.headers, names)
+      // A redirected answer is the last server's: its headers are filed
+      // under its own address, not the one first asked.
+      const notice = noticeOf(res.redirected && res.url ? res.url : url, res.headers, names)
       // At most a few per call: one per distinct answer is plenty.
       if (notice && store.length < 16) store.push(notice)
     }

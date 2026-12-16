@@ -25,6 +25,7 @@ defmodule AtMcp.ServerNotices do
   alias AtMcp.ServerNotice
 
   @registry __MODULE__.Calls
+  @max_notices 64
 
   defstruct notices: %{}, shown: MapSet.new(), pending: []
 
@@ -43,9 +44,26 @@ defmodule AtMcp.ServerNotices do
   """
   def during(effects, fun) do
     case owner_pid(effects) do
-      pid when is_pid(pid) -> registered(pid, [self()], fun)
-      _ -> fun.()
+      pid when is_pid(pid) ->
+        try do
+          registered(pid, [self()], fun)
+        after
+          # A call that ended without taking its notices (it raised) leaves
+          # none behind for the next call in this process (a stdio server's
+          # one process runs every call): they wait for a call that hears
+          # them again.
+          drop(pid, self())
+        end
+
+      _ ->
+        fun.()
     end
+  end
+
+  defp drop(owner, pid) do
+    GenServer.call(owner, {:drop_server_notices, pid}, 5_000)
+  catch
+    :exit, _ -> :ok
   end
 
   @doc """
@@ -167,9 +185,28 @@ defmodule AtMcp.ServerNotices do
     is_binary(host) and host in Enum.map([pds, appview], &ServerNotice.host_of/1)
   end
 
-  @doc "Records `notice`, heard for a call by `listeners`."
-  def note(%__MODULE__{} = s, listeners, %ServerNotice{key: key} = notice) do
-    s = %{s | notices: Map.put_new(s.notices, key, notice)}
+  @doc """
+  Records `notice`, heard for a call by `listeners`. At most #{64} notices
+  are kept; one whose Sunset has passed makes room, and past that a new one
+  is not kept (a server whose text changes with every answer can't fill the
+  account's memory).
+  """
+  def note(
+        %__MODULE__{} = s,
+        listeners,
+        %ServerNotice{key: key} = notice,
+        now \\ DateTime.utc_now()
+      ) do
+    notices = Map.filter(s.notices, fn {_, n} -> ServerNotice.in_force?(n, now) end)
+
+    if map_size(notices) >= @max_notices and not Map.has_key?(notices, key) do
+      %{s | notices: notices}
+    else
+      note_kept(%{s | notices: Map.put_new(notices, key, notice)}, listeners, key)
+    end
+  end
+
+  defp note_kept(s, listeners, key) do
     # Calls whose processes are all gone will never take theirs.
     pending = Enum.filter(s.pending, fn {ls, _} -> Enum.any?(ls, &alive?/1) end)
 
@@ -181,6 +218,10 @@ defmodule AtMcp.ServerNotices do
     %{s | pending: pending}
   end
 
+  @doc "The record without the notices waiting for the tool call in `pid`."
+  def forget(%__MODULE__{} = s, pid),
+    do: %{s | pending: Enum.reject(s.pending, fn {ls, _} -> pid in ls end)}
+
   @doc "The notices for the tool call in `pid` not shown yet, and the record with them shown."
   def show(%__MODULE__{} = s, pid) do
     {mine, rest} = Enum.split_with(s.pending, fn {ls, _} -> pid in ls end)
@@ -191,12 +232,14 @@ defmodule AtMcp.ServerNotices do
       |> Enum.map(&elem(&1, 1))
       |> Enum.uniq()
       |> Enum.reject(&MapSet.member?(s.shown, &1))
+      # One whose Sunset passed meanwhile was let go.
+      |> Enum.filter(&Map.has_key?(s.notices, &1))
 
     sentences = for key <- keys, do: ServerNotice.sentence(s.notices[key])
     {sentences, %{s | pending: rest, shown: Enum.into(keys, s.shown)}}
   end
 
-  @doc "The notices still in force at `now`, oldest heard first, as data."
+  @doc "The notices still in force at `now`, soonest Sunset first (none last), as data."
   def in_force(%__MODULE__{} = s, now \\ DateTime.utc_now()) do
     s.notices
     |> Map.values()

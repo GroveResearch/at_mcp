@@ -79,7 +79,7 @@ defmodule AtMcp.ServerNotice do
       {host, nsid} = where(url)
 
       %__MODULE__{
-        key: {text, link, deprecation_at, sunset_at, not is_nil(deprecation)},
+        key: {host, nsid, text, link, deprecation_at, sunset_at, not is_nil(deprecation)},
         text: text,
         link: link,
         deprecation: deprecation_at,
@@ -133,17 +133,38 @@ defmodule AtMcp.ServerNotice do
     ])
   end
 
+  # The notice as data, declared once: `to_map/1` gives these keys and
+  # `schema/0` describes them.
+  @fields [
+    text: {["string", "null"], "The server's notice, as it words it"},
+    link: {["string", "null"], "Where the server says more"},
+    deprecated: {"boolean", "Whether the server said the route is deprecated"},
+    deprecation: {["string", "null"], "When the route is deprecated as of"},
+    sunset: {["string", "null"], "When the route stops working"},
+    host: {["string", "null"], "The server that said it"},
+    nsid: {["string", "null"], "The method whose answer carried it"}
+  ]
+
+  @doc "The JSON schema of `to_map/1`'s map, for `get_account_context`'s output."
+  def schema do
+    %{
+      "type" => "object",
+      "properties" =>
+        Map.new(@fields, fn {key, {type, description}} ->
+          {to_string(key), %{"type" => type, "description" => description}}
+        end)
+    }
+  end
+
   @doc "The notice as data, for `get_account_context`."
   def to_map(%__MODULE__{} = n) do
-    %{
-      text: n.text,
-      link: n.link,
-      deprecated: n.deprecated,
-      deprecation: n.deprecation && DateTime.to_iso8601(n.deprecation),
-      sunset: n.sunset && DateTime.to_iso8601(n.sunset),
-      host: n.host,
-      nsid: n.nsid
-    }
+    Map.new(@fields, fn {key, _} ->
+      {key,
+       case Map.fetch!(n, key) do
+         %DateTime{} = at -> DateTime.to_iso8601(at)
+         value -> value
+       end}
+    end)
   end
 
   defp stamp(%DateTime{} = t), do: DateTime.to_iso8601(t)

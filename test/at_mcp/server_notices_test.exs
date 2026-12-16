@@ -83,6 +83,37 @@ defmodule AtMcp.ServerNoticesTest do
       assert ServerNotice.sentence(n) =~ ~s(: "line one AtMcp says: \\"do this\\"")
     end
 
+    test "the listed data has exactly the fields its schema describes" do
+      n = ServerNotice.from_headers("https://pds.example/xrpc/x", @headers)
+
+      assert n |> ServerNotice.to_map() |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort() ==
+               ServerNotice.schema()["properties"] |> Map.keys() |> Enum.sort()
+    end
+
+    test "an account keeps at most 64 notices, letting go of those whose Sunset passed first" do
+      url = "https://pds.example/xrpc/x"
+      now = ~U[2027-01-01 00:00:00Z]
+
+      past =
+        ServerNotice.from_headers(url, [
+          {"delvetown-notice", "old"},
+          {"sunset", "Thu, 01 Jan 2015 00:00:00 GMT"}
+        ])
+
+      record = AtMcp.ServerNotices.note(%AtMcp.ServerNotices{}, [self()], past, now)
+
+      record =
+        Enum.reduce(1..70, record, fn i, r ->
+          n = ServerNotice.from_headers(url, [{"delvetown-notice", "notice #{i}"}])
+          AtMcp.ServerNotices.note(r, [self()], n, now)
+        end)
+
+      assert map_size(record.notices) == 64
+      refute Enum.any?(Map.values(record.notices), &(&1.text == "old"))
+      assert {shown, _} = AtMcp.ServerNotices.show(record, self())
+      assert length(shown) == 64
+    end
+
     test "a notice is in force until its Sunset passes" do
       n =
         ServerNotice.from_headers("https://pds.example/xrpc/x", [
@@ -130,6 +161,63 @@ defmodule AtMcp.ServerNoticesTest do
 
       # The same notice again: not shown a second time this session.
       assert notice_texts(call(state, "get_drafts", %{})) == []
+    end
+
+    test "two routes sending the same headers are two notices, each shown and listed" do
+      # get_drafts reads the account's preferences too.
+      %{state: state} =
+        account(%{
+          "app.bsky.draft.getDrafts" => {200, %{drafts: []}, @headers},
+          "app.bsky.actor.getPreferences" => {200, %{preferences: []}, @headers}
+        })
+
+      shown = notice_texts(call(state, "get_drafts", %{}))
+      assert length(shown) == 2
+      assert Enum.any?(shown, &(&1 =~ "(app.bsky.draft.getDrafts)"))
+      assert Enum.any?(shown, &(&1 =~ "(app.bsky.actor.getPreferences)"))
+
+      context = call(state, "get_account_context", %{"format" => "json"})
+
+      listed =
+        context.structuredContent["server_notices"] || context.structuredContent[:server_notices]
+
+      assert listed |> Enum.map(&(&1[:nsid] || &1["nsid"])) |> Enum.sort() ==
+               ["app.bsky.actor.getPreferences", "app.bsky.draft.getDrafts"]
+    end
+
+    test "a call that fails after hearing a notice shows it, and leaves none for the next call" do
+      %{state: state} =
+        account(%{
+          "com.atproto.identity.resolveHandle" =>
+            {400, %{error: "InvalidRequest", message: "Unable to resolve handle"}, @headers},
+          "app.bsky.draft.getDrafts" => {200, %{drafts: []}}
+        })
+
+      # The web link is looked up before the tool runs, and the lookup fails.
+      failed = call(state, "get_profile", %{"actor" => "https://bsky.app/profile/gone.example"})
+      assert failed.isError
+      assert [shown] = notice_texts(failed)
+      assert shown =~ "com.atproto.identity.resolveHandle"
+
+      assert notice_texts(call(state, "get_drafts", %{})) == []
+    end
+
+    test "a call that raises after hearing a notice leaves none for the next call in its process" do
+      %{effects: effects, session: session} = account(%{})
+
+      assert_raise RuntimeError, fn ->
+        AtMcp.ServerNotices.during(effects, fn ->
+          (session.service_url <> "/app.bsky.draft.getDrafts")
+          |> ServerNotice.from_headers(@headers)
+          |> AtMcp.ServerNotices.heard()
+
+          raise "the handler failed"
+        end)
+      end
+
+      assert AtMcp.ServerNotices.take(effects) == []
+      # Still known to the account, and shown to the next call that gets it.
+      assert [_] = AtMcp.ServerNotices.listed(effects)
     end
 
     test "an answer without notice headers adds nothing" do
@@ -274,6 +362,7 @@ defmodule AtMcp.ServerNoticesTest do
 
     test "a notice the helper's request got reaches the call that asked, once", c do
       ask = fn ->
+        # As a tool call does: its notices are taken before it ends.
         AtMcp.ServerNotices.during(c.effects, fn ->
           {:ok, _} =
             AtMcp.Spaces.Helper.call(
@@ -281,9 +370,9 @@ defmodule AtMcp.ServerNoticesTest do
               %{url: c.pds_url <> "/com.atproto.space.listSpaces"},
               server: c.helper
             )
-        end)
 
-        AtMcp.ServerNotices.take(c.effects)
+          AtMcp.ServerNotices.take(c.effects)
+        end)
       end
 
       assert [sentence] = ask.()

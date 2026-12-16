@@ -86,3 +86,18 @@ test('a helper given no header names reads none', async () => {
   const answer = JSON.parse((await helper.handle(JSON.stringify({ id: 6, method: 'test.get', params: {} })))!)
   assert.equal('notices' in answer, false)
 })
+
+test("a redirected answer's notice is filed under the server that answered", async () => {
+  const helper = new Helper(() => {}, (async () => {
+    const res = old('https://pds.example/xrpc/town.delve.old')
+    Object.defineProperty(res, 'redirected', { value: true })
+    Object.defineProperty(res, 'url', { value: 'https://entryway.example/xrpc/town.delve.old' })
+    return res
+  }) as typeof fetch)
+  await helper.handle(
+    JSON.stringify({ id: 0, method: 'init', params: { stateDir: mkdtempSync(join(tmpdir(), 'notices-')), userAgent: 'at_mcp/test', noticeHeaders: names } }),
+  )
+  helper.methods['test.get'] = async () => (await helper.fetch!('https://pds.example/xrpc/town.delve.old')).status
+  const answer = JSON.parse((await helper.handle(JSON.stringify({ id: 7, method: 'test.get', params: {} })))!)
+  assert.equal(answer.notices[0].url, 'https://entryway.example/xrpc/town.delve.old')
+})

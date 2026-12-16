@@ -4360,6 +4360,11 @@ defmodule AtMcp.Effects do
     {:reply, sentences, %{state | server_notices: notices}}
   end
 
+  def handle_call({:drop_server_notices, pid}, _from, state),
+    do:
+      {:reply, :ok,
+       %{state | server_notices: AtMcp.ServerNotices.forget(state.server_notices, pid)}}
+
   def handle_call(:server_notices, _from, state),
     do: {:reply, AtMcp.ServerNotices.in_force(state.server_notices), state}
 
