@@ -85,6 +85,9 @@ defmodule AtMcp.Spaces.Helper do
   def call(method, params, opts \\ []) do
     server = Keyword.get(opts, :server, __MODULE__)
     timeout = Keyword.get(opts, :timeout, @call_timeout)
+    # During a tool call, its name and the origins it may go to
+    # (`AtMcp.ToolHeader`); the helper decides nothing more.
+    params = AtMcp.ToolHeader.helper_params(params)
 
     case GenServer.whereis(server) do
       nil ->

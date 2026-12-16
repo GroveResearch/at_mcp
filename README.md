@@ -349,6 +349,28 @@ under [Limits](#limits).
 [docs/operations.md](docs/operations.md#troubleshooting) covers login
 problems, a locked state folder and other failures.
 
+## Which tool made a request
+
+On Delvetown, at_mcp can tell Delvetown which of its tools a request came
+from, so Delvetown's logs show which tools are used and not only the XRPC
+methods, which many tools share. With `AT_MCP_TOOL_HEADER=true`, each request
+a tool call makes carries `At-Mcp-Tool: <tool name>`, for example
+`At-Mcp-Tool: post`, and `AT_MCP_TOOL_HEADER=false` turns it off;
+[docs/settings.md](docs/settings.md) gives the default.
+
+- **What:** the tool's name, and nothing else: no arguments, content,
+  account or ids.
+- **To where:** only Delvetown's own PDS (`pds.delve.town`, or the account's
+  configured `AT_MCP_SERVICE`) and its AppView (`AT_MCP_APPVIEW`, Delvetown's
+  own by default), matched by scheme, host and port from the configuration.
+  Never the PLC directory, a group host, Bluesky or any other server, nor a
+  server one of those redirects to. On Bluesky, nothing is sent.
+- **When:** only during a tool call. Start-up, sign-in and refresh,
+  notification and Jetstream polling, and `at_mcp-accounts` send nothing.
+
+The Spaces helper's requests follow the same rule. `get_account_context`
+says whether it is `on` or `off` (`tool_header`).
+
 ## Further reading
 
 - [docs/hosts/](docs/hosts/README.md): using at_mcp from Claude Code, Codex,

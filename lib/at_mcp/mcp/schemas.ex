@@ -2821,6 +2821,10 @@ defmodule AtMcp.MCP.Schemas do
           nullable_string(
             "What this connection's grant allows: read, write or manage; the view offers only calls it allows"
           ),
+        "tool_header" =>
+          nullable_string(
+            "on: each tool call's requests to Delvetown's own PDS and AppView carry At-Mcp-Tool with the tool's name, nothing else; off: no request carries it (AT_MCP_TOOL_HEADER)"
+          ),
         "identity" => any_object(),
         "principal" => any_object(),
         "notes" => any_object(),

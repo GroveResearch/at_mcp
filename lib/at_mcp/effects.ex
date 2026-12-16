@@ -161,6 +161,8 @@ defmodule AtMcp.Effects do
 
     state = %{
       identity_id: Keyword.get(opts, :identity_id),
+      # The account's configured service (`AtMcp.ToolHeader`).
+      service: Keyword.get(opts, :service),
       expected_did: Keyword.get(opts, :expected_did),
       identity_error: nil,
       # Why the account's own way in was last refused (its login key, or
@@ -4168,6 +4170,9 @@ defmodule AtMcp.Effects do
     deadline = call_deadline()
     deadline_at = System.monotonic_time(:millisecond) + deadline
     wait = deadline + @answer_grace_ms
+    # The tool call this is part of goes with it to the task that runs it
+    # (`AtMcp.ToolHeader`).
+    fun = AtMcp.ToolHeader.carry(fun)
 
     try do
       GenServer.call(effects, {:run, lane, fun, id, deadline_at}, wait)
@@ -4580,6 +4585,8 @@ defmodule AtMcp.Effects do
           deadline_at: call.deadline_at
         })
 
+        # The account's own PDS, which a tool call's header may go to.
+        AtMcp.ToolHeader.put_service(state.service)
         guarded(call.fun)
       end)
 

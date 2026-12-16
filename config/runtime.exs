@@ -170,6 +170,9 @@ if config_env() != :test do
     # every result, reads included (AtMcp.MCP.DSL): off, as the list is
     # large, until a client asks for it.
     {"AT_MCP_OUTPUT_SCHEMAS", flag, false},
+    # At-Mcp-Tool, the tool's name, on a tool call's requests to Delvetown's
+    # own PDS and AppView (AtMcp.ToolHeader, which holds the default).
+    {"AT_MCP_TOOL_HEADER", flag, AtMcp.ToolHeader.default()},
     # Spaces, groups and agent keys, through the Spaces helper
     # (AtMcp.Spaces.Helper): off with false, or with no Node 22 to run it.
     {"AT_MCP_SPACES", flag, true},
@@ -343,6 +346,7 @@ if config_env() != :test do
     media_dir: value["AT_MCP_MEDIA_DIR"],
     tool_set: value["AT_MCP_TOOLS"],
     output_schemas: value["AT_MCP_OUTPUT_SCHEMAS"],
+    tool_header: value["AT_MCP_TOOL_HEADER"],
     spaces_enabled: value["AT_MCP_SPACES"],
     spaces_node: value["AT_MCP_NODE"],
     plc_url: value["AT_MCP_PLC_URL"],

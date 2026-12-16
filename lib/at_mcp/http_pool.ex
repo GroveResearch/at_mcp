@@ -44,6 +44,9 @@ defmodule AtMcp.HTTPPool do
 
   @doc "Runs `request` (a `Req.Request`) as `Req.Finch.run/1` does, on a capped pool."
   def run(%Req.Request{} = request) do
+    # A tool call's name, for Delvetown's own services alone (`AtMcp.ToolHeader`).
+    request = AtMcp.ToolHeader.put(request)
+
     case run_once(request) do
       {sent, %Req.TransportError{reason: reason}} = failed when reason in @dead_connection ->
         # Sent again from the request as given, so a pool stopped meanwhile

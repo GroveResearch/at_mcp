@@ -29,6 +29,7 @@ import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
 import { withFileLock } from './lock.ts'
 import { join } from 'node:path'
+import { within } from './toolheader.ts'
 
 export const REDIRECT_URI = 'http://127.0.0.1/callback'
 const PENDING_MS = 10 * 60 * 1000
@@ -199,10 +200,15 @@ export class OAuthSessions {
         // whichever path asked for it: `credentials`, or the session's own
         // fetch inside a Spaces call (#476). So a refresh that gets no
         // answer is said, kept and held here, once, for all of them.
-        requestLock: (name: string, fn: () => unknown) => {
-          const locked = () => withFileLock(join(this.config.stateDir, 'locks'), `oauth:${name}`, async () => fn())
-          return shared ? this.#guardRefresh(name.replace(REFRESH_LOCK_PREFIX, ''), locked) : locked()
-        },
+        //
+        // A refresh is never part of a tool call, even one a Spaces call
+        // made during it sets off: its requests carry no At-Mcp-Tool
+        // (toolheader.ts).
+        requestLock: (name: string, fn: () => unknown) =>
+          within(undefined, () => {
+            const locked = () => withFileLock(join(this.config.stateDir, 'locks'), `oauth:${name}`, async () => fn())
+            return shared ? this.#guardRefresh(name.replace(REFRESH_LOCK_PREFIX, ''), locked) : locked()
+          }),
         // Every session's DPoP key is P-256 (ES256): at_mcp signs its own
         // requests with it (proto_rune's DPoP signs ES256 only), and atproto
         // OAuth requires servers to take ES256. Left to itself the client
@@ -708,7 +714,10 @@ export class OAuthSessions {
   async #restore(did: string, refresh: boolean | 'auto'): Promise<OAuthSession> {
     const saved = await this.sessions.get(did)
     if (!saved) throw authRefused('no_session', `no OAuth session is held for ${did}`)
-    return (await this.#clientFor(did, saved)).restore(did, refresh)
+    // Getting the session (and refreshing it) is no part of a tool call,
+    // whatever call it is for: no At-Mcp-Tool (toolheader.ts). The session
+    // it answers makes the call's own requests in the caller's context.
+    return within(undefined, async () => (await this.#clientFor(did, saved)).restore(did, refresh))
   }
 
   /**
