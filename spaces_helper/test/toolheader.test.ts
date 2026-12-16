@@ -26,12 +26,16 @@ async function helper() {
   const h = new Helper(() => {}, base)
   await h.handle(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'init', params: { stateDir: await mkdtemp(join(tmpdir(), 'toolheader-')), userAgent: 'at_mcp/9.9.9' } }))
   // A method that fetches what it is given, and says what params it saw.
-  h.methods['test.fetch'] = async (p) => {
+  const fetchAll = async (p: Record<string, any>) => {
     for (const url of p.urls as string[]) await h.fetch!(url, { headers: { authorization: 'Bearer t' } })
+    for (const url of (p.pinned ?? []) as string[]) await h.fetch!(url, { redirect: 'manual', dispatcher: {} } as RequestInit)
     return { keys: Object.keys(p).sort() }
   }
-  const call = async (params: Record<string, unknown>) =>
-    JSON.parse((await h.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'test.fetch', params })))!)
+  h.methods['test.fetch'] = fetchAll
+  // As a sign-in method would: never part of a tool call.
+  h.methods['oauth.test'] = fetchAll
+  const call = async (params: Record<string, unknown>, method = 'test.fetch') =>
+    JSON.parse((await h.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })))!)
   return { seen, call }
 }
 
@@ -68,6 +72,13 @@ test('a redirect to another host is followed without it, and without the credent
       [`${APPVIEW}/xrpc/x`, 'create_note', null],
     ],
   )
+})
+
+test('a request the guard pinned, and a sign-in, carry nothing even to its origins', async () => {
+  const { seen, call } = await helper()
+  await call({ urls: [], pinned: [`${PDS}/xrpc/a`], atMcpTool: tool })
+  await call({ urls: [`${PDS}/xrpc/b`], atMcpTool: tool }, 'oauth.test')
+  assert.deepEqual(seen.map((s) => s.tool), [null, null])
 })
 
 test('calls at once keep their own tool calls apart', async () => {

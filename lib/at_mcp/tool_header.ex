@@ -13,11 +13,15 @@ defmodule AtMcp.ToolHeader do
     in `AtMcp.MCP.DSL`), by the process running the call, a task it started
     (`Task` records it in `$callers`), or the account's task running the call
     for it (`carry/1`, `AtMcp.Effects`);
-  - its origin (scheme, host and port) is one of `origins/1`: delve's own PDS
-    (`AtMcp.Network.default_service/0`), the account's configured service
-    (`AT_MCP_SERVICE` or its accounts file entry), and the configured AppView
-    (`AtMcp.Network.appview_url/0`). All are configuration; nothing a
-    response, a record or a DID document says adds an origin.
+  - its origin (scheme, host and port) is one of `origins/0`: Delvetown's
+    own PDS and AppView, as `AtMcp.Network` writes them
+    (`https://pds.delve.town`, `https://api.delve.town`). Nothing else
+    adds one: not `AT_MCP_SERVICE` or an account's saved service (a member
+    hosted elsewhere sets `AT_MCP_NETWORK=delve` too, and an OAuth
+    account's service comes from its token), not `AT_MCP_APPVIEW` or the
+    AppView a test copy's `/settings.json` names, and nothing a response,
+    record or DID document says. A staging or test copy of Delvetown gets
+    no header.
 
   It carries the tool's name and nothing else. Start-up, sign-in and session
   refresh, the notification and Jetstream loops, delivery and wake, and the
@@ -32,7 +36,6 @@ defmodule AtMcp.ToolHeader do
   """
 
   @tool :at_mcp_tool
-  @service :at_mcp_tool_service
 
   @doc """
   What `get_account_context` says of it: `"on"` when tool calls send it
@@ -82,55 +85,44 @@ defmodule AtMcp.ToolHeader do
   end
 
   @doc """
-  Records the account's configured service for this process: the account's
-  own PDS, one of `origins/1`. Set in each of `AtMcp.Effects`'s call tasks.
-  """
-  def put_service(service) when is_binary(service), do: Process.put(@service, service)
-  def put_service(_), do: Process.delete(@service)
-
-  @doc """
   The tool call this process is part of, or nil: its own, or that of the
   nearest process in `$callers` that is in one.
   """
-  def current, do: elem(found(), 0)
-
-  # {tool, service} from this process or the nearest caller in a tool call.
-  defp found do
+  def current do
     case Process.get(@tool) do
       nil -> from_callers(Process.get(:"$callers", []))
-      tool -> {tool, Process.get(@service)}
+      tool -> tool
     end
   end
 
-  defp from_callers([]), do: {nil, nil}
+  # `handle_call_tool` runs in the MCP server's own long-lived process, so
+  # a task that process started and never awaited would see whichever tool
+  # it is running at the time; nothing starts one today. A fire-and-forget
+  # task started from a call's own process sees its tool until that process
+  # ends, and nothing after.
+  defp from_callers([]), do: nil
 
   defp from_callers([pid | rest]) when is_pid(pid) do
     case Process.info(pid, {:dictionary, @tool}) do
-      {{:dictionary, @tool}, tool} when is_binary(tool) ->
-        {tool, service_of(pid)}
-
-      _ ->
-        from_callers(rest)
+      {{:dictionary, @tool}, tool} when is_binary(tool) -> tool
+      _ -> from_callers(rest)
     end
   end
 
   defp from_callers([_ | rest]), do: from_callers(rest)
 
-  defp service_of(pid) do
-    case Process.info(pid, {:dictionary, @service}) do
-      {{:dictionary, @service}, service} when is_binary(service) -> service
-      _ -> nil
-    end
-  end
-
   @doc """
-  The origins the header may go to for a call on the account whose service
-  is `service` (nil when not known): delve's own PDS, that service, and the
-  configured AppView. None when the network isn't delve.
+  The origins the header may go to: Delvetown's own PDS and AppView, on
+  delve; none on any other network. `:tool_header_origins` replaces the two
+  for a test's local servers: application configuration, not an operator
+  setting (nothing in config/runtime.exs reads it).
   """
-  def origins(service) do
+  def origins do
     if AtMcp.Network.name() == :delve do
-      [AtMcp.Network.default_service(), service, AtMcp.Network.appview_url()]
+      Application.get_env(:at_mcp, :tool_header_origins, [
+        AtMcp.Network.default_service(),
+        AtMcp.Network.own_appview_url()
+      ])
       |> Enum.flat_map(&origin/1)
       |> Enum.uniq()
     else
@@ -144,9 +136,9 @@ defmodule AtMcp.ToolHeader do
   """
   def headers(url) do
     with true <- enabled?(),
-         {tool, service} when is_binary(tool) <- found(),
+         tool when is_binary(tool) <- current(),
          [origin] <- origin(url),
-         true <- origin in origins(service) do
+         true <- origin in origins() do
       [{name(), tool}]
     else
       _ -> []
@@ -157,7 +149,7 @@ defmodule AtMcp.ToolHeader do
   `request` (a `Req.Request`) with the header as `headers/1` decides it for
   its URL, and without it otherwise: a redirect Req follows comes back
   through here with the header the first hop had, and goes on without it
-  unless its own origin is one of `origins/1`. One pinned to a checked
+  unless its own origin is one of `origins/0`. One pinned to a checked
   address (a `Host` header of its own, `AtMcp.Spaces.Guard`) never has it.
   """
   def put(%Req.Request{} = request) do
@@ -171,20 +163,22 @@ defmodule AtMcp.ToolHeader do
   end
 
   @doc """
-  `params` for a Spaces helper call, with `atMcpTool` (the tool and the
-  origins it may go to) added during a tool call while the header is on.
+  `params` for the Spaces helper call `method`, with `atMcpTool` (the tool
+  and the origins it may go to) added during a tool call while the header
+  is on. Sign-in and keys (`oauth.*`, `key.*`) never carry it.
   """
-  def helper_params(params) when is_map(params) do
+  def helper_params(method, params) when is_map(params) do
     with true <- enabled?(),
-         {tool, service} when is_binary(tool) <- found(),
-         [_ | _] = origins <- origins(service) do
+         false <- String.starts_with?(to_string(method), ["oauth.", "key."]),
+         tool when is_binary(tool) <- current(),
+         [_ | _] = origins <- origins() do
       Map.put(params, :atMcpTool, %{name: tool, origins: origins})
     else
       _ -> params
     end
   end
 
-  def helper_params(params), do: params
+  def helper_params(_method, params), do: params
 
   # "scheme://host:port", lower case, with the scheme's default port written
   # out, so https://pds.delve.town and https://pds.delve.town:443 match.

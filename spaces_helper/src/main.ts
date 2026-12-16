@@ -64,19 +64,23 @@ export class Helper {
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
       }
-      // During a tool call, its name to Delvetown's own services alone
-      // (toolheader.ts).
-      mark(req)
       // The redirect mode, and the dispatcher a guarded fetch connects
       // through (guard.ts), go on with the request.
       const pass: Record<string, unknown> = {}
       if (init?.redirect) pass.redirect = init.redirect
       const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
       if (dispatcher) pass.dispatcher = dispatcher
+      // During a tool call, its name to Delvetown's own services alone
+      // (toolheader.ts); never on a request the guard pinned to an address
+      // it checked, which goes to a host someone else named.
+      if (dispatcher) req.headers.delete(HEADER)
+      else mark(req)
       // fetch would follow a redirect with every header it was given, the
       // tool's to whatever host the answer names: a request carrying it
       // follows its redirects here, each hop decided again.
       const follow = req.headers.has(HEADER) && req.redirect === 'follow'
+      // A copy to send on: a body is kept until the answer says whether a
+      // redirect needs it again.
       const again = follow ? req.clone() : undefined
       if (follow) pass.redirect = 'manual'
       const sent = noticed(
@@ -231,8 +235,10 @@ export class Helper {
     try {
       // A call at_mcp makes during a tool call names it (toolheader.ts);
       // the handler never sees it.
+      // Sign-in and keys are never part of a tool call.
       const { atMcpTool: _, ...rest } = params as Record<string, unknown>
-      const result = await NoticeHeard.run(notices, () => within(toolCall(params), () => handler(rest)))
+      const signIn = method.startsWith('oauth.') || method.startsWith('key.')
+      const result = await NoticeHeard.run(notices, () => within(signIn ? undefined : toolCall(params), () => handler(rest)))
       return withNotices({ jsonrpc: '2.0', id, result: result ?? null })
     } catch (err) {
       return withNotices({ jsonrpc: '2.0', id, error: classify(err) })

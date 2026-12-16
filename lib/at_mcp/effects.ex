@@ -161,8 +161,6 @@ defmodule AtMcp.Effects do
 
     state = %{
       identity_id: Keyword.get(opts, :identity_id),
-      # The account's configured service (`AtMcp.ToolHeader`).
-      service: Keyword.get(opts, :service),
       expected_did: Keyword.get(opts, :expected_did),
       identity_error: nil,
       # Why the account's own way in was last refused (its login key, or
@@ -4585,8 +4583,6 @@ defmodule AtMcp.Effects do
           deadline_at: call.deadline_at
         })
 
-        # The account's own PDS, which a tool call's header may go to.
-        AtMcp.ToolHeader.put_service(state.service)
         guarded(call.fun)
       end)
 
