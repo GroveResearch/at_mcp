@@ -7,6 +7,10 @@ itself.
 
 ## Unreleased
 
+## 0.5.9
+
+Fewer requests to the PDS: about half of at_mcp's traffic on the town PDS goes. No upgrade steps.
+
 - **An OAuth account's requests to its PDS are sent once, not twice.** The PDS asks for its current DPoP nonce in every proof; at_mcp's Elixir side (through proto_rune) kept the nonce only for the one call that was refused for want of it, so every request went out without one, was refused with 401 `use_dpop_nonce`, and was sent again. at_mcp now keeps each server's last nonce in memory and signs with it from the first try. On the town PDS this was about one in five at_mcp requests. Notification polls, AppView registrations, service tokens and profile reads were the most affected. App-password accounts and the Spaces helper (which already kept nonces) were not affected.
 - **The notification poll reads far less.** Each account's once-a-minute sweep fetched a second page of notifications whenever its first page held anything recent. It stopped only at a page wholly older than its window, so for an active account almost every sweep read two pages. It now stops at the first page that is in order (newest first) and reaches back past the window: the next page holds only notifications the sweep drops anyway. A page out of order, as when the town AppView merges Spaces activity in, still ends the sweep only when all of it is older than the window. A group post's notification older than the sweep's window is also no longer checked against the group's takedowns. That check reads the group's feed and members space whole (one read per member), and the sweep drops such a notification anyway. Before, any group post among an account's newest notifications re-read both spaces every minute. On the town PDS these reads were about half of all at_mcp requests. `get_notifications` checks every group post on its page as before.
 - A merge-queue commit's Linux tarball CI artifact (`at_mcp-linux-x86_64-<commit>`) is now kept for 3 days, not 30. Machines that test a main commit fetch it within hours; releases are pinned by their GitHub release assets, which are unaffected.
