@@ -10418,6 +10418,56 @@ defmodule AtMcp.SpacesSessionTest do
       assert logins.() == before + 1
     end
 
+    test "get_my_agents names the accounts that name this one and aren't endorsed yet, from the AppView's agent-of-request notifications",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      waiting = "did:plc:waitingagentxxxxxxxxxxxx"
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_notifications) end)
+
+      request = fn agent, principal, handle ->
+        %{
+          uri: "at://#{agent}/town.delve.notification.agentOfRequest/1",
+          cid: "bafy",
+          author: %{did: agent, handle: handle},
+          reason: "agent-of-request",
+          record: %{
+            "$type": "town.delve.notification.defs#agentOfRequest",
+            agent: agent,
+            principal: principal
+          },
+          isRead: false,
+          indexedAt: "2026-12-16T20:00:00.000Z"
+        }
+      end
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [
+        request.(waiting, me, "waiting.test"),
+        request.(waiting, me, "waiting.test"),
+        # One already paired (listAgents lists it), one naming someone else,
+        # and another reason: none of them.
+        request.("did:plc:newagentxxxxxxxxxxxxxxxx", me, "helper.test"),
+        request.("did:plc:otherxxxxxxxxxxxxxxxxxxx", "did:plc:someoneelsexxxxxxxxxxxxx", nil),
+        %{request.("did:plc:likerxxxxxxxxxxxxxxxxxxx", me, nil) | reason: "like"}
+      ])
+
+      assert {:ok, %{naming_me: [%{did: ^waiting, handle: "waiting.test"}]} = listed} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed)))
+      assert text =~ "Naming this account as their principal, not endorsed yet"
+      assert text =~ "@waiting.test (#{waiting})"
+
+      # None waiting: nothing said about them.
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [])
+
+      assert {:ok, %{naming_me: []} = none} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      refute AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(none))) =~ "Naming this account"
+    end
+
     test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
          ctx do
       ctx.write_accounts.(@rotation)
@@ -12578,12 +12628,7 @@ defmodule AtMcp.SpacesSessionTest do
       # reaches it at the agent's own PDS.
       Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
 
-      # The requests this account sent, kept beside the inbound store.
-      outgoing = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
-      File.rm(outgoing)
-
       on_exit(fn ->
-        File.rm(outgoing)
         Application.delete_env(:at_mcp, :spaces_session_test_accept)
         Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
         Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
@@ -13632,40 +13677,6 @@ defmodule AtMcp.SpacesSessionTest do
       end
 
       assert length(request_puts(ctx.log)) == 1
-    end
-
-    defp outgoing_items(ctx) do
-      assert {:ok, c} = AtMcp.Effects.spaces(ctx.effects, :account_context, [])
-      c.outgoing_requests.items
-    end
-
-    test "a request this account sent over 8 days ago drops off, even one that can't be read back",
-         ctx do
-      path = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
-      old = DateTime.utc_now() |> DateTime.add(-9 * 86_400) |> DateTime.to_iso8601()
-
-      write_outgoing = fn at ->
-        File.mkdir_p!(Path.dirname(path))
-
-        File.write!(
-          path,
-          Jason.encode!(%{
-            "version" => 1,
-            "requests" => %{@me => [%{"to" => @mira, "kind" => "join", "at" => at}]}
-          })
-        )
-
-        File.chmod!(path, 0o600)
-      end
-
-      # Unreadable where it is (the space refuses this account): kept while
-      # recent, and dropped once older than a request lives.
-      write_fixture(ctx, %{unreachable: [@mira_inbox]})
-      write_outgoing.(DateTime.utc_now() |> DateTime.to_iso8601())
-      assert [%{to: @mira}] = outgoing_items(ctx)
-
-      write_outgoing.(old)
-      assert outgoing_items(ctx) == []
     end
 
     test "list_notices keeps only notices this account's own repo wrote about it", ctx do

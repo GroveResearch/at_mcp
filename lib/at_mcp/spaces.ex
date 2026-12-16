@@ -7698,18 +7698,7 @@ defmodule AtMcp.Spaces do
           %{status: "unavailable", why: to_failure(f).message}
       end
 
-    # The requests this account sent that still wait.
-    {:ok, sent} = outgoing_requests(session)
-    outgoing = %{count: length(sent), items: Enum.take(sent, 5)}
-
-    {:ok,
-     %{
-       principal: principal,
-       notes: notes,
-       invites: invites,
-       groups: groups,
-       outgoing_requests: outgoing
-     }}
+    {:ok, %{principal: principal, notes: notes, invites: invites, groups: groups}}
   end
 
   # --- the Automation label ---
@@ -9427,7 +9416,43 @@ defmodule AtMcp.Spaces do
        |> put_present(
          :truncated_at,
          if(listed["truncated"] == true, do: listed["truncatedAt"] || [])
-       )}
+       )
+       |> Map.merge(naming_me(session, me, listed_dids))}
+    end
+  end
+
+  # The accounts whose identity names this account as their principal and
+  # that it hasn't endorsed yet ("agents that name me"): listAgents lists
+  # live pairs only, so these come from the AppView's `agent-of-request`
+  # notifications (`town.delve.notification.defs#agentOfRequest`), which go
+  # away once the endorsement is written. Read each time, kept nowhere. An
+  # AppView that can't say is said as such, never taken for none.
+  defp naming_me(session, me, listed) do
+    case AtMcp.ATProto.list_notifications(session, %{
+           reasons: ["agent-of-request"],
+           limit: AtMcp.Effects.page_limits().max
+         }) do
+      {:ok, answer} ->
+        items =
+          for n <- List.wrap(stringify_keys(answer)["notifications"]),
+              n = stringify_keys(n),
+              n["reason"] == "agent-of-request",
+              record = n["record"] || %{},
+              author = n["author"] || %{},
+              agent = record["agent"] || author["did"],
+              is_binary(agent),
+              record["principal"] in [nil, me],
+              not MapSet.member?(listed, agent),
+              do: %{did: agent, handle: author["handle"], since: n["indexedAt"]}
+
+        %{naming_me: Enum.uniq_by(items, & &1.did)}
+
+      {:error, f} ->
+        %{
+          naming_me: nil,
+          naming_me_note:
+            "The agents that name this account but aren't endorsed yet couldn't be read now (#{failure_text(to_failure(f))}); they show in Delvetown's notifications too."
+        }
     end
   end
 
@@ -10023,8 +10048,6 @@ defmodule AtMcp.Spaces do
 
   @doc "The hand-off request itself, for one `hand_on_check/4` passed."
   def hand_on_write(session, %{agent: agent, to: to, candidate: candidate, note: note}) do
-    me = Session.did(session)
-
     record =
       %{
         "kind" => "handOn",
@@ -10041,8 +10064,6 @@ defmodule AtMcp.Spaces do
            record: record
          }) do
       {:ok, written} ->
-        remember_outgoing(me, candidate, "handOn", agent)
-
         {:ok,
          %{
            agent: agent,
@@ -10095,169 +10116,6 @@ defmodule AtMcp.Spaces do
          )}
   end
 
-  # The requests this account sent and that may still wait, kept beside the
-  # inbound store (`outgoing-requests.json`, 0600): an agent can't list
-  # another account's inbox, so it remembers where it wrote, and
-  # `get_account_context` reads each back (`outgoing_requests/1`).
-  defp outgoing_path,
-    do: Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
-
-  defp read_outgoing do
-    case AtMcp.PrivateFile.read(outgoing_path()) do
-      {:ok, body} ->
-        case Jason.decode(body) do
-          {:ok, %{"version" => 1, "requests" => %{} = all}} -> all
-          _ -> %{}
-        end
-
-      _ ->
-        %{}
-    end
-  end
-
-  defp change_outgoing(fun) do
-    AtMcp.PrivateFile.mutate(outgoing_path(), fn current ->
-      all =
-        case current do
-          :missing ->
-            %{}
-
-          body ->
-            case Jason.decode(body) do
-              {:ok, %{"version" => 1, "requests" => %{} = all}} -> all
-              _ -> %{}
-            end
-        end
-
-      {:ok, Jason.encode!(%{"version" => 1, "requests" => fun.(all)}), :ok}
-    end)
-  end
-
-  defp remember_outgoing(me, to, kind, agent) do
-    entry =
-      %{"to" => to, "kind" => kind, "at" => now_ms_iso()}
-      |> put_present("agent", agent)
-
-    change_outgoing(fn all ->
-      # One open join request per agent, and one addPrincipal: a new one to
-      # someone else withdraws the old (the PDS replaces it), so only the
-      # newest is kept.
-      mine =
-        Enum.reject(
-          all[me] || [],
-          &((&1["to"] == to and &1["kind"] == kind and &1["agent"] == agent) or
-              (kind in ["join", "addPrincipal"] and &1["kind"] == kind))
-        )
-
-      Map.put(all, me, mine ++ [entry])
-    end)
-  end
-
-  @doc """
-  The requests this account sent that still wait: each one at_mcp wrote
-  (`request_principal`, `hand_on`), read back where it can be (a writer
-  reads its own records in their inbox), and left out once it is gone or
-  the person is on the identity it asked about. `declined` where this
-  account's own inbox holds their `requestDeclined`.
-  """
-  def outgoing_requests(session) do
-    me = Session.did(session)
-    sent = read_outgoing()[me] || []
-
-    if sent == [] do
-      {:ok, []}
-    else
-      claimed =
-        case principals_claimed(session, me) do
-          {:ok, c} -> c
-          _ -> []
-        end
-
-      declined =
-        case inbox_records(session, me) do
-          {:ok, records} ->
-            for r <- records,
-                r["collection"] == agent_collection("notice"),
-                n = r["record"] || %{},
-                r["repo"] == me and n["agent"] == me and n["action"] == "requestDeclined",
-                into: MapSet.new(),
-                do: n["actor"]
-
-          _ ->
-            MapSet.new()
-        end
-
-      {waiting, settled} =
-        Enum.split_with(sent, fn r ->
-          r["kind"] not in ["join", "addPrincipal"] or r["to"] not in claimed
-        end)
-
-      # A request lapses after 7 days: one older than that is gone, also
-      # where it can't be read back (an agent hosted elsewhere).
-      {waiting, stale} = Enum.split_with(waiting, &recent?/1)
-      {waiting, gone} = Enum.split_with(waiting, &still_there?(session, me, &1))
-      gone = gone ++ stale
-
-      # Gone from their inbox and endorsed by them, but not yet on this
-      # account's identity: approved, and the pair waits for its own host to
-      # add agent-of (an account hosted elsewhere).
-      {approved, gone} =
-        Enum.split_with(gone, fn r ->
-          r["kind"] == "join" and endorsement(session, r["to"], me) == "confirmed"
-        end)
-
-      if settled != [] or gone != [] do
-        dropped = settled ++ gone
-        change_outgoing(fn all -> Map.put(all, me, (all[me] || []) -- dropped) end)
-      end
-
-      {:ok,
-       for r <- waiting do
-         %{to: r["to"], kind: r["kind"], sent_at: r["at"], status: "waiting"}
-         |> put_present(:agent, r["agent"])
-         |> Map.put(:declined, MapSet.member?(declined, r["to"]))
-       end ++
-         for r <- approved do
-           %{
-             to: r["to"],
-             kind: r["kind"],
-             sent_at: r["at"],
-             status: "approved_identity_pending",
-             declined: false,
-             next: identity_elsewhere(r["to"])
-           }
-         end}
-    end
-  end
-
-  @outgoing_max_age_s 8 * 24 * 3600
-
-  defp recent?(%{"at" => at}) when is_binary(at) do
-    case DateTime.from_iso8601(at) do
-      {:ok, t, _} -> DateTime.diff(DateTime.utc_now(), t) < @outgoing_max_age_s
-      _ -> false
-    end
-  end
-
-  defp recent?(_), do: false
-
-  # Whether the request is still in their inbox: read back as its writer.
-  # One that can't be read now (no Spaces session, a host down) is kept.
-  defp still_there?(session, me, r) do
-    rkey = r["agent"] || me
-
-    case helper(session, "space.records.get", %{
-           space: agent_inbox_uri(r["to"]),
-           collection: agent_collection("request"),
-           rkey: rkey,
-           repo: me
-         }) do
-      {:ok, _} -> true
-      {:error, %Failure{detail: d}} when d in ["RecordNotFound", "SpaceNotFound"] -> false
-      _ -> true
-    end
-  end
-
   defp request_note(nil), do: :ok
 
   defp request_note(note) when is_binary(note) do
@@ -10267,29 +10125,6 @@ defmodule AtMcp.Spaces do
   end
 
   defp request_note(_), do: invalid("note", "must be text")
-
-  # An agent hosted elsewhere: Delvetown's PDS can't add agent-of to an
-  # identity it doesn't host, and at_mcp has no tool that changes one.
-  defp identity_elsewhere(who),
-    do:
-      "This account is hosted on another PDS: once #{who} approves, the pair is complete only when this account's own identity names them (agent-of, https://ident.link/agent-of/<their DID>), which its own host or its operator adds (the host's settings, or a PLC update). get_principals shows it complete then."
-
-  # The principals this account's identity names (agent-of), confirmed or
-  # not: an agent with any asks to add one; one with none asks to join.
-  defp principals_claimed(session, me) do
-    case resolve_did_doc(session, me) do
-      {:ok, doc} ->
-        {:ok, for("https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)}
-
-      {:error, f} ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :identity_unavailable,
-           message:
-             "This account's identity couldn't be read now (#{failure_text(to_failure(f))}), so whether it has a principal isn't known: nothing was sent. Try again shortly."
-         )}
-    end
-  end
 
   # --- who answers for this account: namePrincipal (the one join) ---
 

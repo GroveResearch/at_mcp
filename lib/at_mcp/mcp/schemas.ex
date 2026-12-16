@@ -2471,6 +2471,20 @@ defmodule AtMcp.MCP.Schemas do
   defp spaces_schema(:my_agents),
     do:
       object(%{
+        "naming_me" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "Accounts whose identity names this account as their principal and that it hasn't endorsed yet: endorse_agent completes the pair. null when that couldn't be read now (naming_me_note says why)",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "did" => %{"type" => "string"},
+              "handle" => nullable_string(),
+              "since" => nullable_string("When the AppView saw it")
+            }
+          }
+        },
+        "naming_me_note" => nullable_string(),
         "count" => %{
           "type" => ["integer", "null"],
           "description" => "Agents listed, at every depth"
@@ -2865,13 +2879,7 @@ defmodule AtMcp.MCP.Schemas do
           "description" =>
             "What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past",
           "items" => AtMcp.ServerNotice.schema()
-        },
-        "outgoing_requests" =>
-          Map.put(
-            any_object(),
-            "description",
-            "The requests this account sent that still wait: to whom, the kind, since when"
-          )
+        }
       })
 
   defp object(properties) do

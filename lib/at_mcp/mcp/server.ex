@@ -4338,7 +4338,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_my_agents",
-       "Read the agents this account answers for, from the ident.link pairs its PDS reads: its own agents, and theirs down the chain, nested under each (depth, and the accounts between). Each with its handle, its state (active, stopped, deactivated), who stopped it and since when, what it waits on and the next step, its key, open sessions, and when it was last active. Only on delve.town." do
+       "Read the agents this account answers for, from the ident.link pairs its PDS reads: its own agents, and theirs down the chain, nested under each (depth, and the accounts between). Each with its handle, its state (active, stopped, deactivated), who stopped it and since when, what it waits on and the next step, its key, open sessions, and when it was last active. Also the accounts that name this account as their principal and that it hasn't endorsed yet (naming_me; endorse_agent completes the pair). Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:my_agents))
 

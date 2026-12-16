@@ -978,7 +978,6 @@ Structured content:
 - `next` (array): The calls this view offers, each with its exact arguments, only tools this connection's grant reaches Fields: `about`, `arguments`, `tool`.
 - `notes` (object)
 - `notifications` (object)
-- `outgoing_requests` (object): The requests this account sent that still wait: to whom, the kind, since when
 - `principal` (object)
 - `server_notices` (array): What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past Fields: `deprecated`, `deprecation`, `host`, `link`, `nsid`, `sunset`, `text`.
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
@@ -1509,6 +1508,8 @@ Structured content:
 
 - `agents` (array) Fields: `agents`, `credentials_here`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `next`, `principal`, `sessions`, `state`, `stopped_by`, `via`, `waiting_on`.
 - `count` (integer): Agents listed, at every depth
+- `naming_me` (array): Accounts whose identity names this account as their principal and that it hasn't endorsed yet: endorse_agent completes the pair. null when that couldn't be read now (naming_me_note says why) Fields: `did`, `handle`, `since`.
+- `naming_me_note` (string)
 - `truncated_at` (array): Present when the PDS stopped listing early (8 links, 1000 accounts): the agents whose own agents weren't all listed
 
 ## `get_my_group_moderation`
