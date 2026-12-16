@@ -8,7 +8,7 @@ itself.
 ## Unreleased
 
 - **macOS binaries are paused.** CI has no macOS runner (GitHub-hosted runners are gone for this organisation), so a release publishes the `linux-x86_64` tarball only, and no `macos-arm64` one, until there is a macOS runner again. On a Mac, build from source (README, "Build from source instead"). Earlier releases keep their macOS tarballs.
-- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are no longer the `at_mcp-linux-x86_64-<commit>` CI artifact: they are kept on the runner for three days, and the run's log carries a receipt naming their sha256 (an `ops-receipt at_mcp-linux-x86_64 sha256=…` step). Releases are pinned by their GitHub release assets, which are unaffected.
+- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are no longer the `at_mcp-linux-x86_64-<commit>` CI artifact: they are no longer kept. The run's log carries a receipt naming the tarball CI tested and its sha256 (an `ops-receipt at_mcp-linux-x86_64 sha256=…` step). A machine testing a main commit before its release builds it from source, as CI does. Releases are pinned by their GitHub release assets, which are unaffected.
 
 ## 0.5.8
 

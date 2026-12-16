@@ -32,7 +32,7 @@ name: check
 # GitHub-hosted runners and artifact storage are gone for this organisation,
 # for good, so no job may need either: jobs of a run hand files to each other
 # on grove's own disk (scripts/ci_handoff.sh), a queued commit's tarball is
-# kept on grove's disk with a receipt in the run's log, and a release's
+# recorded by a receipt in the run's log, and a release's
 # tarballs go to its GitHub release. macos needs a Mac, so it is off (see
 # there) and a release is Linux only.
 #
@@ -709,41 +709,31 @@ jobs:
           echo "sha256=$(scripts/ci_handoff.sh put "$name" "$TARBALL")" >> "$GITHUB_OUTPUT"
           echo "checksum=$(scripts/ci_handoff.sh put "$name.sha256" "$TARBALL.sha256")" >> "$GITHUB_OUTPUT"
 
-      # A commit the merge queue lands on main (or one run by hand) keeps
-      # the Linux tarball it built and tested, with its sha256, named by the
-      # commit: so every machine that runs a main commit before it is
-      # released runs these same bytes, and none builds its own. Not a
-      # release: nothing is published. Artifact storage is gone for this
-      # organisation (and GHCR refuses a new package from grove), so the
-      # tarball stays on grove's own disk, in
-      # /var/tmp/at_mcp-ci-commits/<commit>/, for three days (each keep
-      # removes older ones). The receipt that says which bytes those are is
-      # carried by this run itself (field-station's tools/ops_receipt.py
-      # pattern): a small JSON file (commit, tarball name, its sha256, its
-      # path on grove), printed base64 between `ops-receipt-begin
-      # at_mcp-linux-x86_64` and `ops-receipt-end`, whose own sha256 names the
-      # next step. A reader takes the digest from that step's name (jobs API,
-      # per attempt), the receipt from the log block that matches it, and
-      # the tarball from grove only if its sha256 is the receipt's.
-      - name: Keep the Linux tarball of a queued commit on grove
+      # A commit the merge queue lands on main (or one run by hand) records
+      # which Linux tarball CI built and tested for it. Not a release:
+      # nothing is published, and the tarball itself is not kept (artifact
+      # storage is gone for this organisation). A tagged release is staged
+      # from its GitHub release asset; a main commit before its release is
+      # built where it runs (field-station's
+      # tools/release-dryrun/droplet-atmcp.sh, the same Ubuntu 22.04
+      # recipe). The record is a receipt carried by this run itself
+      # (field-station's tools/ops_receipt.py pattern): a small JSON file
+      # (commit, tarball name, its sha256), printed base64 between
+      # `ops-receipt-begin at_mcp-linux-x86_64` and `ops-receipt-end`, whose
+      # own sha256 names the next step. A reader takes the digest from that
+      # step's name (jobs API, per attempt) and the receipt from the log
+      # block that matches it.
+      - name: Record the Linux tarball of a queued commit
         id: keep
         if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
         env:
           TARBALL: ${{ steps.pack.outputs.path }}
-          KEEP: /var/tmp/at_mcp-ci-commits
         run: |
           set -euo pipefail
-          mkdir -p "$KEEP"
-          find "$KEEP" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} +
-          dir="$KEEP/$GITHUB_SHA"
-          rm -rf "$dir.part" && mkdir -p "$dir.part"
-          cp "$TARBALL" "$TARBALL.sha256" "$dir.part/"
-          rm -rf "$dir" && mv "$dir.part" "$dir"
           name=$(basename "$TARBALL")
           sha=$(cut -d' ' -f1 "$TARBALL.sha256")
-          (cd "$dir" && sha256sum -c "$name.sha256")
-          jq -n --arg commit "$GITHUB_SHA" --arg name "$name" --arg sha256 "$sha" --arg path "$dir/$name" \
-            '{commit: $commit, tarball: $name, sha256: $sha256, grove_path: $path}' > "$RUNNER_TEMP/receipt.json"
+          jq -n --arg commit "$GITHUB_SHA" --arg name "$name" --arg sha256 "$sha" \
+            '{commit: $commit, tarball: $name, sha256: $sha256}' > "$RUNNER_TEMP/receipt.json"
           echo "sha256=$(sha256sum "$RUNNER_TEMP/receipt.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "ops-receipt-begin at_mcp-linux-x86_64"
           base64 -w 76 "$RUNNER_TEMP/receipt.json"
@@ -751,7 +741,7 @@ jobs:
 
       - name: ops-receipt at_mcp-linux-x86_64 sha256=${{ steps.keep.outputs.sha256 }}
         if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-        run: echo "the receipt above names the tarball kept on grove for three days"
+        run: echo "the receipt above names the tarball CI tested for this commit"
 
   # The macos-arm64 release (macos-15 runners are Apple silicon), run as
   # docs/operations.md's "Run a shared service" says: in the foreground with every operator command
