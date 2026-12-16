@@ -74,7 +74,10 @@ jobs:
   # every other run, then the production release the release-gated tests run
   # against, built once and handed to every suite partition.
   build:
-    if: github.ref_type != 'tag'
+    # Never for a fork's pull request: its code would run on grove, which
+    # is shared and gives every job root. A fork's change is checked in the
+    # merge queue, which runs everything, once a maintainer queues it.
+    if: github.ref_type != 'tag' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # Every Linux job runs on grove, the organisation's one self-hosted
     # machine (Ubuntu 24.04, one job at a time): GitHub-hosted runners and
     # artifact storage are gone for this organisation. The release the suite
@@ -344,7 +347,10 @@ jobs:
   # when both are set, so the subscription token wins. Without either, this
   # job says so and runs nothing. `test` does not wait for it.
   hosts:
-    if: github.ref_type != 'tag'
+    # Never for a fork's pull request: its code would run on grove, which
+    # is shared and gives every job root. A fork's change is checked in the
+    # merge queue, which runs everything, once a maintainer queues it.
+    if: github.ref_type != 'tag' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # On grove, as build, to share its dependency cache, whose key names it.
     runs-on: [self-hosted, grove]
     timeout-minutes: 15
@@ -497,7 +503,10 @@ jobs:
   # skipped, it would count as passing, and release may already have passed.
   test:
     needs: [build, suite, package, e2e]
-    if: ${{ always() && github.ref_type != 'tag' }}
+    # Never for a fork's pull request: its code would run on grove, which
+    # is shared and gives every job root. A fork's change is checked in the
+    # merge queue, which runs everything, once a maintainer queues it.
+    if: ${{ always() && github.ref_type != 'tag' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, grove]
     timeout-minutes: 5
     steps:
