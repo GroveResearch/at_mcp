@@ -19,7 +19,7 @@ permissions:
 jobs:
   deps:
     # check.yml's build runner: the key names it, and the cache is restored there.
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, grove]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -32,8 +32,8 @@ jobs:
             deps
             _build
             !_build/*/rel
-          key: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
-          restore-keys: test-${{ runner.os }}-ubuntu-22.04-otp28-elixir1.19-
+          key: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-${{ hashFiles('mix.lock') }}
+          restore-keys: test-${{ runner.os }}-grove-ubuntu-24.04-otp28-elixir1.19-
 
       # Pinned with check.yml's runtime.
       - if: steps.cache.outputs.cache-hit != 'true'
@@ -59,7 +59,7 @@ jobs:
   # from, keyed on the commit scripts/e2e.sh names. Building it takes most of
   # an e2e run, and only a cache saved on main reaches the merge queue.
   atproto:
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, grove]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -72,7 +72,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: _build/e2e/atproto
-          key: e2e-atproto-${{ runner.os }}-ubuntu-22.04-${{ steps.atproto.outputs.commit }}
+          key: e2e-atproto-${{ runner.os }}-grove-ubuntu-24.04-${{ steps.atproto.outputs.commit }}
 
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@v7

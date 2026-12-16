@@ -40,18 +40,27 @@ class PlatformContractTest(unittest.TestCase):
         workflow = WORKFLOW.read_text()
         parts = re.split(r'^  ([a-z_]+):\n', workflow.split('\njobs:\n', 1)[1], flags=re.M)
         cls.jobs = dict(zip(parts[1::2], parts[2::2]))
-        # A platform is a job that hands a tarball to publish: its upload runs
-        # only on a tag. Other uploads (the release the suite runs) are not.
+        # A platform is a job that hands a tarball to publish: its hand-off
+        # (scripts/ci_handoff.sh put, on grove's disk) runs only on a tag.
+        # Other hand-offs (the release the suite runs) are not. The platform's
+        # name is the one its tarball carries.
         cls.platforms = {}
         for name, block in cls.jobs.items():
+            if re.search(r'^    if: \$\{\{ false &&', block, re.M):
+                continue   # off: it never runs, so it never publishes
             for step in re.split(r'^      - ', block, flags=re.M):
-                if ('uses: actions/upload-artifact@' in step
+                if ('scripts/ci_handoff.sh put' in step
                         and "startsWith(github.ref, 'refs/tags/v')" in step):
-                    cls.platforms[name] = re.search(r'^          name: (\S+)$', step, re.M)[1]
-        assert len(cls.platforms) == 2, 'This release promises two binary platforms'
+                    cls.platforms[name] = re.search(r'name="at_mcp-\$\{version\}-(\S+)\.tar\.gz"', block)[1]
+            assert 'actions/upload-artifact@' not in block and 'actions/download-artifact@' not in block, \
+                f'{name}: artifact storage is gone for this organisation; no job may need it'
+        # Linux alone while CI has no macOS runner (check.yml, macos).
+        assert set(cls.platforms.values()) == {'linux-x86_64'}, cls.platforms
         cls.publish = cls.jobs['publish']
         cls.condition = re.search(r'^    if: \$\{\{ (.*) \}\}$', cls.publish, re.M)[1]
-        cls.shell = textwrap.dedent(cls.publish.split('        run: |\n', 1)[1])
+        cls.shell = textwrap.dedent(
+            cls.publish.split("      - name: Publish the tag's release\n", 1)[1].split('        run: |\n', 1)[1]
+            .split('\n      - ', 1)[0])
 
     def test_only_a_tag_with_every_platform_success_can_publish(self):
         needs = re.search(r'^    needs: \[(.*)\]$', self.publish, re.M)[1]

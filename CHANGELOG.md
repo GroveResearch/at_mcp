@@ -7,7 +7,8 @@ itself.
 
 ## Unreleased
 
-- A merge-queue commit's Linux tarball CI artifact (`at_mcp-linux-x86_64-<commit>`) is now kept for 3 days, not 30. Machines that test a main commit fetch it within hours; releases are pinned by their GitHub release assets, which are unaffected.
+- CI runs on the organisation's self-hosted runner, with no GitHub-hosted runner and no artifact storage. A merge-queue commit's Linux tarball and its sha256 are now kept in GHCR as `ghcr.io/groveresearch/at_mcp-linux-x86_64:<commit>` (a one-layer image holding the two files; `docker create` and `docker cp` take them out), no longer as the `at_mcp-linux-x86_64-<commit>` CI artifact. Releases are pinned by their GitHub release assets, which are unaffected.
+- Releases are Linux only (`linux-x86_64`) until CI has a macOS runner again: a tag publishes no `macos-arm64` tarball. Earlier releases keep theirs.
 
 ## 0.5.8
 
