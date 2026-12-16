@@ -21,12 +21,16 @@ defmodule AtMcp.NotificationsTest do
 
     # How each group post's notification may show (`AtMcp.Spaces.taken_down/2`):
     # visible, unless a test says otherwise.
-    def spaces(_, :taken_down, [asked]),
-      do:
-        {:ok,
-         Map.new(asked, fn {uri, _cid} = key ->
-           {key, Application.get_env(:at_mcp, :mock_taken_down, %{})[uri] || :visible}
-         end)}
+    def spaces(_, :taken_down, [asked]) do
+      Agent.get(__MODULE__, fn %{owner: owner} ->
+        send(owner, {:checked, Enum.map(asked, &elem(&1, 0))})
+      end)
+
+      {:ok,
+       Map.new(asked, fn {uri, _cid} = key ->
+         {key, Application.get_env(:at_mcp, :mock_taken_down, %{})[uri] || :visible}
+       end)}
+    end
 
     def update_seen(_, datetime) do
       Agent.get(__MODULE__, fn %{owner: owner} -> send(owner, {:seen, datetime}) end)
@@ -397,6 +401,102 @@ defmodule AtMcp.NotificationsTest do
     assert AtMcp.Inbound.Store.notification_checkpoint(ctx.store, @did) == @now - 10_000_000
     refute_receive {:page, "must-not-fetch"}
     refute_receive {:seen, _}
+  end
+
+  # Pages run newest first, so the page after one that reaches back past the
+  # window (the watermark less the overlap) holds only what the sweep drops.
+  test "stops paging once a page reaches back past the window", ctx do
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(ctx.store, @did, @now - 600_000_000)
+
+    pages(%{
+      nil => page([item("new", -10), item("before", -1000)], "older"),
+      "older" => page([item("ancient", -2000)], "must-not-fetch")
+    })
+
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:page, nil}, 2_000
+    :sys.get_state(poller)
+    assert AtMcp.Inbound.Store.status(ctx.store).pending == 1
+    refute_receive {:page, "older"}, 300
+  end
+
+  # A page out of order (the town AppView merges Spaces activity in) says
+  # nothing about the next page: it goes on until a page is wholly older.
+  test "a page out of order doesn't end the sweep unless all of it is before the window",
+       ctx do
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(ctx.store, @did, @now - 600_000_000)
+
+    pages(%{
+      nil =>
+        page(
+          [
+            item("new", -10),
+            item("before", -1000),
+            item("merged", -20),
+            item("older-merged", -1100)
+          ],
+          "older"
+        ),
+      "older" => page([item("ancient", -2000), item("late-merged", -30)], "oldest"),
+      "oldest" => page([item("old", -3000)], "must-not-fetch")
+    })
+
+    poller = poller(ctx)
+    send(poller, :poll)
+    assert_receive {:page, "older"}, 2_000
+    assert_receive {:page, "oldest"}, 2_000
+    :sys.get_state(poller)
+    # new, merged and late-merged: the one on the second page isn't skipped.
+    assert AtMcp.Inbound.Store.status(ctx.store).pending == 3
+    refute_receive {:page, "must-not-fetch"}, 300
+  end
+
+  # A group post the sweep drops (indexed before its window) isn't checked:
+  # checking reads its group's feed and members space whole, every sweep.
+  test "a group post before the sweep's window isn't checked", ctx do
+    :ok = AtMcp.Inbound.Store.checkpoint_notifications(ctx.store, @did, @now - 600_000_000)
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+
+    post = fn id, s ->
+      Map.merge(item(id, s), %{
+        reason: "space-post",
+        author_viewer: %{},
+        uri: "#{space}/did:plc:author/town.delve.feed.post/#{id}"
+      })
+    end
+
+    recent = post.("3krecent", -10)
+    old = post.("3kold", -1000)
+    pages(%{nil => page([recent, old])})
+    parent = self()
+    AtMcp.Deliver.set_callback(@did, fn event -> send(parent, {:delivered, event}) end)
+
+    send(poller(ctx), :poll)
+    recent_uri = recent.uri
+    assert_receive {:checked, [^recent_uri]}, 2_000
+    assert_receive {:delivered, %{uri: ^recent_uri}}, 2_000
+    refute_receive {:checked, _}, 300
+    refute_receive {:delivered, _}, 300
+  end
+
+  test "get_notifications still checks every group post on its page", ctx do
+    space = "at:space/did:plc:group/town.delve.space.feed/general"
+
+    old =
+      Map.merge(item("3kold", -100_000), %{
+        reason: "space-post",
+        author_viewer: %{},
+        uri: "#{space}/did:plc:author/town.delve.feed.post/3kold"
+      })
+
+    pages(%{nil => page([old])})
+
+    assert {:ok, %{items: [%{uri: uri}]}} =
+             AtMcp.Effects.list_notifications(ctx.effects, limit: 50)
+
+    assert uri == old.uri
+    assert_receive {:checked, [^uri]}
   end
 
   # listNotifications pages newest first. A sweep is accepted as a whole, oldest

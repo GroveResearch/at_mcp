@@ -139,7 +139,10 @@ defmodule AtMcp.Notifications do
              # The largest page the account allows, so a sweep takes the fewest reads.
              limit: AtMcp.Effects.page_limits().max,
              cursor: state.cursor,
-             reasons: @reasons
+             reasons: @reasons,
+             # A group post older than the sweep's window is dropped
+             # (`events/3`), so its group's spaces aren't read to check it.
+             decide_since: state.sweep && state.sweep.since
            ),
          did when is_binary(did) and did != "" <- AtMcp.Effects.session_did(state.effects),
          {:ok, sweep} <- sweep(state, did, started_at),
@@ -155,8 +158,7 @@ defmodule AtMcp.Notifications do
           unknown: sweep.unknown ++ unchecked(dated, sweep)
       }
 
-      if is_nil(page[:cursor]) or
-           (dated != [] and Enum.all?(dated, fn {_, at} -> at < sweep.since end)) do
+      if is_nil(page[:cursor]) or past_window?(dated, sweep.since) do
         with :ok <- accept_sweep(state, sweep),
              held = still_held(sweep),
              :ok <- Store.checkpoint_notifications(state.store, did, sweep.watermark, held) do
@@ -265,6 +267,24 @@ defmodule AtMcp.Notifications do
   end
 
   defp unknown?(item), do: item[:withheld] == "unknown"
+
+  # Whether the pages after this one hold only notifications the sweep
+  # drops. Pages run newest first: once a page that is in order (no
+  # `indexed_at` later than the one before it) reaches back past the
+  # window, the next page is older still. A page out of order (the town
+  # AppView merges its Spaces activity in, with no order promised) proves
+  # nothing about the next one, so it ends the sweep only when every item
+  # on it is before the window.
+  defp past_window?([], _since), do: false
+
+  defp past_window?(dated, since) do
+    times = Enum.map(dated, &elem(&1, 1))
+    in_order? = times |> Enum.chunk_every(2, 1, :discard) |> Enum.all?(fn [a, b] -> a >= b end)
+
+    if in_order?,
+      do: List.last(times) < since,
+      else: Enum.all?(times, &(&1 < since))
+  end
 
   # What a finished sweep leaves held: each notification it read still
   # unchecked and indexed within the hour. One read checked, or past the

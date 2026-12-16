@@ -395,6 +395,9 @@ defmodule AtMcp.Effects do
   def list_notifications(effects, opts \\ []) do
     {grouped, opts} = Keyword.pop(opts, :grouped)
     {feed, opts} = Keyword.pop(opts, :feed)
+    # The notification poller's window (`AtMcp.Notifications`), in
+    # microseconds: a group post indexed before it isn't checked.
+    {decide_since, opts} = Keyword.pop(opts, :decide_since)
 
     if grouped == true do
       with :ok <- served("notification.getGroupedNotifications"),
@@ -408,7 +411,7 @@ defmodule AtMcp.Effects do
            :ok <- grouped_feed(feed),
            {:ok, opts} <- page_options(Keyword.delete(opts, :reasons)) do
         with_session(effects, fn backend, session ->
-          # No group posts come grouped, so `group_takedowns/3` has nothing to
+          # No group posts come grouped, so `group_takedowns/4` has nothing to
           # decide here: the town's dataplane adds space notifications only
           # to listNotifications and getUnreadCount, and only when asked with
           # includeSpaces, which this read doesn't send.
@@ -430,7 +433,7 @@ defmodule AtMcp.Effects do
                  {:ok,
                   page
                   |> name_invite_groups(backend, session)
-                  |> group_takedowns(backend, session)
+                  |> group_takedowns(backend, session, decide_since)
                   |> levels_served(backend, session)
                   |> inbox_notice(session)}
         end)
@@ -529,10 +532,17 @@ defmodule AtMcp.Effects do
   @placeholder_fields [:reason, :indexed_at, :is_read]
   @reply_refs [:reply_parent_uri, :reply_root_uri, :subject_uri]
 
-  defp group_takedowns(%{items: items} = page, backend, session) when is_list(items) do
+  defp group_takedowns(%{items: items} = page, backend, session, decide_since)
+       when is_list(items) do
     # Classified by reason first: a group post's row with no URI, or one
     # that isn't a space record, is decided unknown, never passed through.
-    group_post? = fn item -> item[:reason] in @group_post_reasons end
+    # One indexed before `decide_since` is withheld unchecked: the poller
+    # drops it, and checking it would read its group's spaces whole.
+    group_post? = fn item ->
+      item[:reason] in @group_post_reasons and not before?(item, decide_since)
+    end
+
+    passed? = fn item -> item[:reason] in @group_post_reasons and before?(item, decide_since) end
     space? = fn uri -> is_binary(uri) and String.starts_with?(uri, "at:space/") end
 
     # Each row's own post at its version, and the group posts it names as
@@ -560,6 +570,9 @@ defmodule AtMcp.Effects do
       | items:
           Enum.map(items, fn item ->
             cond do
+              passed?.(item) ->
+                withheld(item, "not_checked")
+
               not group_post?.(item) ->
                 item
 
@@ -589,7 +602,18 @@ defmodule AtMcp.Effects do
     }
   end
 
-  defp group_takedowns(page, _backend, _session), do: page
+  defp group_takedowns(page, _backend, _session, _decide_since), do: page
+
+  defp before?(_item, nil), do: false
+
+  defp before?(item, since) when is_integer(since) do
+    with at when is_binary(at) <- item[:indexed_at],
+         {:ok, datetime, _offset} <- DateTime.from_iso8601(at) do
+      DateTime.to_unix(datetime, :microsecond) < since
+    else
+      _ -> false
+    end
+  end
 
   # The town's own mute and block of a group post's author, as its feed
   # applies them (`AtMcp.Spaces`): a mute or block, by list too, either way.
