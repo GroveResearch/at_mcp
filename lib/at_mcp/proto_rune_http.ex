@@ -12,16 +12,36 @@ defmodule AtMcp.ProtoRuneHTTP do
   `AtMcp.Effects` recovers any refused credential. Requests with a bearer
   token (app passwords, service auth) keep Req's retries.
 
-  Delete when proto_rune builds a fresh proof per attempt.
+  The `DPoP-Nonce` an answer to a DPoP request gives is kept for the next
+  proof to that server (`AtMcp.DPoPNonces`), which proto_rune doesn't do.
+
+  Delete the retry part when proto_rune builds a fresh proof per attempt,
+  and the nonce part when it keeps nonces between calls.
   """
 
   @behaviour ProtoRune.HTTPClient.Adapter
 
   @impl true
   def request(method, url, opts) do
-    opts = if dpop?(opts), do: Keyword.put(opts, :retry, false), else: opts
-    ProtoRune.HTTPClient.Adapters.Req.request(method, url, opts)
+    if dpop?(opts) do
+      result =
+        ProtoRune.HTTPClient.Adapters.Req.request(method, url, Keyword.put(opts, :retry, false))
+
+      keep_nonce(url, result)
+      result
+    else
+      ProtoRune.HTTPClient.Adapters.Req.request(method, url, opts)
+    end
   end
+
+  defp keep_nonce(url, {:ok, %Req.Response{} = response}) do
+    case Req.Response.get_header(response, "dpop-nonce") do
+      [nonce | _] -> AtMcp.DPoPNonces.put(to_string(url), nonce)
+      [] -> :ok
+    end
+  end
+
+  defp keep_nonce(_url, _result), do: :ok
 
   defp dpop?(opts) do
     Enum.any?(Keyword.get(opts, :headers, []), fn {name, _} ->

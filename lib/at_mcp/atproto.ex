@@ -713,6 +713,8 @@ defmodule AtMcp.ATProto do
   # labelers whose labels it asks for (`accept_labelers/3`).
   defp execute(session, request, http_method, route \\ %{}) do
     url = Path.join(request.base_url, request.method)
+    # The server's last DPoP nonce, so the proof isn't refused for want of it.
+    session = AtMcp.DPoPNonces.into(session, url)
 
     with {:ok, headers, session} <- Session.authorization_headers(session, http_method, url) do
       headers =
@@ -1043,6 +1045,8 @@ defmodule AtMcp.ATProto do
             Query.new(method, new_opts)
             |> Map.put(:params, flatten_query(params)),
           else: Procedure.new(method, new_opts) |> Map.put(:body, body)
+
+      session = AtMcp.DPoPNonces.into(session, url)
 
       with {:ok, headers, session} <- Session.authorization_headers(session, http_method, url) do
         result =
