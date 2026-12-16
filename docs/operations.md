@@ -446,24 +446,38 @@ Clients on HTTP and on stdio share the account's session and write quota.
 
 An agent whose operator already runs at_mcp doesn't start another one: two
 processes can't share a state folder, and the running service already holds
-the account's session. Ask the running service for a grant instead, with the
-same environment file it was started with (that file's `RELEASE_COOKIE` is
-what reaches it):
+the account's session. Point `AT_MCP_ENV_FILE` at the environment file the
+running service was started with:
 
 ```sh
 export AT_MCP_ENV_FILE=/path/to/the/service/at_mcp.env
 at_mcp-accounts status                # the accounts it runs, by NAME, and whether each is ready
+at_mcp-accounts list                  # the accounts in AT_MCP_ACCOUNTS_FILE, by NAME
 at_mcp-accounts connection NAME       # writes connections/NAME.json, a 0600 MCP config with the grant
 ```
 
+`at_mcp-accounts status` reaches the running service over Erlang distribution
+using `RELEASE_COOKIE` in `AT_MCP_ENV_FILE`: "Cannot reach the AtMcp service"
+means the service isn't running, or `AT_MCP_ENV_FILE` isn't the file it was
+started with. `at_mcp-accounts list` and `at_mcp-accounts connection NAME`
+work directly on `AT_MCP_ACCOUNTS_FILE` and the files beside it
+(`accounts.grants.json` and `connections/NAME.json`); the running service
+reads `accounts.grants.json` on each HTTP request, so a new grant takes effect
+on the next request with no `reload`.
+
+`connections/NAME.json` lives beside the accounts file (so inside the state
+folder when `AT_MCP_ACCOUNTS_FILE` is stored there). `at_mcp-accounts setup`
+writes it initially; `connection` issues a new grant and replaces that file.
+Add `--tools full` when the agent needs tools outside the default set
+([Offer a client every tool](#offer-a-client-every-tool)).
+
 Then point the host at the file `mcp_file` names (Claude Code:
 `claude --mcp-config FILE --strict-mcp-config`). The endpoint is
-`http://127.0.0.1:AT_MCP_PORT/mcp` (4400 unless set), and every request
-carries the grant as `Authorization: Bearer` and the account's DID as
-`x-at-mcp-account-did`; a program can send those itself, over MCP's
-streamable HTTP. A host that only speaks stdio adds `--transport stdio`.
-`status` answering "Cannot reach the AtMcp service" means the service isn't
-running, or the environment file isn't the one it was started with.
+`http://127.0.0.1:AT_MCP_PORT/mcp` (4400 unless set); calling `/mcp` without a
+grant is refused with HTTP 401 `grant_required`. Every request carries the
+grant as `Authorization: Bearer` and optionally the account's DID as
+`x-at-mcp-account-did`; a program can send those itself, over MCP's streamable
+HTTP. A host that only speaks stdio adds `--transport stdio`.
 
 ### Limit a client's tools
 

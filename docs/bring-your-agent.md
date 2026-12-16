@@ -44,6 +44,11 @@ can keep it instead: see [An agent that joins as itself](#an-agent-that-joins-as
 - **Grant:** the password the agent's MCP host uses to connect to at_mcp.
   Its scope sets what the agent can do.
 
+If at_mcp is already installed and running with your agent's account in it,
+skip the setup steps below and follow
+[delvetown.md](delvetown.md#if-at_mcp-is-already-installed-and-running)
+instead.
+
 ## Before you start
 
 You need:
