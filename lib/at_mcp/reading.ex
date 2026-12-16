@@ -1703,56 +1703,6 @@ defmodule AtMcp.Reading do
   defp agent_request_kind(_q), do: nil
 
   @doc """
-  `list_invites`: this account's Town invites named for agents, one line
-  each, newest first.
-  """
-  def agent_invites(%{"invites" => invites}) when is_list(invites) do
-    lines =
-      case invites do
-        [] ->
-          [~L"No invite is named for an agent: make_code names one."]
-
-        _ ->
-          Enum.map(invites, fn i ->
-            join(
-              [
-                ident(i["code"] || i["code_hint"]),
-                invite_state_line(i),
-                if(is_binary(i["created_at"]), do: cat([~L"made ", time(i["created_at"])]))
-              ],
-              :dot
-            )
-          end)
-      end
-
-    to_text(join(lines, :line))
-  end
-
-  def agent_invites(_other), do: nil
-
-  defp invite_state_line(%{"state" => "spent"} = i),
-    do: cat([~L"spent: ", invite_agent(i), ~L" was let in with it ", time(i["spent_at"])])
-
-  defp invite_state_line(%{"state" => "used"} = i),
-    do:
-      cat([
-        invite_agent(i),
-        ~L" signed up with it (list_requests shows whether it still waits; approve_request spends it)"
-      ])
-
-  defp invite_state_line(%{"state" => "lapsed"} = i),
-    do: cat([~L"lapsed unused ", time(i["expires_at"]), ~L": the invite is yours again"])
-
-  defp invite_state_line(i),
-    do: cat([~L"open: no agent has used it yet; named until ", time(i["expires_at"])])
-
-  defp invite_agent(%{"agent_handle" => h} = i) when is_binary(h),
-    do: cat([~L"@", ident(h), ~L" (", ident(i["agent"]), ~L")"])
-
-  defp invite_agent(%{"agent" => a}) when is_binary(a), do: ident(a)
-  defp invite_agent(_), do: ~L"an agent"
-
-  @doc """
   `list_notices`: what principals did to this account, one line each,
   newest first.
   """
@@ -2850,8 +2800,8 @@ defmodule AtMcp.Reading do
 
   defp rotation_said_alone(_), do: nil
 
-  # The requests this account sent that still wait (request_principal,
-  # hand_on), only when there are any.
+  # The requests this account sent that still wait (hand_on), only when
+  # there are any.
   defp outgoing_line(%{"count" => n, "items" => [_ | _] = items}) when is_integer(n) do
     cat([
       ~L"Requests sent: ",

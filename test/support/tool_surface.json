@@ -936,16 +936,17 @@
         "uri"
       ]
     },
-    "list_notices": {
-      "arguments": {
-        "limit": "integer",
-        "format": "string"
-      },
-      "required": []
-    },
     "list_invites": {
       "arguments": {
         "include_spent": "boolean",
+        "format": "string"
+      },
+      "required": [],
+      "remove_after": "2027-03-16"
+    },
+    "list_notices": {
+      "arguments": {
+        "limit": "integer",
         "format": "string"
       },
       "required": []
@@ -967,7 +968,8 @@
     },
     "make_code": {
       "arguments": {},
-      "required": []
+      "required": [],
+      "remove_after": "2027-03-16"
     },
     "mute": {
       "arguments": {
@@ -1004,6 +1006,14 @@
       },
       "required": [
         "value"
+      ]
+    },
+    "name_principal": {
+      "arguments": {
+        "handle": "string"
+      },
+      "required": [
+        "handle"
       ]
     },
     "offer_agent_handoff": {
@@ -1181,7 +1191,8 @@
       },
       "required": [
         "handle"
-      ]
+      ],
+      "remove_after": "2027-03-16"
     },
     "revoke_agent_sessions": {
       "arguments": {
@@ -1558,6 +1569,10 @@
       "required": [
         "uri"
       ]
+    },
+    "withdraw_principal_name": {
+      "arguments": {},
+      "required": []
     }
   }
 }

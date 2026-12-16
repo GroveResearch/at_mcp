@@ -1342,7 +1342,6 @@ defmodule AtMcp.Effects do
     :get_principals,
     :list_notices,
     :list_requests,
-    :list_invites,
     # at_mcp's housekeeping after AtMcp starts, as the invite inbox is.
     :prepare_agent_inbox,
     :get_my_group_moderation,
@@ -1369,7 +1368,6 @@ defmodule AtMcp.Effects do
   # said as retryable with nothing sent, never as an unknown outcome.
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
-    request_principal: {:request_check, :request_write},
     approve_request: {:approve_check, :approve_write},
     hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
@@ -3952,7 +3950,7 @@ defmodule AtMcp.Effects do
 
     run(effects, :write, fn ->
       with {:ok, backend, session} <- ready_session(),
-           :ok <- may_act(backend, session),
+           :ok <- may_act(backend, session, verb),
            {:ok, prepared} <- prepare(prepare, backend, session) do
         case prepared do
           # Already as asked: nothing is sent and no slot is taken.
@@ -3975,7 +3973,12 @@ defmodule AtMcp.Effects do
   # An agent writes only when its PDS says now that it may act
   # (`AtMcp.AgentState`): the answer held in memory if it is fresh, else a
   # new one. With `ok` false, or no answer, nothing is sent.
-  defp may_act(backend, session) do
+  # Naming a principal, and taking the name back, are how an agent comes to
+  # be let act: they aren't held back by the answer they change.
+  defp may_act(_backend, _session, verb) when verb in [:name_principal, :withdraw_principal_name],
+    do: :ok
+
+  defp may_act(backend, session, _verb) do
     case agent_state_now(backend, session, false) do
       :skip -> :ok
       {:ok, answer} -> AtMcp.AgentState.may_write(answer)

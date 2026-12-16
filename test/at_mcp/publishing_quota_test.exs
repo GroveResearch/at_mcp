@@ -97,6 +97,8 @@ defmodule AtMcp.PublishingQuotaTest do
     "create_agent" => %{"handle" => "helper.test", "invite_code" => "town-abc"},
     "adopt_agent" => %{"agent" => "did:plc:agent"},
     "request_principal" => %{"handle" => "mira.test"},
+    "name_principal" => %{"handle" => "mira.test"},
+    "withdraw_principal_name" => %{},
     "make_code" => %{},
     "approve_request" => %{"agent" => "did:plc:agent"},
     "decline_request" => %{"agent" => "did:plc:agent"},

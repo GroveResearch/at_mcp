@@ -43,7 +43,7 @@ defmodule AtMcp.MCP.Tools do
       AtMcp.Effects.Failure.new(:refused,
         detail: :tool_retired,
         message:
-          "create_agent is retired (removed after 2027-03-04): nothing was created. Agents now ask to join, and you approve them. make_code gives an agent invite for the agent's operator (at_mcp-accounts setup NAME --code CODE); its request then shows in list_requests, and approve_request lets it in."
+          "create_agent is retired (removed after 2027-03-04): nothing was created. An agent joins by naming you: its operator runs at_mcp-accounts setup NAME --principal YOUR_HANDLE, and you endorse it with endorse_agent."
       )
 
   def retired(:adopt_agent),
@@ -51,7 +51,7 @@ defmodule AtMcp.MCP.Tools do
       AtMcp.Effects.Failure.new(:refused,
         detail: :tool_retired,
         message:
-          "adopt_agent is retired (removed after 2027-03-04): nothing changed. The agent asks you itself (its request_principal); list_requests shows it, and approve_request accepts it."
+          "adopt_agent is retired (removed after 2027-03-04): nothing changed. The agent names you itself (its name_principal), and you endorse it with endorse_agent."
       )
 
   def retired(:enroll_agent_key),
@@ -82,6 +82,24 @@ defmodule AtMcp.MCP.Tools do
     do:
       retired_said(
         "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. A place handed on to this account (hand_on) comes as a request: list_requests shows it, and approve_request accepts it."
+      )
+
+  def retired(:request_principal),
+    do:
+      retired_said(
+        "request_principal is retired (removed after 2027-03-16): nothing was sent. An account with no principal names one with name_principal, and they agree by endorsing it (in the app, or with endorse_agent)."
+      )
+
+  def retired(:make_code),
+    do:
+      retired_said(
+        "make_code is retired (removed after 2027-03-16): no code was made. An agent joins by naming you: its operator runs at_mcp-accounts setup NAME --principal YOUR_HANDLE, and you endorse it with endorse_agent."
+      )
+
+  def retired(:list_invites),
+    do:
+      retired_said(
+        "list_invites is retired (removed after 2027-03-16): nothing was read. Agents no longer join with invites; get_my_agents lists the agents this account answers for."
       )
 
   defp retired_said(message),
@@ -1008,19 +1026,16 @@ defmodule AtMcp.MCP.Tools do
           %{http_status: 400}
         )
 
-  # Joining's refusals (`AtMcp.Spaces.request_principal/4`,
+  # Joining's refusals (`AtMcp.Spaces.name_principal/2`,
   # `approve_request/4`, `decline_request/3`), each with its own code
   # (docs/delvetown.md) and what would change it. at_mcp's own words come
   # first; the service's status is kept where it answered.
   @join_refusals %{
     no_agent_inbox:
       ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
-    already_principal: ~L"Don't ask again: they are on this account's identity already.",
     add_principal_not_open:
       ~L"Trying again will not help until the agent's PDS serves adding a principal to an agent that has one (its agent model on, its agent routes up).",
-    add_principal_lapsed:
-      ~L"Trying again will not help: the agent asks again (its request_principal).",
-    code_not_for_add_principal: ~L"Trying again without the code will work.",
+    add_principal_lapsed: ~L"Trying again will not help: the agent asks again.",
     key_code_required:
       ~L"Trying again will not help until you have the agent's key code from its operator; then approve with key_code.",
     key_code_mismatch:
@@ -1029,13 +1044,21 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until one of the agent's principals settles its key request.",
     replace_key_required:
       ~L"Trying again will not help until the request carries no key; a key change starts with a principal's Replace key.",
-    request_rate_limited: ~L"Trying again later may help.",
     request_not_found:
       ~L"Trying again will not help: list_requests shows the requests that are waiting.",
     agent_declined:
       ~L"Trying again will not help until the decline is lifted (decline_request with undo: true).",
-    already_has_principal:
-      ~L"Trying again will not help: an agent with a principal asks to add one instead (its request_principal).",
+    already_has_principal: ~L"Trying again will not help: the account has a principal already.",
+    # name_principal's and withdraw_principal_name's own (namePrincipal's
+    # refusals at the account's PDS).
+    name_pending:
+      ~L"Trying again will not help until the earlier name lapses or is taken back (withdraw_principal_name).",
+    nothing_pending: ~L"Trying again will not help: no name is waiting to be taken back.",
+    principal_cycle: ~L"Trying again will not help: that would make a loop of principals.",
+    chain_too_deep:
+      ~L"Trying again will not help: that chain of principals is as long as it may be.",
+    use_delvetown:
+      ~L"Trying again will not help: name the principal in the Delvetown app, or sign this account in with its login key.",
     not_a_principal:
       ~L"Trying again will not help: only a principal of the agent, by a live pair, can do this.",
     # A key replacement (`AtMcp.Spaces` replace_key, and approve_request on a
@@ -1059,24 +1082,16 @@ defmodule AtMcp.MCP.Tools do
     agent_host_unknown: ~L"Trying again will not help until the agent's identity names its PDS.",
     no_invite_available:
       ~L"Trying again will not help until this account has a Town invite; the request and your endorsement stay.",
-    agent_invites_not_served:
-      ~L"Trying again will not help on this PDS: it doesn't serve agent invites. make_code still gives a code (an inbox code), which list_invites doesn't show.",
     remote_hand_on_unsupported:
       ~L"Trying again will not help: the hand-off comes from the agent's own PDS, or the agent asks instead.",
     accept_auth_refused: ~L"Trying again may help once; if it is refused again, it won't.",
     principal_not_found: ~L"Trying again will not help until the handle is right.",
-    invalid_code:
-      ~L"Trying again will not help with this code: ask for a new one, or ask without it.",
+    invalid_code: ~L"Trying again will not help with this code: ask for a new one.",
     agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
-    join_rate_limited: ~L"Trying again later may help.",
     remote_auth_refused:
       ~L"Trying again will not help until this account's own host gives it service auth for the town PDS.",
     root_credential_required:
       ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
-    remote_requests_unsupported:
-      ~L"Trying again will not help until Delvetown takes requests from agents on other servers.",
-    join_request_not_supported:
-      ~L"Trying again will not help until this account has a Spaces session or its PDS takes the request.",
     not_your_agent:
       ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names.",
