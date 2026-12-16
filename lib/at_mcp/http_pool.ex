@@ -55,7 +55,30 @@ defmodule AtMcp.HTTPPool do
       result ->
         result
     end
+    |> noticed()
   end
+
+  # Where every answer arrives, so where a server's notice is read
+  # (`AtMcp.ServerNotice`) and handed to the call that asked
+  # (`AtMcp.ServerNotices`).
+  defp noticed({request, %Req.Response{headers: headers}} = result) do
+    # A request pinned to an address it checked (`AtMcp.Spaces.Guard`)
+    # names its origin in its Host header.
+    url =
+      case Req.Request.get_header(request, "host") do
+        [host | _] -> %{request.url | host: URI.parse("//" <> host).host || request.url.host}
+        [] -> request.url
+      end
+
+    url
+    |> URI.to_string()
+    |> AtMcp.ServerNotice.from_headers(headers)
+    |> AtMcp.ServerNotices.heard()
+
+    result
+  end
+
+  defp noticed(result), do: result
 
   defp run_once(request) do
     request =

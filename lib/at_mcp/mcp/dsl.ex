@@ -196,8 +196,14 @@ defmodule AtMcp.MCP.DSL do
               :ok ->
                 case AtMcp.MCP.WebLinks.resolve(name, arguments, state) do
                   {:ok, resolved_arguments, resolved} ->
+                    # The server notices this call's requests get are shown
+                    # in its result (AtMcp.ServerNotices).
+                    effects = is_map(state) && Map.get(state, :effects)
+
                     result =
-                      super(name, resolved_arguments, state)
+                      AtMcp.ServerNotices.during(effects, fn ->
+                        super(name, resolved_arguments, state)
+                      end)
                       |> AtMcp.MCP.Input.note_ignored(AtMcp.MCP.Input.ignored(arguments, schema))
                       |> AtMcp.MCP.WebLinks.note(resolved)
 
@@ -209,6 +215,7 @@ defmodule AtMcp.MCP.DSL do
                       name
                     )
                     |> AtMcp.MCP.Output.sign_in_notice(name, state)
+                    |> AtMcp.MCP.Output.server_notices(effects)
 
                   {:error, reason} ->
                     AtMcp.MCP.Tools.respond({:error, reason}, state)

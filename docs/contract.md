@@ -979,6 +979,7 @@ Structured content:
 - `notifications` (object)
 - `outgoing_requests` (object): The requests this account sent that still wait: to whom, the kind, since when
 - `principal` (object)
+- `server_notices` (array): What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past Fields: `deprecated`, `deprecation`, `host`, `link`, `nsid`, `sunset`, `text`.
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached

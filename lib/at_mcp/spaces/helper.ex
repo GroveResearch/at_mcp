@@ -105,7 +105,16 @@ defmodule AtMcp.Spaces.Helper do
   end
 
   defp send_call(server, method, params, timeout) do
-    GenServer.call(server, {:call, method, params, timeout}, timeout + 5_000)
+    case GenServer.call(server, {:call, method, params, timeout}, timeout + 5_000) do
+      # Heard here, in the caller's process, so the notice reaches the tool
+      # call that asked (AtMcp.ServerNotices).
+      {:server_notices, notices, answer} ->
+        Enum.each(notices, &heard/1)
+        answer
+
+      answer ->
+        answer
+    end
   catch
     :exit, {:timeout, _} ->
       {:error, Failure.new(:indeterminate, detail: :spaces_helper_timeout)}
@@ -442,6 +451,10 @@ defmodule AtMcp.Spaces.Helper do
     %{
       stateDir: state_dir,
       userAgent: AtMcp.UserAgent.value(),
+      # The headers a server's notice comes in (AtMcp.ServerNotice): the
+      # helper hands back their values with the answer of the call whose
+      # request got them, and at_mcp reads them as it reads its own.
+      noticeHeaders: AtMcp.ServerNotice.header_names(),
       inboxReaders: Keyword.get(opts, :inbox_readers, AtMcp.Spaces.inbox_readers()),
       allowHttp:
         Keyword.get(opts, :allow_http, Application.get_env(:at_mcp, :spaces_allow_http, false))
@@ -523,7 +536,7 @@ defmodule AtMcp.Spaces.Helper do
       {:ok, %{"id" => id} = message} when is_map_key(state.pending, id) ->
         {{from, timer}, pending} = Map.pop(state.pending, id)
         Process.cancel_timer(timer)
-        GenServer.reply(from, answer(message))
+        GenServer.reply(from, with_notices(answer(message), message["notices"]))
         %{state | pending: pending}
 
       _other ->
@@ -531,6 +544,16 @@ defmodule AtMcp.Spaces.Helper do
         state
     end
   end
+
+  # The notices the helper's requests for this call got: each the URL asked
+  # and the values of the headers it was handed at init.
+  defp with_notices(answer, [_ | _] = notices), do: {:server_notices, notices, answer}
+  defp with_notices(answer, _), do: answer
+
+  defp heard(%{"url" => url, "headers" => headers}) when is_binary(url) and is_map(headers),
+    do: url |> AtMcp.ServerNotice.from_headers(headers) |> AtMcp.ServerNotices.heard()
+
+  defp heard(_), do: :ok
 
   defp answer(%{"result" => result}), do: {:ok, result}
   defp answer(%{"error" => error}), do: {:error, failure(error)}

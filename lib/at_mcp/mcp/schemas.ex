@@ -2827,6 +2827,23 @@ defmodule AtMcp.MCP.Schemas do
         "notifications" => any_object(),
         "invites" => any_object(),
         "groups" => any_object(),
+        "server_notices" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "text" => nullable_string("The server's notice, as it words it"),
+              "link" => nullable_string("Where the server says more"),
+              "deprecated" => %{"type" => "boolean"},
+              "deprecation" => nullable_string("When the route is deprecated as of"),
+              "sunset" => nullable_string("When the route stops working"),
+              "host" => nullable_string(),
+              "nsid" => nullable_string("The method whose answer carried it")
+            }
+          }
+        },
         "outgoing_requests" =>
           Map.put(
             any_object(),

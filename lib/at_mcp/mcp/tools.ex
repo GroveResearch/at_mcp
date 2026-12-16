@@ -3160,7 +3160,10 @@ defmodule AtMcp.MCP.Tools do
        principal: Map.get(spaces, :principal, spaces_part(spaces)),
        notes: Map.get(spaces, :notes, spaces_part(spaces)),
        invites: Map.get(spaces, :invites, spaces_part(spaces)),
-       groups: Map.get(spaces, :groups, spaces_part(spaces))
+       groups: Map.get(spaces, :groups, spaces_part(spaces)),
+       # What the account's servers said this session about routes going
+       # away, each still in force (AtMcp.ServerNotices).
+       server_notices: AtMcp.ServerNotices.listed(effects)
      }}
   catch
     :exit, _ -> {:error, :not_connected}

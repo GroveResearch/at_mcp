@@ -25,10 +25,14 @@ JSON-RPC 2.0 on stdio, one JSON object per line, to the one at_mcp process
 that started it. The helper stops when its input ends. Log lines arrive as
 `log` notifications. A failure's `error.data` carries `class`, one of
 at_mcp's kinds (`refused`, `auth_refused`, `indeterminate`), and `code`.
+An answer, a result or an error, may also carry `notices`: for each request
+the call made whose answer had any of the headers `init` named in
+`noticeHeaders`, the request's `url` and those headers' values (`headers`).
+at_mcp reads them as a server's notice (`AtMcp.ServerNotice`).
 
 | Method | Params | Answers |
 | --- | --- | --- |
-| `init` | `stateDir`, `userAgent`, `plcDirectoryUrl?`, `handleResolver?`, `allowHttp?`, `inboxReaders?`, `tosHash?` | `{protocol: 1, version}` |
+| `init` | `stateDir`, `userAgent`, `plcDirectoryUrl?`, `handleResolver?`, `allowHttp?`, `inboxReaders?`, `tosHash?`, `noticeHeaders?` | `{protocol: 1, version}` |
 | `key.generate` | `keyFile` | `{didKey, jkt}`: a new P-256 key, written 0600; never replaces a file |
 | `key.public` | `keyFile` | `{didKey, jkt}` |
 | `oauth.login` | `account`, `keyFile`, `scope` | `{did, scope, expiresAt}` |

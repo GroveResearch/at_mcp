@@ -175,6 +175,8 @@ defmodule AtMcp.Application do
       [
         {Registry, keys: :unique, name: AtMcp.Identity.Registry},
         {Registry, keys: :duplicate, name: AtMcp.Listen.Registry},
+        # Which account call a server notice reaches (AtMcp.ServerNotices).
+        AtMcp.ServerNotices,
         # What wakes an agent is handed to AtMcp.Wake, and kept there, before
         # the store records it as accepted.
         {AtMcp.Inbound.Store, [hand_off: &AtMcp.Wake.hand_off/1, bind: &AtMcp.Wake.binding/1]},

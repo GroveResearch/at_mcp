@@ -2762,7 +2762,8 @@ defmodule AtMcp.Reading do
                   cat([~L"unavailable now", why(groups), ~L"."])
               end
             ]),
-            outgoing_line(c["outgoing_requests"])
+            outgoing_line(c["outgoing_requests"]),
+            server_notices_line(c["server_notices"])
           ],
           &is_nil/1
         ),
@@ -2772,6 +2773,31 @@ defmodule AtMcp.Reading do
   end
 
   def account_context(_other), do: nil
+
+  # What the account's servers said this session about routes going away,
+  # each still in force (AtMcp.ServerNotices), only when there are any.
+  defp server_notices_line([_ | _] = notices) do
+    cat([
+      ~L"Server notices in force: ",
+      join(
+        for n <- notices, is_map(n) do
+          cat([
+            if(is_binary(n["text"]), do: literal(n["text"]), else: ~L"a route is going away"),
+            if(is_binary(n["nsid"]), do: cat([~L" (on ", ident(n["nsid"]), ~L")"])),
+            if(is_binary(n["deprecation"]),
+              do: cat([~L", deprecated as of ", time(n["deprecation"])])
+            ),
+            if(is_binary(n["sunset"]), do: cat([~L", stops working after ", time(n["sunset"])])),
+            if(is_binary(n["link"]), do: cat([~L", more: ", url(n["link"])]))
+          ])
+        end,
+        :semi
+      ),
+      ~L"."
+    ])
+  end
+
+  defp server_notices_line(_), do: nil
 
   # The requests this account sent that still wait (request_principal,
   # hand_on), only when there are any.
