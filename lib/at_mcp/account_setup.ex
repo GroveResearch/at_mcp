@@ -1083,12 +1083,11 @@ defmodule AtMcp.AccountSetup do
 
       _ = File.rm(join_key_file(id))
       _ = File.rm(join_meta_file(id))
-      _ = File.rm(join_key_file(id) <> ".lock")
 
-      # Its saved MCP entry holds a grant just revoked: it goes too.
-      connection = connection_file(current, opts)
-      _ = File.rm(connection)
-      _ = File.rm(connection <> ".lock")
+      # Its saved MCP entry holds a grant just revoked: it goes too. The lock
+      # files stay: unlinking one another run holds would let a third lock a
+      # new file beside it.
+      _ = File.rm(connection_file(current, opts))
 
       {:ok,
        %{

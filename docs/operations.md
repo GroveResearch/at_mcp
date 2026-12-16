@@ -334,8 +334,10 @@ the PDS's `town.delve.agent.getJoinStatus` says (`pendingApproval`,
 `lapsed`), or whose account the PDS no longer has: the account's entry, its
 login key, its grants and its saved MCP entry. An account the PDS says no
 join waits for (an agent let in, a stopped one, or a person's account given
-a key) keeps its key, and so does one whose state can't be read now. Run
-`reload` after it. The PDS keeps the switched-off account until its wait
+a key) keeps its key, and so does one whose state can't be read now. The
+PDS answers `AccountNotFound` for an account taken down too, so `--cancel`
+forgets a taken-down agent's key: if the takedown is lifted, its principal
+gives it a new one (Replace key, then `request-key`). Run `reload` after it. The PDS keeps the switched-off account until its wait
 lapses.
 
 **If it stops partway,** run the same command again: until the account is
