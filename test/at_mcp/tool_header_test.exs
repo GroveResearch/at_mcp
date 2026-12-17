@@ -3,7 +3,7 @@ defmodule AtMcp.ToolHeaderTest do
   `At-Mcp-Tool` (`AtMcp.ToolHeader`): a tool call's requests to Delvetown's
   configured PDS and AppView carry the tool's name, and nothing else; no
   request to another host carries it, nor any request outside a tool call,
-  nor any while it is off, which it is by default. The Spaces helper's side
+  nor any while it is switched off. It is on by default. The Spaces helper's side
   is in spaces_helper/test/toolheader.test.ts.
   """
   use ExUnit.Case, async: false
@@ -84,11 +84,27 @@ defmodule AtMcp.ToolHeaderTest do
 
   defp tools(pds), do: pds |> Agent.get(& &1.calls) |> Enum.map(&{&1.method, &1.tool})
 
-  test "off by default: the default is false, and unset means off" do
-    assert ToolHeader.default() == false
+  test "on by default: the default is true, and unset means on" do
+    assert ToolHeader.default() == true
     Application.delete_env(:at_mcp, :tool_header)
-    refute ToolHeader.enabled?()
-    assert ToolHeader.status() == "off"
+    assert ToolHeader.enabled?()
+    assert ToolHeader.status() == "on"
+  end
+
+  test "unset, a tool's requests carry its name" do
+    %{effects: effects, pds: pds, appview: appview} = town()
+    Application.put_env(:at_mcp, :appview_reads, :direct)
+    Application.delete_env(:at_mcp, :tool_header)
+
+    {:ok, _result, _} =
+      AtMcp.MCP.Server.handle_call_tool(
+        "get_profile",
+        %{"actor" => "did:plc:abcdefghijklmnopqrstuvwx"},
+        %{effects: effects}
+      )
+
+    assert [{"com.atproto.server.getServiceAuth", "get_profile"} | _] = tools(pds)
+    assert [{"town.delve.actor.getProfile", "get_profile"}] = tools(appview)
   end
 
   test "a tool's requests to the account's PDS and to the AppView carry its name" do
