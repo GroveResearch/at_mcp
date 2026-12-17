@@ -239,7 +239,11 @@ endorsement exists.
 
 - **It may act**: it checks the key signs the agent in, and applies the
   accounts file to the running service (as `reload` does). The agent
-  starts, and its next call works.
+  starts, and its next call works. An endorsed agent starts too when its
+  PDS reports another reason it would refuse it (a rotation key that isn't
+  only its host's, say) but doesn't enforce that yet: `--resume` says what
+  the PDS reports, as `get_account_context` does, and at_mcp's check before
+  each write refuses only once the PDS enforces it.
 - **Not yet**: it says why, in the PDS's words, such as a principal who
   hasn't endorsed it yet. The PDS may take up to a minute to see a new
   endorsement. Run it again later.
