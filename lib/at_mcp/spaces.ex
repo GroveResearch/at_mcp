@@ -9423,29 +9423,32 @@ defmodule AtMcp.Spaces do
 
   # The accounts whose identity names this account as their principal and
   # that it hasn't endorsed yet ("agents that name me"): listAgents lists
-  # live pairs only, so these come from the AppView's `agent-of-request`
-  # notifications (`town.delve.notification.defs#agentOfRequest`), which go
-  # away once the endorsement is written. Read each time, kept nowhere. An
-  # AppView that can't say is said as such, never taken for none.
-  defp naming_me(session, me, listed) do
-    case AtMcp.ATProto.list_notifications(session, %{
-           reasons: ["agent-of-request"],
-           limit: AtMcp.Effects.page_limits().max
-         }) do
-      {:ok, answer} ->
-        items =
-          for n <- List.wrap(stringify_keys(answer)["notifications"]),
-              n = stringify_keys(n),
-              n["reason"] == "agent-of-request",
-              record = n["record"] || %{},
-              author = n["author"] || %{},
-              agent = record["agent"] || author["did"],
-              is_binary(agent),
-              record["principal"] in [nil, me],
-              not MapSet.member?(listed, agent),
-              do: %{did: agent, handle: author["handle"], since: n["indexedAt"]}
+  # live pairs only, so the candidates come from the AppView's
+  # `agent-of-request` notifications
+  # (`town.delve.notification.defs#agentOfRequest`), and each is listed only
+  # while its identity still names this account (agent-of), read now: one
+  # that withdrew its naming, or lapsed, isn't listed, whatever the
+  # AppView still holds. Read each time, kept nowhere.
+  #
+  # An answer that can't settle it is said as such, never taken for none
+  # (code review of at_mcp#573): an AppView that can't be read, or that
+  # answers other reasons than the one asked (it doesn't filter by it yet),
+  # gives `naming_me: nil` and a note; more pages than at_mcp reads, or a
+  # candidate whose identity can't be read now, gives the list with a note.
+  @naming_me_pages 4
 
-        %{naming_me: Enum.uniq_by(items, & &1.did)}
+  defp naming_me(session, me, listed) do
+    case naming_me_pages(session, nil, @naming_me_pages, []) do
+      {:ok, notifications, more?} ->
+        if Enum.any?(notifications, &(&1["reason"] != "agent-of-request")) do
+          %{
+            naming_me: nil,
+            naming_me_note:
+              "Delvetown's AppView doesn't list agent-of-request notifications on their own yet, so the agents that name this account but aren't endorsed yet can't be said here; Delvetown's notifications show them."
+          }
+        else
+          naming_me_listed(session, me, listed, notifications, more?)
+        end
 
       {:error, f} ->
         %{
@@ -9454,6 +9457,86 @@ defmodule AtMcp.Spaces do
             "The agents that name this account but aren't endorsed yet couldn't be read now (#{failure_text(to_failure(f))}); they show in Delvetown's notifications too."
         }
     end
+  end
+
+  defp naming_me_pages(session, cursor, pages_left, acc) do
+    params =
+      %{reasons: ["agent-of-request"], limit: AtMcp.Effects.page_limits().max}
+      |> put_present(:cursor, cursor)
+
+    with {:ok, answer} <- AtMcp.ATProto.list_notifications(session, params) do
+      answer = stringify_keys(answer)
+      acc = acc ++ Enum.map(List.wrap(answer["notifications"]), &stringify_keys/1)
+
+      case answer["cursor"] do
+        next when is_binary(next) and next != "" and next != cursor ->
+          if pages_left > 1,
+            do: naming_me_pages(session, next, pages_left - 1, acc),
+            else: {:ok, acc, true}
+
+        _ ->
+          {:ok, acc, false}
+      end
+    end
+  end
+
+  defp naming_me_listed(session, me, listed, notifications, more?) do
+    candidates =
+      for n <- notifications,
+          record = n["record"] || %{},
+          author = n["author"] || %{},
+          agent = record["agent"] || author["did"],
+          is_binary(agent),
+          record["principal"] in [nil, me],
+          not MapSet.member?(listed, agent) do
+        # The author's handle only when the author is the agent named.
+        %{
+          did: agent,
+          handle: if(author["did"] == agent, do: author["handle"]),
+          since: n["indexedAt"]
+        }
+      end
+      |> Enum.group_by(& &1.did)
+      |> Enum.map(fn {_did, [first | _] = same} ->
+        # Since the AppView first saw the naming.
+        %{
+          first
+          | since:
+              same |> Enum.map(& &1.since) |> Enum.filter(&is_binary/1) |> Enum.min(fn -> nil end)
+        }
+      end)
+
+    checked =
+      for c <- candidates do
+        case resolve_did_doc(session, c.did) do
+          {:ok, doc} ->
+            if ("https://ident.link/agent-of/" <> me) in List.wrap(doc["alsoKnownAs"]),
+              do: {:names, c},
+              else: :not_now
+
+          _ ->
+            :unreadable
+        end
+      end
+
+    naming = for {:names, c} <- checked, do: c
+    unreadable = Enum.count(checked, &(&1 == :unreadable))
+
+    notes =
+      [
+        if(more?,
+          do:
+            "Only the newest #{@naming_me_pages * AtMcp.Effects.page_limits().max} agent-of-request notifications were read; Delvetown's notifications show any older ones."
+        ),
+        if(unreadable > 0,
+          do:
+            "#{unreadable} account(s) the AppView says name this one couldn't be checked now (their identity didn't answer), so aren't listed; try again shortly."
+        )
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    %{naming_me: naming}
+    |> put_present(:naming_me_note, if(notes != [], do: Enum.join(notes, " ")))
   end
 
   # Whether at_mcp on this installation has saved credentials for the agent

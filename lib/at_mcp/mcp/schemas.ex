@@ -2474,7 +2474,7 @@ defmodule AtMcp.MCP.Schemas do
         "naming_me" => %{
           "type" => ["array", "null"],
           "description" =>
-            "Accounts whose identity names this account as their principal and that it hasn't endorsed yet: endorse_agent completes the pair. null when that couldn't be read now (naming_me_note says why)",
+            "Accounts whose identity names this account as their principal and that it hasn't endorsed yet, each checked against its identity now: endorse_agent completes the pair. null when that can't be said (the AppView couldn't be read, or doesn't list agent-of-request notifications on their own yet); naming_me_note then says why, and also when the list may be incomplete. Empty only when the AppView answered for that reason and none name it",
           "items" => %{
             "type" => "object",
             "properties" => %{

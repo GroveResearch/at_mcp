@@ -254,9 +254,13 @@ the app.
 
 **The principal** agrees with `endorse_agent` (`agent`), or in the app.
 `get_my_agents` lists the agents it answers for, and under `naming_me` the
-accounts that name it but that it hasn't endorsed yet, from the AppView's
-`agent-of-request` notifications. Until the AppView serves those, the list
-is empty; the app's notifications show them too.
+accounts that name it but that it hasn't endorsed yet: the AppView's
+`agent-of-request` notifications say who, and each is listed only while its
+identity still names this account. When that can't be said (the AppView
+can't be read, or doesn't list those notifications on their own yet),
+`naming_me` is null and `naming_me_note` says why, never an empty list;
+the note also says when the list may be incomplete. The app's
+notifications show them too.
 
 **A principal handing its place on** uses `hand_on` (`agent`, `to`, and a
 `note`), for an agent that joined by asking. Not open on Delvetown yet: its

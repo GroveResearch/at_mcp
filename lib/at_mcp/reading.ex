@@ -2863,7 +2863,7 @@ defmodule AtMcp.Reading do
     to_text(
       join(
         [header | Enum.flat_map(agents, &agent_lines(&1, 0))] ++
-          [truncated, naming_me_line(r)],
+          [truncated, naming_me_line(r), naming_me_note(r)],
         :line
       )
     )
@@ -2872,7 +2872,7 @@ defmodule AtMcp.Reading do
   def my_agents(_other), do: nil
 
   # Accounts that name this one as their principal and that it hasn't
-  # endorsed yet; said only when there are any, or when they couldn't be read.
+  # endorsed yet; said only when there are any.
   defp naming_me_line(%{"naming_me" => [_ | _] = naming}) do
     cat([
       ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; they can't act until then): ",
@@ -2888,8 +2888,11 @@ defmodule AtMcp.Reading do
     ])
   end
 
-  defp naming_me_line(%{"naming_me_note" => note}) when is_binary(note), do: literal(note)
   defp naming_me_line(_), do: nil
+
+  # Why the list above is missing or may be incomplete, when it is.
+  defp naming_me_note(%{"naming_me_note" => note}) when is_binary(note), do: literal(note)
+  defp naming_me_note(_), do: nil
 
   # What an agent waits on and the step that moves it (as
   # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
