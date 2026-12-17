@@ -9583,6 +9583,27 @@ defmodule AtMcp.SpacesSessionTest do
     # The town's agent model, where a test gives it (`town.delve`,
     # :spaces_session_test_town_delve), and an unreadable describeServer
     # (:spaces_session_test_describe_fails).
+    # The one check's answer for the account asking (`AtMcp.AgentState`):
+    # it may act, unless a test says otherwise
+    # (:spaces_session_test_agent_state, the body to answer).
+    get "/xrpc/town.delve.agent.getAgentState" do
+      conn = Plug.Conn.fetch_query_params(conn)
+      did = conn.query_params["did"]
+
+      body =
+        Application.get_env(:at_mcp, :spaces_session_test_agent_state) ||
+          %{
+            did: did,
+            ok: true,
+            stopped: false,
+            principals: [],
+            refusals: [],
+            rotationKeys: "hostOnly"
+          }
+
+      json(conn, Map.put(body, :did, did))
+    end
+
     get "/xrpc/com.atproto.server.describeServer" do
       if Application.get_env(:at_mcp, :spaces_session_test_describe_fails) do
         conn
@@ -10778,9 +10799,11 @@ defmodule AtMcp.SpacesSessionTest do
                "Nothing was sent or changed. Delete #{agent} from the Agents page in Delvetown."
 
       # No sign-in (its own or a one-off), no route, no service auth. (The
-      # session's own upkeep, a credentials refresh, may run beside it.)
+      # session's own upkeep, a credentials refresh, may run beside it, and
+      # so may the proof that asks whether the agent may act,
+      # `AtMcp.AgentState`, which signs nothing in.)
       sent = Enum.map(Enum.drop(calls(ctx.log), before), & &1["method"])
-      assert sent -- ["oauth.credentials"] == [], inspect(sent)
+      assert sent -- ["oauth.credentials", "key.prove"] == [], inspect(sent)
       refute_received {:agent_route, _, _}
 
       refute Enum.any?(

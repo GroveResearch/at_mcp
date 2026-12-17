@@ -17,7 +17,7 @@ defmodule AtMcp.Effects.Backend do
   a write means an unknown outcome that AtMcp will not retry.
   """
 
-  @optional_callbacks requires_credentials?: 0, spaces: 3
+  @optional_callbacks requires_credentials?: 0, spaces: 3, agent_state: 2
 
   @type state :: term()
   @type summary :: map()
@@ -39,6 +39,14 @@ defmodule AtMcp.Effects.Backend do
   personal notes, groups, an account's agents, ident.link.
   """
   @callback spaces(state(), op :: atom(), args :: list()) :: {:ok, summary()} | {:error, reason()}
+
+  @doc """
+  Whether the agent may act now, asked of its own PDS with a proof its login
+  key (`key_file`) signs: `{:ok, answer}` with the PDS's answer, or a
+  failure, with nothing written either way (`AtMcp.AgentState`). A backend
+  without it can't say, so an agent on it writes nothing.
+  """
+  @callback agent_state(state(), key_file :: String.t()) :: {:ok, map()} | {:error, reason()}
 
   @doc """
   Read the records a post refers to, before the write quota is charged.

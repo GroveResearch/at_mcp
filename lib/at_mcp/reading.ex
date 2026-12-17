@@ -2586,6 +2586,7 @@ defmodule AtMcp.Reading do
                 true -> nil
               end
             ]),
+            agent_line(c["agent"]),
             cat([
               ~L"Principal: ",
               case principal["status"] do
@@ -2798,6 +2799,56 @@ defmodule AtMcp.Reading do
   end
 
   defp server_notices_line(_), do: nil
+
+  # Whether this agent may act, as its PDS said it just now: the PDS's own
+  # reasons when it may not, and what its PLC rotation keys need.
+  # A person (no agent): the one check isn't about it, and nothing is said
+  # beyond its rotation keys, if those need saying.
+  defp agent_line(%{"agent" => false} = a), do: rotation_said_alone(a)
+
+  defp agent_line(%{"ok" => true} = a),
+    do: cat([~L"Agent: its host says it may act now.", rotation_said(a)])
+
+  defp agent_line(%{"ok" => false} = a) do
+    # The rotation keys' refusal is said once, in rotation_said's words.
+    reasons =
+      for %{"message" => m} = r <- List.wrap(a["refusals"]),
+          is_binary(m),
+          not (r["reason"] == "AgentForeignRotationKey" and is_binary(a["rotation_keys_said"])),
+          do: AtMcp.AgentState.sentence(m)
+
+    cat([
+      # Its host only reports the one check yet (observe mode): said, not
+      # enforced here before the host does (`AtMcp.AgentState.may_write/1`).
+      if(AtMcp.AgentState.lets_write?(a),
+        do:
+          ~L"Agent: its host reports it wouldn't let it act, but doesn't refuse on that yet, so at_mcp writes for it as before; once its host enforces this, writes stop until it is fixed.",
+        else: ~L"Agent: its host says it may not act now, so at_mcp writes nothing for it."
+      ),
+      if(reasons != [], do: cat([~L" Its host says: ", literal(Enum.join(reasons, " "))])),
+      rotation_said(a)
+    ])
+  end
+
+  defp agent_line(%{"status" => "unavailable"} = a),
+    do:
+      cat([
+        ~L"Agent: whether it may act couldn't be asked now",
+        why(a),
+        ~L"; at_mcp writes nothing for it until it can."
+      ])
+
+  defp agent_line(_), do: nil
+
+  defp rotation_said(%{"rotation_keys_said" => line}) when is_binary(line),
+    do: cat([~L" ", literal(line)])
+
+  defp rotation_said(_), do: nil
+
+  defp rotation_said_alone(%{"rotation_keys_said" => line}) when is_binary(line),
+    do: cat([~L"Rotation keys: ", literal(line)])
+
+  defp rotation_said_alone(_), do: nil
 
   # The requests this account sent that still wait (request_principal,
   # hand_on), only when there are any.

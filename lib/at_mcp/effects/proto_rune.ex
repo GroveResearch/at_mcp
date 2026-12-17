@@ -107,6 +107,14 @@ defmodule AtMcp.Effects.ProtoRune do
   def spaces(session, op, args), do: apply(AtMcp.Spaces, op, [session | args])
 
   @impl true
+  def agent_state(session, key_file) do
+    AtMcp.AgentState.ask(
+      %{did: session.did, base: AtMcp.ATProto.base_url(session), key_file: key_file},
+      AtMcp.Spaces.pds_did_of(session)
+    )
+  end
+
+  @impl true
   def get_membership(session) do
     if AtMcp.Network.name() == :delve do
       case AtMcp.ATProto.get_membership(session, %{}) do
