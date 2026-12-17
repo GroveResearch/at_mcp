@@ -2560,6 +2560,30 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string()
       })
 
+  defp spaces_schema(:principal_named),
+    do:
+      object(%{
+        "principal" => nullable_string("The DID now named as answering for this account"),
+        "endorsed" =>
+          nullable_boolean("Whether they have endorsed it already, so the pair is complete"),
+        "lapses_at" =>
+          nullable_string(
+            "While not endorsed: when the name lapses, after which another may replace it"
+          ),
+        "message" => nullable_string()
+      })
+
+  defp spaces_schema(:principal_name_withdrawn),
+    do:
+      object(%{
+        "withdrawn" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" => "The principals whose names were taken back"
+        },
+        "message" => nullable_string()
+      })
+
   defp spaces_schema(:notices),
     do:
       object(%{

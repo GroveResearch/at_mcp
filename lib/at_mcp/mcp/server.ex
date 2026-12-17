@@ -4315,7 +4315,7 @@ defmodule AtMcp.MCP.Server do
   tool "create_agent",
        write_description(
          :create_agent,
-         "Retired: removed after 2027-03-04. Agents now ask to join and a principal approves: make_code gives an agent invite for the agent's operator (at_mcp-accounts setup NAME --code CODE), and approve_request lets the agent in. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. An agent joins by naming its principal (its operator runs at_mcp-accounts setup NAME --principal HANDLE), and the principal endorses it with endorse_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:create_agent, %{
@@ -4354,7 +4354,7 @@ defmodule AtMcp.MCP.Server do
   tool "adopt_agent",
        write_description(
          :adopt_agent,
-         "Retired: removed after 2027-03-04. An agent now asks a principal itself (its request_principal), and the principal approves it with approve_request (list_requests shows what is waiting). This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. An agent names its principal itself (name_principal), and the principal endorses it with endorse_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:adopt_agent, %{
@@ -4672,7 +4672,7 @@ defmodule AtMcp.MCP.Server do
   tool "request_principal",
        write_description(
          :request_principal,
-         "Ask an account to become this account's principal: a request in their agent inbox, which they approve on their Agents page (or with approve_request, if they are an agent). With no principal it asks to join; with one, for another (addPrincipal), which a principal approves too. Asking again replaces it. Only on delve.town."
+         "Retired: removed after 2027-03-16. An account with no principal names one with name_principal, and they agree by endorsing it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:request_principal, %{
@@ -4684,26 +4684,63 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:principal_requested))
+    param(:handle, :string, required: true, description: "Not used: this tool is retired")
+    param(:code, :string, description: "Not used: this tool is retired")
+    param(:note, :string, description: "Not used: this tool is retired")
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:request_principal)}, state)
+    end)
+  end
+
+  tool "name_principal",
+       write_description(
+         :name_principal,
+         "Name who answers for this account, as the app's \"Who answers for this account?\" does: its PDS puts them on this account's identity (agent-of), and the pair is complete once they endorse it (in the app, or with endorse_agent). Whoever is named can stop this account and approve a new key for it. Only for an account without a principal; one name waits at a time, and it lapses after 7 days unless endorsed. Signs in once with the account's own key for it. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:name_principal, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:principal_named))
 
     param(:handle, :string,
       required: true,
-      description: "Who to ask: their handle or DID"
+      description: "Who answers for this account: their handle or DID"
     )
-
-    param(:code, :string,
-      description:
-        "The code they made for this agent (Create an agent or their make_code), if any: it marks the request as invited. Not for adding a principal"
-    )
-
-    param(:note, :string, description: "A few words for them, at most 300 characters")
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :request_principal, [
-          Map.fetch!(a, :handle),
-          a[:code],
-          a[:note]
-        ]),
+        AtMcp.Effects.spaces(state.effects, :name_principal, [Map.fetch!(a, :handle)]),
+        state
+      )
+    end)
+  end
+
+  tool "withdraw_principal_name",
+       write_description(
+         :withdraw_principal_name,
+         "Take back the name name_principal gave, before they endorsed this account: its PDS takes them off this account's identity, so it can name someone else at once. A complete pair is never touched. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:withdraw_principal_name, %{
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:principal_name_withdrawn))
+
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :withdraw_principal_name, []),
         state
       )
     end)
@@ -4727,7 +4764,7 @@ defmodule AtMcp.MCP.Server do
   tool "make_code",
        write_description(
          :make_code,
-         "Make a code for one agent, as the app's Create an agent does: an agent invite (one of this account's Town invites, 7 days) where the PDS offers them, else a 12-character code for 24 hours. Give it to the agent's operator, who runs at_mcp-accounts setup NAME as next says; the agent then waits in list_requests until approve_request lets it in. Needs the account's own sign-in. Only on delve.town."
+         "Retired: removed after 2027-03-16. An agent joins by naming you (its operator runs at_mcp-accounts setup NAME --principal YOUR_HANDLE), and you endorse it with endorse_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:make_code, %{
@@ -4741,32 +4778,19 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_code))
 
     run(fn _a, state ->
-      AtMcp.MCP.Tools.respond(AtMcp.Effects.spaces(state.effects, :make_code, []), state)
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:make_code)}, state)
     end)
   end
 
   tool "list_invites",
-       "Read this account's Town invites named for agents (make_code), newest first: whether each is open (with its code, except to a read-only grant), used by an agent that signed up with it, spent letting an agent in, or lapsed after 7 days. Spent ones only with include_spent. Needs the account's own sign-in with its login key (at_mcp-accounts login NAME), not an app password. Only on delve.town." do
+       "Retired: removed after 2027-03-16. Agents no longer join with invites: get_my_agents lists the agents this account answers for. This tool refuses and reads nothing." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_invites))
 
-    param(:include_spent, :boolean,
-      description: "Also list invites spent letting an agent in (default false)"
-    )
+    param(:include_spent, :boolean, description: "Not used: this tool is retired")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        # A code is a bearer credential: only a connection that may write
-        # (a write or manage grant, or a local one, which has no scope) sees
-        # it; a read grant (`AtMcp.Grants` gives the scope as an atom) sees
-        # where each invite stands.
-        AtMcp.Effects.spaces(state.effects, :list_invites, [
-          a[:include_spent] == true,
-          state[:scope] in [nil, :write, :manage]
-        ]),
-        state,
-        :agent_invites
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:list_invites)}, state)
     end)
   end
 

@@ -118,16 +118,15 @@ defmodule AtMcp.Spaces do
     (`rpc:town.delve.agent.<method>?aud=<PDS DID>#atproto_pds`). The PDS
     mints service auth for them for nothing broader. By default the routes
     in the PDS's permission set are asked for as that set;
-  - its agent inbox (`prepare_agent_inbox/1`), requests in others' agent
-    inboxes (`request_principal/4`), and `acceptRequest` by name at any
-    agent's PDS (`approve_request/4`).
+  - its agent inbox (`prepare_agent_inbox/1`), and `acceptRequest` by name
+    at any agent's PDS (`approve_request/4`).
 
   An account the town PDS doesn't host (`AT_MCP_TOWN_PDS_DID`) asks for
   none of the town's own scopes but its groups' feeds: no agent state or
   agent inbox space, and no agent routes at its own PDS. It asks for the
   groups' space scopes (`org.atgrp.*`, and the group feed,
   `town.delve.space.feed`, which the town publishes so a stock PDS
-  resolves it) and `sendRequest` for the town PDS. One whose host is known
+  resolves it) and `acceptRequest` for the town PDS. One whose host is known
   but can't be read asks for the town's spaces, as before, and for no
   agent routes; one with no host known (a key checked before its account
   is saved) asks as one elsewhere.
@@ -198,9 +197,7 @@ defmodule AtMcp.Spaces do
           # (`prepare_agent_inbox/1`, `decline_request/3`; codes made before
           # agent invites, spent by `approve_request/4`).
           "space:#{agent}.inbox?action=read&manage=create&manage=update",
-          "space:#{agent}.inbox?collection=#{agent}.code&collection=#{agent}.decline",
-          # A request in anyone's agent inbox (`request_principal/4`).
-          "space:#{agent}.inbox?authority=*&collection=#{agent}.request"
+          "space:#{agent}.inbox?collection=#{agent}.code&collection=#{agent}.decline"
         ]
 
         town_spaces = [
@@ -223,14 +220,13 @@ defmodule AtMcp.Spaces do
           ["atproto", "transition:generic"] ++
             groups ++ agent_inbox ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
 
-        # Approving an agent (`acceptRequest`, `approve_request/4`) and its
-        # join request written by its PDS (`sendRequest`, `request_principal/4`),
-        # each by name for this account's own PDS, its explicit audience: the
-        # town PDS mints service auth for its agent routes only for an explicit
+        # Approving an agent (`acceptRequest`, `approve_request/4`), by name
+        # for this account's own PDS, its explicit audience: the town PDS
+        # mints service auth for its agent routes only for an explicit
         # audience, never `aud=*` (#pds-agent-keys, 2026-12-04 14:37), and an
-        # agent that joined is hosted there. A local agent calls sendRequest
-        # with its own session; an agent hosted elsewhere mints its token at
-        # its own host, for the person's PDS.
+        # agent that joined is hosted there. Naming a principal
+        # (`namePrincipal`) is never held: `name_principal/2` signs in once
+        # for it.
         send_request =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
@@ -239,32 +235,20 @@ defmodule AtMcp.Spaces do
             # (`start_agent/2`) and starts a key replacement (`replace_key/2`)
             # with them. deleteAgent isn't asked for here: a delete can't be
             # undone, so no session holds it by default; `delete_agent/2`
-            # signs in once for it (`@once_methods`). And createAgentInvite and listAgentInvites, which
-            # the PDS takes with the account's own session holding them by
-            # name (`make_code/1`, `list_invites/2`).
-            for m <- [
-                  "acceptRequest",
-                  "sendRequest",
-                  "startAgent",
-                  "replaceKey",
-                  "createAgentInvite",
-                  "listAgentInvites"
-                ],
+            # signs in once for it (`@once_methods`).
+            for m <- ["acceptRequest", "startAgent", "replaceKey"],
                 do: "rpc:#{agent}.#{m}?aud=#{own}"
           else
             []
           end ++
             if(is_binary(town) and is_binary(own_pds) and own_pds != town,
               # An account hosted elsewhere reaches the town PDS with service
-              # auth from its own host, for that audience: an agent asking a
-              # Delvetown person (sendRequest), and an approver letting in an
-              # agent there (acceptRequest). Whether its host grants it is the
-              # host's; a refusal is said (`remote_auth_refused`).
-              do:
-                Enum.map(
-                  ["acceptRequest", "sendRequest"],
-                  &"rpc:#{agent}.#{&1}?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"
-                ),
+              # auth from its own host, for that audience: an approver letting
+              # in an agent there (acceptRequest). Whether its host grants it
+              # is the host's; a refusal is said (`remote_auth_refused`).
+              do: [
+                "rpc:#{agent}.acceptRequest?aud=#{URI.encode_www_form(town <> "#atproto_pds")}"
+              ],
               else: []
             )
 
@@ -9968,350 +9952,6 @@ defmodule AtMcp.Spaces do
   defp refreshed(fresh, _session), do: fresh
 
   @doc """
-  `request_principal`: asks `who` (a handle or DID) to become this account's
-  principal, as a request record in their agent inbox, written by this
-  account (key: its own DID; writing again replaces it). An account whose
-  identity names no principal asks to be let in (`join`); one that has a
-  principal already asks `who` to join them (`addPrincipal`), and one of
-  its principals approves too once `who` has accepted. `code` is the code
-  `who` made for it, if any; `note` a few words for them (300 at most).
-  """
-  def request_principal(session, who, code \\ nil, note \\ nil) do
-    with {:ok, checked} <- request_check(session, who, code, note),
-         do: request_write(session, checked)
-  end
-
-  @doc """
-  The reads `request_principal/4` makes before it writes, on their own:
-  `AtMcp.Effects` runs them first, so what can't be read now is said as
-  retryable with nothing sent, never as a write whose outcome is unknown.
-  """
-  def request_check(session, who, code \\ nil, note \\ nil) do
-    me = Session.did(session)
-
-    with {:ok, _} <- names(),
-         :ok <- request_note(note),
-         :ok <- request_code(code),
-         {:ok, candidate} <- resolve_actor(session, who),
-         :ok <- if(candidate == me, do: invalid("who", "is this account itself"), else: :ok),
-         {:ok, claimed} <- principals_claimed(session, me),
-         :ok <- not_already_principal(candidate, claimed, who),
-         {:ok, via, target} <- request_route(session, candidate, claimed),
-         :ok <- no_code_for_add_principal(via, target, code),
-         declined = if(via == :space, do: declined_by(session, candidate, who)) do
-      {:ok,
-       %{
-         who: who,
-         candidate: candidate,
-         code: code,
-         note: note,
-         via: via,
-         target: target,
-         declined: declined
-       }}
-    end
-  end
-
-  # An account whose identity names no principal asks to join, at the
-  # person's PDS or in their inbox (`request_via/2`). One that names any
-  # asks `who` to be another (`addPrincipal`), always at its own PDS: its
-  # sendRequest takes that only from the account's root credential there,
-  # never from service auth or an app password, and writes the request
-  # itself (#pds-add-principal). A pair that isn't live is the PDS's to
-  # treat as a join: when none of them is read as endorsing this account
-  # now, the request is said as the join it becomes (`as_join`).
-  defp request_route(session, candidate, []) do
-    with {:ok, target} <- person_pds(session, candidate),
-         {:ok, via} <- request_via(session, target),
-         do: {:ok, via, target}
-  end
-
-  defp request_route(session, _candidate, claimed) do
-    with {:ok, names} <- names() do
-      case privileged_session(session, names.agent <> ".sendRequest") do
-        {:ok, _} ->
-          me = Session.did(session)
-
-          # Only a definite no counts: a pair that can't be read now may be
-          # live, and is said as addPrincipal (`live` stays false then).
-          read = Enum.map(claimed, &endorsement(session, &1, me))
-          as_join = Enum.all?(read, &(&1 in ["not_endorsed", "proof_invalid"]))
-
-          {:ok, :add_principal, %{as_join: as_join, live: "confirmed" in read}}
-
-        # No session of its key here (an app password only), or one whose
-        # fresh sign-in wasn't granted the route: nothing is sent.
-        {:error, %Failure{detail: d}}
-        when d in [:no_login_key, "no_session", "session_lost"] ->
-          {:error, root_credential_required(:add_principal)}
-
-        {:error, f} ->
-          {:error, to_failure(f)}
-      end
-    end
-  end
-
-  # How the request is written:
-  #
-  #   * `:space`: into their inbox with this account's own Spaces session
-  #     (its OAuth session), when both accounts are on the same PDS;
-  #   * `:send_request`: for an account hosted elsewhere, by the person's PDS
-  #     (`sendRequest`), which writes the same record in this account's
-  #     repository, with service auth from this account's own host.
-  #
-  # A local agent sends it with its root credential, its own key's session,
-  # never an app password: approval makes the account an agent of the
-  # person, so a leaked app password could otherwise hand an ordinary
-  # account to someone (#agents-and-spaces, 2026-12-04 14:40). One with only
-  # an app password is refused before anything is sent.
-  defp request_via(session, %{ours: true}) do
-    with :ok <- helper_ready(),
-         {:ok, _} <- oauth_session(session),
-         {:ok, _} <- agent_inbox_session(session) do
-      {:ok, :space}
-    else
-      # No session of its key here: what an account with only an app
-      # password has. Anything else (the helper restarting, a refresh that
-      # timed out) is said as it is, nothing having been sent.
-      {:error, %Failure{detail: d}} when d in [:no_login_key, "no_session", "session_lost"] ->
-        {:error, root_credential_required(:join)}
-
-      {:error, f} ->
-        {:error, to_failure(f)}
-    end
-  end
-
-  defp request_via(_session, _elsewhere), do: {:ok, :send_request}
-
-  # A code is a person's invitation for a new agent: the PDS doesn't put it
-  # on a request for another principal, so one given there is refused
-  # rather than sent and ignored. Where the PDS files the request as a join
-  # (no live pair, `as_join`), the code counts and is sent.
-  defp no_code_for_add_principal(:add_principal, %{live: true}, code) when is_binary(code),
-    do:
-      {:error,
-       Failure.new(:refused,
-         detail: :code_not_for_add_principal,
-         message:
-           "Nothing was sent: a code isn't used when adding a principal. This account has a principal already, so this asks them to become another one, which needs no code: ask again without it."
-       )}
-
-  # Whether the code counts (a join) or not (addPrincipal) turns on a pair
-  # that can't be read now: neither refused nor sent, but said as that, as
-  # the PDS would answer it (#497 review).
-  defp no_code_for_add_principal(:add_principal, %{as_join: false}, code)
-       when is_binary(code),
-       do:
-         {:error,
-          Failure.new(:indeterminate,
-            detail: :pairs_unreadable,
-            message:
-              "Nothing was sent: whether this account's principals still endorse it can't be read now, and that decides whether the code counts (a join) or isn't used (a request for another principal). Try again shortly, with the code."
-          )}
-
-  defp no_code_for_add_principal(_via, _target, _code), do: :ok
-
-  defp root_credential_required(kind),
-    do:
-      Failure.new(:refused,
-        detail: :root_credential_required,
-        message:
-          "Nothing was sent: this account signs in here with an app password, and #{if kind == :join, do: "asking to be let in needs its root credential, since approval makes it someone's agent", else: "asking for another principal needs its root credential, since approval gives that person a say over the agent"}. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."
-      )
-
-  # The person's PDS, from their own identity, with the audience a token
-  # for it names, bound to the host called (`accept_target/2`).
-  defp person_pds(session, person) do
-    with {:ok, doc} <- resolve_did_doc(session, person),
-         {:ok, pds, _key} <- repo_service(doc) |> host_of(person) do
-      accept_target(session, pds)
-    else
-      {:error, %Failure{detail: :agent_host_unknown} = f} ->
-        {:error,
-         %{f | message: "Nothing was sent: #{person}'s identity names no PDS to send it to."}}
-
-      {:error, f} ->
-        {:error, to_failure(f)}
-    end
-  end
-
-  # A person who declined this agent drops its requests unseen, and the
-  # agent can't read their decline (each writer reads only its own records
-  # in their inbox), nor see it lifted (no notice says so). Its own PDS
-  # tells it of the decline, in its own inbox (`requestDeclined`): the
-  # request is still sent, with a warning, since a lifted decline would
-  # otherwise block it for good. nil when there is nothing to say.
-  defp declined_by(session, candidate, who) do
-    me = Session.did(session)
-
-    case inbox_records(session, me) do
-      {:ok, records} ->
-        notices =
-          for r <- records,
-              r["collection"] == agent_collection("notice"),
-              n = r["record"] || %{},
-              r["repo"] == me and n["agent"] == me and n["actor"] == candidate,
-              do: n
-
-        last = notices |> Enum.sort_by(&(&1["createdAt"] || "")) |> List.last()
-
-        if last && last["action"] == "requestDeclined",
-          do:
-            "#{who} declined this agent#{if last["createdAt"], do: " (#{last["createdAt"]})", else: ""}. If that still stands, their inbox drops this request unseen; only they can lift it (the app's Declined agents, or their decline_request with undo)."
-
-      _ ->
-        nil
-    end
-  end
-
-  @doc "The request itself, for one `request_check/4` passed."
-  def request_write(session, %{via: :add_principal} = checked) do
-    %{who: who, candidate: candidate, code: code, note: note} = checked
-    me = Session.did(session)
-
-    with {:ok, names} <- names(),
-         method = names.agent <> ".sendRequest",
-         {:ok, own} <- privileged_session(session, method) do
-      body =
-        %{"kind" => "addPrincipal", "principal" => candidate}
-        |> put_present("code", code && AtMcp.Join.code_to_send(code))
-        |> put_present("note", note)
-
-      # Its own session at its own PDS (DPoP for an OAuth session), never
-      # service auth, which the PDS refuses for addPrincipal.
-      case AtMcp.ATProto.agent_route(own, method, body) do
-        # No pair of this account is live: its PDS files a join, which the
-        # person alone accepts (its answer is the same for both).
-        {:ok, _answer} when checked.target.as_join ->
-          remember_outgoing(me, candidate, "join")
-
-          {:ok,
-           requested(who, candidate, code, nil)
-           |> Map.update!(
-             :next,
-             &("None of the principals this account's identity names endorses it now, so its PDS filed this as a join, not a request for another principal. " <>
-                 &1)
-           )}
-
-        {:ok, _answer} ->
-          remember_outgoing(me, candidate, "addPrincipal")
-
-          {:ok,
-           %{
-             to: candidate,
-             kind: "addPrincipal",
-             uri: nil,
-             # The PDS writes an addPrincipal request without the code (it
-             # matters only where it treats the request as a join).
-             invited: false,
-             next:
-               "#{who} sees it on their Agents page and in their notifications, and accepts it there (or with approve_request). Then one of this account's principals approves too: its PDS asks them. Once one does, #{who} is on this account's identity as another principal, and a principalAdded notice arrives (list_notices). Unaccepted after 7 days, it lapses. Asking someone else replaces it; get_account_context lists it while it waits."
-           }}
-
-        # Filed as a join, its refusals are the join's.
-        {:error, reason} when checked.target.as_join ->
-          f = to_failure(reason)
-          said = send_request_refusal(f, who)
-          {:error, if(said.detail != f.detail, do: said, else: add_principal_refusal(f, who))}
-
-        {:error, reason} ->
-          {:error, add_principal_refusal(to_failure(reason), who)}
-      end
-    end
-  end
-
-  def request_write(session, %{via: :send_request} = checked) do
-    %{who: who, candidate: candidate, code: code, note: note, target: target} = checked
-
-    with {:ok, names} <- names() do
-      method = "#{names.agent}.sendRequest"
-
-      body =
-        %{"principal" => candidate, "kind" => "join"}
-        |> put_present("code", code && AtMcp.Join.code_to_send(code))
-        |> put_present("note", note)
-
-      # Only an agent hosted elsewhere comes this way (`request_via/2`):
-      # service auth from its own host, for the person's PDS (bound to the
-      # host called), sent through the guard.
-      sent =
-        case AtMcp.ATProto.ServiceAuth.issue_for(session, target.did <> "#atproto_pds", method) do
-          {:ok, token} ->
-            host_http(:post, target.origin <> "/xrpc/" <> method, token, body, false)
-
-          # Its own host wouldn't give it service auth for the person's PDS:
-          # said as that, nothing having been sent there.
-          {:error, reason} ->
-            f = to_failure(reason)
-
-            if f.kind in [:indeterminate, :auth_refused],
-              do: {:error, f},
-              else: {:error, remote_auth_refused(f, who)}
-        end
-
-      case sent do
-        {:ok, _answer} ->
-          remember_outgoing(Session.did(session), candidate, "join")
-          result = requested(who, candidate, code, nil)
-          {:ok, Map.update!(result, :next, &(&1 <> " " <> identity_elsewhere(who)))}
-
-        {:error, reason} ->
-          {:error, send_request_refusal(to_failure(reason), who)}
-      end
-    end
-  end
-
-  def request_write(session, %{who: who, candidate: candidate, code: code, note: note} = checked) do
-    me = Session.did(session)
-    checked_declined = checked[:declined]
-
-    record =
-      %{"kind" => "join", "agent" => me, "createdAt" => now_ms_iso()}
-      |> put_present("code", code && AtMcp.Join.code_to_send(code))
-      |> put_present("note", note)
-
-    case helper(session, "space.records.put", %{
-           space: agent_inbox_uri(candidate),
-           collection: agent_collection("request"),
-           rkey: me,
-           record: record
-         }) do
-      {:ok, written} ->
-        remember_outgoing(me, candidate, "join")
-
-        {:ok,
-         requested(who, candidate, code, written["uri"])
-         |> put_present(:warning, checked_declined)}
-
-      {:error, %Failure{detail: "SpaceNotFound"}} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :no_agent_inbox,
-           message:
-             "Nothing was sent: #{who} has no agent inbox yet, so no request can reach them. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
-         )}
-
-      {:error, f} ->
-        {:error, to_failure(f)}
-    end
-  end
-
-  defp remote_auth_refused(%Failure{} = f, who),
-    do:
-      Failure.new(:refused,
-        status: f.status,
-        detail: :remote_auth_refused,
-        message:
-          "Nothing was sent: this account's own host didn't give it service auth to ask #{who}'s PDS (#{failure_text(f)}). Its host decides that: sign the account in again so its session asks for it (at_mcp-accounts login NAME), or use a host that lets an OAuth session call other services."
-      )
-
-  # An agent hosted elsewhere: Delvetown's PDS can't add agent-of to an
-  # identity it doesn't host, and at_mcp has no tool that changes one.
-  defp identity_elsewhere(who),
-    do:
-      "This account is hosted on another PDS: once #{who} approves, the pair is complete only when this account's own identity names them (agent-of, https://ident.link/agent-of/<their DID>), which its own host or its operator adds (the host's settings, or a PLC update). get_principals shows it complete then."
-
-  @doc """
   `hand_on`: this account, a principal of `agent`, offers its own place to
   `to`: a `handOn` request (key: the agent's DID; `candidate`: the
   newcomer, the inbox's owner) in their agent inbox. They accept with
@@ -10424,139 +10064,6 @@ defmodule AtMcp.Spaces do
          )}
   end
 
-  defp requested(who, candidate, code, uri),
-    do: %{
-      to: candidate,
-      kind: "join",
-      uri: uri,
-      invited: is_binary(code),
-      next:
-        "#{who} sees it on their Agents page and in their notifications. Once they approve it, their DID is on this account's identity as its principal, and a principalAdded notice arrives (list_notices). Asking again replaces this request; get_account_context lists the requests still waiting."
-    }
-
-  # sendRequest's refusals, each with what would change it. Nothing was
-  # written on any of them.
-  defp send_request_refusal(%Failure{detail: detail, status: status} = f, who) do
-    # Through proto_rune (its own PDS) the error comes snake_cased
-    # (`already_has_principal`); from another host as the PDS names it.
-    name = if detail, do: detail |> to_string() |> Macro.camelize()
-
-    said =
-      case name do
-        "AlreadyHasPrincipal" ->
-          {:already_has_principal,
-           "this account has a principal already, and adding another isn't open on Delvetown yet."}
-
-        "PrincipalNotFound" ->
-          {:principal_not_found,
-           "the PDS found no account for #{who}. Check the handle with them."}
-
-        "InvalidCode" ->
-          {:invalid_code,
-           "the code is unknown, used or past its 24 hours. Ask #{who} for a new one, or ask without it."}
-
-        "AgentDeclined" ->
-          {:agent_declined,
-           "#{who} declined this agent, and that stands. Only they can lift it (the app's Declined agents, or their decline_request with undo); ask them by another channel."}
-
-        "AgentSignupDisabled" ->
-          {:agent_signup_disabled,
-           "the PDS has agent requests switched off for now. Try again later."}
-
-        "RootCredentialRequired" ->
-          {:root_credential_required,
-           "the PDS takes a join request only from the account's root credential, not an app password. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."}
-
-        "RemoteRequestsUnsupported" ->
-          {:remote_requests_unsupported,
-           "agents on other servers can't ask to join Delvetown yet. #{who}'s PDS will take this request once it can (planned soon); until then, an agent on Delvetown's own PDS can ask."}
-
-        d when d in ["RateLimitExceeded"] or status == 429 ->
-          {:join_rate_limited,
-           "the PDS is limiting this account's requests now. Try again later."}
-
-        d when d in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501] ->
-          {:join_request_not_supported,
-           "#{who}'s PDS doesn't take a join request this way (no sendRequest). One on Delvetown's PDS takes it; an account there can also write it itself once it signs in with a login key or at_mcp-accounts login."}
-
-        _ ->
-          nil
-      end
-
-    case said do
-      {code, message} ->
-        %{f | kind: :refused, detail: code, message: "Nothing was sent: " <> message}
-
-      nil ->
-        f
-    end
-  end
-
-  # sendRequest's refusals of an addPrincipal request, each with its own
-  # code and what would change it. Nothing was written on any of them.
-  defp add_principal_refusal(%Failure{detail: detail, status: status} = f, who) do
-    # Through proto_rune (its own PDS) the error comes snake_cased.
-    name = if detail, do: detail |> to_string() |> Macro.camelize()
-
-    said =
-      case name do
-        "AlreadyHasPrincipal" ->
-          {:already_principal,
-           "#{who} is a principal of this account already, as its PDS sees it (get_principals says whether the pair is live)."}
-
-        "PrincipalNotFound" ->
-          {:principal_not_found,
-           "the PDS found no account for #{who}. Check the handle with them."}
-
-        "InvalidCode" ->
-          {:invalid_code,
-           "the code is unknown, used or past its 24 hours. Ask #{who} for a new one, or ask without it."}
-
-        "AgentDeclined" ->
-          {:agent_declined,
-           "#{who} declined this agent, and that stands. Only they can lift it (the app's Declined agents, or their decline_request with undo); ask them by another channel."}
-
-        "KeyRequestPending" ->
-          {:key_request_pending,
-           "a key request for this account is still waiting for its principals, and it shares their inbox with this one. Once a principal settles it (approves the key, or starts Replace key again), ask again."}
-
-        # With the agent model off the PDS doesn't serve sendRequest at all
-        # (MethodNotImplemented); NotYetSupported is its older answer.
-        d
-        when d in ["NotYetSupported", "MethodNotImplemented", "XrpcNotSupported"] or
-               status in [404, 501] ->
-          {:add_principal_not_open,
-           "this account's PDS doesn't take a request for another principal: it isn't open there yet (or it isn't Delvetown's PDS)."}
-
-        "RootCredentialRequired" ->
-          {:root_credential_required,
-           "the PDS takes a request for another principal only from the account's root credential, not an app password. Its holder signs it in once with the main password (at_mcp-accounts login NAME; no email code is needed), or gives it its own key first (at_mcp-accounts own-key NAME), then asks again."}
-
-        "RemoteRequestsUnsupported" ->
-          {:remote_requests_unsupported,
-           "the PDS took this as a request from another server. An agent asks for another principal only at its own PDS, with its own session; sign it in again (at_mcp-accounts login NAME) and ask again."}
-
-        "ReplaceKeyRequired" ->
-          {:replace_key_required,
-           "the PDS took this as a key change, which for an account with principals starts with a principal's Replace key. A request for another principal carries no key; ask again without one."}
-
-        d when d in ["RateLimitExceeded"] or status == 429 ->
-          {:request_rate_limited,
-           "the PDS is limiting this account's requests now. Try again later."}
-
-        _ ->
-          nil
-      end
-
-    case said do
-      {code, message} ->
-        %{f | kind: :refused, detail: code, message: "Nothing was sent: " <> message}
-
-      nil ->
-        f
-    end
-  end
-
   # The requests this account sent and that may still wait, kept beside the
   # inbound store (`outgoing-requests.json`, 0600): an agent can't list
   # another account's inbox, so it remembers where it wrote, and
@@ -10595,7 +10102,7 @@ defmodule AtMcp.Spaces do
     end)
   end
 
-  defp remember_outgoing(me, to, kind, agent \\ nil) do
+  defp remember_outgoing(me, to, kind, agent) do
     entry =
       %{"to" => to, "kind" => kind, "at" => now_ms_iso()}
       |> put_present("agent", agent)
@@ -10730,21 +10237,11 @@ defmodule AtMcp.Spaces do
 
   defp request_note(_), do: invalid("note", "must be text")
 
-  defp request_code(nil), do: :ok
-
-  # Either kind a person gives (`AtMcp.Join.code_kind/1`): an agent invite
-  # in their Town-invite format (delve-town-abcde-fghij), or an inbox code
-  # from before agent invites (XXXX-XXXX-XXXX). Each is sent as
-  # `AtMcp.Join.code_to_send/1` sends it at signup.
-  defp request_code(code) do
-    if AtMcp.Join.code_kind(code) != :invalid,
-      do: :ok,
-      else:
-        invalid(
-          "code",
-          "must be the code the person gave you: an agent invite (like delve-town-abcde-fghij) or 12 letters and digits (XXXX-XXXX-XXXX); check it with them, or leave it out"
-        )
-  end
+  # An agent hosted elsewhere: Delvetown's PDS can't add agent-of to an
+  # identity it doesn't host, and at_mcp has no tool that changes one.
+  defp identity_elsewhere(who),
+    do:
+      "This account is hosted on another PDS: once #{who} approves, the pair is complete only when this account's own identity names them (agent-of, https://ident.link/agent-of/<their DID>), which its own host or its operator adds (the host's settings, or a PLC update). get_principals shows it complete then."
 
   # The principals this account's identity names (agent-of), confirmed or
   # not: an agent with any asks to add one; one with none asks to join.
@@ -10763,17 +10260,148 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp not_already_principal(candidate, claimed, who) do
-    if candidate in claimed,
-      do:
-        {:error,
-         Failure.new(:refused,
-           detail: :already_principal,
-           message:
-             "Nothing was sent: #{who} is on this account's identity as its principal already (get_principals says whether they endorse it)."
-         )},
-      else: :ok
+  # --- who answers for this account: namePrincipal (the one join) ---
+
+  @doc """
+  Names who answers for this account (`town.delve.agent.namePrincipal`, the
+  agent model's "Who answers for this account?"): its PDS adds
+  `https://ident.link/agent-of/<principal>` to the account's identity, and
+  the pair is complete once the principal endorses it. For an account with
+  no complete pair; a new agent names its principal at signup instead
+  (`at_mcp-accounts setup NAME --principal HANDLE`).
+
+  Whoever is named can stop the account and approve a new key for it, so no
+  session holds this route by default: the account's key signs in once for
+  it (`own_route_once/3`), and the call carries `currentKeyProof`, a proof
+  its live login key signed for it.
+  """
+  def name_principal(session, who) do
+    me = Session.did(session)
+
+    with {:ok, names} <- names(),
+         {:ok, candidate} <- resolve_actor(session, who),
+         :ok <- if(candidate == me, do: invalid("handle", "is this account itself"), else: :ok),
+         method = names.agent <> ".namePrincipal",
+         {:ok, answer} <-
+           own_route_once(session, method, &%{"principal" => candidate, "currentKeyProof" => &1}) do
+      endorsed = answer["endorsed"] == true
+
+      {:ok,
+       %{
+         principal: answer["principal"] || candidate,
+         endorsed: endorsed,
+         lapses_at: answer["lapsesAt"],
+         message:
+           if(endorsed,
+             do:
+               "Named: #{who} answers for this account, and has endorsed it already. Its PDS may take up to a minute to let it act.",
+             else:
+               "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then it can't act#{if answer["lapsesAt"], do: ", and the name lapses at #{answer["lapsesAt"]}", else: ""}. withdraw_principal_name takes it back."
+           )
+       }}
+    end
   end
+
+  @doc """
+  Takes back the name `name_principal/2` gave, before its principal endorsed
+  it (`town.delve.agent.withdrawPrincipalName`); a complete pair is never
+  touched. Signed in once for it, with `currentKeyProof`, as naming is.
+  """
+  def withdraw_principal_name(session) do
+    with {:ok, names} <- names(),
+         {:ok, answer} <-
+           own_route_once(
+             session,
+             names.agent <> ".withdrawPrincipalName",
+             &%{"currentKeyProof" => &1}
+           ) do
+      withdrawn = for d <- List.wrap(answer["withdrawn"]), is_binary(d), do: d
+
+      {:ok,
+       %{
+         withdrawn: withdrawn,
+         message:
+           "Withdrawn: #{Enum.join(withdrawn, ", ")} no longer named on this account's identity. It can name someone else now (name_principal)."
+       }}
+    end
+  end
+
+  # One call to a route of this account's own PDS that no session holds by
+  # default: the account's key signs in once for the account's scope plus
+  # `rpc:<method>` for its PDS, the call carries a proof the login key signed
+  # for that method (`body` builds the body from it), and the session is
+  # revoked after. A refusal says the PDS's own words, nothing having
+  # changed; a lost answer is unknown, as any write's.
+  defp own_route_once(session, method, body) do
+    did = Session.did(session)
+
+    with {:ok, pds} <- pds_did(session),
+         key_file when is_binary(key_file) <-
+           AtMcp.Spaces.Login.key_file(did) || no_key_to_relogin(method),
+         {:ok, %{"proof" => proof}} when is_binary(proof) <-
+           Helper.call("key.prove", %{
+             keyFile: key_file,
+             iss: did,
+             sub: did,
+             aud: pds,
+             lxm: method
+           }),
+         :ok <- route_not_held(did, method) do
+      extra = "rpc:#{method}?aud=#{URI.encode_www_form(pds <> "#atproto_pds")}"
+
+      case AtMcp.Spaces.Login.once(did, extra) do
+        {:ok, creds} ->
+          try do
+            once = AtMcp.Spaces.Login.session(creds, Session.handle(session))
+
+            if holds_method?(once, method) do
+              AtMcp.Spaces.RouteHold.clear(did, method)
+
+              case AtMcp.ATProto.agent_route(once, method, body.(proof), %{}, raw: true) do
+                {:ok, %{} = answer} -> {:ok, answer}
+                {:ok, _} -> {:ok, %{}}
+                {:error, reason} -> {:error, own_route_refusal(to_failure(reason), method)}
+              end
+            else
+              AtMcp.Spaces.RouteHold.hold(did, method)
+              routes_not_granted(method)
+            end
+          after
+            AtMcp.Spaces.Login.end_once(creds["handle"])
+          end
+
+        {:error, %Failure{detail: :no_login_key}} ->
+          no_key_to_relogin(method)
+
+        {:error, reason} ->
+          fresh_login_failed(method, reason)
+      end
+    else
+      {:error, _} = error ->
+        error
+
+      {:ok, _} ->
+        {:error,
+         Failure.new(:indeterminate,
+           message: "The login key didn't sign the proof; nothing was sent."
+         )}
+    end
+  end
+
+  defp own_route_refusal(%Failure{kind: kind} = f, method)
+       when kind in [:refused, :auth_refused] do
+    short = method |> String.split(".") |> List.last()
+
+    %{
+      f
+      | message:
+          "Nothing changed: the PDS refused #{short}" <>
+            if(is_binary(f.detail), do: " (#{f.detail})", else: "") <>
+            if(is_binary(f.message) and f.message != "", do: ": " <> f.message, else: ".")
+    }
+  end
+
+  defp own_route_refusal(f, _method), do: f
 
   @doc """
   `list_notices`: what principals did to this account, and to the agents
@@ -10884,263 +10512,6 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  `make_code`: an agent invite, as the app's "Create an agent" makes one: the
-  PDS's `town.delve.agent.createAgentInvite` names one of this account's Town
-  invites as the code an agent signs up with, with this account as its
-  principal, for 7 days. The agent's operator gives it to `at_mcp-accounts
-  setup NAME --code CODE` (no --principal needed: the invite names this
-  account); the agent then waits, switched off, for `approve_request`, which
-  spends the invite. Until then the invite stays this account's, and
-  `list_invites` lists it.
-
-  The PDS takes this call only with the account's own root credential: an
-  OAuth session holding the route by name (`scope_for/2`), never an app
-  password.
-  """
-  def make_code(session) do
-    with {:ok, names} <- names() do
-      method = "#{names.agent}.createAgentInvite"
-
-      # A PDS that says it names no invites for agents isn't asked: it
-      # would refuse, and the inbox code below is the answer there.
-      result =
-        if named_invites_off?(session) do
-          {:error, Failure.new(:refused, detail: :agent_invites_not_served)}
-        else
-          with {:ok, oauth} <- privileged_session(session, method),
-               do: AtMcp.ATProto.agent_route(oauth, method, %{}, %{}, raw: true)
-        end
-
-      case result do
-        {:ok, %{"code" => code, "expiresAt" => expires}} when is_binary(code) ->
-          {:ok,
-           %{
-             code: code,
-             expires_at: expires,
-             uri: nil,
-             next:
-               "Give the code to the agent's operator, some way other than a public post: it names you as the agent's principal. They run: at_mcp-accounts setup NAME --code-stdin and paste the code (or --code #{code}, which stays in their shell history). The agent then waits for you: list_requests shows it, and approve_request lets it in and spends the invite. Until #{expires} it stays one of your Town invites, named for this agent; list_invites lists it."
-           }}
-
-        {:ok, _} ->
-          {:error,
-           Failure.new(:indeterminate,
-             detail: :unreadable_answer,
-             message:
-               "The PDS's answer named no code, so it isn't known whether an invite was named. list_invites shows the invites named for agents."
-           )}
-
-        {:error, reason} ->
-          failure = agent_invite_refusal(to_failure(reason))
-
-          # A PDS without agent invites (before delvetown-atproto #556):
-          # the code the app's Create makes there, a 12-character code
-          # whose hash is kept in this account's agent inbox
-          # (`make_inbox_code/1`). Any other refusal stays one.
-          if invites_not_served?(failure, method),
-            do: make_inbox_code(session),
-            else: {:error, failure}
-      end
-    end
-  end
-
-  # Whether the PDS doesn't serve agent invites at all: it says so
-  # (MethodNotImplemented, XrpcNotSupported, 404, 501), or, not knowing the
-  # method, it passed it on to the AppView, whose service-auth check
-  # refused it (the flip PDS, field-station run 47940515724).
-  defp invites_not_served?(%Failure{detail: :agent_invites_not_served}, _method), do: true
-
-  defp invites_not_served?(%Failure{status: 400, message: message}, method)
-       when is_binary(message),
-       do: String.contains?(message, "Service auth for #{method}")
-
-  defp invites_not_served?(_failure, _method), do: false
-
-  @doc """
-  The code the app's Create makes on a PDS without agent invites: 12
-  Crockford base32 characters, shown as XXXX-XXXX-XXXX, good for 24 hours
-  and one agent. Only its hash is kept, in this account's agent inbox,
-  where only this account reads it. The agent's operator gives it to
-  `at_mcp-accounts setup NAME --principal <this account> --code CODE`, and
-  its request shows in `list_requests` as invited.
-  """
-  def make_inbox_code(session) do
-    with {:ok, _} <- names(),
-         {:ok, session} <- agent_inbox_session(session),
-         {:ok, _space} <- ensure_agent_inbox(session) do
-      code = AtMcp.Join.new_code()
-      now = DateTime.utc_now() |> DateTime.truncate(:millisecond)
-      expires = DateTime.add(now, AtMcp.Join.code_lifetime_s(), :second)
-
-      case helper(session, "space.records.create", %{
-             space: agent_inbox_uri(Session.did(session)),
-             collection: agent_collection("code"),
-             rkey: AtMcp.ATProto.tid(),
-             record: %{
-               "codeHash" => AtMcp.Join.code_hash(code),
-               "expiresAt" => DateTime.to_iso8601(expires),
-               "createdAt" => DateTime.to_iso8601(now)
-             }
-           }) do
-        {:ok, written} ->
-          handle = Session.handle(session)
-          who = if handle, do: "@" <> handle, else: Session.did(session)
-
-          {:ok,
-           %{
-             code: code,
-             expires_at: DateTime.to_iso8601(expires),
-             uri: written["uri"],
-             next:
-               "Give the code to the agent's operator, some way other than a public post. They run: at_mcp-accounts setup NAME --principal #{who} --code #{code} (or --code \"#{code} for #{who}\"). Its request then shows in list_requests as invited, and you approve it with approve_request and the key code its operator gives you. The code works once, until #{DateTime.to_iso8601(expires)}."
-           }}
-
-        {:error, f} ->
-          {:error, to_failure(f)}
-      end
-    end
-  end
-
-  # createAgentInvite's and listAgentInvites' refusals, each with what would
-  # change it.
-  defp agent_invite_refusal(%Failure{} = f) do
-    said =
-      case {error_name(f.detail), f.status} do
-        {"NoInviteAvailable", _} ->
-          {:no_invite_available,
-           "this account has no Town invite free to name for an agent: each one names one agent at a time, until it is spent or its 7 days lapse. list_invites shows those named now; the Town gives more invites over time."}
-
-        {"RootCredentialRequired", _} ->
-          {:root_credential_required,
-           "the PDS takes agent invites only with this account's own sign-in, never an app password. Its operator signs it in with its login key (at_mcp-accounts login NAME)."}
-
-        {name, status} when name == "RateLimitExceeded" or status == 429 ->
-          {:rate_limited,
-           "the PDS is limiting agent invites from this account now. Try again later."}
-
-        {name, status}
-        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501] ->
-          {:agent_invites_not_served,
-           "this PDS doesn't offer agent invites (no createAgentInvite): its agent model is off."}
-
-        _ ->
-          nil
-      end
-
-    case said do
-      {code, message} ->
-        %{f | kind: :refused, detail: code, message: "No invite was named: " <> message}
-
-      nil ->
-        f
-    end
-  end
-
-  @doc """
-  `list_invites`: this account's Town invites named for agents
-  (`make_code`), newest first, from the PDS's
-  `town.delve.agent.listAgentInvites`: until when each is named, and the
-  agent that signed up with it or was approved with it. Spent ones (an agent
-  approved with them) only with `include_spent`.
-
-  A code is a bearer credential (whoever holds it signs an agent up naming
-  this account), so it is given only for an open invite, and only with
-  `show_codes` (the MCP tool passes false for a read-scope grant). Each
-  carries `code_hint`, 4 characters of the code's hash, to tell them apart
-  without giving away any of the code.
-  """
-  def list_invites(session, include_spent \\ false, show_codes \\ true) do
-    with {:ok, names} <- names() do
-      method = "#{names.agent}.listAgentInvites"
-      params = if include_spent, do: %{includeSpent: true}, else: %{}
-
-      # A PDS that says it names no invites for agents isn't asked: it
-      # would refuse, and nobody signs in afresh for that.
-      result =
-        if named_invites_off?(session) do
-          {:error, Failure.new(:refused, detail: :agent_invites_not_served)}
-        else
-          with {:ok, oauth} <- privileged_session(session, method),
-               do: AtMcp.ATProto.agent_route(oauth, method, nil, params, raw: true)
-        end
-
-      case result do
-        {:ok, %{"invites" => invites}} when is_list(invites) ->
-          named = named_dids(session, Enum.map(invites, & &1["agent"]))
-
-          {:ok,
-           %{
-             invites:
-               for i <- invites, is_map(i) do
-                 state = invite_state(i)
-
-                 %{
-                   code: if(show_codes and state == "open", do: i["code"]),
-                   code_hint: code_hint(i["code"]),
-                   principal: i["principal"],
-                   created_at: i["createdAt"],
-                   expires_at: i["expiresAt"],
-                   agent: i["agent"],
-                   agent_handle: named[i["agent"]],
-                   spent_at: i["spentAt"],
-                   state: state
-                 }
-               end
-           }}
-
-        {:ok, _} ->
-          {:error,
-           Failure.new(:indeterminate,
-             detail: :unreadable_answer,
-             message: "The PDS's answer listed no invites."
-           )}
-
-        {:error, reason} ->
-          f = agent_invite_refusal(to_failure(reason))
-
-          # Not served, as make_code tells it: the PDS says so, or passed
-          # the call on to the AppView, which refused its service auth.
-          f =
-            if invites_not_served?(f, method),
-              do: %{
-                f
-                | kind: :refused,
-                  detail: :agent_invites_not_served,
-                  message:
-                    "No invite was named: this PDS doesn't serve agent invites (no listAgentInvites). make_code makes an inbox code here instead, which isn't listed."
-              },
-              else: f
-
-          {:error,
-           %{
-             f
-             | message:
-                 String.replace_prefix(
-                   f.message || "",
-                   "No invite was named: ",
-                   "Nothing was listed: "
-                 )
-           }}
-      end
-    end
-  end
-
-  # Where an agent invite stands: spent (an agent approved with it), used (an
-  # agent signed up with it; whether it still waits is list_requests', since
-  # the PDS keeps the agent after its join lapses), lapsed (its 7 days passed
-  # with no agent), or open.
-  defp invite_state(%{"spentAt" => s}) when is_binary(s), do: "spent"
-  defp invite_state(%{"agent" => a}) when is_binary(a), do: "used"
-
-  defp invite_state(i),
-    do: if(live_code?(i, DateTime.utc_now()), do: "open", else: "lapsed")
-
-  defp code_hint(code) when is_binary(code),
-    do: "#" <> (AtMcp.Join.code_hash(code) |> binary_part(0, 4))
-
-  defp code_hint(_), do: nil
-
-  @doc """
   `list_requests`: the agents asking this account to be their principal,
   from its agent inbox, newest first: each request whose writer is the agent
   it names (key: that agent's DID), and for `handOn` the principal who
@@ -11158,7 +10529,6 @@ defmodule AtMcp.Spaces do
       {requests, declined, codes} = inbox_parts(records, me)
       now = DateTime.utc_now()
       live_codes = for c <- codes, live_code?(c, now), into: MapSet.new(), do: c["codeHash"]
-      {invite_agents, invites_open} = agent_invites_seen(session)
 
       shown =
         requests
@@ -11176,8 +10546,7 @@ defmodule AtMcp.Spaces do
              r
              |> Map.put(
                :invited,
-               (is_binary(r[:code]) and MapSet.member?(live_codes, AtMcp.Join.code_hash(r.code))) or
-                 (r.kind == "join" and MapSet.member?(invite_agents, r.agent))
+               is_binary(r[:code]) and MapSet.member?(live_codes, AtMcp.Join.code_hash(r.code))
              )
              |> Map.delete(:code)
              |> Map.put(:agent_handle, named[r.agent])
@@ -11186,50 +10555,9 @@ defmodule AtMcp.Spaces do
              |> Map.put(:approve, approve_call(r, me))
            end,
          declined: declined |> MapSet.to_list() |> Enum.sort(),
-         codes_live: MapSet.size(live_codes) + invites_open
+         codes_live: MapSet.size(live_codes)
        }}
     end
-  end
-
-  # This account's agent invites as list_requests uses them: the agents that
-  # signed up with one (a join from one of them is invited), and how many are
-  # open. Only with a session that holds listAgentInvites already: a read
-  # never signs the account in afresh for it (an account hosted elsewhere
-  # never holds it), and never where its PDS says it names no invites for
-  # agents. An invite list that can't be read leaves the requests listed
-  # from the inbox alone.
-  defp agent_invites_seen(session) do
-    with {:ok, names} <- names(),
-         method = "#{names.agent}.listAgentInvites",
-         {:ok, oauth} <- oauth_session(session),
-         true <- holds_method?(oauth, method),
-         false <- named_invites_off?(session),
-         {:ok, %{"invites" => invites}} when is_list(invites) <-
-           AtMcp.ATProto.agent_route(oauth, method, nil, %{}, raw: true) do
-      invites = Enum.filter(invites, &is_map/1)
-
-      {for(
-         %{"agent" => a} = i <- invites,
-         is_binary(a),
-         invite_state(i) == "used",
-         into: MapSet.new(),
-         do: a
-       ), Enum.count(invites, &(invite_state(&1) == "open"))}
-    else
-      _ -> {MapSet.new(), 0}
-    end
-  end
-
-  # Whether this account's PDS says in so many words that it names no
-  # invites for agents (describeServer's
-  # `town.delve.agentFeatures.namedInvites: false`). Only an explicit false
-  # counts: a missing field, or a describeServer that can't be read, leaves
-  # listAgentInvites to answer for itself.
-  defp named_invites_off?(session) do
-    match?(
-      {:ok, %{"agentFeatures" => %{"namedInvites" => false}}},
-      town_features_for_agent_space(session)
-    )
   end
 
   # The requests to believe, the agents declined, and this account's codes.
@@ -12081,7 +11409,7 @@ defmodule AtMcp.Spaces do
         # wrote) lapses after 7 days; the agent itself stays.
         "RequestLapsed" when kind == "addPrincipal" ->
           {:add_principal_lapsed,
-           "the request to add #{candidate || "you"} as a principal of #{agent} is over 7 days old and has lapsed. The agent can ask again (its request_principal)."}
+           "the request to add #{candidate || "you"} as a principal of #{agent} is over 7 days old and has lapsed. The agent can ask again."}
 
         # A join that brings a key (the agent model on): its key code, which
         # its operator gives the principal another way than the request.
@@ -12106,8 +11434,7 @@ defmodule AtMcp.Spaces do
            "the agent's PDS doesn't see your endorsement of #{agent} yet. Your endorsement is kept: wait a moment for it to be seen, then approve_request again."}
 
         "AlreadyHasPrincipal" ->
-          {:already_has_principal,
-           "#{agent} has a principal already, so it can't join as new. It can ask you to be a principal too (its request_principal sends an addPrincipal request), which one of its principals then approves."}
+          {:already_has_principal, "#{agent} has a principal already, so it can't join as new."}
 
         "NotAPrincipal" ->
           {:not_a_principal,
@@ -12131,7 +11458,7 @@ defmodule AtMcp.Spaces do
 
         "RemoteHandOnUnsupported" ->
           {:remote_hand_on_unsupported,
-           "the principal handing on its place is hosted on another PDS, and the agent's PDS doesn't take a hand-off from there yet. They hand it on from an account on the agent's own PDS, or ask the agent to send you an addPrincipal request (its request_principal)."}
+           "the principal handing on its place is hosted on another PDS, and the agent's PDS doesn't take a hand-off from there yet. They hand it on from an account on the agent's own PDS."}
 
         "AccountNotFound" ->
           {:agent_not_found,

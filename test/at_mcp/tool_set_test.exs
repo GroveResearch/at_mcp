@@ -120,7 +120,12 @@ defmodule AtMcp.ToolSetTest do
   # app (delete_needs_app): 150,964.
   # 2026-12-09: +100 for get_notifications' reasons naming the town's join
   # notifications (space-join-approved, space-group-join): 151,005.
-  @full_bound 151_100
+  # 2026-12-16: +560 for the one join: name_principal and
+  # withdraw_principal_name (an existing account naming its principal, and
+  # taking the name back), less request_principal's, make_code's and
+  # list_invites' descriptions, which now only say what replaced them; full
+  # set only: 151,561.
+  @full_bound 151_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

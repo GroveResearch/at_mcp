@@ -598,6 +598,16 @@ export class OAuthSessions {
           { error: err.error, description: err.error_description, status: res.status },
         )
       }
+      // An agent whose join waits for its principal's endorsement: not a
+      // stopped or replaced key. The first sign-in after the endorsement
+      // completes the join, so this is a wait, not a refusal of the key.
+      if (err.error === 'AccountPendingApproval') {
+        throw refused(
+          'pending_approval',
+          "This agent's join is waiting for its principal to endorse it (AccountPendingApproval). Once they have, its operator runs at_mcp-accounts setup NAME --resume (or reload), and the sign-in that follows completes the join.",
+          { error: err.error },
+        )
+      }
       // An unknown or revoked key (a Replace key revokes it).
       if (err.error === 'invalid_token' || res.status === 401 || res.status === 403) {
         throw authRefused(

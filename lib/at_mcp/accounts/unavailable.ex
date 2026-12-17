@@ -62,13 +62,11 @@ defmodule AtMcp.Accounts.Unavailable do
         true -> Atom.to_string(f.kind)
       end
 
-    # A join waiting or lapsed says its own line (`AtMcp.Join.held/3`).
+    # An agent waiting for its principal's endorsement says its own line
+    # (the helper's `pending_approval`, from AccountPendingApproval).
     message =
       if f.detail in [
            "pending_approval",
-           "join_lapsed",
-           "join_account_gone",
-           "join_not_served",
            :scope_lexicon_missing
          ] and
            is_binary(f.message),

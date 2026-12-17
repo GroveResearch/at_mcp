@@ -115,7 +115,7 @@ defmodule AtMcp.MCP.WebLinks do
     # A member's profile link; a post in a group has no web link to give.
     "report_in_group" => %{"subject" => @account},
     "get_principals" => %{"account" => @account},
-    "request_principal" => %{"handle" => @account},
+    "name_principal" => %{"handle" => @account},
     "hand_on" => %{"to" => @account}
   }
 

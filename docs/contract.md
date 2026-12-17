@@ -2367,7 +2367,7 @@ A read. Its text is a reading in words, unless `format: "json"` makes it the JSO
 Arguments:
 
 - `format` (string): "json" returns every field as JSON, for a program.
-- `include_spent` (boolean): Also list invites spent letting an agent in (default false)
+- `include_spent` (boolean): Not used: this tool is retired
 
 Structured content:
 
@@ -2605,6 +2605,20 @@ Structured content:
 - `unchanged` (boolean): Already as asked, so nothing was written or sent
 - `uri` (string): block_list, unblock_list: the list block record written, kept or deleted
 - `value` (string): mute_word, unmute_word: the word, as stored
+
+## `name_principal`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `handle` (string): Who answers for this account: their handle or DID
+
+Structured content:
+
+- `endorsed` (boolean): Whether they have endorsed it already, so the pair is complete
+- `lapses_at` (string): While not endorsed: when the name lapses, after which another may replace it
+- `principal` (string): The DID now named as answering for this account
 
 ## `offer_agent_handoff`
 
@@ -3014,8 +3028,8 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `handle` (string): Who to ask: their handle or DID
-- `note` (string): A few words for them, at most 300 characters
+- `handle` (string): Not used: this tool is retired
+- `note` (string): Not used: this tool is retired
 
 Structured content:
 
@@ -4555,3 +4569,15 @@ Structured content:
 - `purpose` (string): curate or moderation, for a list this made
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
+
+## `withdraw_principal_name`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+(no fields)
+
+Structured content:
+
+- `withdrawn` (array): The principals whose names were taken back

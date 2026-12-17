@@ -1,100 +1,65 @@
 defmodule AtMcp.JoinGateTest do
   @moduledoc """
-  An agent waiting for its principal starts nothing (`AtMcp.Join.held/3`,
-  called by `AtMcp.Accounts.Operation` before the account's runtime starts):
-  no sign-in, no process, one line for every call, and no retry of its own.
-  Once its PDS says `active`, the same start signs in and the waiting record
-  goes. getJoinStatus is a local server, as the account's PDS.
+  An agent whose join waits for its principal's endorsement: its PDS refuses
+  its key sign-in (`AccountPendingApproval`, which the helper reports as
+  `pending_approval`). at_mcp keeps no record of the wait: the refusal's own
+  line is what every call says, the account isn't retried by itself, and once
+  the principal has endorsed it the same start signs in (the PDS completes
+  the join on that sign-in).
   """
   use ExUnit.Case, async: false
 
   alias AtMcp.Effects.Failure
   alias AtMcp.Identities
 
-  # The account's PDS: getJoinStatus answers what the test set, and counts
-  # each time it is asked.
-  defmodule PDS do
-    import Plug.Conn
+  @waiting "This agent's join is waiting for its principal to endorse it (AccountPendingApproval). Once they have, its operator runs at_mcp-accounts setup NAME --resume (or reload), and the sign-in that follows completes the join."
 
-    def init(opts), do: opts
-
-    def call(%{request_path: "/xrpc/town.delve.agent.getJoinStatus"} = conn, _opts) do
-      {status, body} = :persistent_term.get({__MODULE__, :answer})
-      :counters.add(:persistent_term.get({__MODULE__, :asked}), 1, 1)
-
-      conn
-      |> put_resp_content_type("application/json")
-      |> send_resp(status, Jason.encode!(body))
-    end
-
-    def call(conn, _opts), do: send_resp(conn, 404, "{}")
-  end
-
-  # A backend whose sign-in says so: a waiting account must never reach it.
+  # A backend whose sign-in is refused as the PDS refuses a waiting agent's
+  # key, until the test says it was endorsed.
   defmodule Probe do
     def login(opts) do
       did = opts[:did] || opts[:expected_did]
       send(:persistent_term.get({__MODULE__, opts[:handle]}), {:login, did})
-      {:ok, %{did: did, mock: true}}
+
+      if :persistent_term.get({__MODULE__, :endorsed, opts[:handle]}, false),
+        do: {:ok, %{did: did, mock: true}},
+        else:
+          {:error,
+           AtMcp.Effects.Failure.new(:refused,
+             detail: "pending_approval",
+             message: AtMcp.JoinGateTest.waiting()
+           )}
     end
 
     def refresh(session), do: {:ok, session}
   end
 
+  def waiting, do: @waiting
+
   setup do
-    previous = Application.fetch_env(:at_mcp, :keys_dir)
     network = Application.fetch_env(:at_mcp, :network)
     Application.put_env(:at_mcp, :network, :delve)
-    dir = Path.join(System.tmp_dir!(), "at_mcp-join-gate-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
-    Application.put_env(:at_mcp, :keys_dir, Path.join(dir, "keys"))
-
-    asked = :counters.new(1, [])
-    :persistent_term.put({PDS, :asked}, asked)
-    ref = :"#{__MODULE__}.HTTP"
-
-    start_supervised!(
-      {Plug.Cowboy, scheme: :http, plug: PDS, options: [port: 0, ip: {127, 0, 0, 1}, ref: ref]}
-    )
 
     on_exit(fn ->
-      case previous do
-        {:ok, v} -> Application.put_env(:at_mcp, :keys_dir, v)
-        :error -> Application.delete_env(:at_mcp, :keys_dir)
-      end
-
       case network do
         {:ok, v} -> Application.put_env(:at_mcp, :network, v)
         :error -> Application.delete_env(:at_mcp, :network)
       end
-
-      :persistent_term.erase({PDS, :answer})
-      :persistent_term.erase({PDS, :asked})
-      File.rm_rf!(dir)
     end)
 
-    %{service: "http://127.0.0.1:#{:ranch.get_port(ref)}", asked: asked}
+    :ok
   end
 
-  defp answer(status, body), do: :persistent_term.put({PDS, :answer}, {status, body})
-
-  test "a waiting agent signs nothing in and isn't retried; once active it starts and the record goes",
-       %{service: service, asked: asked} do
+  test "a waiting agent says its PDS's wait on every call and isn't retried; once endorsed it starts" do
     id = "join-gate-#{System.unique_integer([:positive])}"
     did = "did:plc:#{id}"
     handle = "#{id}.test"
     :persistent_term.put({Probe, handle}, self())
-    on_exit(fn -> :persistent_term.erase({Probe, handle}) end)
 
-    entry = %{
-      "id" => id,
-      "principal" => "did:plc:principal",
-      "principal_handle" => "boss.example",
-      "expires_at" => "2026-12-11T02:00:00Z"
-    }
-
-    :ok = AtMcp.Join.Pending.put(did, entry)
-    answer(200, %{"status" => "pendingApproval", "expiresAt" => "2026-12-11T02:00:00Z"})
+    on_exit(fn ->
+      :persistent_term.erase({Probe, handle})
+      :persistent_term.erase({Probe, :endorsed, handle})
+    end)
 
     opts = [
       id: id,
@@ -103,7 +68,7 @@ defmodule AtMcp.JoinGateTest do
       handle: handle,
       key_file: "/nonexistent/#{id}.json",
       expected_did: did,
-      service: service
+      service: "https://pds.example"
     ]
 
     on_exit(fn -> Identities.stop_identity(id) end)
@@ -112,16 +77,15 @@ defmodule AtMcp.JoinGateTest do
       assert {:error, {:authentication_failed, %Failure{detail: "pending_approval"}}} =
                Identities.start_identity(opts)
 
-      refute_received {:login, _}
+      assert_received {:login, ^did}
       refute AtMcp.Identity.whereis(id)
-      assert :counters.get(asked, 1) == 1
 
       said = AtMcp.Accounts.Unavailable.get(id)
-      assert said.message == AtMcp.Join.pending_line(entry, "2026-12-11T02:00:00Z")
+      assert said.message == @waiting
       assert said.retried == false
 
-      # A tool call over HTTP answers the waiting line, never that its
-      # operator disconnected it (staging rd-20261204-1233-l7, 1a).
+      # A tool call over HTTP answers the wait, never that its operator
+      # disconnected it, nor that its key was stopped or replaced.
       token = AtMcp.Test.Grant.token(id)
 
       response =
@@ -140,20 +104,18 @@ defmodule AtMcp.JoinGateTest do
                response.body["result"]["structuredContent"]
 
       text = hd(response.body["result"]["content"])["text"]
-      assert text =~ "waiting for @boss.example to approve it"
+      assert text =~ "waiting for its principal to endorse it"
       refute text =~ "disconnected"
+      refute text =~ "replaced"
 
       # Not tried again by itself: the first retry would come after a second.
       refute_receive {:login, _}, 1_500
-      assert :counters.get(asked, 1) == 1
-      assert AtMcp.Join.Pending.get(did) == entry
 
-      # Approved: the same start signs in, and the record goes.
-      answer(200, %{"status" => "active"})
+      # Endorsed: the same start signs in.
+      :persistent_term.put({Probe, :endorsed, handle}, true)
       assert {:ok, _} = Identities.start_identity(opts)
       assert_received {:login, ^did}
       assert AtMcp.Identity.whereis(id)
-      assert AtMcp.Join.Pending.get(did) == nil
     end)
   end
 end

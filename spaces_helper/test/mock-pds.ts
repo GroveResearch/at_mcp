@@ -18,6 +18,8 @@ export type MockPds = {
   revokeKey(): void
   /** Pauses the agent, as the PDS does while its principal's account is deactivated: nothing revoked. */
   pause(paused: boolean): void
+  /** Holds the account as a join waiting for its principal's endorsement (AccountPendingApproval). */
+  pend(pending: boolean): void
   /** A stop's description, as the PDS refuses a stopped account's key (AgentStopped), or null; and the HTTP status it answers with (401 by default). */
   stop(description: string | null, status?: number): void
   /** The HTTP status a signed authorize with a key that isn't enrolled is refused with (invalid_token; 401 by default). */
@@ -79,6 +81,7 @@ export async function startMockPds(): Promise<MockPds> {
   const otherDid = 'did:plc:otheraccountaaaaaaaaaaaa'
   let enrolled: string | null = null
   let paused = false
+  let joinPending = false
   let stopped: string | null = null
   let stoppedStatus = 401
   let switchedOff = false
@@ -245,6 +248,7 @@ export async function startMockPds(): Promise<MockPds> {
     const { payload: wp } = await jwtVerify(wm, key, { typ: 'wm+jwt', audience: origin })
     const jkt = await calculateJwkThumbprint(jwk, 'sha256')
     if ((wp.cnf as { jkt?: string })?.jkt !== jkt) return send(401, { error: 'invalid_token' })
+    if (joinPending) return send(401, { error: 'AccountPendingApproval', error_description: 'This account is waiting for its principal to approve it' })
     if (paused) return send(401, { error: 'AgentPaused', error_description: "This agent is paused: its principal's account is deactivated" })
     if (stopped) return send(stoppedStatus, { error: 'AgentStopped', error_description: stopped })
     if (jkt !== enrolled) return send(state.keyRefusalStatus ?? 401, { error: 'invalid_token', error_description: 'Unknown or revoked agent login key' })
@@ -329,6 +333,7 @@ export async function startMockPds(): Promise<MockPds> {
     handle,
     enroll: (jkt: string) => (enrolled = jkt),
     pause: (p: boolean) => void (paused = p),
+    pend: (p: boolean) => void (joinPending = p),
     stop: (d: string | null, status = 401) => {
       stopped = d
       stoppedStatus = status

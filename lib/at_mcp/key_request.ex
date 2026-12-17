@@ -31,7 +31,7 @@ defmodule AtMcp.KeyRequest do
 
   **Approval** is learned by signing in with the new key: the PDS has no
   status query for a key request (`getKeyRequest` is for the retired
-  first-key requests, `getJoinStatus` for joins), and an agent that lost its
+  first-key requests), and an agent that lost its
   key can't read its inbox's `rekeyed` notice. Until a principal approves
   it, the key doesn't sign in; declined, or lapsed after 7 days, it never
   will, and nothing tells the agent which.
@@ -382,7 +382,7 @@ defmodule AtMcp.KeyRequest do
   defp said("NoPrincipal", _, _),
     do:
       {:no_principal,
-       "this agent has no principal by a live pair, so no one could approve a key. Its operator gives it one first (setup with a principal's code, or request_principal)."}
+       "this agent has no principal by a live pair, so no one could approve a key. Its operator gives it one first (name_principal, and the principal endorses it)."}
 
   defp said("NotAPrincipal", _, _),
     do:
