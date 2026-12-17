@@ -3145,6 +3145,7 @@ defmodule AtMcp.MCP.Tools do
       end
 
     next = next_actions(unread, spaces, no_host, scope)
+    agent = agent_part(effects)
 
     {:ok,
      %{
@@ -3157,8 +3158,9 @@ defmodule AtMcp.MCP.Tools do
        can: to_string(scope || :manage),
        tool_header: AtMcp.ToolHeader.status(),
        identity: identity,
+       agent: agent,
        notifications: unread,
-       principal: Map.get(spaces, :principal, spaces_part(spaces)),
+       principal: principal_now(Map.get(spaces, :principal, spaces_part(spaces)), agent),
        notes: Map.get(spaces, :notes, spaces_part(spaces)),
        invites: Map.get(spaces, :invites, spaces_part(spaces)),
        groups: Map.get(spaces, :groups, spaces_part(spaces)),
@@ -3168,6 +3170,70 @@ defmodule AtMcp.MCP.Tools do
      }}
   catch
     :exit, _ -> {:error, :not_connected}
+  end
+
+  # Whether this agent may act, as its PDS says now (`AtMcp.AgentState`):
+  # nil for an account that isn't asked about.
+  defp agent_part(effects) do
+    case AtMcp.Effects.agent_state(effects) do
+      {:ok, answer} ->
+        %{
+          agent: answer["agent"],
+          ok: answer["ok"],
+          enforced: answer["enforced"],
+          stopped: answer["stopped"],
+          principals:
+            for(
+              %{"did" => did} = p <- List.wrap(answer["principals"]),
+              do: %{did: did, pair: p["pair"], standing: p["standing"]}
+            ),
+          space: answer["space"],
+          rotation_keys: answer["rotationKeys"],
+          rotation_keys_said: AtMcp.AgentState.rotation_keys_line(answer, own_key(effects)),
+          refusals:
+            for(
+              %{"message" => m} = r <- List.wrap(answer["refusals"]),
+              is_binary(m),
+              do: %{reason: r["reason"], message: m}
+            )
+        }
+
+      {:error, %AtMcp.Effects.Failure{message: m}} ->
+        %{status: "unavailable", why: m}
+
+      # Any other failure (not signed in, its identity changed) is no
+      # answer either: never said as an account that isn't asked about.
+      {:error, _} ->
+        %{status: "unavailable", why: nil}
+
+      :skip ->
+        nil
+    end
+  end
+
+  # The principal as the PDS said it just now, where at_mcp's own read
+  # (kept for a few minutes) still says the account has none: a pair
+  # completed since is the PDS's to say.
+  @doc false
+  def principal_now(%{status: "self"} = held, %{principals: principals}) do
+    case Enum.find(principals, &(&1.pair == "complete")) do
+      %{did: did} -> %{status: "confirmed", did: did}
+      nil -> held
+    end
+  end
+
+  def principal_now(held, _agent), do: held
+
+  # The account's own login key, as a did:key, for naming it among its PLC
+  # rotation keys; nil when it can't be read.
+  defp own_key(effects) do
+    with file when is_binary(file) <- AtMcp.Effects.key_file(effects),
+         {:ok, %{"didKey" => "did:key:" <> _ = k}} <-
+           AtMcp.Spaces.Helper.call("key.public", %{keyFile: file}) do
+      k
+    else
+      _ -> nil
+    end
   end
 
   # The calls the first view offers, with their exact arguments, as data:

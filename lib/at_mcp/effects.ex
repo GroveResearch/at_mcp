@@ -197,7 +197,14 @@ defmodule AtMcp.Effects do
       session_task: nil,
       # The server notices heard this session, in memory only
       # (AtMcp.ServerNotices).
-      server_notices: %AtMcp.ServerNotices{}
+      server_notices: %AtMcp.ServerNotices{},
+      # The PDS's last answer that this agent may act, and when it came
+      # (`{answer, monotonic ms}`), held for `AtMcp.AgentState.ttl_ms/0` in
+      # memory only. nil when there is none or it was dropped.
+      agent_state: nil,
+      # Counts each drop of the held answer: an ask that began before a drop
+      # (a refusal for an agent reason, a start) is not held after it.
+      agent_state_gen: 0
     }
 
     state =
@@ -358,6 +365,28 @@ defmodule AtMcp.Effects do
     case state(effects).credentials do
       %{key_file: k} = c when is_binary(k) -> not is_binary(Map.get(c, :password))
       _ -> false
+    end
+  end
+
+  @doc """
+  Whether this agent may act now, asked fresh of its PDS
+  (`AtMcp.AgentState`): `{:ok, answer}`, `{:error, failure}`, or `:skip`
+  for an account that isn't asked about (it doesn't sign in with a login
+  key, or the network has no town agents). The answer replaces the one held.
+  """
+  def agent_state(effects) do
+    run(effects, :read, fn ->
+      with {:ok, backend, session} <- ready_session() do
+        agent_state_now(backend, session, true)
+      end
+    end)
+  end
+
+  @doc "The account's login key file, or nil when it signs in another way."
+  def key_file(effects) do
+    case state(effects).credentials do
+      %{key_file: k} when is_binary(k) -> k
+      _ -> nil
     end
   end
 
@@ -3923,6 +3952,7 @@ defmodule AtMcp.Effects do
 
     run(effects, :write, fn ->
       with {:ok, backend, session} <- ready_session(),
+           :ok <- may_act(backend, session),
            {:ok, prepared} <- prepare(prepare, backend, session) do
         case prepared do
           # Already as asked: nothing is sent and no slot is taken.
@@ -3941,6 +3971,42 @@ defmodule AtMcp.Effects do
 
   defp reserve(:counted, _backend, _session), do: reserve_write()
   defp reserve(:uncounted, backend, session), do: {:ok, backend, session}
+
+  # An agent writes only when its PDS says now that it may act
+  # (`AtMcp.AgentState`): the answer held in memory if it is fresh, else a
+  # new one. With `ok` false, or no answer, nothing is sent.
+  defp may_act(backend, session) do
+    case agent_state_now(backend, session, false) do
+      :skip -> :ok
+      {:ok, answer} -> AtMcp.AgentState.may_write(answer)
+      {:error, _} = error -> error
+    end
+  end
+
+  # `:skip` for an account that isn't asked about; `{:ok, answer}` or the
+  # failure otherwise. `fresh?` asks even when an answer is held.
+  defp agent_state_now(backend, session, fresh?) do
+    case GenServer.call(owner(), {:agent_state_due, fresh?}, :infinity) do
+      :skip ->
+        :skip
+
+      {:held, answer} ->
+        {:ok, answer}
+
+      {:ask, key_file, gen} ->
+        result =
+          if function_exported?(backend, :agent_state, 2),
+            do: backend.agent_state(session, key_file),
+            else: {:error, AtMcp.AgentState.not_asked()}
+
+        case result do
+          {:ok, answer} -> GenServer.cast(owner(), {:agent_state, answer, gen})
+          _ -> GenServer.cast(owner(), :forget_agent_state)
+        end
+
+        result
+    end
+  end
 
   defp prepare(nil, _backend, _session), do: {:ok, nil}
   # Preparation may use authenticated reads or upload image blobs. An explicit
@@ -4019,6 +4085,11 @@ defmodule AtMcp.Effects do
   defp attempt_write(backend, session, fun, counted) do
     case write_once(backend, session, fun, counted) do
       {:error, reason} = error ->
+        # Refused for one of the one check's reasons: the held answer may be
+        # out of date, so the next write asks again.
+        if AtMcp.AgentState.agent_refusal?(reason),
+          do: GenServer.cast(owner(), :forget_agent_state)
+
         if write_refused?(reason), do: error, else: {:error, {:write_outcome_unknown, reason}}
 
       result ->
@@ -4333,6 +4404,8 @@ defmodule AtMcp.Effects do
 
   def handle_cast({:started, did, how}, state) do
     bound = state.expected_did || did_of(state.backend_state)
+    # A start makes a held answer that said it was stopped out of date.
+    state = if bound == did, do: forget_agent_state(state), else: state
     key_refused = if how == :start, do: nil, else: state.key_refused
     ended = if how == :start, do: ["key_refused", "AgentStopped"], else: ["AgentStopped"]
 
@@ -4366,7 +4439,38 @@ defmodule AtMcp.Effects do
        else: {:noreply, state}
   end
 
+  # Held only when it lets writes through (`ok`, or not an agent), and only
+  # when nothing dropped the held
+  # answer since this ask began (`agent_state_gen`): an `ok` that was on its
+  # way when a write was refused for an agent reason doesn't open writes
+  # again. A refusal is never held: the next write asks again.
+  def handle_cast({:agent_state, answer, gen}, state) do
+    if gen == state.agent_state_gen and AtMcp.AgentState.lets_write?(answer),
+      do: {:noreply, %{state | agent_state: {answer, System.monotonic_time(:millisecond)}}},
+      else: {:noreply, state}
+  end
+
+  def handle_cast(:forget_agent_state, state), do: {:noreply, forget_agent_state(state)}
+
   @impl true
+  def handle_call({:agent_state_due, fresh?}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+
+    reply =
+      cond do
+        not AtMcp.AgentState.checked?(state.credentials) ->
+          :skip
+
+        not fresh? and held_fresh?(state.agent_state, now) ->
+          {:held, elem(state.agent_state, 0)}
+
+        true ->
+          {:ask, state.credentials.key_file, state.agent_state_gen}
+      end
+
+    {:reply, reply, state}
+  end
+
   def handle_call(:state, _from, state),
     do:
       {:reply, Map.put(public_state(state), :signing_in?, not is_nil(state.session_task)), state}
@@ -5072,6 +5176,12 @@ defmodule AtMcp.Effects do
   # --- state ---
 
   defp state(effects), do: GenServer.call(effects, :state)
+
+  defp forget_agent_state(state),
+    do: %{state | agent_state: nil, agent_state_gen: state.agent_state_gen + 1}
+
+  defp held_fresh?({_answer, at}, now), do: now - at < AtMcp.AgentState.ttl_ms()
+  defp held_fresh?(_held, _now), do: false
 
   defp public_state(state),
     do:

@@ -13526,6 +13526,9 @@ defmodule AtMcp.Spaces do
   # space's managing app is `<it>#town_delve_agent_space`.
   def pds_did_for_agent_space(session), do: pds_did(session)
 
+  @doc "The DID of the account's own PDS, from its cached describeServer, or an error."
+  def pds_did_of(session), do: pds_did(session)
+
   @doc false
   # The town's agent model as this account's own PDS describes it
   # (`describeServer`'s `town.delve`: `agentModel`, `agentFeatures`), read
