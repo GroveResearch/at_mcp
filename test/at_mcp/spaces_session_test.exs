@@ -10996,6 +10996,18 @@ defmodule AtMcp.SpacesSessionTest do
       assert count.("oauth.endOnce") == ends + 2
       write_fixture(ctx, %{service_auth_once_unknown: nil})
 
+      # A one-off sign-in that didn't complete sent nothing either.
+      write_fixture(ctx, %{once_login_unknown: true})
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: :fresh_login_failed, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "DWPJ-X65Z-KTP7-B6DR"])
+
+      assert m =~ "nothing was sent"
+      refute m =~ "isn't known"
+      refute_received {:agent_route, :approve_key, _}
+      write_fixture(ctx, %{once_login_unknown: nil})
+
       # Each refusal its own code; nothing changed.
       for {status, error, code} <- [
             {400, "KeyCodeMismatch", :key_code_mismatch},

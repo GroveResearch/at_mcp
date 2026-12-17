@@ -99,6 +99,8 @@ const methods = {
   // token, never the account's session (currentScope stays). A PDS that
   // withholds a method asked for, where a test says so (once_withhold).
   'oauth.loginOnce': async (p) => {
+    // A one-off sign-in that got no answer, where a test says so.
+    if (fixture().once_login_unknown) throw { class: 'indeterminate', code: 'authorize_unknown', message: 'the PDS did not answer the sign-in' }
     let scope = fixture().unexpanded_sets ? p.scope : expandSets(p.scope)
     for (const m of fixture().once_withhold ?? []) scope = scope.split(' ').filter((t) => !t.includes(`.${m}?`)).join(' ')
     n++

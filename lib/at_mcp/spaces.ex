@@ -8209,6 +8209,12 @@ defmodule AtMcp.Spaces do
       nil when detail == :service_auth_unavailable ->
         f
 
+      # A failure before approveKey was sent says so itself.
+      nil when is_binary(f.message) ->
+        if String.starts_with?(f.message, "Nothing was sent"),
+          do: f,
+          else: %{f | message: "Nothing changed: " <> f.message}
+
       nil ->
         %{f | message: "Nothing changed: " <> (f.message || "the agent's PDS refused it.")}
     end
@@ -9758,8 +9764,11 @@ defmodule AtMcp.Spaces do
 
     # The audience names the PDS's service, as the explicit rpc: scope the
     # session holds does (`scope_for/2`).
-    with {:ok, pds_did} <- pds_did(session),
-         {:ok, token} <- mint(session, pds_did, method) do
+    # A failure before the call itself (the PDS's DID unreadable, a sign-in
+    # or mint that didn't complete) sent nothing to the route: said so, so
+    # a write isn't taken as one that may have happened.
+    with {:ok, pds_did} <- unsent(pds_did(session)),
+         {:ok, token} <- unsent(mint(session, pds_did, method)) do
       if body,
         do: http(:post, "#{base}/#{method}", token, body),
         else: http(:get, "#{base}/#{method}", token, %{})
@@ -9850,6 +9859,23 @@ defmodule AtMcp.Spaces do
        )}
 
   defp mint_unsent(result, _method), do: result
+
+  defp unsent({:error, %Failure{kind: :indeterminate} = f}) do
+    said = f.message || "no answer"
+
+    {:error,
+     %{
+       f
+       | kind: :refused,
+         message:
+           if(said =~ ~r/nothing was sent/i,
+             do: said,
+             else: "Nothing was sent: #{said} Trying again is safe."
+           )
+     }}
+  end
+
+  defp unsent(result), do: result
 
   defp route_not_held(did, method) do
     case AtMcp.Spaces.RouteHold.check(did, method) do
