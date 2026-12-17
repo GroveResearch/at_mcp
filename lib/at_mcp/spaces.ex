@@ -9379,8 +9379,6 @@ defmodule AtMcp.Spaces do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
          {:ok, answer} <- agent_call(session, names, "revokeSessions", %{"did" => agent}) do
-      # The PDS sets its password to one nobody knows: the kept one is stale.
-      AtMcp.Spaces.AgentRevocations.mark(Session.did(session), agent)
       answer = if is_map(answer), do: answer, else: %{}
 
       # What may outlive the revoke, as the PDS says it (stateless tokens,
