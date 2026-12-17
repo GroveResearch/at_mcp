@@ -1157,31 +1157,44 @@ defmodule AtMcp.AccountSetup do
   # agent it was for): presented or saved only for that agent, and its
   # record then goes, as this release keeps none. For another agent it is
   # refused until --cancel deletes it.
+  #
+  # A record with no key beside it (that run made none) binds nothing, and
+  # goes.
   defp earlier_key_request(id, did) do
     meta = key_request_file(id) <> ".did"
 
-    case File.read(meta) do
-      {:error, :enoent} ->
+    cond do
+      not File.exists?(meta) ->
         :ok
 
-      {:ok, body} ->
-        case String.trim(body) do
-          ^did ->
-            _ = File.rm(meta)
-            :ok
+      not File.exists?(key_request_file(id)) ->
+        _ = File.rm(meta)
+        :ok
 
-          other ->
-            {:error, {:key_request_earlier_for, id, other, did}}
+      true ->
+        case File.read(meta) do
+          {:ok, body} ->
+            case String.trim(body) do
+              ^did ->
+                _ = File.rm(meta)
+                :ok
+
+              other ->
+                {:error, {:key_request_earlier_for, id, other, did}}
+            end
+
+          {:error, _} ->
+            {:error, {:key_request_earlier_for, id, "an unknown agent", did}}
         end
-
-      {:error, _} ->
-        {:error, {:key_request_earlier_for, id, "an unknown agent", did}}
     end
   end
 
   # One request-key run per NAME at a time: two at once would each make a
   # key at the same path, and --resume could save one the other just
-  # presented.
+  # presented. The lock file stays after a resume or cancel (empty, 0600),
+  # as join's does: a run that opened it before an unlink would lock the
+  # old file while the next run locked a new one at the same path, and
+  # both would go ahead.
   defp with_key_request_lock(id, fun) do
     lock = key_request_file(id) <> ".lock"
     File.mkdir_p(Path.dirname(lock))

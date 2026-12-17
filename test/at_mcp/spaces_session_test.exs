@@ -10980,6 +10980,22 @@ defmodule AtMcp.SpacesSessionTest do
       assert count.("oauth.endOnce") == ends + 1
       write_fixture(ctx, %{service_auth_once_refused: nil})
 
+      # A mint whose outcome is unknown sent nothing to approveKey: said as
+      # nothing sent, not as a key that may be installed.
+      write_fixture(ctx, %{service_auth_once_unknown: true})
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :refused,
+                detail: :service_auth_unavailable,
+                message: "Nothing was sent: " <> _
+              }} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "DWPJ-X65Z-KTP7-B6DR"])
+
+      refute_received {:agent_route, :approve_key, _}
+      assert count.("oauth.endOnce") == ends + 2
+      write_fixture(ctx, %{service_auth_once_unknown: nil})
+
       # Each refusal its own code; nothing changed.
       for {status, error, code} <- [
             {400, "KeyCodeMismatch", :key_code_mismatch},

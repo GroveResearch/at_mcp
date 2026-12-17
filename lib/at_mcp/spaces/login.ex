@@ -226,8 +226,8 @@ defmodule AtMcp.Spaces.Login do
 
   With `bind_login_key: true`, the session's DPoP key is the login key
   itself, so the PDS takes it as the account's own key session (approveKey's
-  service auth needs one). Its credentials then carry only the key's public
-  part: mint with `service_auth_once/3`, never as a session here.
+  service auth needs one). Its credentials then carry the access token and only
+  the key's public part: mint with `service_auth_once/3`, never as a session here.
   """
   def once(did, extra, opts \\ []) when is_binary(extra) do
     case relogin_for(did) do
@@ -263,8 +263,8 @@ defmodule AtMcp.Spaces.Login do
   @doc """
   Service auth for `lxm` at `aud`, minted by the helper with the one-off
   session `handle`. For a session bound to the login key
-  (`once(did, extra, bind_login_key: true)`), whose credentials carry only
-  the key's public part: its DPoP proofs are signed in the helper, which
+  (`once(did, extra, bind_login_key: true)`), whose credentials carry the
+  access token and only the key's public part: its DPoP proofs are signed in the helper, which
   alone holds the login key.
   """
   def service_auth_once(handle, aud, lxm)

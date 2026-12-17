@@ -513,6 +513,14 @@ defmodule AtMcp.KeyRequestTest do
     refute File.exists?(ctx.pending)
     refute File.exists?(meta)
 
+    # A record with no key beside it (that run made none) binds nothing:
+    # it goes, and a new key is presented.
+    File.write!(meta, "did:plc:otheragentxxxxxxxxxxxxx")
+    assert {:ok, %{status: "pendingApproval"}} = cli(ctx, ["request-key", "scout"])
+    assert_received {:posted, _, %{"agent" => @agent}}
+    refute File.exists?(meta)
+    File.rm!(ctx.pending)
+
     # Filed for this agent: presented, and the record goes.
     File.write!(ctx.pending, ~s({"kept":"key"}))
     File.write!(meta, @agent <> "\n")

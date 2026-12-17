@@ -111,6 +111,7 @@ const methods = {
   'oauth.serviceAuthOnce': (p) => {
     const refusal = fixture().service_auth_once_refused
     if (refusal) throw { class: 'refused', code: 'service_auth_refused', status: 400, message: `Home PDS service-token issuance failed: ${refusal}` }
+    if (fixture().service_auth_once_unknown) throw { class: 'indeterminate', code: 'service_auth_unknown', status: 503, message: 'Home PDS service-token issuance failed: HTTP 503' }
     return { token: `once.${p.handle}.${p.lxm.split('.').pop()}` }
   },
   'oauth.endOnce': (p) => ({ ended: true }),

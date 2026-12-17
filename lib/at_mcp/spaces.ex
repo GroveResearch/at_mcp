@@ -8206,6 +8206,9 @@ defmodule AtMcp.Spaces do
       {code, message} ->
         principal_refusal(f, code, "Nothing changed: " <> message)
 
+      nil when detail == :service_auth_unavailable ->
+        f
+
       nil ->
         %{f | message: "Nothing changed: " <> (f.message || "the agent's PDS refused it.")}
     end
@@ -9808,12 +9811,14 @@ defmodule AtMcp.Spaces do
             if holds_method?(%{scope: creds["scope"]}, method) do
               AtMcp.Spaces.RouteHold.clear(did, method)
 
-              if bound,
+              if(bound,
                 do: AtMcp.Spaces.Login.service_auth_once(creds["handle"], aud, method),
                 else:
                   creds
                   |> AtMcp.Spaces.Login.session(Session.handle(session))
                   |> AtMcp.ATProto.ServiceAuth.issue_for(aud, method)
+              )
+              |> mint_unsent(method)
             else
               AtMcp.Spaces.RouteHold.hold(did, method)
               routes_not_granted(method)
@@ -9830,6 +9835,21 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # A mint whose outcome is unknown sent nothing to the route itself: said
+  # as nothing sent, so a write that needed it isn't taken as one that may
+  # have happened (an approveKey never sent isn't "maybe installed").
+  defp mint_unsent({:error, %Failure{kind: :indeterminate} = f}, method),
+    do:
+      {:error,
+       Failure.new(:refused,
+         status: f.status,
+         detail: :service_auth_unavailable,
+         message:
+           "Nothing was sent: the service token for #{method} couldn't be minted now (#{failure_text(f)}). Try again shortly."
+       )}
+
+  defp mint_unsent(result, _method), do: result
 
   defp route_not_held(did, method) do
     case AtMcp.Spaces.RouteHold.check(did, method) do
