@@ -9436,6 +9436,19 @@ defmodule AtMcp.Spaces do
   # gives `naming_me: nil` and a note; more pages than at_mcp reads, or a
   # candidate whose identity can't be read now, gives the list with a note.
   @naming_me_pages 4
+  @naming_me_checks 50
+
+  defp naming_checked(session, me, c) do
+    case resolve_did_doc(session, c.did) do
+      {:ok, doc} ->
+        if ("https://ident.link/agent-of/" <> me) in List.wrap(doc["alsoKnownAs"]),
+          do: {:names, c},
+          else: :not_now
+
+      _ ->
+        :unreadable
+    end
+  end
 
   defp naming_me(session, me, listed) do
     case naming_me_pages(session, nil, @naming_me_pages, []) do
@@ -9487,6 +9500,7 @@ defmodule AtMcp.Spaces do
           author = n["author"] || %{},
           agent = record["agent"] || author["did"],
           is_binary(agent),
+          String.starts_with?(agent, "did:"),
           record["principal"] in [nil, me],
           not MapSet.member?(listed, agent) do
         # The author's handle only when the author is the agent named.
@@ -9498,26 +9512,34 @@ defmodule AtMcp.Spaces do
       end
       |> Enum.group_by(& &1.did)
       |> Enum.map(fn {_did, [first | _] = same} ->
-        # Since the AppView first saw the naming.
+        # Since the AppView first saw the naming; a handle any of them gives.
         %{
           first
-          | since:
+          | handle: Enum.find_value(same, & &1.handle),
+            since:
               same |> Enum.map(& &1.since) |> Enum.filter(&is_binary/1) |> Enum.min(fn -> nil end)
         }
       end)
 
-    checked =
-      for c <- candidates do
-        case resolve_did_doc(session, c.did) do
-          {:ok, doc} ->
-            if ("https://ident.link/agent-of/" <> me) in List.wrap(doc["alsoKnownAs"]),
-              do: {:names, c},
-              else: :not_now
+    # At most @naming_me_checks identities, a few at a time, each given
+    # 12 s: a did:web that hangs can't hold the whole listing up (code
+    # review of at_mcp#573). One not checked in time, or past the cap, is
+    # left out and counted as not checked now.
+    {to_check, unchecked} = Enum.split(candidates, @naming_me_checks)
 
-          _ ->
-            :unreadable
-        end
-      end
+    checked =
+      to_check
+      |> Task.async_stream(&naming_checked(session, me, &1),
+        max_concurrency: 8,
+        timeout: 12_000,
+        on_timeout: :kill_task,
+        ordered: true
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, _} -> :unreadable
+      end)
+      |> Kernel.++(Enum.map(unchecked, fn _ -> :unreadable end))
 
     naming = for {:names, c} <- checked, do: c
     unreadable = Enum.count(checked, &(&1 == :unreadable))
@@ -9530,7 +9552,7 @@ defmodule AtMcp.Spaces do
         ),
         if(unreadable > 0,
           do:
-            "#{unreadable} account(s) the AppView says name this one couldn't be checked now (their identity didn't answer), so aren't listed; try again shortly."
+            "#{unreadable} account(s) the AppView says name this one couldn't be checked now (their identity didn't answer in time, or more than #{@naming_me_checks} were waiting), so aren't listed; try again shortly."
         )
       ]
       |> Enum.reject(&is_nil/1)

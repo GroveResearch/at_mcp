@@ -10568,6 +10568,30 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(failed))) =~
                "couldn't be read now"
 
+      # More than it checks: the first 50, and the rest said as not checked.
+      many =
+        for i <- 1..51 do
+          <<a, b>> = <<?a + div(i, 26), ?a + rem(i, 26)>>
+          "did:plc:many" <> <<a, b>> <> String.duplicate("x", 18)
+        end
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, Map.new(many, &{&1, [me]}))
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_notifications,
+        Enum.map(many, &request.(&1, me, nil)) ++
+          [%{request.(waiting, me, nil) | record: %{agent: "waiting.test", principal: me}}]
+      )
+
+      assert {:ok, %{naming_me: checked, naming_me_note: note}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      # Not a DID (a handle in the record): never listed.
+      assert length(checked) == 50
+      assert note =~ "1 account(s)"
+      assert note =~ "more than 50 were waiting"
+
       # None waiting: nothing said about them.
       Application.put_env(:at_mcp, :spaces_session_test_notifications, [])
 
