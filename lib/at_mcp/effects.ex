@@ -194,7 +194,10 @@ defmodule AtMcp.Effects do
       writes: :queue.new(),
       write: nil,
       # The one login or refresh in progress, with everyone waiting for it.
-      session_task: nil
+      session_task: nil,
+      # The server notices heard this session, in memory only
+      # (AtMcp.ServerNotices).
+      server_notices: %AtMcp.ServerNotices{}
     }
 
     state =
@@ -4146,12 +4149,17 @@ defmodule AtMcp.Effects do
     ready_check? = Keyword.get(opts, :ready_check, true)
     fun = if ready_check?, do: fn -> with :ok <- account_ready(), do: fun.() end, else: fun
 
+    # The server notices this call's requests get go to the processes that
+    # asked for it (AtMcp.ServerNotices).
+    listeners = [self() | Process.get(:"$callers", [])]
+    noticed = fn -> AtMcp.ServerNotices.in_call(owner(), listeners, fun) end
+
     case Process.get(@call) do
       %{owner: owner} when is_pid(owner) ->
-        if GenServer.whereis(effects) == owner, do: fun.(), else: call(effects, lane, fun)
+        if GenServer.whereis(effects) == owner, do: fun.(), else: call(effects, lane, noticed)
 
       _ ->
-        call(effects, lane, fun)
+        call(effects, lane, noticed)
     end
   end
 
@@ -4359,6 +4367,30 @@ defmodule AtMcp.Effects do
   def handle_call(:state, _from, state),
     do:
       {:reply, Map.put(public_state(state), :signing_in?, not is_nil(state.session_task)), state}
+
+  def handle_call({:server_notice, listeners, notice}, _from, state) do
+    if AtMcp.ServerNotices.own_server?(notice, state.backend_state),
+      do:
+        {:reply, :ok,
+         %{
+           state
+           | server_notices: AtMcp.ServerNotices.note(state.server_notices, listeners, notice)
+         }},
+      else: {:reply, :ok, state}
+  end
+
+  def handle_call({:take_server_notices, pid}, _from, state) do
+    {sentences, notices} = AtMcp.ServerNotices.show(state.server_notices, pid)
+    {:reply, sentences, %{state | server_notices: notices}}
+  end
+
+  def handle_call({:drop_server_notices, pid}, _from, state),
+    do:
+      {:reply, :ok,
+       %{state | server_notices: AtMcp.ServerNotices.forget(state.server_notices, pid)}}
+
+  def handle_call(:server_notices, _from, state),
+    do: {:reply, AtMcp.ServerNotices.in_force(state.server_notices), state}
 
   def handle_call({:run, lane, fun, id, deadline_at}, {caller, _} = from, state) do
     timer = Process.send_after(self(), {@call, :deadline, id}, deadline_at, abs: true)

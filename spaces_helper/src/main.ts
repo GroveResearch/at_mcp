@@ -18,6 +18,7 @@ import { signTos } from './terms.ts'
 import { logged } from './requestlog.ts'
 import { classify } from './classify.ts'
 import { guardedFetch } from './guard.ts'
+import { NoticeHeard, noticed, type Notice } from './notices.ts'
 
 export const PROTOCOL = 1
 export const HELPER_VERSION = '0.1.0'
@@ -35,6 +36,8 @@ type Init = {
   signInBudget?: { max?: number; windowMs?: number; dayMax?: number }
   /** A file each request is logged to, one JSON line each (requestlog.ts). */
   requestLog?: string
+  /** The headers a server's notice comes in, named by at_mcp (notices.ts). */
+  noticeHeaders?: string[]
 }
 
 type Handler = (params: Record<string, any>) => Promise<unknown>
@@ -66,7 +69,11 @@ export class Helper {
       if (init?.redirect) pass.redirect = init.redirect
       const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
       if (dispatcher) pass.dispatcher = dispatcher
-      const sent = this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined)
+      const sent = noticed(
+        req.url,
+        this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined),
+        config.noticeHeaders ?? [],
+      )
       return config.requestLog ? logged(config.requestLog, req, sent) : sent
     }
     this.fetch = fetch
@@ -204,11 +211,16 @@ export class Helper {
     if (!handler) {
       return JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: `unknown method ${method}` } })
     }
+    // The notices this call's requests get go back with its answer
+    // (notices.ts), whichever way it ends.
+    const notices: Notice[] = []
+    const withNotices = (answer: Record<string, unknown>) =>
+      JSON.stringify(notices.length ? { ...answer, notices } : answer)
     try {
-      const result = await handler(params)
-      return JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null })
+      const result = await NoticeHeard.run(notices, () => handler(params))
+      return withNotices({ jsonrpc: '2.0', id, result: result ?? null })
     } catch (err) {
-      return JSON.stringify({ jsonrpc: '2.0', id, error: classify(err) })
+      return withNotices({ jsonrpc: '2.0', id, error: classify(err) })
     }
   }
 }

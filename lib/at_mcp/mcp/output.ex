@@ -102,6 +102,25 @@ defmodule AtMcp.MCP.Output do
 
   def sign_in_notice(result, _name, _state), do: result
 
+  @doc """
+  Appends the server notices this tool call got and the session hasn't
+  shown yet, one text item each (`AtMcp.ServerNotices`).
+  """
+  def server_notices({:ok, response, state} = result, effects) when is_map(response) do
+    case AtMcp.ServerNotices.take(effects) do
+      [] ->
+        result
+
+      sentences ->
+        content =
+          Map.get(response, :content, []) ++ for(s <- sentences, do: %{type: "text", text: s})
+
+        {:ok, Map.put(response, :content, content), state}
+    end
+  end
+
+  def server_notices(result, _effects), do: result
+
   @doc "The writes (and status tools) whose text stays their JSON."
   def json_text_writes, do: @json_text_writes
 

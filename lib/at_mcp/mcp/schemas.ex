@@ -2827,6 +2827,12 @@ defmodule AtMcp.MCP.Schemas do
         "notifications" => any_object(),
         "invites" => any_object(),
         "groups" => any_object(),
+        "server_notices" => %{
+          "type" => ["array", "null"],
+          "description" =>
+            "What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past",
+          "items" => AtMcp.ServerNotice.schema()
+        },
         "outgoing_requests" =>
           Map.put(
             any_object(),

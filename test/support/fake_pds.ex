@@ -5,7 +5,7 @@ defmodule AtMcp.Test.FakePDS do
 
   `start/1` takes the records the repository holds, as
   `%{"at://repo/collection/rkey" => value}`, and `answers`, a map from an XRPC
-  method to `{status, body}` that replaces the default answer, or to a list of
+  method to `{status, body}` (or `{status, body, headers}`) that replaces the default answer, or to a list of
   them answered in turn, the last one repeating. `getRecord`
   answers from the records, and 400 `RecordNotFound` for one it does not hold.
   Records are kept under DID-form addresses; `getRecord` named by a handle in
@@ -127,7 +127,7 @@ defmodule AtMcp.Test.FakePDS do
 
     Agent.update(state, &%{&1 | calls: &1.calls ++ [call]})
 
-    {status, answer} =
+    answered =
       case Agent.get(state, &Map.fetch(&1.answers, method)) do
         {:ok, [answer]} ->
           answer
@@ -147,7 +147,15 @@ defmodule AtMcp.Test.FakePDS do
           Agent.get_and_update(state, &answer(method, call, &1))
       end
 
-    conn
+    # `{status, body, headers}` adds response headers (a server's notice).
+    {status, answer, headers} =
+      case answered do
+        {status, answer} -> {status, answer, []}
+        {_, _, _} = with_headers -> with_headers
+      end
+
+    headers
+    |> Enum.reduce(conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
     |> put_resp_content_type("application/json")
     |> send_resp(status, Jason.encode!(answer))
   end
