@@ -172,7 +172,8 @@ defmodule AtMcp.KeyRequestTest do
     assert File.read!(ctx.pending) == ~s({"kept":"key"})
   end
 
-  test "each of presentKey's refusals has its own code and words; nothing held", ctx do
+  test "each of presentKey's refusals has its own code and words; this run changed nothing",
+       ctx do
     cases = [
       {400, "AccountNotFound", :refused, :account_not_found, "doesn't host the agent"},
       {400, "NotAnAgent", :refused, :not_an_agent, "name_principal"},
@@ -181,8 +182,8 @@ defmodule AtMcp.KeyRequestTest do
       {501, "MethodNotImplemented", :refused, :key_requests_not_served,
        "doesn't take presented keys yet"},
       {404, nil, :refused, :key_requests_not_served, "doesn't take presented keys yet"},
-      {429, "RateLimitExceeded", :indeterminate, :key_request_rate_limited, "limiting"},
-      {429, nil, :indeterminate, :key_request_rate_limited, "limiting"}
+      {429, "RateLimitExceeded", :refused, :key_request_rate_limited, "limiting"},
+      {429, nil, :refused, :key_request_rate_limited, "limiting"}
     ]
 
     for {status, name, kind, code, said} <- cases do
@@ -192,7 +193,8 @@ defmodule AtMcp.KeyRequestTest do
                present(ctx, refusing(status, body)),
              inspect(name)
 
-      assert text =~ "Nothing is held", inspect(name)
+      assert text =~ "This run changed nothing at the PDS", inspect(name)
+      assert text =~ "a key presented earlier stays held", inspect(name)
       assert text =~ said, inspect(name)
     end
   end
@@ -486,6 +488,37 @@ defmodule AtMcp.KeyRequestTest do
     assert result.message =~ "paused"
     assert File.read!(ctx.old_key) == ~s({"new":"key"})
     refute File.exists?(ctx.pending)
+  end
+
+  # An earlier release kept `request-key-NAME.json.did`, the agent its key
+  # was filed for: that key is presented or saved only for that agent, the
+  # record then goes, and --cancel deletes both.
+  test "a key an earlier release filed for another agent is refused until --cancel; one for this agent loses its record",
+       ctx do
+    meta = ctx.pending <> ".did"
+    File.write!(ctx.pending, ~s({"kept":"key"}))
+    File.write!(meta, "did:plc:otheragentxxxxxxxxxxxxx")
+
+    for args <- [["request-key", "scout"], ["request-key", "scout", "--resume"]] do
+      assert {:error,
+              {:key_request_earlier_for, "scout", "did:plc:otheragentxxxxxxxxxxxxx", @agent}} =
+               cli(ctx, args),
+             inspect(args)
+    end
+
+    refute_received {:posted, _, _}
+    assert File.read!(ctx.pending) == ~s({"kept":"key"})
+
+    assert {:ok, %{status: "cancelled"}} = cli(ctx, ["request-key", "scout", "--cancel"])
+    refute File.exists?(ctx.pending)
+    refute File.exists?(meta)
+
+    # Filed for this agent: presented, and the record goes.
+    File.write!(ctx.pending, ~s({"kept":"key"}))
+    File.write!(meta, @agent <> "\n")
+    assert {:ok, %{status: "pendingApproval"}} = cli(ctx, ["request-key", "scout"])
+    assert_received {:posted, _, %{"agent" => @agent}}
+    refute File.exists?(meta)
   end
 
   test "--resume with no key here, and --cancel, each say plainly what they found", ctx do

@@ -110,7 +110,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `approve_app_sign_in` | full |  | manage | Let an app sign in as this account with exactly what preview_app_sign_in showed for the same url, signed with this account's login key; or turn it down with deny true. |
 | `approve_group_app` | full |  | manage | Let an app sign in as a group you are in, with what your roles there allow, or with deny true turn it away. |
 | `approve_join_request` | full |  | manage | Admit someone who asked to join a group you run, as a member. |
-| `approve_key` | full |  | manage | Approve a new login key one of this account's agents (or an agent below them) presented, as the app's Approve key does, with the key code (XXXX-XXXX-XXXX-XXXX) its operator gave you by another channel. |
+| `approve_key` | full |  | manage | Approve a new login key one of this account's agents (or an agent below them) presented, as the app's Approve key does, with the key code (XXXX-XXXX-XXXX-XXXX) its operator gave you outside atproto. |
 | `approve_request` | full |  | manage | Retired: removed after 2027-03-16. |
 | `block` | default |  | manage | Block an actor by handle or DID. |
 | `block_list` | full |  | manage | Block every account on a moderation list, as the app's Block list does. |

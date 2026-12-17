@@ -223,15 +223,25 @@ defmodule AtMcp.Spaces.Login do
   such as deleteAgent): kept only in the helper's memory, never over the
   account's saved session, for one use. Its credentials carry `"handle"`,
   which `end_once/1` revokes it by.
+
+  With `bind_login_key: true`, the session's DPoP key is the login key
+  itself, so the PDS takes it as the account's own key session (approveKey's
+  service auth needs one). Its credentials then carry only the key's public
+  part: mint with `service_auth_once/3`, never as a session here.
   """
-  def once(did, extra) when is_binary(extra) do
+  def once(did, extra, opts \\ []) when is_binary(extra) do
     case relogin_for(did) do
       nil ->
         {:error,
          Failure.new(:refused, detail: :no_login_key, message: "No login key for #{did}.")}
 
       relogin ->
-        case Helper.call("oauth.loginOnce", %{relogin | scope: relogin.scope <> " " <> extra}) do
+        params =
+          relogin
+          |> Map.put(:scope, relogin.scope <> " " <> extra)
+          |> Map.put(:bindLoginKey, Keyword.get(opts, :bind_login_key, false))
+
+        case Helper.call("oauth.loginOnce", params) do
           {:ok, %{"did" => ^did} = creds} ->
             {:ok, creds}
 
@@ -247,6 +257,22 @@ defmodule AtMcp.Spaces.Login do
           {:error, _} = error ->
             error
         end
+    end
+  end
+
+  @doc """
+  Service auth for `lxm` at `aud`, minted by the helper with the one-off
+  session `handle`. For a session bound to the login key
+  (`once(did, extra, bind_login_key: true)`), whose credentials carry only
+  the key's public part: its DPoP proofs are signed in the helper, which
+  alone holds the login key.
+  """
+  def service_auth_once(handle, aud, lxm)
+      when is_binary(handle) and is_binary(aud) and is_binary(lxm) do
+    case Helper.call("oauth.serviceAuthOnce", %{handle: handle, aud: aud, lxm: lxm}) do
+      {:ok, %{"token" => token}} when is_binary(token) -> {:ok, token}
+      {:ok, _} -> {:error, Failure.new(:indeterminate, detail: :spaces_helper_unreadable)}
+      {:error, _} = error -> error
     end
   end
 

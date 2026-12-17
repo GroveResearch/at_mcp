@@ -20,7 +20,8 @@ itself.
   - `request-key NAME --resume` signs in with the key once it is approved.
   - Nothing is kept here but the new key file (`request-key-NAME.json` in the keys folder), so a retry presents the same key.
   - `--code`, `--code-stdin` and `--principal` refuse, naming the new steps.
-- **`approve_key`:** a principal, or anyone above them, approves a presented key by its code (`town.delve.agent.approveKey`). It signs in once with the account's login key and ends that session at once. An account without a login key here approves in the app. Approving lifts no stop.
+  - A key an earlier release kept for another agent (its `.did` record names it) is refused until `request-key NAME --cancel`.
+- **`approve_key`:** a principal, or anyone above them, approves a presented key by its code (`town.delve.agent.approveKey`). It signs in once with the account's login key, bound to that key as the PDS requires, mints the service token inside the Spaces helper so the key never leaves it, and ends that session at once. An account without a login key here approves in the app. Approving lifts no stop.
 - **`replace_key` gives no code.** Its next steps are `request-key NAME`, `approve_key`, then `start_agent`.
 - **Retired** (they refuse with `tool_retired` until 2027-03-16):
   - `approve_request`: use `approve_key` for a new key.

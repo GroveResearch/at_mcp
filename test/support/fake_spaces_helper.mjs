@@ -102,7 +102,16 @@ const methods = {
     let scope = fixture().unexpanded_sets ? p.scope : expandSets(p.scope)
     for (const m of fixture().once_withhold ?? []) scope = scope.split(' ').filter((t) => !t.includes(`.${m}?`)).join(' ')
     n++
-    return { ...creds(), handle: `once-${n}`, accessToken: `once-tok-${n}`, scope }
+    // Bound to the login key (approve_key's): only the key's public part.
+    const { d, ...publicJwk } = dpopJwk
+    return { ...creds(), handle: `once-${n}`, accessToken: `once-tok-${n}`, scope, ...(p.bindLoginKey ? { dpopJwk: publicJwk } : {}) }
+  },
+  // Service auth minted in the helper with a one-off session bound to the
+  // login key; a refusal where a test says so (service_auth_once_refused).
+  'oauth.serviceAuthOnce': (p) => {
+    const refusal = fixture().service_auth_once_refused
+    if (refusal) throw { class: 'refused', code: 'service_auth_refused', status: 400, message: `Home PDS service-token issuance failed: ${refusal}` }
+    return { token: `once.${p.handle}.${p.lxm.split('.').pop()}` }
   },
   'oauth.endOnce': (p) => ({ ended: true }),
   // This account's own session, and those of the DIDs a test says this

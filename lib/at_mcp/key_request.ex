@@ -199,8 +199,11 @@ defmodule AtMcp.KeyRequest do
     "#{scheme}://#{host}" <> if(port in [nil, 80, 443], do: "", else: ":#{port}")
   end
 
-  # presentKey's refusals, each with what would change it. Nothing is held
-  # on any of them.
+  # presentKey's refusals, each with what would change it. None changed
+  # anything at the PDS; a key presented by an earlier run stays held until
+  # its 24 hours end, so the message doesn't say nothing is held.
+  @unchanged "This run changed nothing at the PDS (a key presented earlier stays held until its 24 hours end): "
+
   defp refusal(reason, key_file) do
     f = to_failure(reason)
     name = if f.detail, do: f.detail |> to_string() |> Macro.camelize()
@@ -217,11 +220,8 @@ defmodule AtMcp.KeyRequest do
       nil ->
         f
 
-      {kind, code, message} ->
-        %{f | kind: kind, detail: code, message: message}
-
       {code, message} ->
-        %{f | kind: :refused, detail: code, message: "Nothing is held: " <> message}
+        %{f | kind: :refused, detail: code, message: @unchanged <> message}
     end
   end
 
@@ -261,8 +261,8 @@ defmodule AtMcp.KeyRequest do
 
   defp said(name, status, _) when name in ["RateLimitExceeded"] or status == 429,
     do:
-      {:indeterminate, :key_request_rate_limited,
-       "Nothing is held: the PDS is limiting these requests from this address now. Try again later; the same key is used."}
+      {:key_request_rate_limited,
+       "the PDS is limiting these requests from this address now. Try again later; the same key is used."}
 
   defp said(name, status, _)
        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],

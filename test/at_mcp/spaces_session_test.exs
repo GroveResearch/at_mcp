@@ -10011,6 +10011,11 @@ defmodule AtMcp.SpacesSessionTest do
         {:agent_route, :approve_key, conn.body_params}
       )
 
+      send(
+        Application.fetch_env!(:at_mcp, :spaces_session_test_owner),
+        {:approve_key_auth, Plug.Conn.get_req_header(conn, "authorization")}
+      )
+
       case Application.get_env(:at_mcp, :spaces_session_test_approve_key, %{status: "approved"}) do
         {status, error} ->
           conn
@@ -10911,7 +10916,14 @@ defmodule AtMcp.SpacesSessionTest do
       count = fn m -> Enum.count(calls(ctx.log), &(&1["method"] == m)) end
       logins = count.("oauth.login")
       on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_approve_key) end)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_extra) end)
       agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      # Stopped by this account's replace_key, as the PDS lists it after.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{
+        stoppedBy: [%{stopper: "replaceKey:#{me}", at: "2026-12-16T22:23:41.000Z"}]
+      })
 
       assert {:ok, r} =
                AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "dwpj x65z-ktp7 b6dr"])
@@ -10922,26 +10934,51 @@ defmodule AtMcp.SpacesSessionTest do
       assert map_size(body) == 2
       assert r.approved == true
       assert r.next =~ "request-key NAME --resume"
+      assert r.state == "stopped"
+      assert [%{stopper: "replaceKey:" <> _, kind: "replace_key"}] = r.stopped_by
+      assert r.next =~ "still stopped" and r.next =~ "start_agent"
 
-      if r.state == "stopped",
-        do: assert(r.next =~ "start_agent"),
-        else: refute(r.next =~ "still stopped")
-
-      # One one-off sign-in, asking for approveKey by name for this
-      # account's PDS, ended; the account's own session untouched.
+      # One one-off sign-in bound to the login key, asking for approveKey by
+      # name for this account's PDS, ended; the account's own session
+      # untouched.
       assert [once] = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.loginOnce"))
       aud = URI.encode_www_form("did:web:pds.test#atproto_pds")
       assert once["params"]["scope"] =~ "rpc:town.delve.agent.approveKey?aud=#{aud}"
+      assert once["params"]["bindLoginKey"] == true
       assert count.("oauth.endOnce") == 1
       assert count.("oauth.login") == logins
 
-      minted =
-        for {:request, _, url, auth, _} <- receive_requests_with_auth(),
-            url =~ "com.atproto.server.getServiceAuth",
-            URI.decode_query(URI.parse(url).query || "")["lxm"] == "town.delve.agent.approveKey",
-            do: auth
+      # Its service auth minted in the helper with that session (which alone
+      # holds the login key), never here, and sent with approveKey.
+      assert [%{"params" => %{"handle" => "once-" <> _ = handle} = minted}] =
+               Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.serviceAuthOnce"))
 
-      assert ["DPoP once-tok-" <> _] = minted
+      assert minted["lxm"] == "town.delve.agent.approveKey"
+      assert minted["aud"] == "did:web:pds.test#atproto_pds"
+      requests = receive_requests_with_auth()
+
+      refute Enum.any?(requests, fn {:request, _, url, _, _} ->
+               url =~ "getServiceAuth" and url =~ "approveKey"
+             end)
+
+      bearer = "Bearer once.#{handle}.approveKey"
+      assert_received {:approve_key_auth, [^bearer]}
+
+      # The mint refused (the PDS mints only for an own key session): the
+      # PDS's words, nothing sent, the session still ended.
+      ends = count.("oauth.endOnce")
+
+      write_fixture(ctx, %{
+        service_auth_once_refused: "Only Delvetown itself, or this account's own key, can mint"
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, message: m}} =
+               AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "DWPJ-X65Z-KTP7-B6DR"])
+
+      assert m =~ "Only Delvetown itself"
+      refute_received {:agent_route, :approve_key, _}
+      assert count.("oauth.endOnce") == ends + 1
+      write_fixture(ctx, %{service_auth_once_refused: nil})
 
       # Each refusal its own code; nothing changed.
       for {status, error, code} <- [

@@ -131,7 +131,9 @@ defmodule AtMcp.ToolSetTest do
   # and replace_key's shorter steps; full set only: 151,063.
   # 2026-12-16: +150 for get_my_agents naming the accounts that name this
   # one and aren't endorsed yet (naming_me); full set only: 151,700.
-  @full_bound 151_800
+  # 2026-12-17: +100 for approve_key's warning that a code arriving in any
+  # atproto message proves nothing (security review of at_mcp#572): 151,336.
+  @full_bound 151_400
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

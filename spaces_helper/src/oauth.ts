@@ -21,9 +21,10 @@ import {
 } from '@atproto/oauth-client-node'
 import { buildAtprotoLoopbackClientId } from '@atproto/oauth-types'
 import { JoseKey } from '@atproto/jwk-jose'
+import type { JWK } from 'jose'
 import { createHash, randomBytes } from 'node:crypto'
 import { authRefused, HelperError, indeterminate, refused, unreached } from './errors.ts'
-import { dpopProof, loadKey, type LoginKey, sessionKey, wmToken } from './keys.ts'
+import { dpopProof, loadKey, type LoginKey, publicPart, sessionKey, wmToken } from './keys.ts'
 import { FileStore, MemoryStore } from './store.ts'
 import { SignInBudget } from './signin_budget.ts'
 import type { Log } from './log.ts'
@@ -371,7 +372,7 @@ export class OAuthSessions {
   // One-off sessions (`loginOnce`), by handle: kept in memory only, never
   // in the shared session file, and revoked at their server by `endOnce`
   // or after ONCE_MS, whichever comes first.
-  #once = new Map<string, { did: string; server: OAuthSession['server']; tokens: (string | undefined)[]; timer: NodeJS.Timeout }>()
+  #once = new Map<string, { did: string; server: OAuthSession['server']; session: OAuthSession; serviceUrl: string; tokens: (string | undefined)[]; timer: NodeJS.Timeout }>()
 
   /**
    * A sign-in with the account's key for `scope` that replaces nothing: its
@@ -380,36 +381,70 @@ export class OAuthSessions {
    * doesn't hold, such as deleteAgent), and is revoked by `endOnce`, or
    * after ONCE_MS. Answers its credentials and a handle.
    *
-   * Its DPoP key is the login key itself, so its token's `jkt` is the
-   * login key's: the PDS mints service auth for approveKey (a hand-over
-   * of the agent's account) only from a first-party session or such an
-   * own key session, where every request proves the login key, not just
-   * the sign-in. The account's saved session keeps a DPoP key of its own.
+   * With `bindLoginKey`, its DPoP key is the login key itself, so its
+   * token's `jkt` is the login key's: the PDS mints approveKey's service
+   * auth (a hand-over of an agent's account) only from a first-party
+   * session or such an own key session, where every request proves the
+   * login key, not just the sign-in. Its credentials then carry only the
+   * key's public part, and its service auth is minted here
+   * (`serviceAuthOnce`): the login key never leaves the helper.
    */
-  async loginOnce({ account, keyFile, scope, priority = false }: Relogin) {
+  async loginOnce({ account, keyFile, scope, priority = false, bindLoginKey = false }: Relogin & { bindLoginKey?: boolean }) {
     const sessions = new MemoryStore<NodeSavedSession>()
-    const client = this.#make(scope, sessions, new MemoryStore<NodeSavedState>(), false, await sessionKey(keyFile))
+    const dpopKey = bindLoginKey ? await sessionKey(keyFile) : undefined
+    const client = this.#make(scope, sessions, new MemoryStore<NodeSavedState>(), false, dpopKey)
     const session = await this.#signIn(client, { account, keyFile, scope, priority })
     const saved = await sessions.get(session.did)
     if (!saved) throw indeterminate('no_session', `the one-off session for ${session.did} disappeared`)
     const handle = randomBytes(12).toString('base64url')
     const timer = setTimeout(() => void this.endOnce(handle), ONCE_MS)
     timer.unref?.()
-    // The refresh token first: it ends the whole grant.
-    const tokens = [saved.tokenSet.refresh_token, saved.tokenSet.access_token]
-    this.#once.set(handle, { did: session.did, server: session.server, tokens, timer })
-    this.config.log('info', 'oauth one-off login approved by the account key', { did: session.did, scope: saved.tokenSet.scope })
     const { tokenSet, dpopJwk } = saved
+    const serviceUrl = tokenSet.aud.replace(/\/+$/, '')
+    // The refresh token first: it ends the whole grant.
+    const tokens = [tokenSet.refresh_token, tokenSet.access_token]
+    this.#once.set(handle, { did: session.did, server: session.server, session, serviceUrl, tokens, timer })
+    this.config.log('info', 'oauth one-off login approved by the account key', { did: session.did, scope: tokenSet.scope, boundToLoginKey: bindLoginKey })
+    const jwk = dpopJwk as unknown as Record<string, unknown>
     return {
       handle,
       did: session.did,
       accessToken: tokenSet.access_token,
-      dpopJwk: dpopJwk as unknown as Record<string, unknown>,
-      serviceUrl: tokenSet.aud.replace(/\/+$/, ''),
+      dpopJwk: bindLoginKey ? (publicPart(jwk as unknown as JWK) as unknown as Record<string, unknown>) : jwk,
+      serviceUrl,
       issuer: tokenSet.iss,
       scope: tokenSet.scope,
       expiresAt: tokenSet.expires_at ?? null,
     }
+  }
+
+  /**
+   * Service auth for `lxm` at `aud`, minted with the one-off session
+   * `handle` (`com.atproto.server.getServiceAuth`, for 60 s), here, so a
+   * session whose DPoP key is the login key never needs it outside the
+   * helper. A refusal is the PDS's; no answer is indeterminate.
+   */
+  async serviceAuthOnce({ handle, aud, lxm }: { handle: string; aud: string; lxm: string }): Promise<{ token: string }> {
+    const once = this.#once.get(handle)
+    if (!once) throw refused('once_ended', 'that one-off sign-in has ended: nothing was minted')
+    const query = new URLSearchParams({ aud, lxm, exp: String(Math.floor(Date.now() / 1000) + 60) })
+    const failed = 'Home PDS service-token issuance failed: '
+    let res: Response
+    try {
+      res = await once.session.fetchHandler(`/xrpc/com.atproto.server.getServiceAuth?${query}`, { method: 'GET', redirect: 'manual' })
+    } catch (err) {
+      throw indeterminate('service_auth_unreached', failed + unreached(once.serviceUrl, err))
+    }
+    const body = (await res.json().catch(() => undefined)) as { token?: unknown; error?: unknown; message?: unknown } | undefined
+    if (res.ok) {
+      const token = body?.token
+      if (typeof token === 'string' && token.length <= 16_384 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return { token }
+      throw refused('service_auth_invalid', 'Home PDS did not return a service token; nothing was sent with it.')
+    }
+    const why = said(String(body?.message ?? body?.error ?? `HTTP ${res.status}`))
+    if (res.status === 401) throw authRefused('service_auth_refused', failed + why, { status: res.status })
+    if (res.status < 500) throw refused('service_auth_refused', failed + why, { status: res.status })
+    throw indeterminate('service_auth_unknown', failed + why, { status: res.status })
   }
 
   /** Revokes a one-off session at its server and forgets it. */

@@ -1153,6 +1153,32 @@ defmodule AtMcp.AccountSetup do
   # as `join-NAME.json` keeps a signup's key for a retry.
   defp key_request_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "request-key-#{id}.json")
 
+  # A key an earlier release filed (`request-key-NAME.json.did` names the
+  # agent it was for): presented or saved only for that agent, and its
+  # record then goes, as this release keeps none. For another agent it is
+  # refused until --cancel deletes it.
+  defp earlier_key_request(id, did) do
+    meta = key_request_file(id) <> ".did"
+
+    case File.read(meta) do
+      {:error, :enoent} ->
+        :ok
+
+      {:ok, body} ->
+        case String.trim(body) do
+          ^did ->
+            _ = File.rm(meta)
+            :ok
+
+          other ->
+            {:error, {:key_request_earlier_for, id, other, did}}
+        end
+
+      {:error, _} ->
+        {:error, {:key_request_earlier_for, id, "an unknown agent", did}}
+    end
+  end
+
   # One request-key run per NAME at a time: two at once would each make a
   # key at the same path, and --resume could save one the other just
   # presented.
@@ -1183,6 +1209,7 @@ defmodule AtMcp.AccountSetup do
     with :ok <- node_ready(dependencies, :always),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current, _new?} <- repair_target(accounts, id, opts, dependencies),
+         :ok <- earlier_key_request(id, current["did"]),
          {:ok, presented} <- present_key(current, pending, dependencies) do
       {:ok,
        %{
@@ -1231,6 +1258,7 @@ defmodule AtMcp.AccountSetup do
            :ok <- if(File.exists?(pending), do: :ok, else: {:error, {:no_key_request, id}}),
            {:ok, accounts} <- AccountConfig.load(path(opts)),
            {:ok, current, new?} <- repair_target(accounts, id, opts, dependencies),
+           :ok <- earlier_key_request(id, current["did"]),
            {:ok, did_key} <- pairing(dependencies, &AtMcp.KeyRequest.did_key(pending, &1)) do
         did = current["did"]
         key_code = AtMcp.KeyRequest.key_code(did, did_key)
@@ -1393,6 +1421,9 @@ defmodule AtMcp.AccountSetup do
     pending = key_request_file(id)
 
     with_key_request_lock(id, fn ->
+      # An earlier release's record of the agent it was for goes with it.
+      _ = File.rm(pending <> ".did")
+
       case File.rm(pending) do
         :ok ->
           {:ok,
@@ -3360,6 +3391,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:key_request_flags),
     do:
       "Nothing was made or sent: request-key takes --resume or --cancel, not both (with --did if needed). A key is never asked for with a password: the new key's own proof is the request."
+
+  defp message({:key_request_earlier_for, id, other, did}),
+    do:
+      "Nothing was presented or saved: the key kept as request-key-#{id}.json was made by an earlier at_mcp for #{other}, not #{did}. Run at_mcp-accounts request-key #{id} --cancel to delete it, then request-key #{id} again for a new key."
 
   defp message({:key_request_busy, id}),
     do:

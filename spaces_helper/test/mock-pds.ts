@@ -65,6 +65,10 @@ export type MockPds = {
   lastAccessToken?: string
   /** The thumbprint of the DPoP key the last code exchange was bound to (the token's `jkt`). */
   lastTokenJkt?: string
+  /** Service auth minted (`getServiceAuth`): its lxm and the DPoP key's thumbprint. */
+  serviceAuths: { lxm: string | null; aud: string | null; jkt?: string }[]
+  /** Refuse getServiceAuth with this status and message, as the PDS refuses a session it doesn't mint for. */
+  refuseServiceAuth?: { status: number; message: string }
   close(): Promise<void>
 }
 
@@ -156,6 +160,15 @@ export async function startMockPds(): Promise<MockPds> {
           return send(200, tokens(row.scope, row.clientId))
         }
         return send(400, { error: 'unsupported_grant_type' })
+      }
+      if (url.pathname === '/xrpc/com.atproto.server.getServiceAuth') {
+        const token = String(req.headers.authorization ?? '').replace(/^DPoP /, '')
+        if (!accessTokens.has(token)) return send(401, { error: 'InvalidToken', message: 'unknown token' })
+        const { jwk } = decodeProtectedHeader(String(req.headers.dpop ?? ''))
+        const jkt = jwk ? await calculateJwkThumbprint(jwk, 'sha256') : undefined
+        state.serviceAuths.push({ lxm: url.searchParams.get('lxm'), aud: url.searchParams.get('aud'), jkt })
+        if (state.refuseServiceAuth) return send(state.refuseServiceAuth.status, { error: 'InvalidRequest', message: state.refuseServiceAuth.message })
+        return send(200, { token: `svc.${randomBytes(6).toString('hex')}.sig` })
       }
       if (url.pathname === '/oauth/revoke') {
         if (state.refuseRevoke) return send(503, { error: 'temporarily_unavailable' })
@@ -333,6 +346,7 @@ export async function startMockPds(): Promise<MockPds> {
   origin = `http://127.0.0.1:${port}`
   Object.assign(state, {
     url: origin,
+    serviceAuths: [],
     did,
     handle,
     enroll: (jkt: string) => (enrolled = jkt),

@@ -1,8 +1,9 @@
 // The agent's login key: a P-256 private JWK in a 0600 file of its own.
 //
 // Only this module reads it, and only to sign. Nothing it returns carries the
-// private part, but for `sessionKey`: callers get the did:key and the JWK
-// thumbprint (`jkt`), which is how the PDS knows the key.
+// private part out of the helper: callers get the did:key and the JWK
+// thumbprint (`jkt`), which is how the PDS knows the key. `sessionKey` hands
+// it to an OAuth client here, which signs that session's DPoP proofs with it.
 import { P256Keypair } from '@atproto/crypto'
 import {
   type JWK,
@@ -21,7 +22,7 @@ export type PublicKeyInfo = { didKey: string; jkt: string; jwk: JWK }
 
 export type LoginKey = PublicKeyInfo & { privateKey: KeyLike | Uint8Array }
 
-function publicPart(jwk: JWK): JWK {
+export function publicPart(jwk: JWK): JWK {
   const { kty, crv, x, y } = jwk
   return { kty, crv, x, y }
 }
@@ -57,9 +58,9 @@ export async function loadKey(keyFile: string): Promise<LoginKey> {
 /**
  * The login key as an OAuth session's DPoP key, for a session the PDS
  * takes as the account's own key session (its token's `jkt` is the login
- * key's): a one-off sign-in for a route such as approveKey, whose service
- * auth the PDS mints only for such a session. The session's credentials
- * then carry this key, as they carry any session's DPoP key.
+ * key's): approveKey's one-off sign-in, whose service auth the PDS mints
+ * only for such a session. That session's credentials never leave the
+ * helper with this key's private part (`OAuthSessions.loginOnce`).
  */
 export async function sessionKey(keyFile: string): Promise<JoseKey> {
   const { kty, crv, x, y, d } = await privateJwk(keyFile)
