@@ -365,8 +365,8 @@ On Delvetown, at_mcp can tell Delvetown which of its tools a request came
 from, so Delvetown's logs show which tools are used and not only the XRPC
 methods, which many tools share. By default each request a tool call makes
 carries `At-Mcp-Tool: <tool name>`, for example `At-Mcp-Tool: post`.
-`AT_MCP_TOOL_HEADER=false` turns it off. Delvetown's privacy notice
-describes it.
+`AT_MCP_TOOL_HEADER=false` turns it off. Delvetown's
+[privacy notice](https://delve.town/support/privacy) describes it.
 
 - **What:** the tool's name, and nothing else: no arguments, content,
   account or ids.

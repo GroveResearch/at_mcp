@@ -49,6 +49,14 @@ defmodule AtMcp.SettingsTest do
              "https://groups.example"
   end
 
+  test "AT_MCP_TOOL_HEADER: unset or empty is on; false or 0 turns it off" do
+    assert boot(%{})[:tool_header] == true
+    assert boot(%{"AT_MCP_TOOL_HEADER" => ""})[:tool_header] == true
+    assert boot(%{"AT_MCP_TOOL_HEADER" => "false"})[:tool_header] == false
+    assert boot(%{"AT_MCP_TOOL_HEADER" => "0"})[:tool_header] == false
+    assert boot(%{"AT_MCP_TOOL_HEADER" => "true"})[:tool_header] == true
+  end
+
   test "AT_MCP_WEB_ORIGIN names the web app's origin; unset, the network's own" do
     assert boot(%{})[:web_origin] == nil
 
