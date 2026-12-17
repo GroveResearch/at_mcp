@@ -49,6 +49,11 @@ defmodule AtMcp.JoinTest do
     state = Keyword.get(opts, :state, {:ok, waiting_state()})
     taken = Keyword.get(opts, :taken, [])
     join_status = Keyword.get(opts, :join_status, {:ok, %{"status" => "pendingApproval"}})
+    # The PDS's describeServer saying it enforces its agent check.
+    policy =
+      if Keyword.get(opts, :enforced, false),
+        do: %{"town.delve" => %{"agentPolicy" => %{"enforced" => true}}},
+        else: %{}
 
     helper = fn
       "key.generate", %{keyFile: file} ->
@@ -76,7 +81,7 @@ defmodule AtMcp.JoinTest do
 
     get_json = fn
       @service <> "/xrpc/com.atproto.server.describeServer" ->
-        {:ok, %{"did" => @pds_did, "availableUserDomains" => [".example"]}}
+        {:ok, Map.merge(%{"did" => @pds_did, "availableUserDomains" => [".example"]}, policy)}
 
       @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=boss.example" ->
         {:ok, %{"did" => @principal}}
@@ -631,6 +636,56 @@ defmodule AtMcp.JoinTest do
               message: "Not yet: its PDS says it may not act. Stopped by its principal."
             }} =
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, stopped}))
+
+    # Endorsed but with a refusal its PDS reports and doesn't enforce yet
+    # (observe mode): it starts, as 0.6.0's check before writes lets it
+    # write, and says what its PDS reports. Stopped as well, it waits.
+    foreign = %{
+      active_state()
+      | "ok" => false,
+        "rotationKeys" => "foreign",
+        "refusals" => [
+          %{
+            "reason" => "AgentForeignRotationKey",
+            "message" => "A rotation key isn't the host's."
+          }
+        ]
+    }
+
+    assert {:ok, %{status: "active", message: observed}} =
+             AtMcp.AccountSetup.execute(resume,
+               pairing: fakes(state: {:ok, foreign}),
+               key_login: fn did, _ -> {:ok, %{did: did}} end,
+               release_root: nil
+             )
+
+    assert observed =~ "A rotation key isn't the host's."
+    assert observed =~ "doesn't refuse on that yet"
+
+    assert {:ok, %{status: "waiting"}} =
+             AtMcp.AccountSetup.execute(resume,
+               pairing: fakes(state: {:ok, %{foreign | "stopped" => true}})
+             )
+
+    # Once its PDS enforces the check, that refusal keeps it waiting.
+    assert {:ok, %{status: "waiting"}} =
+             AtMcp.AccountSetup.execute(resume,
+               pairing: fakes(state: {:ok, foreign}, enforced: true)
+             )
+
+    # The wait itself never starts it, whatever else the answer says.
+    assert {:ok, %{status: "waiting"}} =
+             AtMcp.AccountSetup.execute(resume,
+               pairing:
+                 fakes(
+                   state:
+                     {:ok,
+                      %{
+                        foreign
+                        | "refusals" => [%{"reason" => "AgentNoPrincipal", "message" => "none"}]
+                      }}
+                 )
+             )
 
     # Endorsed: the key must sign in before it is said to be in.
     assert {:error, :key_refused} =

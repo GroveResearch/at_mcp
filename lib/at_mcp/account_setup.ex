@@ -985,7 +985,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- node_ready(dependencies, :always),
          {:ok, answer} <-
            join_state(dependencies, current) |> gone_said(id, current, dependencies) do
-      if answer["ok"] == true do
+      if resumable?(answer) do
         with {:ok, _verified} <- key_login(did, current["key_file"], dependencies) do
           applied = finish_reload(dependencies, id, did)
 
@@ -994,8 +994,7 @@ defmodule AtMcp.AccountSetup do
              account: public(current),
              status: "active",
              principals: for(%{"did" => p} <- List.wrap(answer["principals"]), do: p),
-             message:
-               "In: its principal has endorsed @#{current["handle"]}, and its PDS says it may act. Its key signs it in.",
+             message: in_message(current["handle"], answer),
              next:
                case applied do
                  {:ok, _} -> "Done: the service runs it now."
@@ -1019,6 +1018,33 @@ defmodule AtMcp.AccountSetup do
       _ -> {:error, :usage}
     end
   end
+
+  # Whether a waiting agent starts, by the same rule as 0.6.0's check before
+  # writes (`AtMcp.AgentState.may_write/1`) while its PDS only observes: an
+  # endorsed agent (`agent: true`, so it names a principal) starts unless it
+  # is stopped, even where its PDS reports another refusal it doesn't enforce
+  # yet (a rotation key that isn't only its host's, or a principal's
+  # identity unreadable just after the endorsement). The wait itself,
+  # AgentNoPrincipal, never starts it, nor does a refusal its PDS enforces
+  # (`town.delve.agentPolicy.enforced`, as `AtMcp.AgentState` reads it).
+  defp resumable?(%{"ok" => true}), do: true
+
+  defp resumable?(answer) do
+    answer["agent"] == true and
+      not AtMcp.AgentState.stopped?(answer) and
+      not AtMcp.AgentState.enforced?(answer) and
+      not Enum.any?(List.wrap(answer["refusals"]), &match?(%{"reason" => "AgentNoPrincipal"}, &1))
+  end
+
+  defp in_message(handle, %{"ok" => true}),
+    do:
+      "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
+
+  defp in_message(handle, answer),
+    do:
+      "In: its principal has endorsed @#{handle}, and its key signs it in. Its PDS reports what it would refuse it for once it enforces this (" <>
+        Enum.map_join(List.wrap(answer["refusals"]), " ", &(&1["message"] || &1["reason"] || "")) <>
+        "), but doesn't refuse on that yet, so at_mcp starts it; get_account_context says the same."
 
   # Why a new agent may not act yet. While its join waits, its PDS names no
   # principal for it (agent-of goes into its identity when the join
