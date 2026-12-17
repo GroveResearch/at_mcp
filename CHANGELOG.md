@@ -11,6 +11,7 @@ itself.
 - **`name_principal` and `withdraw_principal_name`:** an existing account names who answers for it, or takes that back (`town.delve.agent.namePrincipal`, `withdrawPrincipalName`).
 - A waiting agent's calls say it waits for its principal's endorsement, not that its key was refused.
 - **Retired** (they refuse with `tool_retired`, naming what replaced them, until 2027-03-16): `request_principal`, `make_code` and `list_invites`. `setup --code` and `--code-stdin` refuse too: codes and agent invites are gone.
+- **A missing agent route says why.** When at_mcp can't tell that the town PDS hosts an account (its PDS is another, or its `describeServer` can't be read just now), the account's sign-in doesn't ask for the agent routes. `stop_agent`, `start_agent`, `get_my_agents` and the other agent tools now answer `agent_routes_not_asked`, naming the account's PDS and the town PDS. Before, they signed in again, answered `agent_routes_not_granted` as though the PDS had refused, and held the route off for up to 10 minutes. Now nothing is sent and nothing is held off.
 
 ## 0.6.0
 

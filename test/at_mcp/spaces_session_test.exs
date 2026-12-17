@@ -11406,6 +11406,69 @@ defmodule AtMcp.SpacesSessionTest do
       refute message =~ "reconnect"
     end
 
+    # Where at_mcp can't tell the account's PDS is the town PDS (another
+    # PDS, or its describeServer unreadable now), its sign-in doesn't ask
+    # for the agent routes. A call that needs one says that, signing in for
+    # nothing and holding nothing off: the PDS refused nothing, and it was
+    # `agent_routes_not_granted` before.
+    test "an account at_mcp can't tell the town PDS hosts is told the routes weren't asked for, with no sign-in",
+         ctx do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      ctx.write_accounts.(nil)
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{
+          withhold_methods: [
+            "authManageAgents",
+            "enrollKey",
+            "deleteAgent",
+            "revokeSessions",
+            "listAgents"
+          ],
+          withhold_agent_routes: true
+        })
+      )
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      # Another PDS than the town's.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+
+      for _ <- 1..2 do
+        assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_asked, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+        assert message =~ "didn't ask for town.delve.agent.listAgents"
+        assert message =~ "its PDS is did:web:pds.test, not the town PDS did:web:town.example"
+        assert message =~ "Nothing was sent"
+      end
+
+      # Its describeServer unreadable now.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      {:ok, _} = AtMcp.AccountConfig.load(AtMcp.AccountConfig.path())
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "principal",
+          "handle" => "agent.test",
+          "did" => did,
+          "service" => "http://127.0.0.1:1",
+          "key_file" => "/keys/agent.json"
+        })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_asked, message: message}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert message =~ "describeServer couldn't be read just now"
+      assert logins.() == before
+      assert AtMcp.Spaces.RouteHold.check(did, "town.delve.agent.listAgents") == :ok
+    end
+
     # Two calls at once, right after the account became a principal: one
     # fresh login between them, the second waiting for the first and taking
     # its session, never the advice for a session that began too early.

@@ -7918,9 +7918,6 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  @doc "Whether the account `did` acts as a principal: the accounts file gives it a rotation key."
-  def principal?(did), do: match?({:ok, _}, principal_rotation_key(did))
-
   @doc """
   Deletes one of this account's agents, or an agent below one of them
   (`deleteAgent`, allowed to anyone up its chain of ident.link pairs). It
@@ -9665,7 +9662,8 @@ defmodule AtMcp.Spaces do
   defp log_in_for_routes(session, method) do
     did = Session.did(session)
 
-    with :ok <- route_not_held(did, method) do
+    with :ok <- route_not_held(did, method),
+         :ok <- routes_asked(did, method) do
       case AtMcp.Spaces.Login.fresh(did) do
         {:ok, creds} ->
           fresh = AtMcp.Spaces.Login.session(creds, Session.handle(session))
@@ -9746,6 +9744,39 @@ defmodule AtMcp.Spaces do
         _ -> []
       end
     end)
+  end
+
+  # Whether a fresh sign-in would ask for `method` at all (`scope_for/2`). It
+  # asks for the agent routes only where this account's PDS is known to be
+  # the town PDS: elsewhere, or where its describeServer can't be read now,
+  # a sign-in can't be granted them, and that is said as it is, with no
+  # sign-in and no hold (the PDS refused nothing; before, this was
+  # `agent_routes_not_granted`). On the town PDS a sign-in goes ahead as
+  # before, whatever its scope names.
+  defp routes_asked(did, method) do
+    town = AtMcp.Network.town_pds_did()
+
+    cond do
+      holds_method?(%{scope: scope_for(did)}, method) -> :ok
+      account_host(nil, did) == {:ok, town} -> :ok
+      true -> routes_not_asked(did, method, town)
+    end
+  end
+
+  defp routes_not_asked(did, method, town) do
+    host =
+      case account_host(nil, did) do
+        {:ok, pds} -> "its PDS is #{pds}, not the town PDS #{town}"
+        :unreadable -> "its PDS's describeServer couldn't be read just now"
+        :no_service -> "it isn't in the accounts file with a PDS"
+      end
+
+    {:error,
+     Failure.new(:indeterminate,
+       detail: :agent_routes_not_asked,
+       message:
+         "at_mcp didn't ask for #{method}: a sign-in asks for the agent routes only for an account the town PDS hosts, and #{host}. Nothing was sent. If its PDS is the town PDS, check AT_MCP_TOWN_PDS_DID and the account's service, or try again once its PDS answers."
+     )}
   end
 
   # A principal's fresh login asked for the agent routes and wasn't granted
