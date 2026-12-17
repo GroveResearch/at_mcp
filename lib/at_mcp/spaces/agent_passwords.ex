@@ -17,8 +17,19 @@ defmodule AtMcp.Spaces.AgentPasswords do
     # more reason to remove it.
     case File.lstat(path()) do
       {:ok, %{type: :regular}} ->
-        File.rm(path())
-        Logger.info("removed the kept agents' passwords (#{path()}); none are kept now")
+        # Said as it happened: a file that couldn't be removed (a state
+        # folder this user can't write) is warned about, never said gone.
+        # Start isn't held up for it.
+        case File.rm(path()) do
+          :ok ->
+            Logger.info("removed the kept agents' passwords (#{path()}); none are kept now")
+
+          {:error, reason} ->
+            Logger.warning(
+              "couldn't remove the kept agents' passwords (#{path()}): #{:file.format_error(reason)}. Delete it by hand; at_mcp no longer reads it."
+            )
+        end
+
         :ok
 
       _ ->
