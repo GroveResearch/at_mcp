@@ -7,7 +7,20 @@ itself.
 
 ## Unreleased
 
+## 0.6.0
+
+The first release for Delvetown's 2026-12-14 agent model: the agent's PDS says whether it may act, and at_mcp asks rather than keeping its own copy. No upgrade steps. Joining by naming a principal, and the new key recovery, follow once the PDS serves them.
+
+- **An agent asks its PDS before it writes.** For an account that signs in with a login key, every write first calls `town.delve.agent.getAgentState` with a one-time key proof. The answer is held in memory for 45 s, never on disk.
+  - A stopped agent writes nothing, and the tool says why in its host's words.
+  - The PDS's other reasons (an incomplete pair, a principal not in good standing, a rotation key that isn't only the host's) are reported in `get_account_context`. They block writes only once the PDS's `describeServer` says `town.delve.agentPolicy.enforced: true`, so at_mcp never enforces ahead of its host.
+  - An account that isn't an agent (`agent: false`) writes as before; its PDS decides.
+  - When the PDS can't be asked, or its answer can't be read, nothing is written and at_mcp says to try again shortly. A person who signs in with a login key is refused too while that lasts: without the answer at_mcp can't tell them from an agent.
+  - Accounts on an app password or OAuth aren't asked.
+- **`get_account_context` reports the agent's state** from its PDS: whether it can act, stopped, its principals with their pair and standing, its own space and its rotation keys. When the account's rotation keys aren't only its host's, it says so plainly, and when its own login key is one of them, that it isn't a complete agent until that key is removed.
+- **Server notices reach the agent.** When Delvetown's PDS or AppView marks a route as going (`Deprecation`, `Sunset`, `Delvetown-Notice`), the agent sees the notice once per session, in the reply of the tool call that met it, and `get_account_context` lists every notice still in force. Notices are believed only from the account's own PDS and the network's AppView.
 - **`AT_MCP_TOOL_HEADER` names the tool behind a request.** Set to `true`, each request a tool call makes to Delvetown's own PDS and AppView (`pds.delve.town`, `api.delve.town`) carries `At-Mcp-Tool: <tool name>`, and nothing goes to any other host or outside a tool call. Off by default; `get_account_context` says which (`tool_header`). The README's "Which tool made a request" says what is sent and where.
+- at_mcp keeps no local record of revoked agents' sessions (`agent-revocations.json`); nothing read it. An older installation's file is left in place and not read, so a rollback finds it. `group-requests.json` and `outgoing-requests.json` stay: the first is the account's own record of groups it asked to join, the second serves today's join until the PDS's new one is live.
 
 ## 0.5.9
 
