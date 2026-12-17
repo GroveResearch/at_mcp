@@ -4168,6 +4168,9 @@ defmodule AtMcp.Effects do
     deadline = call_deadline()
     deadline_at = System.monotonic_time(:millisecond) + deadline
     wait = deadline + @answer_grace_ms
+    # The tool call this is part of goes with it to the task that runs it
+    # (`AtMcp.ToolHeader`).
+    fun = AtMcp.ToolHeader.carry(fun)
 
     try do
       GenServer.call(effects, {:run, lane, fun, id, deadline_at}, wait)

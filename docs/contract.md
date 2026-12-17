@@ -982,6 +982,7 @@ Structured content:
 - `server_notices` (array): What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past Fields: `deprecated`, `deprecation`, `host`, `link`, `nsid`, `sunset`, `text`.
 - `sign_in` (string): When groups and notes need its operator to sign it in (at_mcp-accounts login), or that sign-in ends soon
 - `spaces_host` (string): none: this account's own server doesn't support Spaces yet, so no notes or groups here for now
+- `tool_header` (string): on: each tool call's requests to Delvetown's own PDS and AppView carry At-Mcp-Tool with the tool's name, nothing else; off: no request carries it (AT_MCP_TOOL_HEADER)
 - `wake` (string): When the command that wakes this account's agent keeps timing out: that it has, and that it should start long work detached
 
 ## `get_activity_subscriptions`

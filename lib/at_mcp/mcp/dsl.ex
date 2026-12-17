@@ -190,38 +190,44 @@ defmodule AtMcp.MCP.DSL do
             super(name, arguments, state)
 
           {:ok, schema} ->
-            arguments = AtMcp.MCP.Input.drop_empty(name, arguments, schema)
+            # Every request the call makes names it to Delvetown's own
+            # services, where that is on (`AtMcp.ToolHeader`).
+            AtMcp.ToolHeader.with_tool(name, fn ->
+              arguments = AtMcp.MCP.Input.drop_empty(name, arguments, schema)
 
-            case AtMcp.MCP.Input.validate(arguments, schema) do
-              :ok ->
-                # The server notices this call's requests get, the web link
-                # lookup's included, are shown in its result however it
-                # ends (AtMcp.ServerNotices).
-                effects = is_map(state) && Map.get(state, :effects)
+              case AtMcp.MCP.Input.validate(arguments, schema) do
+                :ok ->
+                  # The server notices this call's requests get, the web link
+                  # lookup's included, are shown in its result however it
+                  # ends (AtMcp.ServerNotices).
+                  effects = is_map(state) && Map.get(state, :effects)
 
-                AtMcp.ServerNotices.during(effects, fn ->
-                  case AtMcp.MCP.WebLinks.resolve(name, arguments, state) do
-                    {:ok, resolved_arguments, resolved} ->
-                      super(name, resolved_arguments, state)
-                      |> AtMcp.MCP.Input.note_ignored(AtMcp.MCP.Input.ignored(arguments, schema))
-                      |> AtMcp.MCP.WebLinks.note(resolved)
-                      |> AtMcp.MCP.Output.validate(name, unquote(Macro.escape(compiled)))
-                      |> AtMcp.MCP.Output.shape(
-                        AtMcp.MCP.DSL.format(arguments, state),
-                        MapSet.member?(unquote(Macro.escape(reads)), name),
-                        name
-                      )
-                      |> AtMcp.MCP.Output.sign_in_notice(name, state)
+                  AtMcp.ServerNotices.during(effects, fn ->
+                    case AtMcp.MCP.WebLinks.resolve(name, arguments, state) do
+                      {:ok, resolved_arguments, resolved} ->
+                        super(name, resolved_arguments, state)
+                        |> AtMcp.MCP.Input.note_ignored(
+                          AtMcp.MCP.Input.ignored(arguments, schema)
+                        )
+                        |> AtMcp.MCP.WebLinks.note(resolved)
+                        |> AtMcp.MCP.Output.validate(name, unquote(Macro.escape(compiled)))
+                        |> AtMcp.MCP.Output.shape(
+                          AtMcp.MCP.DSL.format(arguments, state),
+                          MapSet.member?(unquote(Macro.escape(reads)), name),
+                          name
+                        )
+                        |> AtMcp.MCP.Output.sign_in_notice(name, state)
 
-                    {:error, reason} ->
-                      AtMcp.MCP.Tools.respond({:error, reason}, state)
-                  end
-                  |> AtMcp.MCP.Output.server_notices(effects)
-                end)
+                      {:error, reason} ->
+                        AtMcp.MCP.Tools.respond({:error, reason}, state)
+                    end
+                    |> AtMcp.MCP.Output.server_notices(effects)
+                  end)
 
-              {:error, response} ->
-                {:ok, response, state}
-            end
+                {:error, response} ->
+                  {:ok, response, state}
+              end
+            end)
         end
       end
     end

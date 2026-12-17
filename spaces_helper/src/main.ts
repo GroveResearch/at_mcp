@@ -19,6 +19,7 @@ import { logged } from './requestlog.ts'
 import { classify } from './classify.ts'
 import { guardedFetch } from './guard.ts'
 import { NoticeHeard, noticed, type Notice } from './notices.ts'
+import { HEADER, mark, toolCall, within } from './toolheader.ts'
 
 export const PROTOCOL = 1
 export const HELPER_VERSION = '0.1.0'
@@ -58,7 +59,7 @@ export class Helper {
     const ua = config.userAgent
     // Every request the helper makes names at_mcp, so a service's logs show
     // at_mcp use exactly.
-    const fetch: typeof globalThis.fetch = (input, init) => {
+    const fetch = (input: RequestInfo | URL, init?: RequestInit, hops = 0): Promise<Response> => {
       const req = new Request(input as RequestInfo, init)
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
@@ -69,12 +70,27 @@ export class Helper {
       if (init?.redirect) pass.redirect = init.redirect
       const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
       if (dispatcher) pass.dispatcher = dispatcher
+      // During a tool call, its name to Delvetown's own services alone
+      // (toolheader.ts); never on a request the guard pinned to an address
+      // it checked, which goes to a host someone else named.
+      if (dispatcher) req.headers.delete(HEADER)
+      else mark(req)
+      // fetch would follow a redirect with every header it was given, the
+      // tool's to whatever host the answer names: a request carrying it
+      // follows its redirects here, each hop decided again.
+      const follow = req.headers.has(HEADER) && req.redirect === 'follow'
+      // A copy to send on: a body is kept until the answer says whether a
+      // redirect needs it again.
+      const again = follow ? req.clone() : undefined
+      if (follow) pass.redirect = 'manual'
       const sent = noticed(
         req.url,
         this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined),
         config.noticeHeaders ?? [],
       )
-      return config.requestLog ? logged(config.requestLog, req, sent) : sent
+      const answer = config.requestLog ? logged(config.requestLog, req, sent) : sent
+      // (A guarded fetch's requests are never followed: it sends them manual.)
+      return again ? answer.then((res) => redirected(res, again, hops, (next) => fetch(next, undefined, hops + 1))) : answer
     }
     this.fetch = fetch
     this.allowHttp = !!config.allowHttp
@@ -217,12 +233,48 @@ export class Helper {
     const withNotices = (answer: Record<string, unknown>) =>
       JSON.stringify(notices.length ? { ...answer, notices } : answer)
     try {
-      const result = await NoticeHeard.run(notices, () => handler(params))
+      // A call at_mcp makes during a tool call names it (toolheader.ts);
+      // the handler never sees it.
+      // Sign-in and keys are never part of a tool call.
+      const { atMcpTool: _, ...rest } = params as Record<string, unknown>
+      const signIn = method.startsWith('oauth.') || method.startsWith('key.')
+      const result = await NoticeHeard.run(notices, () => within(signIn ? undefined : toolCall(params), () => handler(rest)))
       return withNotices({ jsonrpc: '2.0', id, result: result ?? null })
     } catch (err) {
       return withNotices({ jsonrpc: '2.0', id, error: classify(err) })
     }
   }
+}
+
+// A redirect answered to a request sent with `redirect: 'manual'` in place
+// of fetch's own following: followed as fetch would (at most 20 hops; 303,
+// and 301 or 302 to a POST, become a GET without its body; credentials
+// dropped for another origin), through `send`, which decides the tool's
+// header for the new address. Anything else is the answer.
+const MAX_HOPS = 20
+async function redirected(
+  res: Response,
+  req: Request,
+  hops: number,
+  send: (next: Request) => Promise<Response>,
+): Promise<Response> {
+  const location = res.headers.get('location')
+  if (![301, 302, 303, 307, 308].includes(res.status) || location === null) return res
+  if (hops >= MAX_HOPS) throw new TypeError('fetch failed', { cause: new Error('redirect count exceeded') })
+  const to = new URL(location, req.url)
+  if (to.protocol !== 'http:' && to.protocol !== 'https:') throw new TypeError('fetch failed', { cause: new Error('redirect to a non-http address') })
+  await res.body?.cancel()
+  const get = (res.status === 303 && req.method !== 'HEAD') || ([301, 302].includes(res.status) && req.method === 'POST')
+  const headers = new Headers(req.headers)
+  headers.delete(HEADER)
+  if (to.origin !== new URL(req.url).origin) for (const h of ['authorization', 'cookie', 'proxy-authorization']) headers.delete(h)
+  if (get) for (const h of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(h)
+  const init: RequestInit & { duplex?: string } = { method: get ? 'GET' : req.method, headers, redirect: 'follow', signal: req.signal }
+  if (!get && req.body) {
+    init.body = req.body
+    init.duplex = 'half'
+  }
+  return send(new Request(to, init))
 }
 
 const strip = ({ didKey, jkt }: { didKey: string; jkt: string }) => ({ didKey, jkt })

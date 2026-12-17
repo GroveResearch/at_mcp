@@ -28,8 +28,11 @@ let lose: 'after' | 'before' | 'body' | null = null
 const isToken = (input: RequestInfo | URL) => new URL(input instanceof Request ? input.url : String(input)).pathname === '/oauth/token'
 
 let tokenRequests = 0
+// The At-Mcp-Tool each request to the PDS carried (src/toolheader.ts).
+const toolHeaders: { path: string; tool: string | null }[] = []
 const lossyFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (isToken(input)) tokenRequests++
+  if (input instanceof Request) toolHeaders.push({ path: new URL(input.url).pathname, tool: input.headers.get('at-mcp-tool') })
   if (lose && isToken(input)) {
     const how = lose
     lose = null
@@ -82,6 +85,16 @@ test('a forced refresh sends one refresh to the PDS, not two', async () => {
   const before = pds.refreshes
   assert.ifError((await call('oauth.credentials', { did: pds.did, refresh: true })).error)
   assert.equal(pds.refreshes, before + 1)
+})
+
+test('a refresh during a tool call carries no At-Mcp-Tool, even to an origin the call names', async () => {
+  toolHeaders.length = 0
+  const before = pds.refreshes
+  const out = await call('oauth.credentials', { did: pds.did, refresh: true, atMcpTool: { name: 'create_note', origins: [new URL(pds.url).origin + (new URL(pds.url).port ? '' : ':80')] } })
+  assert.ifError(out.error)
+  assert.equal(pds.refreshes, before + 1)
+  assert.ok(toolHeaders.some((h) => h.path === '/oauth/token'))
+  assert.deepEqual(toolHeaders.filter((h) => h.tool !== null), [])
 })
 
 test('a refresh that never reached the PDS is indeterminate, keeps the session, and the retry works', async () => {

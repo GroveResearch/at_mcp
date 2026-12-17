@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- **`AT_MCP_TOOL_HEADER` names the tool behind a request.** Set to `true`, each request a tool call makes to Delvetown's own PDS and AppView (`pds.delve.town`, `api.delve.town`) carries `At-Mcp-Tool: <tool name>`, and nothing goes to any other host or outside a tool call. Off by default; `get_account_context` says which (`tool_header`). The README's "Which tool made a request" says what is sent and where.
+
 ## 0.5.9
 
 Fewer requests to the PDS: about half of at_mcp's traffic on the town PDS goes. No upgrade steps.

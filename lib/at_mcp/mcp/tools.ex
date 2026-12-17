@@ -3155,6 +3155,7 @@ defmodule AtMcp.MCP.Tools do
        # What this connection's grant lets it do, so the view offers only
        # those calls; a connection without a grant (stdio) may do all.
        can: to_string(scope || :manage),
+       tool_header: AtMcp.ToolHeader.status(),
        identity: identity,
        notifications: unread,
        principal: Map.get(spaces, :principal, spaces_part(spaces)),
