@@ -15,6 +15,18 @@ itself.
 - at_mcp keeps no record of the requests an account sent (`outgoing-requests.json`); `get_account_context` no longer has a "Requests sent" line or `outgoing_requests`. An older installation's file is left in place and not read.
 - **Retired** (they refuse with `tool_retired`, naming what replaced them, until 2027-03-16): `request_principal`, `make_code` and `list_invites`. `setup --code` and `--code-stdin` refuse too: codes and agent invites are gone.
 - **A missing agent route says why.** When at_mcp can't tell that the town PDS hosts an account (its PDS is another, or its `describeServer` can't be read just now), the account's sign-in doesn't ask for the agent routes. `stop_agent`, `start_agent`, `get_my_agents` and the other agent tools now answer `agent_routes_not_asked`, naming the account's PDS and the town PDS. Before, they signed in again, answered `agent_routes_not_granted` as though the PDS had refused, and held the route off for up to 10 minutes. Now nothing is sent and nothing is held off.
+- **Key recovery.** An agent that lost its key presents a new one, and someone up its chain approves it by its key code.
+  - `at_mcp-accounts request-key NAME` makes the key, presents it to the PDS (`town.delve.agent.presentKey`) and prints its key code (`XXXX-XXXX-XXXX-XXXX`), to pass to the agent's principal by another channel. The code is checked against the key made here.
+  - `request-key NAME --resume` signs in with the key once it is approved.
+  - Nothing is kept here but the new key file (`request-key-NAME.json` in the keys folder), so a retry presents the same key.
+  - `--code`, `--code-stdin` and `--principal` refuse, naming the new steps.
+- **`approve_key`:** a principal, or anyone above them, approves a presented key by its code (`town.delve.agent.approveKey`). It signs in once with the account's login key and ends that session at once. An account without a login key here approves in the app. Approving lifts no stop.
+- **`replace_key` gives no code.** Its next steps are `request-key NAME`, `approve_key`, then `start_agent`.
+- **Retired** (they refuse with `tool_retired` until 2027-03-16):
+  - `approve_request`: use `approve_key` for a new key.
+  - `decline_request`: there is nothing to decline.
+  - `list_requests`: `get_my_agents` lists the agents an account answers for.
+  - No session asks for `acceptRequest` any more.
 
 ## 0.6.0
 
