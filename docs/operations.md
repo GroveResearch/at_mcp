@@ -367,11 +367,13 @@ agent deletes it at once, and it can't be undone
 ([delvetown.md](delvetown.md#a-principal-and-its-agents)).
 `enroll_agent_key`, `set_agent_status` and the old hand-off tools are retired
 (`tool_retired`), and so is `at_mcp-accounts repair`: a principal no longer
-chooses an agent's key. A principal replaces a lost or leaked key with
-Replace key in the app, or `replace_key` from an agent principal; the
-agent's operator runs `request-key` with the code it gives, and any
-principal approves the new key with the key code the operator gives them
-(the app's approval card, or `approve_request` with `key_code`).
+chooses an agent's key. For a lost key, the agent's operator presents a
+new one with `request-key`, and anyone up the agent's chain approves it
+with the key code the operator gives them (in the app, or `approve_key`).
+For a leaked key, a principal first presses Replace key in the app, or
+calls `replace_key` from an agent principal, and starts the agent again
+once its new key is approved. `list_requests`, `approve_request` and
+`decline_request` are retired (`tool_retired`, removed after 2027-03-16).
 
 A public PLC rotation key is no longer needed for any of this. One set
 earlier stays in the accounts file, and at_mcp still takes only its public

@@ -641,36 +641,29 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:set_group_notifications, [group, level]),
     do: %{group: %{did: group}, level: level}
 
-  # The checks before request_principal's and approve_request's writes, as
-  # endorse_check's: what the write step takes.
+  # The check before request_principal's write, as endorse_check's: what
+  # the write step takes.
   defp spaces_summary(:request_check, [who, code, note]),
     do: %{who: who, candidate: who, code: code, note: note}
 
   defp spaces_summary(:request_write, [%{candidate: who}]),
     do: spaces_summary(:request_principal, [who])
 
-  defp spaces_summary(:approve_check, [agent, candidate, invite_code | _key_code]),
-    do: %{
-      agent: agent,
-      candidate: candidate,
-      invite_code: invite_code,
-      request: %{kind: "join"},
-      codes: []
-    }
-
-  # replace_key's code rides in the summary only for the tool's text.
   defp spaces_summary(:replace_key, [agent]),
     do: %{
       did: agent,
       replacement_started: true,
-      expires_at: "2026-12-09T03:00:00Z",
-      code: "ABCD-EFGH-JKMN",
-      code_line: "Code ABCD-EFGH-JKMN for #{agent} from @mock.test",
-      next: "Give the code to the agent's operator."
+      next: "Its operator runs request-key NAME; approve_key with its key code."
     }
 
-  defp spaces_summary(:approve_write, [%{agent: agent}]),
-    do: spaces_summary(:approve_request, [agent])
+  defp spaces_summary(:approve_key, [agent, _key_code]),
+    do: %{
+      did: agent,
+      approved: true,
+      state: "stopped",
+      stopped_by: [],
+      next: "Approved; start_agent starts it."
+    }
 
   defp spaces_summary(:hand_on_check, [agent, to, note]),
     do: %{agent: agent, to: to, candidate: to, note: note}
@@ -725,38 +718,6 @@ defmodule AtMcp.Test.MockBackend do
         }
       ]
     }
-
-  defp spaces_summary(:list_requests, _),
-    do: %{
-      requests: [
-        %{
-          agent: "did:plc:newagent",
-          agent_handle: "helper.test",
-          kind: "join",
-          writer: "did:plc:newagent",
-          invited: true,
-          hosted_at: "https://pds.test",
-          created_at: "2026-12-04T00:00:00Z",
-          uri: "at:space/x",
-          approve: "approve_request(agent: did:plc:newagent)"
-        }
-      ],
-      declined: [],
-      codes_live: 1
-    }
-
-  defp spaces_summary(:approve_request, [agent | _]),
-    do: %{
-      agent: agent,
-      status: "accepted",
-      kind: "join",
-      endorsement: "written",
-      code_spent: true,
-      next: "Let in."
-    }
-
-  defp spaces_summary(:decline_request, [agent, undo]),
-    do: %{agent: agent, declined: not undo, next: "Declined."}
 
   defp spaces_summary(:prepare_agent_inbox, _),
     do: %{space: "at:space/did:plc:mock/town.delve.agent.inbox/self", notifications: "registered"}

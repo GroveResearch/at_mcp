@@ -250,16 +250,33 @@ Structured content:
 - `member` (string)
 - `removed` (boolean)
 
+## `approve_key`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `key_code` (string): The key code its operator's at_mcp-accounts request-key printed (XXXX-XXXX-XXXX-XXXX; case, spaces and dashes ignored)
+
+Structured content:
+
+- `approved` (boolean): The presented key is the agent's login key now
+- `did` (string): The agent
+- `next` (string)
+- `state` (string): The agent's state after the approval, as its PDS lists it, or unknown
+- `stopped_by` (array): What still stops it: approving a key lifts no stop Fields: `at`, `kind`, `started_by`, `stopper`.
+
 ## `approve_request`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
 
 Arguments:
 
-- `agent` (string): The agent's DID (list_requests)
-- `candidate` (string): For a request to add a principal to an agent this account is a principal of: the DID of who would join (list_requests names it)
-- `invite_code` (string): Letting a new agent in spends one of this account's Town invites; its own PDS picks one. Only for an account hosted elsewhere: the invite to spend (get_invite_codes)
-- `key_code` (string): The key code (XXXX-XXXX) the agent's operator gave you by another channel: for a new agent whose join brings a key, and required for a key request
+- `agent` (string): Not used: this tool is retired
+- `candidate` (string): Not used: this tool is retired
+- `invite_code` (string): Not used: this tool is retired
+- `key_code` (string): Not used: this tool is retired
 
 Structured content:
 
@@ -543,8 +560,8 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
-- `undo` (boolean): Lift an earlier decline instead
+- `agent` (string): Not used: this tool is retired
+- `undo` (boolean): Not used: this tool is retired
 
 Structured content:
 
@@ -2399,7 +2416,7 @@ Arguments:
 Structured content:
 
 - `codes_live` (integer): This account's live codes and open agent invites
-- `declined` (array): Agents this account declined (decline_request with undo lifts it)
+- `declined` (array): Agents this account declined
 - `requests` (array) Fields: `agent`, `agent_handle`, `approve`, `candidate`, `candidate_handle`, `created_at`, `hosted_at`, `invited`, `kind`, `login_key`, `note`, `started_by`, `uri`, `writer`.
 
 ## `list_space_records`
@@ -2909,9 +2926,8 @@ Arguments:
 Structured content:
 
 - `did` (string): The agent
-- `expires_at` (string): When the code lapses (24 hours)
 - `next` (string)
-- `replacement_started` (boolean): Its key is revoked, it is stopped, and a code was given in the text
+- `replacement_started` (boolean): Its key is revoked, and it is stopped
 
 ## `reply`
 

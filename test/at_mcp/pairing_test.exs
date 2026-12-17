@@ -702,7 +702,8 @@ defmodule AtMcp.PairingTest do
     said = AtMcp.AccountSetup.message_for(reason)
     assert said =~ "repair is retired"
     assert said =~ "start_agent"
-    assert said =~ "request-key scout --code"
+    assert said =~ "request-key scout"
+    refute said =~ "--code"
     refute File.exists?(Path.join(Path.dirname(path), "pairing-scout.json"))
   end
 end

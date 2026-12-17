@@ -1,3 +1,4 @@
+import { calculateJwkThumbprint } from 'jose'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, stat, writeFile, chmod, readFile } from 'node:fs/promises'
@@ -87,6 +88,9 @@ test('the account key approves a login: preview, check, signed consent, code, to
   assert.ok(pds.userAgents.every((ua) => ua === 'at_mcp/9.9.9'), pds.userAgents.join(','))
 })
 
+// A JWK's thumbprint, as the PDS knows a key (`jkt`).
+const thumb = ({ kty, crv, x, y }: Record<string, string>) => calculateJwkThumbprint({ kty, crv, x, y }, 'sha256')
+
 test('a one-off sign-in for a wider scope replaces nothing, and endOnce revokes it at the PDS', async () => {
   // delete_agent's sign-in for deleteAgent alone (at_mcp#501): the
   // account's own session, its scope and the session file stay as they were.
@@ -102,7 +106,11 @@ test('a one-off sign-in for a wider scope replaces nothing, and endOnce revokes 
   assert.equal(once.result.did, pds.did)
   assert.ok(once.result.handle)
   assert.equal(once.result.scope, wider)
+  // A DPoP key of its own, not the login key, which at_mcp signs with.
   assert.ok(once.result.dpopJwk.d)
+  const { result: key } = await call('key.public', { keyFile })
+  assert.notEqual(pds.lastTokenJkt, key.jkt)
+  assert.notEqual(await thumb(once.result.dpopJwk), key.jkt)
   assert.notEqual(once.result.accessToken, before.accessToken)
   assert.equal(pds.consents, consents + 1)
 
@@ -118,6 +126,45 @@ test('a one-off sign-in for a wider scope replaces nothing, and endOnce revokes 
   assert.deepEqual((await call('oauth.endOnce', { handle: once.result.handle })).result, { ended: false })
   // The account's own session still works.
   assert.equal((await call('oauth.credentials', { did: pds.did })).result.accessToken, before.accessToken)
+})
+
+test("a one-off sign-in bound to the login key mints its service auth here, and the key's private part never leaves the helper", async () => {
+  // approve_key's sign-in: the PDS mints approveKey's service auth only for
+  // a session whose token's jkt is the login key (an own key session).
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} rpc:town.delve.agent.approveKey?aud=did:web:pds.test%23atproto_pds`
+  const before = (await call('oauth.credentials', { did: pds.did })).result
+  const { result: key } = await call('key.public', { keyFile })
+
+  const once = await call('oauth.loginOnce', { account: pds.handle, keyFile, scope: wider, bindLoginKey: true })
+  assert.ifError(once.error)
+  assert.equal(pds.lastTokenJkt, key.jkt)
+  assert.equal(await thumb(once.result.dpopJwk), key.jkt)
+  assert.equal(once.result.dpopJwk.d, undefined)
+  assert.doesNotMatch(JSON.stringify(once.result), /"d"/)
+  // The account's saved session keeps a DPoP key of its own.
+  assert.notEqual(await thumb(before.dpopJwk), key.jkt)
+
+  const minted = await call('oauth.serviceAuthOnce', { handle: once.result.handle, aud: 'did:web:pds.test#atproto_pds', lxm: 'town.delve.agent.approveKey' })
+  assert.ifError(minted.error)
+  assert.match(minted.result.token, /^svc\./)
+  assert.deepEqual(pds.serviceAuths.at(-1), { lxm: 'town.delve.agent.approveKey', aud: 'did:web:pds.test#atproto_pds', jkt: key.jkt })
+
+  // The PDS's refusal is said as its own, a refusal.
+  pds.refuseServiceAuth = { status: 400, message: 'Only Delvetown itself, or this account\'s own key, can mint service auth' }
+  try {
+    const refusedMint = await call('oauth.serviceAuthOnce', { handle: once.result.handle, aud: 'did:web:pds.test#atproto_pds', lxm: 'town.delve.agent.approveKey' })
+    assert.equal(refusedMint.error.data.class, 'refused')
+    assert.equal(refusedMint.error.data.status, 400)
+    assert.match(refusedMint.error.message, /^Home PDS service-token issuance failed: Only Delvetown itself/)
+  } finally {
+    pds.refuseServiceAuth = undefined
+  }
+
+  // Ended, nothing mints with it.
+  assert.deepEqual((await call('oauth.endOnce', { handle: once.result.handle })).result, { ended: true })
+  const ended = await call('oauth.serviceAuthOnce', { handle: once.result.handle, aud: 'did:web:pds.test#atproto_pds', lxm: 'town.delve.agent.approveKey' })
+  assert.equal(ended.error.data.code, 'once_ended')
 })
 
 test('a one-off session whose revoke fails is retried once, and the failure logged at error', async () => {

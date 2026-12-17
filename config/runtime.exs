@@ -203,8 +203,8 @@ if config_env() != :test do
     # The town AppView's OAuth client_id, whose read grants on an inbox or a
     # group at_mcp approves (AtMcp.Spaces.appview_client_id/0).
     {"AT_MCP_APPVIEW_CLIENT_ID", url, nil},
-    # The town PDS's DID, where the network's people are: the audience an
-    # agent hosted elsewhere asks for sendRequest with (AtMcp.Network.town_pds_did/0).
+    # The town PDS's DID, where the network's people are: what tells an account
+    # hosted there from one elsewhere (AtMcp.Network.town_pds_did/0).
     {"AT_MCP_TOWN_PDS_DID", text, nil},
     # A PEM bundle of certificate authorities to trust in place of the
     # system's, for a test network's own TLS (AtMcp.UserAgent.ca_options/0).

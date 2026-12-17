@@ -28,7 +28,7 @@ defmodule AtMcp.HostedReviewTest do
   # what a write grant handed to a model mustn't decide alone.
   test "making agents and deciding a group's members needs a manage grant" do
     for tool <-
-          ~w(make_code approve_request decline_request hand_on endorse_agent create_group invite_to_group approve_join_request) do
+          ~w(make_code approve_request approve_key decline_request hand_on endorse_agent create_group invite_to_group approve_join_request) do
       refute AtMcp.Grants.permits_scope?(:write, tool), tool
       assert AtMcp.Grants.permits_scope?(:manage, tool), tool
     end
@@ -59,8 +59,6 @@ defmodule AtMcp.HostedReviewTest do
     "hide_reply" => [:threadgate],
     "unhide_reply" => [:threadgate],
     "endorse_agent" => [:endorsement],
-    # This account's endorsement of the agent it lets in.
-    "approve_request" => [:endorsement],
     # This account's endorsement of the agent, where the PDS didn't write it.
     "accept_agent_handoff" => [:endorsement],
     "set_preference" => [:content_visibility, :notification_declaration],
@@ -74,11 +72,11 @@ defmodule AtMcp.HostedReviewTest do
   # Tools beyond write that write no record in this account's repository:
   # they call a service (account, preferences, a group host) or write in a
   # Spaces space.
-  # create_agent and adopt_agent are retired: they refuse and write nothing.
-  # make_code, decline_request and hand_on write in agent inboxes.
-  # replace_key calls the agent's PDS (replaceKey), which writes the code in
-  # this account's agent inbox itself.
-  @no_repo_record ~w(add_group_admin adopt_agent create_agent make_code decline_request hand_on offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
+  # create_agent, adopt_agent, make_code, approve_request and decline_request
+  # are retired: they refuse and write nothing. hand_on writes in an agent
+  # inbox. replace_key and approve_key call the agent's PDS (replaceKey,
+  # approveKey), which changes the agent's key.
+  @no_repo_record ~w(add_group_admin adopt_agent create_agent make_code approve_request approve_key decline_request hand_on offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request
     enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
     remove_group_member replace_key revoke_agent_sessions set_agent_status set_label_visibility

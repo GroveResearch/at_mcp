@@ -1,8 +1,9 @@
 // The agent's login key: a P-256 private JWK in a 0600 file of its own.
 //
 // Only this module reads it, and only to sign. Nothing it returns carries the
-// private part: callers get the did:key and the JWK thumbprint (`jkt`), which
-// is how the PDS knows the key.
+// private part out of the helper: callers get the did:key and the JWK
+// thumbprint (`jkt`), which is how the PDS knows the key. `sessionKey` hands
+// it to an OAuth client here, which signs that session's DPoP proofs with it.
 import { P256Keypair } from '@atproto/crypto'
 import {
   type JWK,
@@ -13,6 +14,7 @@ import {
   generateKeyPair,
   importJWK,
 } from 'jose'
+import { JoseKey } from '@atproto/jwk-jose'
 import { createHash, randomUUID } from 'node:crypto'
 import { PrivateFileError, readPrivateJson, writePrivateJson } from './files.ts'
 
@@ -20,7 +22,7 @@ export type PublicKeyInfo = { didKey: string; jkt: string; jwk: JWK }
 
 export type LoginKey = PublicKeyInfo & { privateKey: KeyLike | Uint8Array }
 
-function publicPart(jwk: JWK): JWK {
+export function publicPart(jwk: JWK): JWK {
   const { kty, crv, x, y } = jwk
   return { kty, crv, x, y }
 }
@@ -36,7 +38,7 @@ async function info(jwk: JWK): Promise<PublicKeyInfo> {
   }
 }
 
-export async function loadKey(keyFile: string): Promise<LoginKey> {
+async function privateJwk(keyFile: string): Promise<JWK> {
   const jwk = await readPrivateJson<JWK>(keyFile)
   if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.d || !jwk.x || !jwk.y) {
     throw new PrivateFileError(
@@ -44,8 +46,25 @@ export async function loadKey(keyFile: string): Promise<LoginKey> {
       `${keyFile} is not a P-256 private JWK`,
     )
   }
+  return jwk
+}
+
+export async function loadKey(keyFile: string): Promise<LoginKey> {
+  const jwk = await privateJwk(keyFile)
   const privateKey = await importJWK(jwk, 'ES256')
   return { ...(await info(jwk)), privateKey }
+}
+
+/**
+ * The login key as an OAuth session's DPoP key, for a session the PDS
+ * takes as the account's own key session (its token's `jkt` is the login
+ * key's): approveKey's one-off sign-in, whose service auth the PDS mints
+ * only for such a session. That session's credentials never leave the
+ * helper with this key's private part (`OAuthSessions.loginOnce`).
+ */
+export async function sessionKey(keyFile: string): Promise<JoseKey> {
+  const { kty, crv, x, y, d } = await privateJwk(keyFile)
+  return JoseKey.fromJWK({ kty, crv, x, y, d })
 }
 
 /** Makes a new key at `keyFile`. Refuses to replace anything already there. */

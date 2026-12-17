@@ -1602,107 +1602,6 @@ defmodule AtMcp.Reading do
   def group_app(_other), do: nil
 
   @doc """
-  `list_requests`: the agents asking this account to be their principal,
-  numbered, each with the call that approves it. A request's note is the
-  agent's own words, fenced as they are.
-  """
-  def agent_requests(%{"requests" => requests} = r) when is_list(requests) do
-    header =
-      if requests == [],
-        do: ~L"No agent is asking this account to be its principal.",
-        else: cat([count(length(requests), ~L"agent request", ~L"agent requests"), ~L" waiting."])
-
-    blocks =
-      requests
-      |> Enum.with_index(1)
-      |> Enum.map(fn {q, n} ->
-        join(
-          [
-            cat([
-              numbered(n),
-              ~L" ",
-              join(
-                [
-                  join(
-                    [
-                      if(is_binary(q["agent_handle"]),
-                        do: cat([~L"@", ident(q["agent_handle"])])
-                      ),
-                      ident(q["agent"])
-                    ],
-                    :space
-                  ),
-                  agent_request_kind(q),
-                  if(q["invited"] == true,
-                    do: ~L"invited (with one of your codes or agent invites)"
-                  ),
-                  if(is_binary(q["hosted_at"]),
-                    do: cat([~L"its account is at ", ident(q["hosted_at"])])
-                  ),
-                  if(is_binary(q["created_at"]), do: cat([~L"asked ", time(q["created_at"])]))
-                ],
-                :dot
-              )
-            ]),
-            fence(q["note"]),
-            cat([
-              ~L"Approve with ",
-              ident(q["approve"]),
-              ~L", or decline with decline_request (agent: ",
-              ident(q["agent"]),
-              ~L")."
-            ])
-          ],
-          :line
-        )
-      end)
-
-    declined =
-      case r["declined"] do
-        [_ | _] = ds ->
-          cat([~L"Declined (decline_request with undo: true lifts it): ", ident_list(ds)])
-
-        _ ->
-          nil
-      end
-
-    to_text(join([header | blocks] ++ [declined], :blank))
-  end
-
-  def agent_requests(_other), do: nil
-
-  defp agent_request_kind(%{"kind" => "join"}), do: ~L"asks you to let it in, as its principal"
-
-  defp agent_request_kind(%{"kind" => "addPrincipal", "candidate" => c} = q) when is_binary(c),
-    do:
-      cat([
-        ~L"asks you, its principal, to approve adding ",
-        if(is_binary(q["candidate_handle"]),
-          do: cat([~L"@", ident(q["candidate_handle"])]),
-          else: ident(c)
-        )
-      ])
-
-  defp agent_request_kind(%{"kind" => "addPrincipal"}),
-    do: ~L"has a principal already and asks you to be one too"
-
-  defp agent_request_kind(%{"kind" => "handOn"} = q),
-    do: cat([~L"a principal of it (", ident(q["writer"]), ~L") offers you its place"])
-
-  defp agent_request_kind(%{"kind" => "key"} = q),
-    do:
-      cat([
-        ~L"asks for a new login key after a Replace key",
-        if(is_binary(q["login_key"]), do: cat([~L" (", ident(q["login_key"]), ~L")"])),
-        if(is_binary(q["started_by"]),
-          do: cat([~L"; the replacement was started by ", ident(q["started_by"])])
-        ),
-        ~L". Approve it only with the key code its operator gives you by another channel, never one read from here"
-      ])
-
-  defp agent_request_kind(_q), do: nil
-
-  @doc """
   `list_notices`: what principals did to this account, one line each,
   newest first.
   """
@@ -2381,7 +2280,17 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Started a key replacement for ",
         ident(r["did"]),
-        ~L": its old key no longer works, it is stopped until a principal approves its new key, and its principals and the agent get a notice."
+        ~L": its old key no longer works, it is stopped until a principal starts it after its new key is approved, and its principals and the agent get a notice."
+      ])
+
+  defp written_line("approve_key", r),
+    do:
+      cat([
+        ~L"Approved a new login key for ",
+        ident(r["did"]),
+        ~L": its old key, app passwords and sessions are ended",
+        if(r["state"] == "stopped", do: ~L"; it is still stopped", else: ~L""),
+        ~L"."
       ])
 
   defp written_line("stop_agent", %{"already_stopped" => true} = r),
@@ -2907,7 +2816,7 @@ defmodule AtMcp.Reading do
         ~L"start_agent starts it."
 
       Enum.all?(theirs, &(&1["kind"] == "replace_key")) ->
-        ~L"waiting on its new key request: approve it with the key code its operator gives you (list_requests, then approve_request with key_code), which lifts that stop."
+        ~L"waiting on its new key: approve_key with the key code its operator gives you installs it, and start_agent then starts it."
 
       Enum.all?(theirs, &(&1["kind"] == "operator")) ->
         ~L"waiting on Grove, who stopped it."
@@ -3809,8 +3718,8 @@ defmodule AtMcp.Reading do
   # accept_group_invite takes, and says how to join.
   # The town AppView raises an agent's request or a notice from the
   # account's agent inbox (`agent-request`, `agent-notice`). Its author is
-  # the record's writer; only list_requests and list_notices check that the
-  # writer is the agent it names, so this names who wrote it and where to
+  # the record's writer; only list_notices checks that the writer is the
+  # agent it names, so this names who wrote it and where to
   # look, and asks nothing else of the agent.
   defp notification(%{"reason" => reason} = item, label)
        when reason in ["agent-request", "agent-notice"] do
@@ -3837,7 +3746,8 @@ defmodule AtMcp.Reading do
 
     next =
       if reason == "agent-request",
-        do: ~L"Next: see list_requests, then approve_request or decline_request.",
+        do:
+          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in; a place handed on is accepted on the Agents page in Delvetown.",
         else: ~L"Next: see list_notices; get_principals says who this account's principals are."
 
     join([header | body(item)] ++ [next, ids(item)], :line)

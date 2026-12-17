@@ -102,7 +102,7 @@ defmodule AtMcp.StopSaid do
 
     case stopper do
       "replaceKey:" <> principal ->
-        "This agent is stopped while its key is replaced (started by #{principal})#{since}: it can't act until a principal approves the new key it asks for (its operator runs at_mcp-accounts request-key)."
+        "This agent is stopped while its key is replaced (started by #{principal})#{since}: it can't act until its operator presents a new key (at_mcp-accounts request-key), a principal approves it with its key code, and a principal starts it."
 
       "operator" <> _ ->
         "This agent is stopped by Grove#{since}: it can't act until Grove starts it again."

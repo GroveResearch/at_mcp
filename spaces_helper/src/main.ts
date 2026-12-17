@@ -165,7 +165,8 @@ export class Helper {
     // exact bytes the PDS serves at /tos (Welcome Mat).
     'key.signTos': async (p) => signTos(this.fetch!, String(p.keyFile), String(p.origin), { allowHttp: this.allowHttp }),
     'oauth.login': async (p) => this.#o.login({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority }),
-    'oauth.loginOnce': async (p) => this.#o.loginOnce({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority }),
+    'oauth.loginOnce': async (p) => this.#o.loginOnce({ account: p.account, keyFile: p.keyFile, scope: p.scope, priority: !!p.priority, bindLoginKey: !!p.bindLoginKey }),
+    'oauth.serviceAuthOnce': async (p) => this.#o.serviceAuthOnce({ handle: String(p.handle), aud: String(p.aud), lxm: String(p.lxm) }),
     'oauth.endOnce': async (p) => this.#o.endOnce(p.handle),
     // A sign-in a person approves in a browser, for an account with no
     // login key here: the link, then the address the browser ended on.

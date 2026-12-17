@@ -28,55 +28,6 @@ defmodule AtMcp.Join do
 
   alias AtMcp.Effects.Failure
 
-  # Crockford's base32: no I, L, O or U. The codes below are a Replace
-  # key's (`AtMcp.KeyRequest`) and those older join requests carry, until
-  # key recovery moves to presentKey and approveKey.
-  @crockford ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-  @code_length 12
-
-  @doc "A code with case, dashes and spaces taken away, as its hash is made."
-  def normalize_code(code) when is_binary(code),
-    do: code |> String.upcase() |> String.replace(["-", " "], "")
-
-  @doc """
-  What a person gave their agent to join with, as Create shows it: a code
-  and their handle, `"Code ABCD-EFGH-JKLM for @mira.delve.town"` (the word
-  "Code" optional); or a bare code.
-  Lenient about case, extra spaces and a missing `@`. Answers `{code,
-  handle}` (the handle lowercased, without `@`), `{code, nil}` for a bare
-  code, or `{nil, nil}` for none. The code is checked where it is sent.
-  """
-  def read_given(nil), do: {nil, nil}
-
-  def read_given(text) when is_binary(text) do
-    # The web's line may start with the word "Code", as Replace key's does
-    # ("Code <code> for @handle"): it is no part of the code.
-    flat = text |> String.split() |> Enum.join(" ") |> String.replace(~r/^code\s+/iu, "")
-
-    case Regex.run(~r/^(.+?) for @?([^\s@]+?)\.?$/iu, flat) do
-      [_, code, handle] -> {code, String.downcase(handle)}
-      nil -> {flat, nil}
-    end
-  end
-
-  @doc "Whether two principal names are the same handle: case and `@` aside."
-  def same_principal?(a, b) when is_binary(a) and is_binary(b),
-    do: plain(a) == plain(b)
-
-  defp plain(name), do: name |> String.trim() |> String.trim_leading("@") |> String.downcase()
-
-  @doc "Whether `code` is 12 Crockford base32 characters once normalized."
-  def code?(code) when is_binary(code) do
-    n = normalize_code(code)
-    byte_size(n) == @code_length and Enum.all?(String.to_charlist(n), &(&1 in @crockford))
-  end
-
-  def code?(_), do: false
-
-  @doc "The hash a code record and a proof carry: base64url(SHA-256(normalized)), unpadded."
-  def code_hash(code),
-    do: Base.url_encode64(:crypto.hash(:sha256, normalize_code(code)), padding: false)
-
   @doc """
   Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
   `:principal` (handle or DID), `:note` (or nil) and `:key_file` (made if
