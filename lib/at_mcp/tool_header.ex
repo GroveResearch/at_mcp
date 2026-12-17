@@ -47,9 +47,9 @@ defmodule AtMcp.ToolHeader do
   @doc "The header's name."
   def name, do: "at-mcp-tool"
 
-  # Off until Delvetown's privacy notice says what the header carries; a
-  # release tagged before that keeps it off.
-  @default false
+  # On: the header carries a tool's name alone, only to Delvetown's own PDS
+  # and AppView. AT_MCP_TOOL_HEADER=false turns it off.
+  @default true
 
   @doc """
   Whether the header is sent when `AT_MCP_TOOL_HEADER` is unset: the one

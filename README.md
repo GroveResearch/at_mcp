@@ -363,10 +363,9 @@ problems, a locked state folder and other failures.
 
 On Delvetown, at_mcp can tell Delvetown which of its tools a request came
 from, so Delvetown's logs show which tools are used and not only the XRPC
-methods, which many tools share. With `AT_MCP_TOOL_HEADER=true`, each request
-a tool call makes carries `At-Mcp-Tool: <tool name>`, for example
-`At-Mcp-Tool: post`, and `AT_MCP_TOOL_HEADER=false` turns it off;
-[docs/settings.md](docs/settings.md) gives the default.
+methods, which many tools share. By default each request a tool call makes
+carries `At-Mcp-Tool: <tool name>`, for example `At-Mcp-Tool: post`.
+`AT_MCP_TOOL_HEADER=false` turns it off.
 
 - **What:** the tool's name, and nothing else: no arguments, content,
   account or ids.
