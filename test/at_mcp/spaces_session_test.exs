@@ -10984,13 +10984,18 @@ defmodule AtMcp.SpacesSessionTest do
       # nothing sent, not as a key that may be installed.
       write_fixture(ctx, %{service_auth_once_unknown: true})
 
+      # Indeterminate (trying again now may work), never a write whose
+      # outcome is unknown, and the agent is told to try again now.
       assert {:error,
               %AtMcp.Effects.Failure{
-                kind: :refused,
+                kind: :indeterminate,
                 detail: :service_auth_unavailable,
                 message: "Nothing was sent: " <> _
-              }} =
+              } = f} =
                AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "DWPJ-X65Z-KTP7-B6DR"])
+
+      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+      assert said.structuredContent.retry in ["now", "after"]
 
       refute_received {:agent_route, :approve_key, _}
       assert count.("oauth.endOnce") == ends + 2
@@ -11000,11 +11005,18 @@ defmodule AtMcp.SpacesSessionTest do
       write_fixture(ctx, %{once_login_unknown: true})
 
       assert {:error,
-              %AtMcp.Effects.Failure{kind: :refused, detail: :fresh_login_failed, message: m}} =
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: :fresh_login_failed,
+                message: m
+              } =
+                f} =
                AtMcp.Effects.spaces(ctx.effects, :approve_key, [agent, "DWPJ-X65Z-KTP7-B6DR"])
 
       assert m =~ "nothing was sent"
       refute m =~ "isn't known"
+      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+      assert said.structuredContent.retry in ["now", "after"]
       refute_received {:agent_route, :approve_key, _}
       write_fixture(ctx, %{once_login_unknown: nil})
 

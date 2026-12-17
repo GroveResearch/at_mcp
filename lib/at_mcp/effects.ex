@@ -4170,6 +4170,11 @@ defmodule AtMcp.Effects do
   # AtMcp declined to dispatch, so nothing was attempted at the service.
   defp write_refused?({:write_quota_exhausted, _}), do: true
 
+  # It failed before the request was sent (a sign-in or service token that
+  # didn't complete): nothing was written, though trying again may work.
+  defp write_refused?(%AtMcp.Effects.Failure{} = f) when f.kind == :indeterminate,
+    do: AtMcp.Effects.Failure.unsent?(f)
+
   defp write_refused?(reason),
     do: AtMcp.Effects.Failure.kind(reason) in [:refused, :auth_refused]
 

@@ -8107,8 +8107,12 @@ defmodule AtMcp.Spaces do
         {:ok, _} ->
           {:error, approve_unknown(agent, "its answer couldn't be read")}
 
+        # Failed before approveKey was sent: nothing changed, and trying
+        # again is safe.
         {:error, %Failure{kind: :indeterminate} = f} ->
-          {:error, approve_unknown(agent, failure_text(f))}
+          if Failure.unsent?(f),
+            do: {:error, f},
+            else: {:error, approve_unknown(agent, failure_text(f))}
 
         {:error, %Failure{} = f} ->
           {:error, approve_refusal(f, agent)}
@@ -8205,15 +8209,6 @@ defmodule AtMcp.Spaces do
     case said do
       {code, message} ->
         principal_refusal(f, code, "Nothing changed: " <> message)
-
-      nil when detail == :service_auth_unavailable ->
-        f
-
-      # A failure before approveKey was sent says so itself.
-      nil when is_binary(f.message) ->
-        if String.starts_with?(f.message, "Nothing was sent"),
-          do: f,
-          else: %{f | message: "Nothing changed: " <> f.message}
 
       nil ->
         %{f | message: "Nothing changed: " <> (f.message || "the agent's PDS refused it.")}
@@ -9851,26 +9846,29 @@ defmodule AtMcp.Spaces do
   defp mint_unsent({:error, %Failure{kind: :indeterminate} = f}, method),
     do:
       {:error,
-       Failure.new(:refused,
+       Failure.new(:indeterminate,
          status: f.status,
          detail: :service_auth_unavailable,
          message:
-           "Nothing was sent: the service token for #{method} couldn't be minted now (#{failure_text(f)}). Try again shortly."
+           "Nothing was sent: the service token for #{method} couldn't be minted now (#{failure_text(f)}). Trying again is safe."
        )}
 
   defp mint_unsent(result, _method), do: result
 
+  # Still indeterminate (the same call may go through now), but marked as
+  # sent nowhere (`Failure.unsent?/1`), so a write isn't taken as one that
+  # may have happened.
   defp unsent({:error, %Failure{kind: :indeterminate} = f}) do
-    said = f.message || "no answer"
+    said = (f.message || "no answer") |> String.trim_trailing(".")
 
     {:error,
      %{
        f
-       | kind: :refused,
+       | detail: if(Failure.unsent?(f), do: f.detail, else: :route_not_called),
          message:
            if(said =~ ~r/nothing was sent/i,
-             do: said,
-             else: "Nothing was sent: #{said} Trying again is safe."
+             do: said <> ".",
+             else: "Nothing was sent: #{said}. Trying again is safe."
            )
      }}
   end

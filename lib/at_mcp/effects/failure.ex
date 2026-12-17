@@ -70,6 +70,26 @@ defmodule AtMcp.Effects.Failure do
     }
   end
 
+  # Indeterminate failures that came before the request itself was sent:
+  # a sign-in or a service token that didn't complete, the service's DID
+  # unreadable. Trying again is safe, and a write that failed so did
+  # nothing.
+  @unsent_details [
+    :fresh_login_failed,
+    :unreadable_server,
+    :service_auth_unavailable,
+    :route_not_called
+  ]
+
+  @doc """
+  Whether `reason` failed before anything was sent: indeterminate, so the
+  same call may go through now, but no write happened.
+  """
+  def unsent?(%__MODULE__{kind: :indeterminate, detail: detail}) when detail in @unsent_details,
+    do: true
+
+  def unsent?(_reason), do: false
+
   @doc "The kind of a backend reason, treating anything undeclared as indeterminate."
   def kind(%__MODULE__{kind: kind}), do: kind
   def kind(_reason), do: :indeterminate
