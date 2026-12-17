@@ -1025,13 +1025,14 @@ defmodule AtMcp.AccountSetup do
   # is stopped, even where its PDS reports another refusal it doesn't enforce
   # yet (a rotation key that isn't only its host's, or a principal's
   # identity unreadable just after the endorsement). The wait itself,
-  # AgentNoPrincipal, never starts it. Once its PDS enforces, its writes
-  # stop at the check before each write, as any agent's do.
+  # AgentNoPrincipal, never starts it, nor does a refusal its PDS enforces
+  # (`town.delve.agentPolicy.enforced`, as `AtMcp.AgentState` reads it).
   defp resumable?(%{"ok" => true}), do: true
 
   defp resumable?(answer) do
     answer["agent"] == true and
       not AtMcp.AgentState.stopped?(answer) and
+      not AtMcp.AgentState.enforced?(answer) and
       not Enum.any?(List.wrap(answer["refusals"]), &match?(%{"reason" => "AgentNoPrincipal"}, &1))
   end
 

@@ -49,6 +49,11 @@ defmodule AtMcp.JoinTest do
     state = Keyword.get(opts, :state, {:ok, waiting_state()})
     taken = Keyword.get(opts, :taken, [])
     join_status = Keyword.get(opts, :join_status, {:ok, %{"status" => "pendingApproval"}})
+    # The PDS's describeServer saying it enforces its agent check.
+    policy =
+      if Keyword.get(opts, :enforced, false),
+        do: %{"town.delve" => %{"agentPolicy" => %{"enforced" => true}}},
+        else: %{}
 
     helper = fn
       "key.generate", %{keyFile: file} ->
@@ -76,7 +81,7 @@ defmodule AtMcp.JoinTest do
 
     get_json = fn
       @service <> "/xrpc/com.atproto.server.describeServer" ->
-        {:ok, %{"did" => @pds_did, "availableUserDomains" => [".example"]}}
+        {:ok, Map.merge(%{"did" => @pds_did, "availableUserDomains" => [".example"]}, policy)}
 
       @service <> "/xrpc/com.atproto.identity.resolveHandle?handle=boss.example" ->
         {:ok, %{"did" => @principal}}
@@ -660,6 +665,12 @@ defmodule AtMcp.JoinTest do
     assert {:ok, %{status: "waiting"}} =
              AtMcp.AccountSetup.execute(resume,
                pairing: fakes(state: {:ok, %{foreign | "stopped" => true}})
+             )
+
+    # Once its PDS enforces the check, that refusal keeps it waiting.
+    assert {:ok, %{status: "waiting"}} =
+             AtMcp.AccountSetup.execute(resume,
+               pairing: fakes(state: {:ok, foreign}, enforced: true)
              )
 
     # The wait itself never starts it, whatever else the answer says.
