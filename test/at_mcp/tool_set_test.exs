@@ -125,7 +125,9 @@ defmodule AtMcp.ToolSetTest do
   # taking the name back), less request_principal's, make_code's and
   # list_invites' descriptions, which now only say what replaced them; full
   # set only: 151,561.
-  @full_bound 151_600
+  # 2026-12-16: +150 for get_my_agents naming the accounts that name this
+  # one and aren't endorsed yet (naming_me); full set only: 151,700.
+  @full_bound 151_800
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

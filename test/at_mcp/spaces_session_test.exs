@@ -145,7 +145,19 @@ defmodule AtMcp.SpacesSessionTest do
           end
         )
 
+      # listNotifications failing, where a test gives its {status, body}.
+      notifications_refusal =
+        String.contains?(url, "notification.listNotifications") &&
+          case Application.get_env(:at_mcp, :spaces_session_test_notifications) do
+            {_status, _body} = refusal -> refusal
+            _ -> nil
+          end
+
       case headers["authorization"] do
+        _ when is_tuple(notifications_refusal) ->
+          {status, body} = notifications_refusal
+          {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
         _ when is_tuple(own_route) ->
           {status, body} = own_route
 
@@ -307,11 +319,16 @@ defmodule AtMcp.SpacesSessionTest do
 
                 %{uri: "at://#{body["repo"]}/#{body["collection"]}/self", cid: "bafyprofile"}
 
+              # A test's list, or a function of the query's parameters
+              # giving a page (with its cursor).
               String.contains?(url, "notification.listNotifications") ->
-                %{
-                  notifications:
-                    Application.get_env(:at_mcp, :spaces_session_test_notifications, [])
-                }
+                case Application.get_env(:at_mcp, :spaces_session_test_notifications, []) do
+                  page when is_function(page, 1) ->
+                    page.(URI.decode_query(URI.parse(url).query || ""))
+
+                  list ->
+                    %{notifications: list}
+                end
 
               String.contains?(url, "identity.resolveHandle") ->
                 handle = URI.decode_query(URI.parse(url).query || "")["handle"]
@@ -10418,6 +10435,172 @@ defmodule AtMcp.SpacesSessionTest do
       assert logins.() == before + 1
     end
 
+    test "get_my_agents names the accounts that name this one and aren't endorsed yet, from the AppView's agent-of-request notifications",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      waiting = "did:plc:waitingagentxxxxxxxxxxxx"
+      withdrew = "did:plc:withdrewxxxxxxxxxxxxxxxx"
+      relayed = "did:plc:relayedxxxxxxxxxxxxxxxxx"
+      unread = "did:plc:unreadxxxxxxxxxxxxxxxxxx"
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_notifications,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_plc_down
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      # Their identities as they stand now: one withdrew its naming.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
+        waiting => [me],
+        relayed => [me],
+        unread => [me]
+      })
+
+      request = fn agent, principal, handle ->
+        %{
+          uri: "at://#{agent}/town.delve.notification.agentOfRequest/1",
+          cid: "bafy",
+          author: %{did: agent, handle: handle},
+          reason: "agent-of-request",
+          record: %{
+            "$type": "town.delve.notification.defs#agentOfRequest",
+            agent: agent,
+            principal: principal
+          },
+          isRead: false,
+          indexedAt: "2026-12-16T20:00:00.000Z"
+        }
+      end
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [
+        request.(waiting, me, "waiting.test"),
+        %{request.(waiting, me, "waiting.test") | indexedAt: "2026-12-16T19:00:00.000Z"},
+        # One already paired (listAgents lists it), one naming someone else,
+        # one whose identity no longer names this account: none of them.
+        request.("did:plc:newagentxxxxxxxxxxxxxxxx", me, "helper.test"),
+        request.("did:plc:otherxxxxxxxxxxxxxxxxxxx", "did:plc:someoneelsexxxxxxxxxxxxx", nil),
+        request.(withdrew, me, "withdrew.test"),
+        # Authored by another account than the agent it names: no handle
+        # is said for it, the author's being someone else's.
+        %{
+          request.(relayed, me, nil)
+          | author: %{did: "did:plc:appviewxxxxxxxxxxxxxxxxx", handle: "appview.test"}
+        }
+      ])
+
+      assert {:ok, %{naming_me: naming} = listed} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert Enum.sort_by(naming, & &1.did) == [
+               %{did: relayed, handle: nil, since: "2026-12-16T20:00:00.000Z"},
+               %{did: waiting, handle: "waiting.test", since: "2026-12-16T19:00:00.000Z"}
+             ]
+
+      refute Map.has_key?(listed, :naming_me_note)
+
+      # It asks for that reason only.
+      urls = request_urls()
+      asked = Enum.filter(urls, &String.contains?(&1, "notification.listNotifications"))
+      assert asked != []
+
+      assert Enum.all?(
+               asked,
+               &(URI.decode_query(URI.parse(&1).query)["reasons"] == "agent-of-request")
+             )
+
+      text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed)))
+      assert text =~ "Naming this account as their principal, not endorsed yet"
+      assert text =~ "@waiting.test (#{waiting})"
+      refute text =~ "appview.test"
+
+      # An identity that can't be read now: not listed, and said.
+      Application.put_env(:at_mcp, :spaces_session_test_plc_down, [unread])
+
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [
+        request.(unread, me, "u.test")
+      ])
+
+      assert {:ok, %{naming_me: [], naming_me_note: note}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert note =~ "couldn't be checked now"
+
+      # An AppView that answers other reasons than the one asked (it doesn't
+      # filter by it yet) can't say there are none.
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [
+        %{request.("did:plc:likerxxxxxxxxxxxxxxxxxxx", me, nil) | reason: "like"}
+      ])
+
+      assert {:ok, %{naming_me: nil, naming_me_note: note} = unfiltered} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert note =~ "doesn't list agent-of-request notifications on their own yet"
+      assert AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(unfiltered))) =~ note
+
+      # More pages than it reads: what it read, and that there is more.
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, fn query ->
+        page = String.to_integer(query["cursor"] || "0")
+        %{notifications: [request.(waiting, me, "waiting.test")], cursor: "#{page + 1}"}
+      end)
+
+      assert {:ok, %{naming_me: [%{did: ^waiting}], naming_me_note: note}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert note =~ "Only the newest"
+
+      # The AppView failing: null and why, never an empty list.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_notifications,
+        {502, %{error: "UpstreamFailure", message: "down"}}
+      )
+
+      assert {:ok, %{naming_me: nil, naming_me_note: note} = failed} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      assert note =~ "couldn't be read now"
+
+      assert AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(failed))) =~
+               "couldn't be read now"
+
+      # More than it checks: the first 50, and the rest said as not checked.
+      many =
+        for i <- 1..51 do
+          <<a, b>> = <<?a + div(i, 26), ?a + rem(i, 26)>>
+          "did:plc:many" <> <<a, b>> <> String.duplicate("x", 18)
+        end
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, Map.new(many, &{&1, [me]}))
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_notifications,
+        Enum.map(many, &request.(&1, me, nil)) ++
+          [%{request.(waiting, me, nil) | record: %{agent: "waiting.test", principal: me}}]
+      )
+
+      assert {:ok, %{naming_me: checked, naming_me_note: note}} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      # Not a DID (a handle in the record): never listed.
+      assert length(checked) == 50
+      assert note =~ "1 account(s)"
+      assert note =~ "more than 50 were waiting"
+
+      # None waiting: nothing said about them.
+      Application.put_env(:at_mcp, :spaces_session_test_notifications, [])
+
+      assert {:ok, %{naming_me: []} = none} =
+               AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+      refute AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(none))) =~ "Naming this account"
+    end
+
     test "get_my_agents lists the agents this account is the principal of, their own nested, each with its state; stop_agent and start_agent",
          ctx do
       ctx.write_accounts.(@rotation)
@@ -12578,12 +12761,7 @@ defmodule AtMcp.SpacesSessionTest do
       # reaches it at the agent's own PDS.
       Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
 
-      # The requests this account sent, kept beside the inbound store.
-      outgoing = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
-      File.rm(outgoing)
-
       on_exit(fn ->
-        File.rm(outgoing)
         Application.delete_env(:at_mcp, :spaces_session_test_accept)
         Application.delete_env(:at_mcp, :spaces_session_test_doc_pds)
         Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
@@ -13634,40 +13812,6 @@ defmodule AtMcp.SpacesSessionTest do
       assert length(request_puts(ctx.log)) == 1
     end
 
-    defp outgoing_items(ctx) do
-      assert {:ok, c} = AtMcp.Effects.spaces(ctx.effects, :account_context, [])
-      c.outgoing_requests.items
-    end
-
-    test "a request this account sent over 8 days ago drops off, even one that can't be read back",
-         ctx do
-      path = Path.join(AtMcp.Inbound.Store.default_dir(), "outgoing-requests.json")
-      old = DateTime.utc_now() |> DateTime.add(-9 * 86_400) |> DateTime.to_iso8601()
-
-      write_outgoing = fn at ->
-        File.mkdir_p!(Path.dirname(path))
-
-        File.write!(
-          path,
-          Jason.encode!(%{
-            "version" => 1,
-            "requests" => %{@me => [%{"to" => @mira, "kind" => "join", "at" => at}]}
-          })
-        )
-
-        File.chmod!(path, 0o600)
-      end
-
-      # Unreadable where it is (the space refuses this account): kept while
-      # recent, and dropped once older than a request lives.
-      write_fixture(ctx, %{unreachable: [@mira_inbox]})
-      write_outgoing.(DateTime.utc_now() |> DateTime.to_iso8601())
-      assert [%{to: @mira}] = outgoing_items(ctx)
-
-      write_outgoing.(old)
-      assert outgoing_items(ctx) == []
-    end
-
     test "list_notices keeps only notices this account's own repo wrote about it", ctx do
       notice = fn repo, agent, action ->
         inbox_record(repo, "notice", "3knotice" <> action, %{
@@ -14714,6 +14858,15 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert invite.request == true
       assert spec_calls() == []
+    end
+  end
+
+  # The URLs of the requests sent so far, taken from the mailbox.
+  defp request_urls(acc \\ []) do
+    receive do
+      {:request, _method, url, _auth, _dpop} -> request_urls([url | acc])
+    after
+      0 -> Enum.reverse(acc)
     end
   end
 end

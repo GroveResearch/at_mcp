@@ -2713,7 +2713,6 @@ defmodule AtMcp.Reading do
                   cat([~L"unavailable now", why(groups), ~L"."])
               end
             ]),
-            outgoing_line(c["outgoing_requests"]),
             server_notices_line(c["server_notices"])
           ],
           &is_nil/1
@@ -2800,41 +2799,6 @@ defmodule AtMcp.Reading do
 
   defp rotation_said_alone(_), do: nil
 
-  # The requests this account sent that still wait (hand_on), only when
-  # there are any.
-  defp outgoing_line(%{"count" => n, "items" => [_ | _] = items}) when is_integer(n) do
-    cat([
-      ~L"Requests sent: ",
-      join(
-        for r <- items do
-          cat([
-            case r["kind"] do
-              "handOn" -> cat([~L"your place on ", ident(r["agent"]), ~L" offered to "])
-              _ -> ~L"to be let in by "
-            end,
-            ident(r["to"]),
-            case r["status"] do
-              "approved_identity_pending" ->
-                ~L": approved; the pair is complete once this account's own host adds agent-of"
-
-              _ ->
-                cat([
-                  if(is_binary(r["sent_at"]),
-                    do: cat([~L", waiting since ", time(r["sent_at"])])
-                  ),
-                  if(r["declined"] == true, do: ~L" (they declined this agent)")
-                ])
-            end
-          ])
-        end,
-        :semi
-      ),
-      ~L"."
-    ])
-  end
-
-  defp outgoing_line(_none), do: nil
-
   # Why a part couldn't be read, quoted: it may be a service's words.
   defp why(%{"why" => w}) when is_binary(w), do: cat([~L" (", literal(w), ~L")"])
   defp why(_), do: nil
@@ -2896,10 +2860,39 @@ defmodule AtMcp.Reading do
           nil
       end
 
-    to_text(join([header | Enum.flat_map(agents, &agent_lines(&1, 0))] ++ [truncated], :line))
+    to_text(
+      join(
+        [header | Enum.flat_map(agents, &agent_lines(&1, 0))] ++
+          [truncated, naming_me_line(r), naming_me_note(r)],
+        :line
+      )
+    )
   end
 
   def my_agents(_other), do: nil
+
+  # Accounts that name this one as their principal and that it hasn't
+  # endorsed yet; said only when there are any.
+  defp naming_me_line(%{"naming_me" => [_ | _] = naming}) do
+    cat([
+      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; they can't act until then): ",
+      join(
+        for n <- naming do
+          if is_binary(n["handle"]),
+            do: cat([~L"@", ident(n["handle"]), ~L" (", ident(n["did"]), ~L")"]),
+            else: ident(n["did"])
+        end,
+        :comma
+      ),
+      ~L"."
+    ])
+  end
+
+  defp naming_me_line(_), do: nil
+
+  # Why the list above is missing or may be incomplete, when it is.
+  defp naming_me_note(%{"naming_me_note" => note}) when is_binary(note), do: literal(note)
+  defp naming_me_note(_), do: nil
 
   # What an agent waits on and the step that moves it (as
   # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
