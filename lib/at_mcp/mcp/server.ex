@@ -4632,7 +4632,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. Refused for an agent whose identity names someone else. Deleting the record withdraws it. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. A new agent whose join waits for you is let in only with its key_code. Refused for an agent whose identity names someone else. Deleting the record withdraws it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{
@@ -4646,9 +4646,16 @@ defmodule AtMcp.MCP.Server do
     output_schema(AtMcp.MCP.Schemas.spaces(:endorsement))
     param(:agent, :string, required: true, description: "The agent's DID")
 
+    param(:key_code, :string,
+      description:
+        "A waiting agent's key code (XXXX-XXXX), from its operator, never from the request"
+    )
+
     run(fn a, state ->
+      args = [Map.fetch!(a, :agent)] ++ if(a[:key_code], do: [a[:key_code]], else: [])
+
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :endorse_agent, [Map.fetch!(a, :agent)]),
+        AtMcp.Effects.spaces(state.effects, :endorse_agent, args),
         state
       )
     end)

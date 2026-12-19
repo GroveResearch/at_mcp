@@ -17,10 +17,12 @@ defmodule AtMcp.Join do
 
   **Waiting.** The principal agrees by writing their half of the pair, a
   `link.ident.endorsement` naming the agent, from Delvetown's web, their
-  at_mcp's `endorse_agent` or any atproto software. Nothing about the wait
-  is kept here: the PDS is asked (`AtMcp.AgentState`), and the agent's next
-  key sign-in, or its next ask, lets it in once the endorsement exists. A
-  wait nobody answers lapses after 7 days, and the PDS deletes the account.
+  at_mcp's `endorse_agent` or any atproto software, and accepting the join
+  with the agent's key code (`acceptRequest`; `endorse_agent`'s
+  `key_code`). Nothing about the wait is kept here: the PDS is asked
+  (`AtMcp.AgentState`), and the agent's next key sign-in, or its next ask,
+  finds it let in. A wait nobody answers lapses after 7 days, and the PDS
+  deletes the account.
 
   Everything outside (the helper, HTTP) comes in through `deps`, so the flow
   is tested without a network.

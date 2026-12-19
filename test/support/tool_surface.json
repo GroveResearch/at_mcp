@@ -305,7 +305,8 @@
     },
     "endorse_agent": {
       "arguments": {
-        "agent": "string"
+        "agent": "string",
+        "key_code": "string"
       },
       "required": [
         "agent"

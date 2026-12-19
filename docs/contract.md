@@ -851,12 +851,15 @@ A write. Its text is a sentence saying what it did; the structured content is it
 Arguments:
 
 - `agent` (string): The agent's DID
+- `key_code` (string): A waiting agent's key code (XXXX-XXXX), from its operator, never from the request
 
 Structured content:
 
 - `agent` (string)
 - `cid` (string)
 - `handle` (string): The agent's handle, as its DID document names it
+- `join` (string): accepted, waiting_for_key_code, lapsed, unknown or none (no join waits)
+- `next` (string)
 - `uri` (string)
 
 ## `enroll_agent_key`

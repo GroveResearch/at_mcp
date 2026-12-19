@@ -111,7 +111,7 @@ defmodule AtMcp.Spaces do
   # production has no delete window; an approved key hands over the agent's
   # account): asked for in a one-off sign-in when used, revoked once the
   # call's service auth is minted (`mint_once/4`).
-  @once_methods ~w(deleteAgent approveKey)
+  @once_methods ~w(deleteAgent approveKey acceptRequest)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -10634,9 +10634,15 @@ defmodule AtMcp.Spaces do
   afterwards), never for one whose identity names someone
   else, this account itself or its own principal. An
   identity that can't be read now is said so, and nothing is written.
+
+  A new agent whose join waits for this account (`pendingApproval`) is
+  then let in with `key_code`, its login key's code from its operator
+  (`acceptRequest`, `let_in/4`); without it, the result says the join
+  still waits (`join: "waiting_for_key_code"`).
   """
-  def endorse_agent(session, agent) do
-    with {:ok, agent} <- endorse_check(session, agent), do: write_endorsement(session, agent)
+  def endorse_agent(session, agent, key_code \\ nil) do
+    with {:ok, checked} <- endorse_check(session, agent, key_code),
+         do: write_endorsement(session, checked)
   end
 
   @doc """
@@ -10646,13 +10652,36 @@ defmodule AtMcp.Spaces do
   the write is dispatched, so an identity that can't be read now is said as
   retryable with nothing sent, not as a write whose outcome is unknown.
   """
-  def endorse_check(session, agent) do
+  def endorse_check(session, agent, key_code \\ nil) do
     with {:ok, agent} <- did_arg(agent, "agent"),
+         {:ok, key_code} <- key_code_arg(key_code),
          :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
          {:ok, handle} <- claims_agent_of(session, agent),
-         do: {:ok, %{agent: agent, handle: handle}}
+         do: {:ok, %{agent: agent, handle: handle, key_code: key_code}}
   end
+
+  # The key code of the agent's login key (XXXX-XXXX, `AtMcp.Pairing`), as
+  # its operator gave it to this account some other way than the request:
+  # case, spaces and dashes don't matter. Never worked out here from the
+  # key the join shows (`getJoinStatus` shows it to anyone): the PDS
+  # compares the code with the key the join brings (`fingerprint`), and
+  # that comparison is the out-of-band check.
+  defp key_code_arg(nil), do: {:ok, nil}
+
+  defp key_code_arg(code) when is_binary(code) do
+    flat = code |> String.replace(~r/[\s-]/, "") |> String.upcase()
+
+    if flat =~ ~r/\A[A-Z2-7]{8}\z/,
+      do: {:ok, String.slice(flat, 0, 4) <> "-" <> String.slice(flat, 4, 4)},
+      else:
+        invalid(
+          "key_code",
+          "must be the agent's key code, 8 letters and digits (XXXX-XXXX), as its operator gave it to you"
+        )
+  end
+
+  defp key_code_arg(_), do: invalid("key_code", "must be text")
 
   defp handle_in(doc),
     do:
@@ -10755,9 +10784,18 @@ defmodule AtMcp.Spaces do
   The endorsement itself, for an agent `endorse_check/2` passed, or one
   this account has just made or taken on, whose identity names it already.
   """
-  def write_endorsement(session, %{agent: agent, handle: handle}) do
-    with {:ok, written} <- begin_endorsement(session, agent),
-         do: {:ok, Map.put(written, :handle, handle)}
+  def write_endorsement(session, %{agent: agent, handle: handle} = checked) do
+    key_code = checked[:key_code]
+
+    # Read before writing only where a refusal of the code may withdraw it:
+    # an endorsement there before this call is never taken down.
+    before = if key_code, do: endorsement(session, Session.did(session), agent)
+
+    with {:ok, written} <- begin_endorsement(session, agent) do
+      written
+      |> Map.put(:handle, handle)
+      |> then(&let_in(session, &1, key_code, before))
+    end
   end
 
   def write_endorsement(session, agent) when is_binary(agent),
@@ -10789,6 +10827,249 @@ defmodule AtMcp.Spaces do
         {:error, reason} ->
           {:error, to_failure(reason)}
       end
+    end
+  end
+
+  # --- letting a waiting agent in ---
+
+  # A new agent that named this account at signup waits, deactivated
+  # (`pendingApproval`), until its principal accepts its join: on the
+  # town PDS the endorsement alone doesn't let it in, `acceptRequest`
+  # does, with the key code of the login key the join brings
+  # (`fingerprint`). So after the endorsement, a join that waits here is
+  # accepted when the key code was given, and said plainly when it wasn't.
+  # An agent with no join waiting (active, or not on this PDS) needs
+  # nothing more. acceptRequest is signed for once with the account's
+  # login key (`@once_methods`): no session holds it.
+  @accept_tries 3
+  @accept_wait_ms 1_000
+  @accept_busy_ms 3_000
+
+  defp let_in(session, written, key_code, before) do
+    agent = written.agent
+
+    case pending_join(session, agent) do
+      {:ok, "pendingApproval"} when is_nil(key_code) ->
+        {:ok,
+         Map.merge(written, %{
+           join: "waiting_for_key_code",
+           next:
+             "Endorsed, but #{agent} isn't let in yet: it is a new agent whose join waits for you, and its PDS lets it in only with its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code."
+         })}
+
+      {:ok, "pendingApproval"} ->
+        accept_join(session, written, key_code, before)
+
+      {:ok, "lapsed"} ->
+        {:ok,
+         Map.merge(written, %{
+           join: "lapsed",
+           next:
+             "Endorsed, but #{agent}'s join waited over 7 days and has lapsed: its PDS is deleting the account. Its operator signs it up again if it still wants to join."
+         })}
+
+      {:ok, _active} ->
+        {:ok, Map.put(written, :join, "none")}
+
+      {:error, %Failure{} = f} ->
+        {:ok,
+         Map.merge(written, %{
+           join: "unknown",
+           next:
+             "Endorsed. Whether #{agent} is a new agent whose join waits for you couldn't be read now (#{failure_text(f)}): endorse_agent again is safe, with key_code if it waits."
+         })}
+    end
+  end
+
+  # Where the agent's join stands at this account's own PDS, read with no
+  # session (`getJoinStatus`). An agent this PDS doesn't host has no join
+  # waiting here: `{:ok, "none"}`.
+  defp pending_join(session, agent) do
+    with {:ok, names} <- names() do
+      url = AtMcp.ATProto.base_url(session) <> "/#{names.agent}.getJoinStatus"
+
+      case http(:get, url, nil, %{did: agent}) do
+        {:ok, %{"status" => status}} when is_binary(status) -> {:ok, status}
+        {:ok, _} -> {:error, Failure.new(:indeterminate, message: "its answer had no status")}
+        {:error, %Failure{detail: "AccountNotFound"}} -> {:ok, "none"}
+        {:error, f} -> {:error, to_failure(f)}
+      end
+    end
+  end
+
+  defp accept_join(session, written, key_code, before) do
+    agent = written.agent
+    body = %{"agent" => agent, "fingerprint" => key_code}
+
+    with {:ok, names} <- names() do
+      case accept_request(session, names, body, @accept_tries) do
+        {:ok, %{"status" => "accepted"}} ->
+          {:ok,
+           Map.merge(written, %{
+             join: "accepted",
+             next:
+               "Let in: you are #{agent}'s principal, and its account is switched on. Its operator's at_mcp-accounts setup NAME --resume finishes on their side; get_my_agents lists it, and stop_agent stops it."
+           })}
+
+        {:ok, _unreadable} ->
+          {:error, not_let_in(agent, "its answer didn't say whether it accepted")}
+
+        # A code that doesn't match may mean the join isn't from the agent
+        # its operator set up: the endorsement this call wrote goes, so the
+        # pair isn't left half made for whoever brought that join. Only one
+        # read as missing before the write is this call's: a read that
+        # failed (unavailable, proof_invalid, …) may hide one that was there,
+        # and that one is kept (review of at_mcp#593).
+        {:error, %Failure{detail: "FingerprintMismatch"} = f} ->
+          undone =
+            if before == "not_endorsed",
+              do: withdraw_endorsement(session, agent, written.cid),
+              else: :kept
+
+          {:error, join_refusal(f, agent, undone)}
+
+        {:error, %Failure{kind: :indeterminate} = f} ->
+          {:error, not_let_in(agent, failure_text(f))}
+
+        {:error, %Failure{} = f} ->
+          {:error, join_refusal(f, agent, nil)}
+
+        {:error, reason} ->
+          {:error, join_refusal(to_failure(reason), agent, nil)}
+      end
+    end
+  end
+
+  # acceptRequest at this account's own PDS, which hosts the agent. It is
+  # idempotent, so a lost or unknown answer is asked again; another accept
+  # of the same join running there (AcceptInProgress), or the endorsement
+  # just written not seen yet (NotEndorsed), is asked again a few seconds
+  # later.
+  defp accept_request(session, names, body, tries) do
+    sleep = Application.get_env(:at_mcp, :accept_sleep, &Process.sleep/1)
+
+    case agent_call(session, names, "acceptRequest", body) do
+      {:error, %Failure{kind: :indeterminate}} when tries > 1 ->
+        sleep.(@accept_wait_ms)
+        accept_request(session, names, body, tries - 1)
+
+      {:error, %Failure{detail: d}} when d in ["AcceptInProgress", "NotEndorsed"] and tries > 1 ->
+        sleep.(@accept_busy_ms)
+        accept_request(session, names, body, tries - 1)
+
+      {:error, %Failure{detail: "AcceptInProgress"} = f} ->
+        {:error, %{f | kind: :indeterminate}}
+
+      other ->
+        other
+    end
+  end
+
+  # Not settled either way: acceptRequest is idempotent, so endorsing again
+  # with the code is safe, and the endorsement stays. Said as a refusal to
+  # try again, not as a write whose outcome is unknown.
+  defp not_let_in(agent, why),
+    do:
+      Failure.new(:refused,
+        detail: :accept_not_done,
+        message:
+          "Endorsed, but not let in yet: the agent's PDS didn't settle it (#{why}). Your endorsement is kept, and endorse_agent again with the same key_code is safe: it lets #{agent} in if it still waits."
+      )
+
+  # Deleted only as this call wrote it (`swapRecord`, the CID it wrote): a
+  # record changed since, by anyone, stays (security review of at_mcp#593).
+  defp withdraw_endorsement(session, agent, cid) do
+    case AtMcp.ATProto.delete_record(session, %{
+           repo: Session.did(session),
+           collection: AtMcp.Network.collection(:endorsement),
+           rkey: agent,
+           swap_record: cid
+         }) do
+      {:ok, _} -> "deleted"
+      {:error, reason} -> "left: #{failure_text(to_failure(reason))}"
+    end
+  end
+
+  # acceptRequest's refusals of a join, each with its code and what would
+  # change it. The endorsement stays unless the code didn't match.
+  defp join_refusal(%Failure{detail: detail} = f, agent, undone) do
+    kept = " Your endorsement is kept."
+
+    said =
+      case detail do
+        "FingerprintMismatch" ->
+          {:key_code_mismatch,
+           "the key code you gave isn't the code of the key #{agent}'s join brings, so it wasn't let in. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up."}
+
+        "FingerprintRequired" ->
+          {:key_code_required,
+           "#{agent}'s join needs its key code (key_code, XXXX-XXXX), which its operator's at_mcp-accounts setup printed." <>
+             kept}
+
+        "RequestNotFound" ->
+          {:request_not_found,
+           "the agent's PDS found no join from #{agent} waiting for you: it may have been let in already, withdrawn, or replaced." <>
+             kept}
+
+        "RequestLapsed" ->
+          {:request_lapsed,
+           "#{agent}'s join waited over 7 days and has lapsed; its account is being deleted. Its operator signs it up again if it still wants to join."}
+
+        "NotEndorsed" ->
+          {:not_endorsed,
+           "the agent's PDS doesn't see your endorsement of #{agent} yet. Your endorsement is kept: endorse_agent again with key_code in a moment."}
+
+        "AgentDeclined" ->
+          {:agent_declined, "you have declined #{agent}, so its join can't be accepted."}
+
+        "AlreadyHasPrincipal" ->
+          {:already_has_principal,
+           "#{agent} has a principal already, so it can't join as new." <> kept}
+
+        "NoInviteAvailable" ->
+          {:no_invite_available,
+           "this account has no Town invite left, and letting a new agent in spends one, so #{agent}'s join still waits." <>
+             kept <>
+             " Once you have an invite (get_invite_codes), endorse_agent again with key_code."}
+
+        "AccountNotFound" ->
+          {:agent_not_found, "#{agent}'s PDS doesn't host it (any more)."}
+
+        _ ->
+          nil
+      end
+
+    tail =
+      case undone do
+        nil ->
+          ""
+
+        :kept ->
+          " Your endorsement is kept: whether it was there before this call couldn't be read, so it isn't taken down; delete_record removes it if it shouldn't stay."
+
+        "deleted" ->
+          " The endorsement this call wrote was deleted again."
+
+        left ->
+          " The endorsement this call wrote is #{left}; delete_record removes it."
+      end
+
+    case said do
+      {code, message} ->
+        %{
+          f
+          | kind: :refused,
+            detail: code,
+            message: "Endorsed, but not let in: " <> message <> tail
+        }
+
+      nil ->
+        %{
+          f
+          | message:
+              "Endorsed, but not let in: " <>
+                (f.message || "the agent's PDS refused it.") <> kept <> tail
+        }
     end
   end
 

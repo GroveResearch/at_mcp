@@ -599,7 +599,8 @@ defmodule AtMcp.Test.MockBackend do
       ]
     }
 
-  defp spaces_summary(:endorse_agent, [agent]), do: %{agent: agent, uri: "at://x", cid: "c"}
+  defp spaces_summary(:endorse_agent, [agent | _]),
+    do: %{agent: agent, uri: "at://x", cid: "c", join: "none"}
 
   defp spaces_summary(:name_principal, [who]),
     do: %{
@@ -612,10 +613,11 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:withdraw_principal_name, []),
     do: %{withdrawn: ["did:plc:principal"], message: "Withdrawn."}
 
-  defp spaces_summary(:endorse_check, [agent]), do: %{agent: agent, handle: nil}
+  defp spaces_summary(:endorse_check, [agent | rest]),
+    do: %{agent: agent, handle: nil, key_code: List.first(rest)}
 
   defp spaces_summary(:write_endorsement, [%{agent: agent}]),
-    do: %{agent: agent, handle: nil, uri: "at://x", cid: "c"}
+    do: %{agent: agent, handle: nil, uri: "at://x", cid: "c", join: "none"}
 
   defp spaces_summary(:levels_not_served?, []),
     do: Application.get_env(:at_mcp, :mock_levels_missing, false)

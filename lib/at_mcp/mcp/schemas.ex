@@ -2797,7 +2797,12 @@ defmodule AtMcp.MCP.Schemas do
         "agent" => nullable_string(),
         "handle" => nullable_string("The agent's handle, as its DID document names it"),
         "uri" => nullable_string(),
-        "cid" => nullable_string()
+        "cid" => nullable_string(),
+        "join" =>
+          nullable_string(
+            "accepted, waiting_for_key_code, lapsed, unknown or none (no join waits)"
+          ),
+        "next" => nullable_string()
       })
 
   defp spaces_schema(:principals),
