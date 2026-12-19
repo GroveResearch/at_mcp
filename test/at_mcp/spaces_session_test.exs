@@ -769,6 +769,53 @@ defmodule AtMcp.SpacesSessionTest do
       assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
     end
 
+    # The make after the fresh sign-in failing some other way (a 500) holds
+    # too: a later note doesn't sign in again (security review of
+    # at_mcp#590).
+    test "a make that fails otherwise after the fresh sign-in holds too: no sign-in at the next note",
+         ctx do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      {:ok, _} = AtMcp.AccountConfig.load(AtMcp.AccountConfig.path())
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "agent",
+          "handle" => "agent.test",
+          "did" => did,
+          "service" => ctx.fake_service,
+          "key_file" => "/keys/agent.json"
+        })
+
+      on_exit(fn ->
+        File.rm(AtMcp.AccountConfig.path())
+        AtMcp.Spaces.AgentSpace.forget_scope_hold(did)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      write_fixture(ctx, %{
+        agent_space_missing: true,
+        create_answers: ["ScopeMissingError", "InternalServerError"]
+      })
+
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      assert {:error, {:write_outcome_unknown, %AtMcp.Effects.Failure{status: 500}}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert logins.() == before + 1
+      assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_scope_missing}} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "again"}])
+
+      assert logins.() == before + 1
+      assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+    end
+
     test "get_notes and list_space_records on an own space not made yet: an empty list, and a notice that the notes from before are safe",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)

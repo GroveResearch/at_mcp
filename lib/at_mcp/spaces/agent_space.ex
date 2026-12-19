@@ -278,9 +278,10 @@ defmodule AtMcp.Spaces.AgentSpace do
     (`transition:generic` doesn't cover spaces). Refused for want of it
     (403 `ScopeMissingError`), an account whose fresh sign-in would ask for
     it (`AtMcp.Spaces.scope_for/2`) signs in again once and makes it; else
-    it is told so plainly (`:agent_space_scope_missing`), and no other make
-    is tried for this account for 10 minutes, so neither a note nor the move
-    of earlier notes asks again each time.
+    it is told so plainly (`:agent_space_scope_missing`). After that
+    refusal, whatever the make answers next (another refusal, a 500), no
+    other make is tried for this account for 10 minutes, so neither a note
+    nor the move of earlier notes signs in or asks again each time.
   """
   def ensure(result, session, write) do
     case result do
@@ -363,14 +364,18 @@ defmodule AtMcp.Spaces.AgentSpace do
         write.()
 
       {:error, %Failure{} = f} ->
-        if scope_missing?(f) do
-          hold_scope(did, f)
-          {:error, scope_needed(did, f)}
-        else
-          {:error, f}
-        end
+        # Held on any failure here, not only the scope's: otherwise a make
+        # that fails some other way after the fresh sign-in (a 500) would
+        # sign in again at every later note (security review of
+        # at_mcp#590).
+        hold_scope(did, refused)
+
+        if scope_missing?(f),
+          do: {:error, scope_needed(did, f)},
+          else: {:error, f}
 
       error ->
+        hold_scope(did, refused)
         error
     end
   end
