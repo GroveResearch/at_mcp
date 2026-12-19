@@ -10543,7 +10543,7 @@ defmodule AtMcp.SpacesSessionTest do
         "at:space/did:plc:someonexxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
 
       for _ <- 1..2, space <- [state, others_inbox, others_agent_inbox, "not-a-space"] do
-        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissing"}} =
+        assert {:error, %AtMcp.Effects.Failure{detail: "ScopeMissingError"}} =
                  AtMcp.Spaces.vouch_space(session.(), space)
       end
 
@@ -10554,10 +10554,28 @@ defmodule AtMcp.SpacesSessionTest do
       assert logins.() == before
 
       # On the town PDS it does ask for agent state spaces: the same session
-      # signs in again once for one, and then has it.
+      # signs in again once for one, and then has it. The refusal is the
+      # live PDS's ScopeMissingError (403), as the fake helper answers it.
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
       assert {:ok, %{space: ^state}} = AtMcp.Spaces.vouch_space(session.(), state)
       assert logins.() == before + 1
+
+      # The older names count too.
+      for name <- ["ScopeMissing", "InsufficientScope"],
+          do:
+            assert(
+              AtMcp.Spaces.scope_refusal?(%AtMcp.Effects.Failure{kind: :refused, detail: name})
+            )
+
+      assert AtMcp.Spaces.scope_refusal?(%AtMcp.Effects.Failure{
+               kind: :refused,
+               detail: "ScopeMissingError"
+             })
+
+      refute AtMcp.Spaces.scope_refusal?(%AtMcp.Effects.Failure{
+               kind: :refused,
+               detail: "Forbidden"
+             })
     end
 
     test "get_my_agents names the accounts that name this one and aren't endorsed yet, from the AppView's agent-of-request notifications",

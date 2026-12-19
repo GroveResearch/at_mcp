@@ -448,12 +448,15 @@ export async function listReaders(manager: MembersManager, readers: string[], cr
 }
 
 /**
- * Whether a refusal is for the session's scope, for sure: the PDS's
- * ScopeMissing or InsufficientScope. Nothing else counts.
+ * Whether a refusal is for the session's scope, for sure: the live PDS's
+ * ScopeMissingError (403, xrpc-server's name for @atproto/oauth-scopes'
+ * error), or ScopeMissing or InsufficientScope. Nothing else counts.
  */
+export const SCOPE_REFUSALS = new Set(['ScopeMissingError', 'ScopeMissing', 'InsufficientScope'])
+
 export function scopeRefused(err: unknown): boolean {
   const e = err as { error?: string }
-  return e?.error === 'ScopeMissing' || e?.error === 'InsufficientScope'
+  return typeof e?.error === 'string' && SCOPE_REFUSALS.has(e.error)
 }
 
 const DID_TTL_MS = 12 * 60 * 1000

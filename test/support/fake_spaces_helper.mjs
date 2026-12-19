@@ -179,7 +179,8 @@ const methods = {
     }
     const covers = (t) => t.startsWith(`space:${type}?`) && (authority === did || reads(t))
     if (fixture().scope_checked && !currentScope.split(' ').some(covers)) {
-      throw { class: 'refused', code: 'ScopeMissing', status: 403, message: `Missing required scope "space:${type}"` }
+      // As the live PDS names it (xrpc-server's ScopeMissingError, 403).
+      throw { class: 'refused', code: fixture().scope_refusal ?? 'ScopeMissingError', status: 403, message: `Missing required scope "space:${type}"` }
     }
     // This account's own spaces exist once made; another authority's (a
     // group's) are taken to exist.

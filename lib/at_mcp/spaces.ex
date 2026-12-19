@@ -94,6 +94,15 @@ defmodule AtMcp.Spaces do
   # The set's routes by name, where the PDS can't resolve the set
   # (AT_MCP_AGENT_SCOPE=rpc). deleteAgent is asked for only when used.
   @agent_methods ~w(revokeSessions listAgents)
+  # What a PDS answers a session whose scope doesn't allow a call: the live
+  # PDS's ScopeMissingError (403, xrpc-server's name for @atproto/oauth-scopes'
+  # error), and the older ScopeMissing and InsufficientScope. One list, so
+  # no matcher misses the live name.
+  @scope_refusals ~w(ScopeMissingError ScopeMissing InsufficientScope)
+
+  @doc "Whether a refusal is for the session's scope (`@scope_refusals`)."
+  def scope_refusal?(%Failure{detail: d}), do: d in @scope_refusals
+  def scope_refusal?(_), do: false
   # What the PDS's permission set (town.delve.authManageAgents) carries: a
   # session holding the set is trusted with these only. deleteAgent and
   # replaceKey are asked for by name (`scope_for/2`).
@@ -1751,7 +1760,7 @@ defmodule AtMcp.Spaces do
   defp space_token(session, space) do
     case helper(session, "space.delegationToken", %{space: space}) do
       {:error, %Failure{detail: detail} = failure}
-      when detail in ["ScopeMissing", "InsufficientScope"] ->
+      when detail in @scope_refusals ->
         did = Session.did(session)
 
         # Signing in anew helps only where it would ask for the space's

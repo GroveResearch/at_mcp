@@ -46,5 +46,12 @@ test('a refusal for the scope says so; anything else is thrown, to be tried agai
   await assert.rejects(listReaders(manager([], { error: 'InternalServerError', status: 500 }), [reader], true, false))
   await assert.rejects(listReaders(manager([], new Error('socket hang up')), [reader], true, false))
   assert.equal(scopeRefused({ error: 'InsufficientScope' }), true)
+  // The live PDS's name for it (403).
+  assert.equal(scopeRefused({ status: 403, error: 'ScopeMissingError' }), true)
+  const live = await listReaders(
+    manager([], { status: 403, error: 'ScopeMissingError', message: 'Missing required scope "space:org.atgrp.inbox?manage=update"' }),
+    [reader], true, false,
+  )
+  assert.equal(live.readersRefused, 'Missing required scope "space:org.atgrp.inbox?manage=update"')
   assert.equal(scopeRefused({ status: 403, error: 'Forbidden' }), false)
 })
