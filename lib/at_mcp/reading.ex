@@ -2487,7 +2487,7 @@ defmodule AtMcp.Reading do
                   cat([
                     ~L"the place for them isn't made yet (",
                     ident(notes["space"]),
-                    ~L"): the town makes it when a principal approves this agent; an account with no principal makes it at its first note."
+                    ~L"): at_mcp makes it at this account's first note, or when it copies its earlier notes in."
                   ])
 
                 is_binary(notes["space"]) ->

@@ -618,7 +618,8 @@ defmodule AtMcp.SpacesSessionTest do
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
-      # The town made it when its principal approved it.
+      # There already (as the town made it at approval for an agent paired
+      # before 0.6.2).
       write_fixture(ctx, %{existing: [own]})
 
       assert {:ok, note} =
@@ -632,36 +633,31 @@ defmodule AtMcp.SpacesSessionTest do
       assert written["params"]["space"] == own
       assert written["params"]["collection"] == "town.delve.notes.note"
 
-      # The agent makes no space of its own: the town makes it at approval.
+      # A space that is there is written to, not made again.
       refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
 
       # Notes do not spend the write quota.
       assert AtMcp.Effects.quota_status(ctx.effects).used == 0
     end
 
-    test "an agent with a principal whose space the town hasn't made yet writes nothing, and makes none",
+    # 0.6.2: the town no longer makes an agent's own space at approval; the
+    # agent's at_mcp makes it at its first write, as a resident's does.
+    test "an agent with a principal makes its own space at its first write: a managed space, its PDS the managing app",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
       write_fixture(ctx, %{agent_space_missing: true})
 
-      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound", message: message}} =
-               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+      assert {:ok, note} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+      assert note.uri =~ own
 
-      assert message =~ "the town makes it when the agent's principal approves it"
-      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+      assert [%{"policy" => "managed", "skey" => "self", "managingApp" => managing}] =
+               for(%{"method" => "space.create", "params" => p} <- calls(ctx.log), do: p)
 
-      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound"}} =
-               AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
-                 "com.example.plan",
-                 %{"step" => 1},
-                 nil,
-                 nil
-               ])
+      assert String.ends_with?(managing, "#town_delve_agent_space")
 
-      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
-
-      # At a key of its choosing too: said the same way, nothing made.
-      assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound", message: keyed}} =
+      # Made once: the next write, at a key of its choosing too, goes there.
+      assert {:ok, %{rkey: "today"}} =
                AtMcp.Effects.spaces(ctx.effects, :put_space_record, [
                  "com.example.plan",
                  %{"step" => 1},
@@ -669,8 +665,108 @@ defmodule AtMcp.SpacesSessionTest do
                  nil
                ])
 
-      assert keyed =~ "the town makes it when the agent's principal approves it"
-      refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
+      assert [_] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+    end
+
+    # Made meanwhile (the town PDS still makes one at approval for agents
+    # paired the old way, or another session made it): written to as made.
+    test "a make answered SpaceAlreadyExists writes there", ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      own = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/town.delve.space.agent/self"
+      write_fixture(ctx, %{agent_space_missing: true, create_refused: "SpaceAlreadyExists"})
+
+      assert {:ok, note} = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+      assert note.uri =~ own
+      assert [_] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+
+      assert [%{"params" => %{"space" => ^own}} | _] =
+               Enum.filter(calls(ctx.log), &(&1["method"] == "space.records.create"))
+    end
+
+    # The PDS makes it only for a session whose scope allows it (403
+    # ScopeMissingError, the live PDS's answer): signed in again once, where
+    # a fresh sign-in asks for that scope; still refused, said plainly, and
+    # not asked again for a while, by a note or the move of earlier notes.
+    test "a make refused for want of the space scope signs in again once, then says so plainly and doesn't ask again",
+         ctx do
+      did = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      # Saved with its service, the town PDS's stand-in: a fresh sign-in
+      # asks for the scope that makes its space (`scope_for/2`).
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+      {:ok, _} = AtMcp.AccountConfig.load(AtMcp.AccountConfig.path())
+      File.rm(AtMcp.AccountConfig.path())
+
+      {:ok, _} =
+        AtMcp.AccountConfig.add(AtMcp.AccountConfig.path(), %{
+          "id" => "agent",
+          "handle" => "agent.test",
+          "did" => did,
+          "service" => ctx.fake_service,
+          "key_file" => "/keys/agent.json"
+        })
+
+      on_exit(fn ->
+        File.rm(AtMcp.AccountConfig.path())
+        AtMcp.Spaces.AgentSpace.forget_scope_hold(did)
+      end)
+
+      assert AtMcp.Spaces.scope_for(did) =~ "space:town.delve.space.agent?manage=create"
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      write_fixture(ctx, %{agent_space_missing: true, create_refused: "ScopeMissingError"})
+      logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
+      before = logins.()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_scope_missing} = f} =
+               AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert f.kind == :refused
+      assert f.message =~ "isn't made: its PDS makes it only for a sign-in whose scope allows it"
+      assert f.message =~ ~s(Missing required scope "space:town.delve.space.agent)
+      assert f.message =~ "Nothing was written"
+      assert f.message =~ "doesn't try to make it again for 10 minutes"
+
+      # The make, a fresh sign-in, and the make once more: nothing else.
+      assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+      assert logins.() == before + 1
+
+      # Held: a note or a record asks nothing of the PDS, and says the same.
+      for call <- [
+            {:create_note, [%{text: "again"}]},
+            {:put_space_record, ["com.example.plan", %{"step" => 1}, nil, nil]}
+          ] do
+        {op, args} = call
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_scope_missing}} =
+                 AtMcp.Effects.spaces(ctx.effects, op, args)
+      end
+
+      assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
+      assert logins.() == before + 1
+
+      # The move of earlier notes waits too: nothing made, the source not
+      # marked done.
+      old = "at:space/did:plc:principalxxxxxxxxxxxxxxx/town.delve.space.agent/#{did}"
+
+      write_fixture(ctx, %{
+        agent_space_missing: true,
+        create_refused: "ScopeMissingError",
+        existing: [old],
+        own: %{
+          old => [
+            %{
+              "uri" => "#{old}/#{did}/town.delve.notes.note/3k1",
+              "cid" => "bafy3k1",
+              "value" => %{"$type" => "town.delve.notes.note", "text" => "old"}
+            }
+          ]
+        }
+      })
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :agent_space_scope_missing}} =
+               AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
+      refute old in AtMcp.Spaces.StateHome.migrated(did)
+      assert [_, _] = for(%{"method" => "space.create"} <- calls(ctx.log), do: 1)
     end
 
     test "get_notes and list_space_records on an own space not made yet: an empty list, and a notice that the notes from before are safe",
@@ -682,10 +778,11 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{notes: [], cursor: nil, notice: notice} = notes} =
                AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
 
-      assert notice =~ "This agent's own space (#{own}) isn't made yet"
+      assert notice =~ "This account's own space (#{own}) isn't made yet"
       assert notice =~ "still where 0.5.x keeps them"
-      assert notice =~ "Once the space is made, at_mcp copies in any it hasn't copied before"
-      assert notice =~ "The town makes it when the agent's principal approves it."
+      assert notice =~ "at_mcp makes the space at this account's first note or record there"
+      assert notice =~ "copies in any it hasn't copied before"
+      refute notice =~ "principal approves it"
 
       assert {:ok, %{records: [], cursor: nil, space: ^own, notice: ^notice} = records} =
                AtMcp.Effects.spaces(ctx.effects, :list_space_records, [nil, nil, nil])
@@ -703,7 +800,7 @@ defmodule AtMcp.SpacesSessionTest do
       refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
     end
 
-    test "get_notes and list_space_records on an own space not made yet, with no principal: the notice says it's made at its first write",
+    test "get_notes and list_space_records on an own space not made yet, with no principal: the same notice, made at its first write",
          ctx do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
@@ -718,7 +815,7 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :list_notes, [nil, nil])
 
       assert notice =~ "isn't made yet"
-      assert notice =~ "It's made at this account's first write there"
+      assert notice =~ "at_mcp makes the space at this account's first note or record there"
       refute notice =~ "principal approves it"
 
       assert {:ok, %{records: [], notice: ^notice}} =
@@ -2631,26 +2728,11 @@ defmodule AtMcp.SpacesSessionTest do
     made_in_new = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
     migrate = fn -> AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, []) end
 
-    # The town hasn't made its space yet: nothing is made (by at_mcp
-    # either), and the next pass tries again.
+    # Its own space isn't made yet (0.6.2: the town no longer makes it at
+    # approval): one pass makes it, through the first copy's write, and
+    # copies each record once, under its own collection and key, of every
+    # type; nothing deleted or cleared in the old spaces.
     fixture.([old, older])
-
-    log =
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert {:error, %AtMcp.Effects.Failure{detail: "SpaceNotFound"}} = migrate.()
-      end)
-
-    assert log =~ "notes migration for #{agent}"
-    # Only its own DID-keyed space, which held nothing, is done.
-    assert AtMcp.Spaces.StateHome.migrated(agent) == [
-             AtMcp.Spaces.AgentSpace.old_uri(agent, agent)
-           ]
-
-    refute "space.create" in Enum.map(calls(ctx.log), & &1["method"])
-
-    # Made: each record copied once, under its own collection and key, of
-    # every type; nothing deleted or cleared in the old spaces.
-    fixture.([old, older, new])
     tried = length(made_in_new.())
 
     log =
@@ -2658,13 +2740,20 @@ defmodule AtMcp.SpacesSessionTest do
         assert {:ok, %{copied: 3}} = migrate.()
       end)
 
+    assert [%{"type" => "town.delve.space.agent", "skey" => "self", "policy" => "managed"}] =
+             of.("space.create")
+
     assert log =~ "notes migration for #{agent}: copied"
     assert log =~ "the old ones are kept"
-    assert Enum.sort(Enum.drop(made_in_new.(), tried)) == ["3k0", "3k1", "3k2"]
+    # The first copy's write is tried twice: refused (no space), then again
+    # once the space is made.
+    assert Enum.sort(Enum.uniq(Enum.drop(made_in_new.(), tried))) == ["3k0", "3k1", "3k2"]
 
     assert Enum.sort(
              Enum.drop(
-               for(p <- of.("space.records.create"), p["space"] == new, do: p["collection"]),
+               for(p <- of.("space.records.create"), p["space"] == new, do: p)
+               |> Enum.uniq_by(&{&1["collection"], &1["rkey"]})
+               |> Enum.map(& &1["collection"]),
                tried
              )
            ) ==
@@ -2844,25 +2933,25 @@ defmodule AtMcp.SpacesSessionTest do
     of = fn method -> for %{"method" => ^method, "params" => p} <- calls(ctx.log), do: p end
     created = fn -> for p <- of.("space.records.create"), p["space"] == new, do: p["rkey"] end
 
-    # Its space not made, and who its principal is can't be read now (a
-    # refusal, not about any record): nothing is marked copied, nor the
-    # source done.
+    # Its space not made, and the make refused for a reason not about any
+    # record (a rate limit): nothing is marked copied, nor the source done.
     AtMcp.Spaces.StateHome.bind(agent, principal)
-    write_fixture(ctx, %{existing: [old], agent_space_missing: true, own: %{old => records}})
 
-    :persistent_term.put(
-      {AtMcp.Spaces, :principal_of, agent},
-      {:error,
-       %AtMcp.Effects.Failure{kind: :refused, detail: :principal_unavailable, message: "x"}}
-    )
+    write_fixture(ctx, %{
+      existing: [old],
+      agent_space_missing: true,
+      create_refused: "RateLimitExceeded",
+      own: %{old => records}
+    })
 
-    assert {:error, _} = AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+    assert {:error, %AtMcp.Effects.Failure{detail: "RateLimitExceeded"}} =
+             AtMcp.Effects.spaces(ctx.effects, :carry_agent_state, [])
+
     assert AtMcp.Spaces.StateHome.copied(agent, old) == MapSet.new()
     refute old in AtMcp.Spaces.StateHome.migrated(agent)
 
-    # The space made and the principal known: 3ka copied, the other two
-    # skipped without being sent, and the source done.
-    :persistent_term.put({AtMcp.Spaces, :principal_of, agent}, {:ok, principal})
+    # The space made: 3ka copied, the other two skipped without being sent,
+    # and the source done.
 
     write_fixture(ctx, %{existing: [old, new], agent_space_missing: false, own: %{old => records}})
 

@@ -196,8 +196,9 @@ defmodule AtMcp.Spaces do
         ]
 
         town_spaces = [
-          # Its own space (`AtMcp.Spaces.AgentSpace`): made by an account
-          # with no principal at its first write; written by any agent, as
+          # Its own space (`AtMcp.Spaces.AgentSpace`): made by every account
+          # at its first write (createSpace checks `manage=create` here, for
+          # an OAuth session; transition:generic doesn't cover spaces); written by any agent, as
           # its authority; read as a principal up an agent's chain, and its
           # old spaces from before the agent model read for the move. Town
           # accounts only (a remote agent has no Town space on its own host).
@@ -690,9 +691,8 @@ defmodule AtMcp.Spaces do
     do: "#{space}/#{Session.did(session)}/#{names.note}/#{rkey}"
 
   # Where this account keeps its notes: its own space, as its authority
-  # (`AtMcp.Spaces.AgentSpace.uri/1`). The town makes an agent's when its
-  # principal approves it; an account with no principal makes its own at its
-  # first note.
+  # (`AtMcp.Spaces.AgentSpace.uri/1`), made at its first note (for an
+  # agent paired before 0.6.2, possibly by the town PDS at approval).
   defp notes_space(session) do
     # Spaces off is said first: it is so for every account.
     with :ok <- helper_ready(), do: notes_space_of(session)
@@ -11911,6 +11911,10 @@ defmodule AtMcp.Spaces do
   # The account's own PDS's service DID (`describeServer`'s `did`): an agent
   # space's managing app is `<it>#town_delve_agent_space`.
   def pds_did_for_agent_space(session), do: pds_did(session)
+  @doc false
+  # Whether a fresh sign-in for this account would ask for a scope that
+  # makes `space` (`scope_for/2`).
+  def asks_for_space_for_agent_space?(did, space), do: asks_for_space?(did, space)
 
   @doc "The DID of the account's own PDS, from its cached describeServer, or an error."
   def pds_did_of(session), do: pds_did(session)
@@ -11938,10 +11942,6 @@ defmodule AtMcp.Spaces do
       end
     end
   end
-
-  @doc false
-  # Whether this account has a principal, for where its space comes from.
-  def principal_for_agent_space(session), do: principal_of(session)
 
   @doc "An agent's space (`AtMcp.Spaces.AgentSpace`): the record tools and a principal's read."
   defdelegate put_space_record(session, collection, record, rkey, cid),

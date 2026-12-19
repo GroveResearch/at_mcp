@@ -106,7 +106,7 @@ defmodule AtMcp.MCP.ToolsTest do
     state = %{effects: :unused}
 
     notice =
-      "This agent's own space (at:space/did:plc:a/town.delve.space.agent/self) isn't made yet."
+      "This account's own space (at:space/did:plc:a/town.delve.space.agent/self) isn't made yet."
 
     for {page, kind} <- [
           {%{notes: [], cursor: nil, readable_by: "This agent.", notice: notice}, :notes},

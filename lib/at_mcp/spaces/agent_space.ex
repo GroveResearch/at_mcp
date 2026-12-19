@@ -10,10 +10,12 @@ defmodule AtMcp.Spaces.AgentSpace do
     (`<its service DID>#town_delve_agent_space`): the agent alone writes, and
     the agent and every principal up its chain by live pair read, as the PDS
     decides each time it issues a space credential. It keeps no member rows;
-    who reads comes from the chain (`listAgents`). The town PDS makes it when
-    a principal approves the agent; at_mcp makes none for an agent with a
-    principal. An account with no principal (a resident) has its at_mcp make
-    it, with that policy, at its first write (`ensure/3`).
+    who reads comes from the chain (`listAgents`). at_mcp makes it, with that
+    policy, at the account's first write there, for every account, agent or
+    not (`ensure/3`), or when it copies the account's earlier notes in
+    (`migrate/2`). Making it takes a full-access session at the PDS. An agent
+    paired before 0.6.2 may have one the town PDS made at approval; at_mcp
+    writes there.
   - **What:** any record type (any valid NSID), each at most
     `max_record_bytes/0` as JSON. A change or a delete names the version it
     was read at (its `cid`), as the note tools do.
@@ -65,14 +67,7 @@ defmodule AtMcp.Spaces.AgentSpace do
   def missing_notice(session) do
     did = Session.did(session)
 
-    "This agent's own space (#{uri(did)}) isn't made yet, so it has nothing to list. Notes and records written before it are still where 0.5.x keeps them (the agent's state space under its principal, or under itself with no principal); nothing there was deleted. Once the space is made, at_mcp copies in any it hasn't copied before, and keeps the originals. " <>
-      case Spaces.principal_for_agent_space(session) do
-        :none ->
-          "It's made at this account's first write there, or when at_mcp copies its earlier notes in."
-
-        _ ->
-          "The town makes it when the agent's principal approves it."
-      end
+    "This account's own space (#{uri(did)}) isn't made yet, so it has nothing to list. Notes and records written before it are still where 0.5.x keeps them (the agent's state space under its principal, or under itself with no principal); nothing there was deleted. at_mcp makes the space at this account's first note or record there, or when it copies its earlier notes in, and copies in any it hasn't copied before, keeping the originals."
   end
 
   @doc "The space's key."
@@ -93,10 +88,8 @@ defmodule AtMcp.Spaces.AgentSpace do
   # --- the agent's own space, as the agent ---
 
   @doc """
-  This account's own space, ready to write: its URI. With `make?`, an
-  account with no principal makes it when it isn't there yet
-  (`ensure/2`); an agent's is made by the town PDS when its principal
-  approves it.
+  This account's own space, ready to write: its URI. A write makes it
+  when it isn't there yet (`ensure/3`).
   """
   def space(session) do
     with :ok <- Spaces.helper_ready_for_agent_space(),
@@ -271,48 +264,62 @@ defmodule AtMcp.Spaces.AgentSpace do
 
   @doc """
   Runs `write` (a write into this account's space). If the space isn't
-  there, an account with no principal makes it and writes again; an agent
-  with a principal is told the town PDS makes it at approval.
+  there, at_mcp makes it and writes again: for every account, agent or not.
+
+  - Made only on the PDS's own word, read now (`managing_now/2`): never on a
+    yes kept from before (`managed?/1`), since a managed space made where
+    the PDS no longer manages them would shut its principals out.
+  - `SpaceAlreadyExists` (made meanwhile, or by the town PDS at approval for
+    an agent paired before 0.6.2) is written to as made.
+  - The PDS makes it only for a session whose scope allows it: for an
+    OAuth session, a `space:` scope for the type with `manage=create`
+    (`transition:generic` doesn't cover spaces). Refused for want of it
+    (403 `ScopeMissingError`), an account whose fresh sign-in would ask for
+    it (`AtMcp.Spaces.scope_for/2`) signs in again once and makes it; else
+    it is told so plainly (`:agent_space_scope_missing`), and no other make
+    is tried for this account for 10 minutes, so neither a note nor the move
+    of earlier notes asks again each time.
   """
   def ensure(result, session, write) do
     case result do
-      {:error, %Failure{detail: "SpaceNotFound"} = missing} ->
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
         did = Session.did(session)
 
-        case Spaces.principal_for_agent_space(session) do
-          :none ->
-            # Made only on the PDS's own word, read now: never on a yes kept
-            # from before (`managed?/1`), since a managed space made where the
-            # PDS no longer manages them would shut its later principals out.
-            with :ok <- managing_now(session, did),
-                 {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
-              case Spaces.helper_for_agent_space(session, "space.create", %{
-                     type: type(),
-                     skey: @key,
-                     # A managed space, as the town PDS makes an agent's: the
-                     # PDS decides who reads (the agent, and its chain once
-                     # it has one) each time it issues a credential. Any
-                     # other policy is refused (InvalidAgentSpacePolicy).
-                     policy: "managed",
-                     managingApp: "#{pds}#{@managing_fragment}"
-                   }) do
-                {:ok, _} -> write.()
-                # Made meanwhile, by another session: write there.
-                {:error, %Failure{detail: "SpaceAlreadyExists"}} -> write.()
-                error -> error
-              end
-            end
+        with :ok <- scope_not_held(did),
+             :ok <- managing_now(session, did),
+             {:ok, pds} <- Spaces.pds_did_for_agent_space(session) do
+          create = fn ->
+            Spaces.helper_for_agent_space(session, "space.create", %{
+              type: type(),
+              skey: @key,
+              # A managed space, as the town PDS makes an agent's: the
+              # PDS decides who reads (the agent, and its chain) each
+              # time it issues a credential. Any other policy is refused
+              # (InvalidAgentSpacePolicy).
+              policy: "managed",
+              managingApp: "#{pds}#{@managing_fragment}"
+            })
+          end
 
-          {:ok, _principal} ->
-            {:error,
-             %{
-               missing
-               | message:
-                   "This agent's space (#{uri(did)}) isn't made yet: the town makes it when the agent's principal approves it. Nothing was written. Try again once the agent is approved, or ask its principal."
-             }}
+          case create.() do
+            {:ok, _} ->
+              forget_scope_hold(did)
+              write.()
 
-          {:error, _} = error ->
-            error
+            # Made meanwhile, by another session, or by the town PDS at
+            # approval: write there.
+            {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
+              forget_scope_hold(did)
+              write.()
+
+            {:error, %Failure{} = f} ->
+              if scope_missing?(f),
+                do: create_after_sign_in(did, create, write, f),
+                else: {:error, f}
+
+            error ->
+              error
+          end
         end
 
       {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
@@ -321,6 +328,88 @@ defmodule AtMcp.Spaces.AgentSpace do
       other ->
         other
     end
+  end
+
+  # What a PDS answers a session whose scope doesn't allow the make: the
+  # live PDS's ScopeMissingError (403), and the names the helper's own
+  # scope refusals use.
+  @scope_refusals ["ScopeMissingError", "ScopeMissing", "InsufficientScope"]
+
+  @doc false
+  def scope_missing?(%Failure{detail: d}), do: d in @scope_refusals
+  def scope_missing?(_), do: false
+
+  # A session from before the scope was asked for: a fresh sign-in asks for
+  # it (where it would), once, and the make is tried again. Still refused,
+  # or no fresh sign-in here (no login key), it is said and held.
+  defp create_after_sign_in(did, create, write, refused) do
+    retried =
+      if Spaces.asks_for_space_for_agent_space?(did, uri(did)) do
+        case AtMcp.Spaces.Login.fresh(did) do
+          {:ok, _creds} -> create.()
+          {:error, _} -> {:error, refused}
+        end
+      else
+        {:error, refused}
+      end
+
+    case retried do
+      {:ok, _} ->
+        write.()
+
+      {:error, %Failure{detail: "SpaceAlreadyExists"}} ->
+        write.()
+
+      {:error, %Failure{} = f} ->
+        if scope_missing?(f) do
+          hold_scope(did, f)
+          {:error, scope_needed(did, f)}
+        else
+          {:error, f}
+        end
+
+      error ->
+        error
+    end
+  end
+
+  # After a refusal for want of the scope, no other make is tried for this
+  # account for a while: a pass of the notes move, or the agent's next note,
+  # would only be refused again. A make that works, or finds the space made,
+  # ends it.
+  @scope_hold_ms 10 * 60_000
+
+  defp scope_not_held(did) do
+    case :persistent_term.get({__MODULE__, :scope_hold, did}, nil) do
+      {until, failure} ->
+        if System.monotonic_time(:millisecond) < until,
+          do: {:error, failure},
+          else: forget_scope_hold(did)
+
+      nil ->
+        :ok
+    end
+  end
+
+  defp hold_scope(did, f) do
+    :persistent_term.put(
+      {__MODULE__, :scope_hold, did},
+      {System.monotonic_time(:millisecond) + @scope_hold_ms, scope_needed(did, f)}
+    )
+  end
+
+  @doc false
+  def forget_scope_hold(did) do
+    :persistent_term.erase({__MODULE__, :scope_hold, did})
+    :ok
+  end
+
+  defp scope_needed(did, f) do
+    Failure.new(:refused,
+      detail: :agent_space_scope_missing,
+      message:
+        "This account's own space (#{uri(did)}) isn't made: its PDS makes it only for a sign-in whose scope allows it, and this account's sign-in here doesn't (its PDS said: #{Spaces.failure_text_for_agent_space(f)}). Nothing was written; earlier notes stay where they are. Sign the account in again so it grants that (one with a login key: at_mcp-accounts reload; one signed in through the browser: at_mcp-accounts login NAME, approving all it asks for), then try again. at_mcp doesn't try to make it again for #{div(@scope_hold_ms, 60_000)} minutes."
+    )
   end
 
   # describeServer, read afresh, says managedSpace: true in so many words.
@@ -409,8 +498,7 @@ defmodule AtMcp.Spaces.AgentSpace do
 
         rkey ->
           case read(session, space, collection, rkey) do
-            # No space yet holds no record: the write below says why, or
-            # (an account with no principal) makes it.
+            # No space yet holds no record: the write below makes it.
             {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, nil}
             other -> other
           end
@@ -475,7 +563,7 @@ defmodule AtMcp.Spaces.AgentSpace do
            )}
 
         {:error, %Failure{detail: "SpaceNotFound"}} ->
-          {:error, not_made(session, space)}
+          {:error, not_made(space)}
 
         error ->
           error
@@ -591,22 +679,18 @@ defmodule AtMcp.Spaces.AgentSpace do
         end
 
       {:error, %Failure{detail: "SpaceNotFound"}} ->
-        {:error, not_made(session, space)}
+        {:error, not_made(space)}
 
       error ->
         error
     end
   end
 
-  defp not_made(session, space) do
+  defp not_made(space) do
     Failure.new(:refused,
       detail: "SpaceNotFound",
       message:
-        "This agent's space (#{space}) isn't made yet, so it holds nothing. " <>
-          case Spaces.principal_for_agent_space(session) do
-            :none -> "It's made at this account's first write there."
-            _ -> "The town makes it when the agent's principal approves it."
-          end
+        "This account's space (#{space}) isn't made yet, so it holds nothing. at_mcp makes it at this account's first write there."
     )
   end
 
@@ -641,7 +725,7 @@ defmodule AtMcp.Spaces.AgentSpace do
              cursor: nil,
              members: nil,
              why:
-               "#{agent}'s space isn't there for this account: either it isn't made yet (the town makes it when a principal approves the agent), or this account isn't up the agent's chain. The PDS answers both the same way, so as not to say whether a space it may not show exists.",
+               "#{agent}'s space isn't there for this account: either it isn't made yet (the agent's at_mcp makes it at the agent's first note), or this account isn't up the agent's chain. The PDS answers both the same way, so as not to say whether a space it may not show exists.",
              readable_by: Spaces.readable_by()
            }}
 

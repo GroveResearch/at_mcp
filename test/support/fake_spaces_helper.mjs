@@ -190,6 +190,15 @@ const methods = {
   },
   // A personal space that does not exist until space.create makes it.
   'space.create': (p) => {
+    // Made meanwhile (by the town PDS at approval, or another session):
+    // there now, and the make refused as the PDS refuses it.
+    if (fixture().create_refused === 'SpaceAlreadyExists') {
+      spaces.add(`at:space/${did}/${p.type}/${p.skey ?? 'self'}`)
+      throw { class: 'refused', code: 'SpaceAlreadyExists', status: 400, message: 'Space already exists' }
+    }
+    if (fixture().create_refused === 'ScopeMissingError') {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.type}?authority=${did}&skey=self&action=read_self&manage=create"` }
+    }
     if (fixture().create_refused) throw { class: 'refused', code: fixture().create_refused, message: 'refused' }
     spaces.add(`at:space/${did}/${p.type}/${p.skey ?? 'self'}`)
     return { space: `at:space/${did}/${p.type}/${p.skey ?? 'self'}`, members: [] }

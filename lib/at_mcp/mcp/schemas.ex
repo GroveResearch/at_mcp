@@ -2400,7 +2400,7 @@ defmodule AtMcp.MCP.Schemas do
           ),
         "state_space_ready" =>
           nullable_boolean(
-            "accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read"
+            "accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read"
           ),
         "pairing_required" =>
           nullable_boolean(

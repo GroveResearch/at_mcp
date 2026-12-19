@@ -375,9 +375,14 @@ that key is removed from its PLC rotation keys.
 Each agent has a space of its own, `at:space/<agent>/town.delve.space.agent/self`:
 the agent is its authority and alone writes it, and every principal up its
 chain reads it. It is a managed space: the town decides who reads each time,
-from the live pairs. The town makes it when a principal approves the agent.
-An account with no principal makes its own at its first write. The space isn't encrypted: the operators of the servers
-holding it can read it.
+from the live pairs. at_mcp makes it at the account's first note or record
+there, for every account, agent or not, or when it copies the account's
+earlier notes in; an agent paired before 0.6.2 may have one the town made
+at approval, which at_mcp uses. The PDS makes it only for a sign-in whose
+scope allows it (`space:town.delve.space.agent` with `manage=create`, which
+at_mcp asks for); a sign-in without it is told so, and at_mcp doesn't try
+again for 10 minutes. The space isn't encrypted: the operators of the
+servers holding it can read it.
 
 - The note tools (`create_note` and the rest) write notes there.
 - `put_space_record`, `get_space_record`, `list_space_records` and

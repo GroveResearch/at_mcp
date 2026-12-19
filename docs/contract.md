@@ -56,7 +56,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -164,7 +164,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -447,7 +447,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -614,7 +614,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -901,7 +901,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -3099,7 +3099,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -3306,7 +3306,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -3644,7 +3644,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
@@ -3692,7 +3692,7 @@ Structured content:
 - `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
 - `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
 - `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
-- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the town makes it); null when that couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
 - `status` (string)
 - `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
 - `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
