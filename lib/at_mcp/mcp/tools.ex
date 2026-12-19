@@ -2257,7 +2257,7 @@ defmodule AtMcp.MCP.Tools do
          ~L"The group host is limiting how often this account calls it. Nothing was changed.",
          wait(60)}
 
-      detail in ["InsufficientScope", "ScopeMissing"] ->
+      detail in ["ScopeMissingError", "InsufficientScope", "ScopeMissing"] ->
         {"group_sign_in_lacks_access",
          ~L"The group host says this account's sign-in doesn't cover that. Nothing was changed.",
          stop(
