@@ -10916,9 +10916,16 @@ defmodule AtMcp.Spaces do
 
         # A code that doesn't match may mean the join isn't from the agent
         # its operator set up: the endorsement this call wrote goes, so the
-        # pair isn't left half made for whoever brought that join.
+        # pair isn't left half made for whoever brought that join. Only one
+        # read as missing before the write is this call's: a read that
+        # failed (unavailable, proof_invalid, …) may hide one that was there,
+        # and that one is kept (review of at_mcp#593).
         {:error, %Failure{detail: "FingerprintMismatch"} = f} ->
-          undone = if before != "confirmed", do: withdraw_endorsement(session, agent)
+          undone =
+            if before == "not_endorsed",
+              do: withdraw_endorsement(session, agent, written.cid),
+              else: :kept
+
           {:error, join_refusal(f, agent, undone)}
 
         {:error, %Failure{kind: :indeterminate} = f} ->
@@ -10969,11 +10976,14 @@ defmodule AtMcp.Spaces do
           "Endorsed, but not let in yet: the agent's PDS didn't settle it (#{why}). Your endorsement is kept, and endorse_agent again with the same key_code is safe: it lets #{agent} in if it still waits."
       )
 
-  defp withdraw_endorsement(session, agent) do
+  # Deleted only as this call wrote it (`swapRecord`, the CID it wrote): a
+  # record changed since, by anyone, stays (security review of at_mcp#593).
+  defp withdraw_endorsement(session, agent, cid) do
     case AtMcp.ATProto.delete_record(session, %{
            repo: Session.did(session),
            collection: AtMcp.Network.collection(:endorsement),
-           rkey: agent
+           rkey: agent,
+           swap_record: cid
          }) do
       {:ok, _} -> "deleted"
       {:error, reason} -> "left: #{failure_text(to_failure(reason))}"
@@ -11031,9 +11041,17 @@ defmodule AtMcp.Spaces do
 
     tail =
       case undone do
-        nil -> ""
-        "deleted" -> " The endorsement this call wrote was deleted again."
-        left -> " The endorsement this call wrote is #{left}; delete_record removes it."
+        nil ->
+          ""
+
+        :kept ->
+          " Your endorsement is kept: whether it was there before this call couldn't be read, so it isn't taken down; delete_record removes it if it shouldn't stay."
+
+        "deleted" ->
+          " The endorsement this call wrote was deleted again."
+
+        left ->
+          " The endorsement this call wrote is #{left}; delete_record removes it."
       end
 
     case said do

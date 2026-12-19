@@ -304,6 +304,22 @@ defmodule AtMcp.SpacesSessionTest do
                   value: Application.get_env(:at_mcp, :spaces_session_test_profile)
                 }
 
+              # A delete's body, for a test that checks what it was held to.
+              String.contains?(url, "com.atproto.repo.deleteRecord") ->
+                raw = opts[:body] || opts[:json]
+
+                body =
+                  if is_binary(raw) or is_list(raw),
+                    do: Jason.decode!(IO.iodata_to_binary(raw)),
+                    else: raw
+
+                send(
+                  owner,
+                  {:record_deleted, Map.new(body || %{}, fn {k, v} -> {to_string(k), v} end)}
+                )
+
+                %{}
+
               String.contains?(url, "com.atproto.repo.putRecord") ->
                 raw = opts[:body] || opts[:json]
 
@@ -12239,19 +12255,53 @@ defmodule AtMcp.SpacesSessionTest do
       end)
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      mismatch = fn -> AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, "HFP3-AYDE"]) end
+
+      deleted? = fn ->
+        Enum.any?(receive_all(), fn
+          {:request, :post, url, _, _} -> url =~ "com.atproto.repo.deleteRecord"
+          _ -> false
+        end)
+      end
+
+      # Read as missing before the write: this call's, deleted again.
+      write_fixture(ctx, %{verify: %{me => %{found: false}}})
       receive_all()
 
       assert {:error,
               %AtMcp.Effects.Failure{kind: :refused, detail: :key_code_mismatch, message: m}} =
-               AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, "HFP3-AYDE"])
+               mismatch.()
 
       assert m =~ "isn't the code of the key"
       assert m =~ "deleted again"
 
-      assert Enum.any?(receive_all(), fn
-               {:request, :post, url, _, _} -> url =~ "com.atproto.repo.deleteRecord"
-               _ -> false
-             end)
+      # Only as this call wrote it: swapRecord is the CID its write answered.
+      assert_received {:record_deleted,
+                       %{"collection" => "link.ident.endorsement", "swapRecord" => "bafyprofile"}}
+
+      # There before: never taken down.
+      write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :key_code_mismatch, message: m}} =
+               mismatch.()
+
+      refute m =~ "deleted again"
+      refute deleted?.()
+
+      # The read before the write failed (no answer, a proof that doesn't
+      # hold): it may hide one that was there, so it is kept, and said so.
+      for verify <- [nil, "ProofInvalid", "KeyUnreadable"] do
+        write_fixture(ctx, %{verify: %{me => verify}})
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :key_code_mismatch, message: m}} =
+                 mismatch.()
+
+        assert m =~ "Your endorsement is kept" and m =~ "isn't taken down"
+        refute deleted?.()
+      end
     end
 
     test "deletes an agent only with confirm, never this account itself, and retires its key",
