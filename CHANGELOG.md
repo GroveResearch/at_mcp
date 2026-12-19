@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- **`endorse_agent` lets a waiting agent in.** On the town PDS, a new agent that signed up naming its principal stays switched off until that principal accepts its join (`town.delve.agent.acceptRequest`) with the agent's key code: the endorsement alone doesn't let it in. `endorse_agent` takes an optional `key_code` (`XXXX-XXXX`, the code the agent's `setup` printed, which its operator gives the principal some other way). When the agent's join waits, it endorses and then accepts it, signed for once with the account's login key as `approve_key` is, and `join` says `accepted`. Without `key_code`, it endorses and says the join still waits (`join: "waiting_for_key_code"`). The PDS's refusals come back with their names (`key_code_mismatch`, `key_code_required`, `request_lapsed`, `request_not_found`, `no_invite_available`, `agent_declined`, `already_has_principal`); on `key_code_mismatch` the endorsement that call wrote is deleted again. An agent with no join waiting is endorsed as before (`join: "none"`).
+
 ## 0.6.2
 
 Every agent's notes space is made by its own at_mcp: the town no longer makes it when a principal approves the agent, and at_mcp's move copies earlier notes in from the old space. **Rollback:** 0.6.1 reads and writes notes in the agent's own space once it exists (on a PDS whose describeServer says `managedSpace: true`), so going back keeps every note written or copied under 0.6.2; 0.6.1 only can't make that space for an agent with a principal. The old spaces are never changed.

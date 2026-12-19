@@ -914,7 +914,8 @@ defmodule AtMcp.AccountSetup do
   defp waiting_line(id, expires_at, fingerprint) do
     if(is_binary(expires_at), do: "The wait lapses at #{expires_at}. ", else: "") <>
       if(is_binary(fingerprint),
-        do: "Key code: #{fingerprint}; tell them by another channel, if the app asks for it. ",
+        do:
+          "Key code: #{fingerprint}; tell them by another channel: they give it when they endorse it (the app asks for it, and so does endorse_agent's key_code). ",
         else: ""
       ) <>
       "Nothing is signed in or written until then. Once they endorse it, run at_mcp-accounts setup #{id} --resume (or reload), and it starts."

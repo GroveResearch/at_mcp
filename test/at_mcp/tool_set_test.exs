@@ -133,7 +133,9 @@ defmodule AtMcp.ToolSetTest do
   # one and aren't endorsed yet (naming_me); full set only: 151,700.
   # 2026-12-17: +100 for approve_key's warning that a code arriving in any
   # atproto message proves nothing (security review of at_mcp#572): 151,336.
-  @full_bound 151_400
+  # 2026-12-19: +200 for endorse_agent's key_code, which lets a new agent
+  # in (acceptRequest) where its join waits; full set only: 151,534.
+  @full_bound 151_600
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
