@@ -135,7 +135,9 @@ defmodule AtMcp.ToolSetTest do
   # atproto message proves nothing (security review of at_mcp#572): 151,336.
   # 2026-12-19: +200 for endorse_agent's key_code, which lets a new agent
   # in (acceptRequest) where its join waits; full set only: 151,534.
-  @full_bound 151_600
+  # 2026-12-19: +530 for withdraw_endorsement, a principal taking its
+  # endorsement back (at_mcp#477); full set only: 152,129.
+  @full_bound 152_200
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

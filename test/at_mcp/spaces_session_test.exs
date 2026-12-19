@@ -37,6 +37,40 @@ defmodule AtMcp.SpacesSessionTest do
             _ -> false
           end
 
+      # This account's own endorsement of an agent, read by its key, as a
+      # test gives it (:spaces_session_test_own_endorsement: a CID, or
+      # :down), else not there; and a delete of it held to a CID that no
+      # longer matches, where a test says so.
+      own_endorsement =
+        cond do
+          String.contains?(url, "com.atproto.repo.getRecord") and
+              String.contains?(url, "link.ident.endorsement") ->
+            rkey = URI.decode_query(URI.parse(url).query || "")["rkey"]
+
+            case Application.get_env(:at_mcp, :spaces_session_test_own_endorsement) do
+              nil ->
+                {400, %{error: "RecordNotFound", message: "Could not locate record"}}
+
+              :down ->
+                {503, %{error: "InternalServerError", message: "down"}}
+
+              cid ->
+                {200,
+                 %{
+                   uri: "at://did:plc:oauthagentxxxxxxxxxxxxxx/link.ident.endorsement/#{rkey}",
+                   cid: cid,
+                   value: %{"$type" => "link.ident.endorsement", agent: rkey}
+                 }}
+            end
+
+          String.contains?(url, "com.atproto.repo.deleteRecord") and
+              Application.get_env(:at_mcp, :spaces_session_test_delete_swap_fails) ->
+            {400, %{error: "InvalidSwap", message: "Record was at bafyother"}}
+
+          true ->
+            nil
+        end
+
       # A profile that isn't there, as the PDS says it of a new account.
       missing_profile? =
         String.contains?(url, "com.atproto.repo.getRecord") and
@@ -201,6 +235,14 @@ defmodule AtMcp.SpacesSessionTest do
                Jason.encode!(%{error: "MethodNotImplemented", message: "Method Not Implemented"})
            }}
 
+        _ when is_tuple(own_endorsement) ->
+          {status, body} = own_endorsement
+
+          if String.contains?(url, "deleteRecord"),
+            do: send(owner, {:record_deleted, :refused})
+
+          {:ok, %{status: status, headers: [], body: Jason.encode!(body)}}
+
         _ when missing_profile? ->
           {:ok,
            %{
@@ -321,6 +363,11 @@ defmodule AtMcp.SpacesSessionTest do
                 %{}
 
               String.contains?(url, "com.atproto.repo.putRecord") ->
+                case Application.get_env(:at_mcp, :spaces_session_test_join_status_after_put) do
+                  nil -> :ok
+                  status -> Application.put_env(:at_mcp, :spaces_session_test_join_status, status)
+                end
+
                 raw = opts[:body] || opts[:json]
 
                 body =
@@ -12304,6 +12351,161 @@ defmodule AtMcp.SpacesSessionTest do
       end
     end
 
+    # withdraw_endorsement (at_mcp#477): this account's own endorsement,
+    # deleted only as it was read (swapRecord); ending a live pair takes
+    # confirm, after an answer that says what it means; and its last
+    # principal leaving says the agent has none.
+    test "withdraw_endorsement takes back this account's endorsement, and says what ending the pair means",
+         ctx do
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      other = "did:plc:otherprincipalxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [me]})
+
+      :persistent_term.put(
+        {AtMcp.Spaces, :principal_of, me},
+        {:ok, "did:plc:bossxxxxxxxxxxxxxxxxxxxx"}
+      )
+
+      on_exit(fn ->
+        :persistent_term.erase({AtMcp.Spaces, :principal_of, me})
+
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_own_endorsement,
+              :spaces_session_test_delete_swap_fails
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      withdraw = &AtMcp.Effects.spaces(ctx.effects, :withdraw_endorsement, &1)
+      receive_all()
+
+      # This account itself, and its own principal: refused, nothing read.
+      assert {:error, %AtMcp.Effects.Failure{detail: :not_an_agent, message: itself}} =
+               withdraw.([me, true])
+
+      assert itself =~ "no endorsement of itself to withdraw"
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :own_principal}} =
+               withdraw.(["did:plc:bossxxxxxxxxxxxxxxxxxxxx", true])
+
+      # None there: nothing to withdraw, nothing deleted.
+      assert {:ok, %{withdrawn: false, next: "Nothing to withdraw" <> _}} =
+               withdraw.([agent, true])
+
+      refute_received {:record_deleted, _}
+
+      # Its last principal, without confirm: refused, saying what it means.
+      Application.put_env(:at_mcp, :spaces_session_test_own_endorsement, "bafyendorsed")
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :confirm_needed, message: m}} =
+               withdraw.([agent, false])
+
+      assert m =~ "last principal" and m =~ "nobody can stop it through at_mcp"
+      assert m =~ "confirm: true"
+      refute_received {:record_deleted, _}
+
+      # With confirm: deleted as it was read, and said plainly.
+      assert {:ok, r} = withdraw.([agent, true])
+      assert r.withdrawn == true and r.pair_ended == true and r.other_principals == []
+      assert r.next =~ "no longer counts this account as its principal"
+      assert r.next =~ "it now has no principal"
+
+      assert_received {:record_deleted,
+                       %{
+                         "repo" => ^me,
+                         "collection" => "link.ident.endorsement",
+                         "rkey" => ^agent,
+                         "swapRecord" => "bafyendorsed"
+                       }}
+
+      # Another principal with a live pair stays: said so.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [me, other]})
+      write_fixture(ctx, %{verify: %{other => %{found: true, record: %{agent: agent}}}})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :confirm_needed, message: m}} =
+               withdraw.([agent, false])
+
+      assert m =~ "Its other principals stay (#{other})"
+      assert {:ok, %{other_principals: [^other], next: next}} = withdraw.([agent, true])
+      assert next =~ "Its other principals stay"
+
+      # An identity that doesn't name this account: no pair ends, no confirm.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+      assert {:ok, %{pair_ended: false, next: next}} = withdraw.([agent, false])
+      assert next =~ "no pair ended"
+
+      # Changed since it was read: not deleted, and said so.
+      Application.put_env(:at_mcp, :spaces_session_test_delete_swap_fails, true)
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :endorsement_changed}} =
+               withdraw.([agent, false])
+
+      Application.delete_env(:at_mcp, :spaces_session_test_delete_swap_fails)
+
+      # Its own endorsement can't be read now: retryable, nothing deleted.
+      Application.put_env(:at_mcp, :spaces_session_test_own_endorsement, :down)
+      receive_all()
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, message: m}} =
+               withdraw.([agent, true])
+
+      assert m =~ "Nothing was withdrawn"
+      refute_received {:record_deleted, _}
+
+      # delete_record still refuses the collection, now naming both tools.
+      assert {:error,
+              {:own_collection, "link.ident.endorsement",
+               ["endorse_agent", "withdraw_endorsement"]}} =
+               AtMcp.Effects.delete_record(ctx.effects, "link.ident.endorsement", agent)
+    end
+
+    # at_mcp#595: a join waiting before the endorsement and active after it
+    # was let in on the PDS's read of it: said as accepted, not as none.
+    test "endorse_agent says a join the PDS completed on its endorsement was let in", ctx do
+      ctx.write_accounts.(nil)
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      # Waiting at the check, active once the endorsement is written: the
+      # status the stand-in PDS gives changes when the endorsement is put.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
+      Application.put_env(:at_mcp, :spaces_session_test_join_status_after_put, "active")
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_join_status_after_put)
+      end)
+
+      assert {:ok, r} = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent])
+      assert r.join == "accepted"
+      assert r.next =~ "let it in on your endorsement"
+      refute_received {:agent_route, :accept, _}
+
+      # Active before and after: no join waited.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "active")
+      assert {:ok, %{join: "none"}} = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent])
+    end
+
     test "deletes an agent only with confirm, never this account itself, and retires its key",
          ctx do
       ctx.write_accounts.(@rotation)
@@ -13405,7 +13607,7 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, "over to you"])
 
       assert handed.kind == "handOn" and handed.to == @mira
-      assert handed.next =~ "at_mcp#477"
+      assert handed.next =~ "withdraw_endorsement takes it back"
 
       [put] = request_puts(ctx.log)
       assert put["space"] == @mira_inbox and put["rkey"] == agent

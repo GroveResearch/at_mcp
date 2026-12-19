@@ -28,7 +28,7 @@ defmodule AtMcp.HostedReviewTest do
   # what a write grant handed to a model mustn't decide alone.
   test "making agents and deciding a group's members needs a manage grant" do
     for tool <-
-          ~w(make_code approve_request approve_key decline_request hand_on endorse_agent create_group invite_to_group approve_join_request) do
+          ~w(make_code approve_request approve_key decline_request hand_on endorse_agent withdraw_endorsement create_group invite_to_group approve_join_request) do
       refute AtMcp.Grants.permits_scope?(:write, tool), tool
       assert AtMcp.Grants.permits_scope?(:manage, tool), tool
     end
@@ -59,6 +59,7 @@ defmodule AtMcp.HostedReviewTest do
     "hide_reply" => [:threadgate],
     "unhide_reply" => [:threadgate],
     "endorse_agent" => [:endorsement],
+    "withdraw_endorsement" => [:endorsement],
     # This account's endorsement of the agent, where the PDS didn't write it.
     "accept_agent_handoff" => [:endorsement],
     "set_preference" => [:content_visibility, :notification_declaration],

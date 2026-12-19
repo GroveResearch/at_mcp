@@ -312,6 +312,15 @@
         "agent"
       ]
     },
+    "withdraw_endorsement": {
+      "arguments": {
+        "agent": "string",
+        "confirm": "boolean"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "enroll_agent_key": {
       "arguments": {
         "agent": "string"

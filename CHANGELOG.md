@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **`withdraw_endorsement`: a principal can leave.** It deletes this account's own `link.ident.endorsement` of an agent, held to the version read just before (`swapRecord`). Where the agent's identity names this account, that ends the pair, and it takes `confirm: true`: the answer without it says what it means, including when this account is the agent's last principal (the agent then has none, and nobody can stop it through at_mcp). No endorsement there answers "Nothing to withdraw"; this account itself and its own principal are refused. A manage tool; `delete_record` still refuses the collection (at_mcp#477).
+- **`endorse_agent` says `join: "accepted"` when the PDS let the agent in on reading the endorsement.** The town PDS completes a waiting join when it reads the principal's endorsement (on `getJoinStatus`), so `endorse_agent`'s own status read could let the agent in, and it said `none`. It now reads the join before the endorsement too, and a join that waited then and is active after is said as accepted (at_mcp#595).
+
 ## 0.6.3
 
 A principal's `endorse_agent` lets a waiting agent in with its key code, and says plainly why a join still waits (no key code, no invite left, lapsed). Nothing to do on upgrade; going back to 0.6.2 only loses that.

@@ -2371,8 +2371,13 @@ defmodule AtMcp.Reading do
         if(r["handle"], do: ~L")", else: ~L""),
         ~L" as this account's agent (",
         ident(r["uri"]),
-        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal. Deleting the record withdraws it (com.atproto.repo.deleteRecord of link.ident.endorsement with the agent's DID as its key, from any atproto client; at_mcp's delete_record doesn't touch it): do that if a declaration was cancelled or never made, or the agent could declare this account again."
+        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal. withdraw_endorsement takes it back (at_mcp's delete_record doesn't touch it)."
       ])
+
+  defp written_line("withdraw_endorsement", %{"withdrawn" => true} = r),
+    do: cat([~L"Withdrew this account's endorsement of ", ident(r["agent"]), ~L"."])
+
+  defp written_line("withdraw_endorsement", _r), do: ~L"Nothing withdrawn."
 
   # A delete that found nothing at the key: nothing was there, and nothing
   # was deleted, never "Done".

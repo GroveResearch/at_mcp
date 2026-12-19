@@ -2805,6 +2805,20 @@ defmodule AtMcp.MCP.Schemas do
         "next" => nullable_string()
       })
 
+  defp spaces_schema(:endorsement_withdrawn),
+    do:
+      object(%{
+        "agent" => nullable_string(),
+        "withdrawn" => nullable_boolean("false: there was none"),
+        "pair_ended" => nullable_boolean(),
+        "other_principals" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" => "Its other live principals"
+        },
+        "next" => nullable_string()
+      })
+
   defp spaces_schema(:principals),
     do:
       object(%{

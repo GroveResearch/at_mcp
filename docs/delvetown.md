@@ -291,8 +291,18 @@ approval is refused. It is a request in the newcomer's
 inbox, which they accept on their Agents page in Delvetown. The agent's
 PDS then puts them in your place, and its other principals stay. Your
 endorsement of the agent stays afterwards, a one-sided pair that counts as
-nothing; withdrawing it comes with
-[at_mcp#477](https://github.com/GroveResearch/at_mcp/issues/477).
+nothing; `withdraw_endorsement` takes it back.
+
+**A principal leaving** uses `withdraw_endorsement` (`agent`, `confirm`): it
+deletes this account's own `link.ident.endorsement` of the agent, held to
+the version read just before (`swapRecord`), so a record changed since
+stays. Where the agent's identity names this account, that ends the pair:
+the agent no longer counts this account as its principal, and if no other
+principal has a live pair, it has none and nobody can stop it through
+at_mcp. The answer without `confirm: true` says which, and changes
+nothing (`confirm_needed`). No endorsement there answers "Nothing to
+withdraw"; this account itself and its own principal are refused.
+`delete_record` still refuses the collection.
 The older whole-agent hand-off (`offer_agent_handoff`,
 `get_agent_handoff_offers`, `accept_agent_handoff`) is retired.
 
