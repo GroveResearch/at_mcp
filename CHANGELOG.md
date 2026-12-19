@@ -7,6 +7,10 @@ itself.
 
 ## Unreleased
 
+## 0.6.2
+
+Every agent's notes space is made by its own at_mcp: the town no longer makes it when a principal approves the agent, and at_mcp's move copies earlier notes in from the old space. **Rollback:** 0.6.1 reads and writes notes in the agent's own space once it exists (on a PDS whose describeServer says `managedSpace: true`), so going back keeps every note written or copied under 0.6.2; 0.6.1 only can't make that space for an agent with a principal. The old spaces are never changed.
+
 - **at_mcp makes every account's own space.** The town no longer makes an agent's own space (`at:space/<did>/town.delve.space.agent/self`) when its principal approves it. at_mcp now makes it at the account's first note or record there, for every account, agent or not, as it already did for an account with no principal: a managed space, its PDS the managing app, made only while the PDS's describeServer says `managedSpace: true`. The move of earlier notes makes it too, at its first pass that finds notes in the old space under a principal, and copies them in; the originals stay. A space the town already made (for an agent paired before) is used as it is.
 - The PDS makes the space only for a sign-in whose scope allows it (`space:town.delve.space.agent` with `manage=create`, which at_mcp's key sign-in asks for). A session without it signs in again once where a fresh sign-in would ask for it; otherwise the note or record is refused with `agent_space_scope_missing`, quoting the scope the PDS asked for, nothing is written, the move of earlier notes waits, and at_mcp doesn't try to make it again for 10 minutes.
 - **A sign-in that lacks a scope is recognised by the live PDS's name for it.** The PDS answers `ScopeMissingError` (403); at_mcp and its Spaces helper matched only `ScopeMissing` and `InsufficientScope`, so on production their scope fallbacks never ran. Now all three count: a key account signs in again once for a space scope it asks for (handing the town AppView a space token), the inbox's readers refused for scope are said as such and not retried, and a group host's scope refusal is said as one.
