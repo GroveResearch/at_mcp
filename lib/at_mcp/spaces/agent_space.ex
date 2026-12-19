@@ -13,7 +13,9 @@ defmodule AtMcp.Spaces.AgentSpace do
     who reads comes from the chain (`listAgents`). at_mcp makes it, with that
     policy, at the account's first write there, for every account, agent or
     not (`ensure/3`), or when it copies the account's earlier notes in
-    (`migrate/2`). Making it takes a full-access session at the PDS. An agent
+    (`migrate/2`). The PDS makes it only for a session whose scope allows
+    it: a `space:` scope for the type with `manage=create`, which at_mcp's
+    key sign-in asks for (`transition:generic` doesn't cover spaces). An agent
     paired before 0.6.2 may have one the town PDS made at approval; at_mcp
     writes there.
   - **What:** any record type (any valid NSID), each at most
