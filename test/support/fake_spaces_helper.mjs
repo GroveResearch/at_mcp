@@ -190,6 +190,23 @@ const methods = {
   },
   // A personal space that does not exist until space.create makes it.
   'space.create': (p) => {
+    // Made meanwhile (by the town PDS at approval, or another session):
+    // there now, and the make refused as the PDS refuses it.
+    if (fixture().create_refused === 'SpaceAlreadyExists') {
+      spaces.add(`at:space/${did}/${p.type}/${p.skey ?? 'self'}`)
+      throw { class: 'refused', code: 'SpaceAlreadyExists', status: 400, message: 'Space already exists' }
+    }
+    // A test's answers for the makes in turn (the first, then the next…).
+    const queued = fixture().create_answers
+    if (queued) {
+      const n = (globalThis.__creates = (globalThis.__creates ?? 0) + 1)
+      const code = queued[Math.min(n, queued.length) - 1]
+      if (code === 'ScopeMissingError') throw { class: 'refused', code, status: 403, message: `Missing required scope "space:${p.type}?manage=create"` }
+      if (code === 'InternalServerError') throw { class: 'indeterminate', code, status: 500, message: 'boom' }
+    }
+    if (fixture().create_refused === 'ScopeMissingError') {
+      throw { class: 'refused', code: 'ScopeMissingError', status: 403, message: `Missing required scope "space:${p.type}?authority=${did}&skey=self&action=read_self&manage=create"` }
+    }
     if (fixture().create_refused) throw { class: 'refused', code: fixture().create_refused, message: 'refused' }
     spaces.add(`at:space/${did}/${p.type}/${p.skey ?? 'self'}`)
     return { space: `at:space/${did}/${p.type}/${p.skey ?? 'self'}`, members: [] }

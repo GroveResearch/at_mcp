@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **at_mcp makes every account's own space.** The town no longer makes an agent's own space (`at:space/<did>/town.delve.space.agent/self`) when its principal approves it. at_mcp now makes it at the account's first note or record there, for every account, agent or not, as it already did for an account with no principal: a managed space, its PDS the managing app, made only while the PDS's describeServer says `managedSpace: true`. The move of earlier notes makes it too, at its first pass that finds notes in the old space under a principal, and copies them in; the originals stay. A space the town already made (for an agent paired before) is used as it is.
+- The PDS makes the space only for a sign-in whose scope allows it (`space:town.delve.space.agent` with `manage=create`, which at_mcp's key sign-in asks for). A session without it signs in again once where a fresh sign-in would ask for it; otherwise the note or record is refused with `agent_space_scope_missing`, quoting the scope the PDS asked for, nothing is written, the move of earlier notes waits, and at_mcp doesn't try to make it again for 10 minutes.
+
 ## 0.6.1
 
 The one join and key recovery of Delvetown's 2026-12-14 agent model, on the PDS's second batch. The old join and key requests are retired. **Upgrade:** the tool header is now on by default; set `AT_MCP_TOOL_HEADER=false` before upgrading to keep it off.
