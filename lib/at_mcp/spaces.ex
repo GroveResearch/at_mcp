@@ -7819,6 +7819,10 @@ defmodule AtMcp.Spaces do
       else: :ok
   end
 
+  defp self_refusal(:withdraw_endorsement),
+    do:
+      "An account has no endorsement of itself to withdraw: withdraw_endorsement takes back this account's endorsement of one of its agents, and that DID is this account."
+
   defp self_refusal(:endorse_agent),
     do:
       "An account can't endorse itself as its own agent: endorse_agent writes this account's half of the ident.link pair for one of its agents, and that DID is this account."
@@ -10315,7 +10319,7 @@ defmodule AtMcp.Spaces do
            kind: "handOn",
            uri: written["uri"],
            next:
-             "#{to} sees it on their Agents page and in their notifications, and accepts it there. The agent's PDS then puts them in your place, and its other principals stay. Your endorsement of the agent stays in your repository after that, a one-sided pair that counts as nothing; at_mcp can't withdraw it yet (at_mcp#477). Asking again replaces the offer."
+             "#{to} sees it on their Agents page and in their notifications, and accepts it there. The agent's PDS then puts them in your place, and its other principals stay. Your endorsement of the agent stays in your repository after that, a one-sided pair that counts as nothing; withdraw_endorsement takes it back. Asking again replaces the offer."
          }}
 
       {:error, %Failure{detail: "SpaceNotFound"}} ->
@@ -10658,7 +10662,25 @@ defmodule AtMcp.Spaces do
          :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
          {:ok, handle} <- claims_agent_of(session, agent),
-         do: {:ok, %{agent: agent, handle: handle, key_code: key_code}}
+         do:
+           {:ok,
+            %{
+              agent: agent,
+              handle: handle,
+              key_code: key_code,
+              join_before: join_before(session, agent)
+            }}
+  end
+
+  # Where the agent's join stood before this account's endorsement, so a
+  # join the PDS completes on reading it afterwards (its completer runs on
+  # getJoinStatus) is said as let in, not as no join (at_mcp#595). Unknown
+  # (nil) where it couldn't be read: nothing is refused for that.
+  defp join_before(session, agent) do
+    case pending_join(session, agent) do
+      {:ok, status} -> status
+      _ -> nil
+    end
   end
 
   # The key code of the agent's login key (XXXX-XXXX, `AtMcp.Pairing`), as
@@ -10794,7 +10816,7 @@ defmodule AtMcp.Spaces do
     with {:ok, written} <- begin_endorsement(session, agent) do
       written
       |> Map.put(:handle, handle)
-      |> then(&let_in(session, &1, key_code, before))
+      |> then(&let_in(session, &1, key_code, before, checked[:join_before]))
     end
   end
 
@@ -10830,6 +10852,198 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # --- withdrawing an endorsement ---
+
+  @doc """
+  `withdraw_endorsement`: deletes this account's own `link.ident.endorsement`
+  of `agent` (key: the agent's DID), held to the CID read just before
+  (`swapRecord`), so a record changed since is never deleted. Where the
+  agent's identity still names this account (agent-of), that ends the pair:
+  the agent no longer counts this account as its principal, and if no other
+  principal has a pair in good standing, it has none, and nobody can stop it
+  through at_mcp. That takes `confirm: true`, after the answer without it
+  says so. Refused for this account itself and for its own principal; no
+  endorsement there answers "nothing to withdraw" (at_mcp#477).
+  """
+  def withdraw_endorsement(session, agent, confirm \\ false) do
+    with {:ok, checked} <- withdraw_check(session, agent, confirm),
+         do: withdraw_write(session, checked)
+  end
+
+  @doc """
+  The reads `withdraw_endorsement/3` makes before it deletes, on their own:
+  the endorsement and its CID, and who else answers for the agent. What
+  can't be read now is said as retryable, with nothing changed.
+  """
+  def withdraw_check(session, agent, confirm \\ false) do
+    me = Session.did(session)
+
+    with {:ok, agent} <- did_arg(agent, "agent"),
+         :ok <- not_self(session, agent, :withdraw_endorsement),
+         :ok <- not_own_principal_to_withdraw(session, agent),
+         {:ok, cid} <- own_endorsement_cid(session, agent) do
+      if is_nil(cid) do
+        {:ok, %{agent: agent, cid: nil}}
+      else
+        with {:ok, named, others} <- answering_for(session, agent, me),
+             :ok <- withdraw_confirmed(agent, named, others, confirm == true) do
+          {:ok, %{agent: agent, cid: cid, named: named, others: others}}
+        end
+      end
+    end
+  end
+
+  @doc "The withdrawal itself, for an endorsement `withdraw_check/3` found."
+  def withdraw_write(_session, %{agent: agent, cid: nil}),
+    do:
+      {:ok,
+       %{
+         agent: agent,
+         withdrawn: false,
+         next: "Nothing to withdraw: this account has no endorsement of #{agent}."
+       }}
+
+  def withdraw_write(session, %{agent: agent, cid: cid} = checked) do
+    case AtMcp.ATProto.delete_record(session, %{
+           repo: Session.did(session),
+           collection: AtMcp.Network.collection(:endorsement),
+           rkey: agent,
+           swap_record: cid
+         }) do
+      {:ok, _} ->
+        {:ok,
+         %{
+           agent: agent,
+           withdrawn: true,
+           pair_ended: checked.named,
+           other_principals: checked.others,
+           next: withdrawn_next(agent, checked.named, checked.others)
+         }}
+
+      {:error, reason} ->
+        case to_failure(reason) do
+          %Failure{detail: d} = f when d in ["InvalidSwap", :invalid_swap] ->
+            {:error,
+             %{
+               f
+               | kind: :refused,
+                 detail: :endorsement_changed,
+                 message:
+                   "Nothing was withdrawn: this account's endorsement of #{agent} changed after it was read, so it wasn't deleted. withdraw_endorsement again reads it anew."
+             }}
+
+          f ->
+            {:error, f}
+        end
+    end
+  end
+
+  defp withdrawn_next(agent, false, _others),
+    do:
+      "Withdrawn: this account's endorsement of #{agent} is gone. Its identity didn't name this account as its principal, so no pair ended."
+
+  defp withdrawn_next(agent, true, []),
+    do:
+      "Withdrawn: #{agent} no longer counts this account as its principal. It was its last: it now has no principal, and nobody can stop it through at_mcp (Grove can still take it down). Its identity still names this account (agent-of) until it changes it; without your endorsement that counts as nothing. endorse_agent writes it again."
+
+  defp withdrawn_next(agent, true, others),
+    do:
+      "Withdrawn: #{agent} no longer counts this account as its principal. Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it. endorse_agent writes yours again."
+
+  # This account's own endorsement of `agent` and its CID, read from its
+  # repository now: nil where there is none.
+  defp own_endorsement_cid(session, agent) do
+    case AtMcp.ATProto.get_record(session, %{
+           repo: Session.did(session),
+           collection: AtMcp.Network.collection(:endorsement),
+           rkey: agent
+         }) do
+      {:ok, record} ->
+        case record[:cid] || record["cid"] do
+          cid when is_binary(cid) -> {:ok, cid}
+          _ -> {:error, withdraw_unreadable(agent, "its answer had no CID")}
+        end
+
+      {:error, reason} ->
+        case to_failure(reason) do
+          # The PDS's RecordNotFound, as ProtoRune names it.
+          %Failure{detail: d} when d in ["RecordNotFound", :record_not_found] ->
+            {:ok, nil}
+
+          # Older PDS versions say it as an InvalidRequest.
+          %Failure{detail: "InvalidRequest", message: "Could not locate record" <> _} ->
+            {:ok, nil}
+
+          f ->
+            {:error, withdraw_unreadable(agent, failure_text(f))}
+        end
+    end
+  end
+
+  # Whether the agent's identity names this account (agent-of), and which of
+  # the other principals it names have a pair in good standing (their
+  # endorsement, as their repository proves it). An identity that can't be
+  # read now isn't guessed at.
+  defp answering_for(session, agent, me) do
+    case resolve_did_doc(session, agent) do
+      {:ok, %{} = doc} ->
+        named = for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p
+        others = for p <- named, p != me, endorsement(session, p, agent) == "confirmed", do: p
+        {:ok, me in named, others}
+
+      {:error, failure} ->
+        {:error, withdraw_unreadable(agent, failure_text(to_failure(failure)))}
+    end
+  end
+
+  defp withdraw_unreadable(agent, why),
+    do:
+      Failure.new(:indeterminate,
+        detail: :identity_unavailable,
+        message:
+          "Nothing was withdrawn: what withdrawing this account's endorsement of #{agent} would mean couldn't be read now (#{why}). Trying again is safe."
+      )
+
+  # Ending a live pair takes confirm: true, after an answer that says what
+  # it means.
+  defp withdraw_confirmed(_agent, false, _others, _confirm), do: :ok
+  defp withdraw_confirmed(_agent, true, _others, true), do: :ok
+
+  defp withdraw_confirmed(agent, true, others, false) do
+    meaning =
+      if others == [],
+        do:
+          "This account is its last principal: afterwards it has none, and nobody can stop it through at_mcp (Grove can still take it down).",
+        else:
+          "Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it."
+
+    {:error,
+     Failure.new(:refused,
+       detail: :confirm_needed,
+       message:
+         "Nothing was withdrawn: #{agent}'s identity names this account as its principal, so withdrawing the endorsement ends the pair, and it no longer counts this account as its principal. " <>
+           meaning <> " To go ahead, withdraw_endorsement again with confirm: true."
+     )}
+  end
+
+  defp not_own_principal_to_withdraw(session, agent) do
+    own? =
+      case principal_of(session) do
+        {:ok, ^agent} -> true
+        _ -> confirmed_principal?(session, agent)
+      end
+
+    if own?,
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :own_principal,
+           message:
+             "Nothing was withdrawn: that DID is this account's own principal. withdraw_endorsement withdraws this account's endorsement of one of its agents, not of who answers for it."
+         )},
+      else: :ok
+  end
+
   # --- letting a waiting agent in ---
 
   # A new agent that named this account at signup waits, deactivated
@@ -10845,7 +11059,7 @@ defmodule AtMcp.Spaces do
   @accept_wait_ms 1_000
   @accept_busy_ms 3_000
 
-  defp let_in(session, written, key_code, before) do
+  defp let_in(session, written, key_code, before, join_before) do
     agent = written.agent
 
     case pending_join(session, agent) do
@@ -10866,6 +11080,16 @@ defmodule AtMcp.Spaces do
            join: "lapsed",
            next:
              "Endorsed, but #{agent}'s join waited over 7 days and has lapsed: its PDS is deleting the account. Its operator signs it up again if it still wants to join."
+         })}
+
+      # Waiting before the endorsement and active after it: the PDS let it
+      # in on reading the endorsement (at_mcp#595).
+      {:ok, "active"} when join_before == "pendingApproval" ->
+        {:ok,
+         Map.merge(written, %{
+           join: "accepted",
+           next:
+             "Let in: #{agent}'s join waited for you, and its PDS let it in on your endorsement, so you are its principal and its account is switched on. Its operator's at_mcp-accounts setup NAME --resume finishes on their side; get_my_agents lists it, and stop_agent stops it."
          })}
 
       {:ok, _active} ->
@@ -10923,7 +11147,7 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{detail: "FingerprintMismatch"} = f} ->
           undone =
             if before == "not_endorsed",
-              do: withdraw_endorsement(session, agent, written.cid),
+              do: undo_endorsement(session, agent, written.cid),
               else: :kept
 
           {:error, join_refusal(f, agent, undone)}
@@ -10978,7 +11202,7 @@ defmodule AtMcp.Spaces do
 
   # Deleted only as this call wrote it (`swapRecord`, the CID it wrote): a
   # record changed since, by anyone, stays (security review of at_mcp#593).
-  defp withdraw_endorsement(session, agent, cid) do
+  defp undo_endorsement(session, agent, cid) do
     case AtMcp.ATProto.delete_record(session, %{
            repo: Session.did(session),
            collection: AtMcp.Network.collection(:endorsement),

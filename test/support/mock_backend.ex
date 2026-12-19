@@ -613,6 +613,15 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:withdraw_principal_name, []),
     do: %{withdrawn: ["did:plc:principal"], message: "Withdrawn."}
 
+  defp spaces_summary(:withdraw_endorsement, [agent | _]),
+    do: %{agent: agent, withdrawn: true, pair_ended: false, other_principals: []}
+
+  defp spaces_summary(:withdraw_check, [agent | _]),
+    do: %{agent: agent, cid: "c", named: false, others: []}
+
+  defp spaces_summary(:withdraw_write, [%{agent: agent}]),
+    do: %{agent: agent, withdrawn: true, pair_ended: false, other_principals: []}
+
   defp spaces_summary(:endorse_check, [agent | rest]),
     do: %{agent: agent, handle: nil, key_code: List.first(rest)}
 

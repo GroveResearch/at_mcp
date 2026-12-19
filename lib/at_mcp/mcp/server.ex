@@ -4661,6 +4661,36 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "withdraw_endorsement",
+       write_description(
+         :withdraw_endorsement,
+         "Take back this account's endorsement of an agent (ident.link). Where the agent names this account as its principal, that ends the pair (confirm: true). Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:withdraw_endorsement, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:endorsement_withdrawn))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    param(:confirm, :boolean, description: "true to end a live pair")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :withdraw_endorsement, [
+          Map.fetch!(a, :agent),
+          a[:confirm] == true
+        ]),
+        state
+      )
+    end)
+  end
+
   tool "get_principals",
        "Read who an account's principals are, as ident.link pairs them: each principal its identity names (agent-of), and whether that principal endorses it. Only a confirmed pair says who is responsible for an agent." do
     annotations(%{readOnlyHint: true, openWorldHint: true})

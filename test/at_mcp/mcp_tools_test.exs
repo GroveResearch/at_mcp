@@ -511,6 +511,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"replace_key", %{"agent" => "did:plc:agent"}},
     {"revoke_agent_sessions", %{"agent" => "did:plc:agent"}},
     {"endorse_agent", %{"agent" => "did:plc:agent"}},
+    {"withdraw_endorsement", %{"agent" => "did:plc:agent"}},
     {"set_group_notifications", %{"group" => "did:plc:group", "level" => "all"}},
     {"get_my_agents", %{}},
     {"get_account_context", %{}},

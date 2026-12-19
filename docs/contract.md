@@ -4590,6 +4590,23 @@ Structured content:
 - `unchanged` (boolean): True when the account already stood as asked, so nothing was written
 - `uri` (string): AT URI of the record this wrote, or of the one it deleted: the list, list item, starter pack or opt-out
 
+## `withdraw_endorsement`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+- `confirm` (boolean): true to end a live pair
+
+Structured content:
+
+- `agent` (string)
+- `next` (string)
+- `other_principals` (array): Its other live principals
+- `pair_ended` (boolean)
+- `withdrawn` (boolean): false: there was none
+
 ## `withdraw_principal_name`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.

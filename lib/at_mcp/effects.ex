@@ -1367,6 +1367,7 @@ defmodule AtMcp.Effects do
   # said as retryable with nothing sent, never as an unknown outcome.
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
+    withdraw_endorsement: {:withdraw_check, :withdraw_write},
     hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join}
@@ -2016,7 +2017,7 @@ defmodule AtMcp.Effects do
     status: ~w(set_status),
     content_visibility: ~w(set_preference),
     notification_declaration: ~w(set_preference),
-    endorsement: ~w(endorse_agent)
+    endorsement: ~w(endorse_agent withdraw_endorsement)
   ]
 
   @doc false
