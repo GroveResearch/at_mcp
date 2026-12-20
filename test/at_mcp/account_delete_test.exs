@@ -73,6 +73,7 @@ defmodule AtMcp.AccountDeleteTest do
         pairing: %{helper: helper(answers), get_json: fn _ -> {:error, :unused} end},
         pds_did: fn "https://pds.town.test", "did:plc:scout" -> {:ok, "did:web:pds.town.test"} end,
         repo_state: states(["active", "deleted"]),
+        doc_repo_state: fn "did:plc:scout" -> "deleted" end,
         logout: fn _ -> {:ok, %{"revoked" => false}} end
       ]
   end
@@ -96,6 +97,7 @@ defmodule AtMcp.AccountDeleteTest do
     assert prompt =~ "scout.town.test"
     assert prompt =~ "did:plc:scout"
     assert prompt =~ "Type the account's name (scout)"
+    assert prompt =~ "its key at the PDS"
 
     assert_received {:helper, "oauth.loginOnce", login}
 
@@ -238,9 +240,9 @@ defmodule AtMcp.AccountDeleteTest do
     assert {:ok, [_]} = AccountConfig.load(path)
   end
 
-  test "an account already gone at its PDS is removed here with nothing sent and nothing asked",
-       %{path: path} do
-    assert {:ok, %{deleted: true, already_deleted: true}} =
+  test "no repository at its saved PDS: removed here with nothing sent or asked, said as deleted only when the PDS its DID document names agrees",
+       %{path: path, account: account} do
+    assert {:ok, %{deleted: true, already_deleted: true, sent: false, next: next}} =
              AccountSetup.execute(
                ["--file", path, "remove", "scout", "--delete"],
                deps(signed_in(),
@@ -249,8 +251,62 @@ defmodule AtMcp.AccountDeleteTest do
                )
              )
 
+    assert next =~ "Its saved PDS has no repository for it; nothing was sent; it is removed here."
+    assert next =~ "already deleted"
     refute_received {:helper, _, _}
     assert {:ok, []} = AccountConfig.load(path)
+
+    # Moved, or the entry named the wrong PDS: removed here, never said
+    # deleted.
+    for {doc_state, said} <- [{"active", "answers active"}, {"unknown", "couldn't be asked"}] do
+      {:ok, _} = AccountConfig.add(path, account)
+
+      assert {:ok, %{deleted: false, already_deleted: false, sent: false, next: next}} =
+               AccountSetup.execute(
+                 ["--file", path, "remove", "scout", "--delete"],
+                 deps(signed_in(),
+                   repo_state: fn _, _ -> "deleted" end,
+                   doc_repo_state: fn _ -> doc_state end
+                 )
+               )
+
+      assert next =~ "nothing was sent; it is removed here"
+      assert next =~ said
+      refute next =~ "already deleted"
+      refute_received {:helper, _, _}
+      assert {:ok, []} = AccountConfig.load(path)
+    end
+  end
+
+  test "a failure before deleteSelf is sent says nothing was sent", %{path: path} do
+    before = File.read!(path)
+
+    for more <- [
+          [
+            pds_did: fn _, _ -> {:error, Failure.new(:indeterminate, detail: :pds_unreadable)} end
+          ],
+          []
+        ] do
+      answers =
+        if more == [],
+          do:
+            signed_in(%{
+              "oauth.loginOnce" =>
+                {:error, Failure.new(:indeterminate, detail: "login_unknown", message: "timeout")}
+            }),
+          else: signed_in()
+
+      assert {:error, {:delete_not_sent, "scout", %Failure{}} = reason} =
+               AccountSetup.execute(
+                 ["--file", path, "remove", "scout", "--delete", "--yes"],
+                 deps(answers, more ++ [repo_state: fn _, _ -> "active" end])
+               )
+
+      assert AccountSetup.message_for(reason) =~ "Nothing was sent"
+      refute AccountSetup.message_for(reason) =~ "unknown"
+      refute_received {:helper, "oauth.deleteSelfOnce", _}
+      assert File.read!(path) == before
+    end
   end
 
   test "a sign-in not granted deleteSelf sends nothing; another account's sign-in is ended", %{

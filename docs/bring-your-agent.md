@@ -534,8 +534,12 @@ deleted, when:
   again).
 
 Whether or not the agent still has a principal, it can delete itself this
-way. If the answer is lost, run the command again: once the account is gone,
-it removes it here without sending anything.
+way. Anything that fails before the deletion is sent says nothing was sent.
+If the answer is lost, run the command again. When its saved PDS has no
+repository for it, the command sends nothing and removes it here. It says
+the account was deleted only when the PDS its DID document names has none
+either: otherwise the account may have moved, or the entry named the wrong
+PDS.
 
 ## Taking an agent back
 

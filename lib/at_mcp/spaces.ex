@@ -11806,8 +11806,10 @@ defmodule AtMcp.Spaces do
     pds_did = Keyword.get(opts, :pds_did, &delete_pds/2)
     state = Keyword.get(opts, :repo_state, &repo_state_at/2)
 
+    # Every failure before deleteSelf itself is `{:error, {:not_sent,
+    # reason}}`: nothing was sent, and that is what is said.
     with true <- File.exists?(key_file) || {:error, :no_login_key},
-         {:ok, pds} <- pds_did.(account["service"], did) do
+         {:ok, pds} <- not_sent(pds_did.(account["service"], did)) do
       scope = "atproto rpc:#{method}?aud=#{URI.encode_www_form(pds <> "#atproto_pds")}"
 
       params = %{
@@ -11853,13 +11855,16 @@ defmodule AtMcp.Spaces do
           {:error, :account_identity_changed}
 
         {:ok, _} ->
-          {:error, Failure.new(:indeterminate, detail: :spaces_helper_unreadable)}
+          {:error, {:not_sent, Failure.new(:indeterminate, detail: :spaces_helper_unreadable)}}
 
-        {:error, _} = error ->
-          error
+        {:error, reason} ->
+          {:error, {:not_sent, reason}}
       end
     end
   end
+
+  defp not_sent({:ok, _} = ok), do: ok
+  defp not_sent({:error, reason}), do: {:error, {:not_sent, reason}}
 
   defp delete_pds(service, did) do
     case service_did(service, did) do
@@ -11884,6 +11889,16 @@ defmodule AtMcp.Spaces do
   end
 
   def repo_state_at(_service, _did), do: "unknown"
+
+  @doc false
+  # The repository of `did` at the PDS its DID document names now, as
+  # `repo_state/2` says it; "unknown" when the document can't be read.
+  def doc_repo_state(did) when is_binary(did) do
+    case AtMcp.Actors.did_document(did) do
+      {:ok, doc} -> repo_state(nil, doc)
+      _ -> "unknown"
+    end
+  end
 
   # Whether the account its DID document names is there at its PDS
   # (`com.atproto.sync.getRepoStatus`): "active", "deleted" (RepoNotFound),

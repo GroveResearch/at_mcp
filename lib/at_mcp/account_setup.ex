@@ -3119,10 +3119,16 @@ defmodule AtMcp.AccountSetup do
       repo_state =
         Keyword.get(dependencies, :repo_state, &AtMcp.Spaces.repo_state_at/2)
 
-      # Gone already (a deletion that answered nothing, or done elsewhere):
-      # nothing to send, only this installation's copy to remove.
+      # No repository at its saved PDS (a deletion that answered nothing,
+      # one done elsewhere, or an account that moved or an entry naming the
+      # wrong PDS): nothing to send, only this installation's copy to
+      # remove. Said as deleted only when the PDS its DID document names
+      # has no repository for it either.
       if repo_state.(account["service"], did) == "deleted" do
-        remove_saved(id, opts, dependencies, deleted_result(account, true))
+        doc_state =
+          Keyword.get(dependencies, :doc_repo_state, &AtMcp.Spaces.doc_repo_state/1).(did)
+
+        remove_saved(id, opts, dependencies, gone_here_result(account, doc_state))
       else
         with :ok <- confirm_delete(id, account, opts, dependencies) do
           sent =
@@ -3136,7 +3142,7 @@ defmodule AtMcp.AccountSetup do
 
           case sent do
             {:ok, "deleted"} ->
-              remove_saved(id, opts, dependencies, deleted_result(account, false))
+              remove_saved(id, opts, dependencies, deleted_result(account))
 
             {:ok, state} ->
               {:error, {:delete_unconfirmed, id, state}}
@@ -3152,22 +3158,46 @@ defmodule AtMcp.AccountSetup do
   # What `remove --delete` adds to `remove`'s answer: said as deleted at the
   # PDS, which `remove`'s own words (about the app password and the session)
   # no longer fit.
-  defp deleted_result(account, already?) do
+  defp deleted_result(account) do
     %{
       deleted: true,
-      already_deleted: already?,
-      key_file: account["key_file"] || AtMcp.Spaces.key_path(account["did"]),
+      already_deleted: false,
+      key_file: key_file_of(account),
       next:
-        if(already?,
-          do:
-            "The account was already deleted at its PDS: its repository answers RepoNotFound. Nothing was sent. ",
-          else: "Deleted at its PDS: its repository answers RepoNotFound. "
-        ) <>
-          "It is removed here too. " <>
-          reload_message() <>
-          " Its key file is kept; it signs nothing in any more, and you can delete it."
+        "Deleted at its PDS: its repository answers RepoNotFound. It is removed here too. " <>
+          reload_message() <> key_kept()
     }
   end
+
+  # Its saved PDS has no repository for it, and nothing was sent. Deleted
+  # only when the PDS its DID document names says so too.
+  defp gone_here_result(account, doc_state) do
+    deleted? = doc_state == "deleted"
+
+    %{
+      deleted: deleted?,
+      already_deleted: deleted?,
+      sent: false,
+      key_file: key_file_of(account),
+      next:
+        "Its saved PDS has no repository for it; nothing was sent; it is removed here. " <>
+          if(deleted?,
+            do:
+              "The PDS its DID document names has no repository for it either: the account was already deleted. ",
+            else:
+              "Whether the account was deleted isn't said: the PDS its DID document names " <>
+                case doc_state do
+                  "unknown" -> "couldn't be asked. "
+                  state -> "answers #{state} for it. "
+                end <>
+                "It may have moved, or its entry here named the wrong PDS. "
+          ) <> reload_message() <> key_kept()
+    }
+  end
+
+  defp key_file_of(account), do: account["key_file"] || AtMcp.Spaces.key_path(account["did"])
+
+  defp key_kept, do: " Its key file is kept here; you can delete it once you no longer need it."
 
   # The handle and DID said, and the account's name typed back, before a
   # deletion that can't be undone; --yes for scripts.
@@ -3184,7 +3214,7 @@ defmodule AtMcp.AccountSetup do
       prompt =
         "This deletes the agent account #{account["handle"] || "(no handle saved)"} " <>
           "(#{account["did"]}) at its PDS, for good: its repository, its records and " <>
-          "its key. It can't be undone.\nType the account's name (#{id}) to delete it: "
+          "its key at the PDS. It can't be undone.\nType the account's name (#{id}) to delete it: "
 
       case ask.(prompt) do
         typed when is_binary(typed) ->
@@ -3223,6 +3253,16 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Failed before deleteSelf was sent: nothing was.
+  defp delete_refusal(id, {:not_sent, %AtMcp.Effects.Failure{} = failure}) do
+    case delete_refusal(id, failure) do
+      {:delete_unknown, id, failure} -> {:delete_not_sent, id, failure}
+      {:delete_failed, id, failure} -> {:delete_not_sent, id, failure}
+      said -> said
+    end
+  end
+
+  defp delete_refusal(id, {:not_sent, reason}), do: delete_refusal(id, reason)
   defp delete_refusal(id, :no_login_key), do: {:delete_refused, id, "no_login_key"}
   defp delete_refusal(_id, reason), do: reason
 
@@ -3643,20 +3683,27 @@ defmodule AtMcp.AccountSetup do
     do:
       "The name typed back wasn't #{id}: nothing was deleted. Run it again and type the name, or add --yes in a script."
 
+  defp message({:delete_refused, id, code}) when code in ["no_login_key", "route_not_granted"],
+    do: "Nothing was sent, and #{id} is still saved here: " <> delete_why(code)
+
   defp message({:delete_refused, id, code}),
     do:
       "Nothing was deleted, and #{id} is still saved here: the PDS refused (#{code}). " <>
         delete_why(code)
 
+  defp message({:delete_not_sent, id, failure}),
+    do:
+      "Nothing was sent, and #{id} is still saved here: the deletion couldn't be prepared (#{failure_said(failure)}). Try again shortly."
+
   defp message({:delete_unconfirmed, id, state}),
     do:
       "The PDS took the deletion of #{id}, but its repository still answers (#{state}), so #{id} is still saved here, with its key. " <>
-        "Check again shortly with: at_mcp-accounts remove #{id} --delete (it removes #{id} here without sending anything once the PDS answers RepoNotFound)."
+        "Check again shortly with: at_mcp-accounts remove #{id} --delete (once its saved PDS answers RepoNotFound, it removes #{id} here without sending anything)."
 
   defp message({:delete_unknown, id, failure}),
     do:
       "Whether #{id} was deleted is unknown (#{failure_said(failure)}), and its repository didn't say it was gone, so #{id} is still saved here, with its key. " <>
-        "Run at_mcp-accounts remove #{id} --delete again: it removes #{id} here without sending anything if the account is gone."
+        "Run at_mcp-accounts remove #{id} --delete again: once its saved PDS has no repository for it, it removes #{id} here without sending anything."
 
   defp message({:delete_failed, id, failure}),
     do: "Nothing was deleted, and #{id} is still saved here: #{failure_said(failure)}"
