@@ -388,6 +388,52 @@ defmodule AtMcp.AgentStateTest do
       assert text =~ "its principal has no invite left"
     end
 
+    # A waiting agent's sign-in refused as pending: its own getAgentState
+    # says whether its principal endorsed it and why the join is stuck
+    # (#601).
+    test "a pending sign-in is said as endorsed and stuck when getAgentState says blocked" do
+      f = %AtMcp.Effects.Failure{
+        kind: :refused,
+        detail: "pending_approval",
+        message: "This agent's join is waiting for its principal to endorse it"
+      }
+
+      opts = [expected_did: @did, service: "https://pds.test", key_file: "/k.json"]
+
+      deps = fn answer ->
+        %{
+          helper: fn "key.prove", _ -> {:ok, %{"proof" => "p"}} end,
+          get_json: fn url ->
+            if url =~ "describeServer",
+              do: {:ok, %{"did" => "did:web:pds.test"}},
+              else: {:ok, Map.put(answer, "did", @did)}
+          end
+        }
+      end
+
+      blocked = %{"agent" => false, "ok" => true, "blocked" => "noInviteAvailable"}
+
+      assert {:error, {:authentication_failed, %{message: m}}} =
+               AtMcp.Join.pending_said(
+                 {:error, {:authentication_failed, f}},
+                 opts,
+                 deps.(blocked)
+               )
+
+      assert m =~ "Its principal has endorsed it"
+      assert m =~ "its principal has no invite left"
+
+      # Not endorsed yet: the sign-in's own line, as it came.
+      same = {:error, {:authentication_failed, f}}
+
+      assert same ==
+               AtMcp.Join.pending_said(same, opts, deps.(%{"agent" => false, "ok" => true}))
+
+      # Any other failure: untouched, nothing asked.
+      other = {:error, {:authentication_failed, %{f | detail: "key_refused"}}}
+      assert other == AtMcp.Join.pending_said(other, opts, %{})
+    end
+
     test "each refusal is said as its own sentence" do
       text =
         AtMcp.Reading.account_context(%{
@@ -448,6 +494,19 @@ defmodule AtMcp.AgentStateTest do
       waiting = %{principals: [%{did: "did:plc:p", pair: "noEndorsement", standing: "good"}]}
       assert %{status: "self"} = AtMcp.MCP.Tools.principal_now(%{status: "self"}, waiting)
       assert %{status: "self"} = AtMcp.MCP.Tools.principal_now(%{status: "self"}, nil)
+
+      # A principal held as confirmed whose pair the PDS says is broken now
+      # (its endorsement withdrawn): named, not confirmed (#600).
+      p = "did:plc:principalxxxxxxxxxxxxxxx"
+      broken = %{principals: [%{did: p, pair: "noEndorsement", standing: "good"}]}
+
+      assert %{status: "unconfirmed", did: ^p} =
+               AtMcp.MCP.Tools.principal_now(%{status: "confirmed", did: p}, broken)
+
+      whole = %{principals: [%{did: p, pair: "complete", standing: "good"}]}
+
+      assert %{status: "confirmed"} =
+               AtMcp.MCP.Tools.principal_now(%{status: "confirmed", did: p}, whole)
     end
   end
 

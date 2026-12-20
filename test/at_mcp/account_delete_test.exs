@@ -2,7 +2,8 @@ defmodule AtMcp.AccountDeleteTest do
   # `at_mcp-accounts remove NAME --delete`: the agent account deleted at its
   # PDS with deleteSelf, over a one-off sign-in with its own login key, and
   # removed here only once its PDS answers RepoNotFound.
-  use ExUnit.Case, async: true
+  # Not async: one test reads the join on the delve network (:network).
+  use ExUnit.Case, async: false
   alias AtMcp.{AccountConfig, AccountSetup}
   alias AtMcp.Effects.Failure
   @moduletag :tmp_dir
@@ -333,6 +334,46 @@ defmodule AtMcp.AccountDeleteTest do
 
     refute_received {:helper, "oauth.deleteSelfOnce", _}
     assert_received {:helper, "oauth.endOnce", %{handle: "once-2"}}
+    assert {:ok, [_]} = AccountConfig.load(path)
+  end
+
+  test "a pending agent can't sign in to delete itself: nothing sent, and when its join lapses",
+       %{path: path} do
+    pending =
+      {:error,
+       Failure.new(:refused,
+         detail: "pending_approval",
+         message: "This agent's join is waiting for its principal to endorse it"
+       )}
+
+    saved = Application.fetch_env(:at_mcp, :network)
+    Application.put_env(:at_mcp, :network, :delve)
+
+    on_exit(fn ->
+      case saved do
+        {:ok, v} -> Application.put_env(:at_mcp, :network, v)
+        :error -> Application.delete_env(:at_mcp, :network)
+      end
+    end)
+
+    join = fn url ->
+      assert url =~ "getJoinStatus"
+      {:ok, %{"status" => "pendingApproval", "expiresAt" => "2026-12-27T20:00:00Z"}}
+    end
+
+    assert {:error, {:delete_pending, "scout", "2026-12-27T20:00:00Z"} = reason} =
+             AccountSetup.execute(
+               ["--file", path, "remove", "scout", "--delete", "--yes"],
+               deps(signed_in(%{"oauth.loginOnce" => pending}),
+                 repo_state: fn _, _ -> "deactivated" end,
+                 join_get_json: join
+               )
+             )
+
+    said = AccountSetup.message_for(reason)
+    assert said =~ "Nothing was sent"
+    assert said =~ "deletes it when the wait lapses, at 2026-12-27T20:00:00Z"
+    refute_received {:helper, "oauth.deleteSelfOnce", _}
     assert {:ok, [_]} = AccountConfig.load(path)
   end
 

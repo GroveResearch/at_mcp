@@ -1527,7 +1527,7 @@ Arguments:
 
 Structured content:
 
-- `agents` (array) Fields: `agents`, `credentials_here`, `depth`, `did`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `next`, `principal`, `sessions`, `state`, `stopped_by`, `via`, `waiting_on`.
+- `agents` (array) Fields: `agents`, `credentials_here`, `depth`, `did`, `endorsed`, `handle`, `key_enrolled_at`, `key_suspended_at`, `last_active_at`, `linked_at`, `next`, `principal`, `sessions`, `state`, `stopped_by`, `via`, `waiting_on`.
 - `count` (integer): Agents listed, at every depth
 - `naming_me` (array): Accounts whose identity names this account as their principal and that it hasn't endorsed yet, each checked against its identity now: endorse_agent completes the pair. null when that can't be said (the AppView couldn't be read, or doesn't list agent-of-request notifications on their own yet); naming_me_note then says why, and also when the list may be incomplete. Empty only when the AppView answered for that reason and none name it Fields: `did`, `handle`, `since`.
 - `naming_me_note` (string)

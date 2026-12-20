@@ -625,7 +625,15 @@ defmodule AtMcp.JoinTest do
                      }}
 
     # Endorsed, but the join can't complete: why, in plain words (#770).
-    blocked = Map.put(waiting_state(), "blocked", "noInviteAvailable")
+    # As the PDS answers a pending signup: agent false, ok true (#601); no
+    # key login is tried.
+    blocked = %{
+      "did" => @agent,
+      "agent" => false,
+      "ok" => true,
+      "principals" => [],
+      "blocked" => "noInviteAvailable"
+    }
 
     assert {:ok, %{status: "waiting", blocked: "noInviteAvailable", message: m, next: n}} =
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, blocked}))
@@ -633,6 +641,16 @@ defmodule AtMcp.JoinTest do
     assert m =~ "its principal has no invite left"
     refute m =~ "hasn't endorsed"
     assert n =~ "Nothing to do here"
+    refute_received {:key_login, _, _}
+
+    # Not endorsed yet, as the PDS answers it (agent false, ok true): the
+    # wait, not a failed key login.
+    pending = Map.delete(blocked, "blocked")
+
+    assert {:ok, %{status: "waiting", blocked: nil, message: m}} =
+             AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, pending}))
+
+    assert m =~ "its join still waits for its principal's endorsement"
 
     # Another refusal is the PDS's own sentence.
     stopped = %{

@@ -7,6 +7,14 @@ itself.
 
 ## Unreleased
 
+- **A principal with no Town invite left gets `join: "blocked"` from `endorse_agent`** (at_mcp#601). It says this from acceptRequest's `NoInviteAvailable`, which was an error before, and the endorsement is kept. The signed `getJoinStatus` read 0.6.5 tried is gone: the PDS refuses its service auth to a session without that route by name, and no scope changes. Without `key_code`, `waiting_for_key_code` stays the answer.
+- **`setup NAME --resume` no longer tries a key login for an agent whose join still waits.** The PDS answers such an agent with `agent: false`, `ok: true`, and `blocked` when stuck. `--resume` now says the join still waits, with the reason in plain words where there is one. Before, it said the login key didn't log the account in.
+- **A waiting agent's `get_account_context` says its principal has endorsed it and why the join is stuck**, from its own `getAgentState`, instead of "waiting for its principal to endorse it".
+- **After `withdraw_endorsement`, the agent's `get_account_context` names that principal as not confirmed** (at_mcp#600), as its PDS says, not "confirmed by its endorsement".
+- **`get_my_agents` marks an agent whose principal no longer endorses it** (`endorsed: false`: the pair is broken), from listAgents' `endorsed`. The PDS keeps such an agent listed for up to 30 days (at_mcp#600).
+- **`remove NAME --delete` on an agent whose join still waits** says nothing was sent, and when the wait lapses, since the PDS deletes the account then. A waiting account can't sign in to delete itself.
+- **`withdraw_endorsement` without `confirm`** answers with the error code `confirm_needed`, as documented, not `refused_before_sending`.
+
 ## 0.6.5
 
 Operators can delete an agent's account for good with `at_mcp-accounts remove NAME --delete` (with or without a principal; asks for the name typed back), and a join the PDS can't complete says why (the principal has no invite left, or isn't in good standing). Nothing to do on upgrade.

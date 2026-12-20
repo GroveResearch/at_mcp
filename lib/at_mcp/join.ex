@@ -136,21 +136,50 @@ defmodule AtMcp.Join do
   end
 
   @doc """
+  A key sign-in its PDS refused as a join still waiting
+  (`pending_approval`), said as what it is: the agent's own getAgentState
+  (by keyProof, which a pending account still answers) is asked once, and
+  a join its principal has endorsed that can't complete says so and why
+  (`blocked`, #601). Anything else, the result as it came.
+  """
+  def pending_said(result, opts, deps \\ nil)
+
+  def pending_said(
+        {:error, {:authentication_failed, %Failure{detail: "pending_approval"} = f}} = result,
+        opts,
+        deps
+      ) do
+    did = opts[:expected_did]
+    service = opts[:service]
+    key_file = opts[:key_file]
+
+    with true <- is_binary(did) and is_binary(service) and is_binary(key_file),
+         deps =
+           deps ||
+             %{helper: &AtMcp.Spaces.Helper.call/2, get_json: &get_json/1},
+         {:ok, answer} <- state(service, did, key_file, deps),
+         line when is_binary(line) <- AtMcp.AgentState.blocked_line(answer) do
+      {:error, {:authentication_failed, %{f | message: line}}}
+    else
+      _ -> result
+    end
+  rescue
+    _ -> result
+  catch
+    :exit, _ -> result
+  end
+
+  def pending_said(result, _opts, _deps), do: result
+
+  @doc """
   Why a join its principal has confirmed can't complete now, in plain
   words: the PDS's `blocked` (on getJoinStatus and getAgentState, shown
-  only to the agent and its principal, #770). `who` names the principal
-  as the reader knows them ("its principal", or "you" to the principal).
+  only to the agent and its principal, #770). `who` names the principal.
   """
   def blocked_said(blocked, who \\ "its principal")
 
-  def blocked_said("noInviteAvailable", "you"),
-    do: "you have no invite left, and letting it in takes one of your invites."
-
   def blocked_said("noInviteAvailable", who),
     do: "#{who} has no invite left, and letting it in takes one of their invites."
-
-  def blocked_said("principalNotInGoodStanding", "you"),
-    do: "your account isn't in good standing (it is stopped, for one)."
 
   def blocked_said("principalNotInGoodStanding", who),
     do: "#{who} isn't in good standing (their account is stopped, for one)."
@@ -168,14 +197,25 @@ defmodule AtMcp.Join do
   a waiting agent whose principal has endorsed it, as `state/4` does.
   """
   def join_status(service, did, deps) do
+    case join_answer(service, did, deps) do
+      {:ok, %{"status" => s}} -> {:ok, s}
+      other -> other
+    end
+  end
+
+  @doc """
+  As `join_status/3`, with the PDS's whole answer: `{:ok, %{"status" =>
+  …, "expiresAt" => …}}` (expiresAt for a join that waits).
+  """
+  def join_answer(service, did, deps) do
     with {:ok, names} <- names() do
       url =
         base(service) <>
           "/xrpc/" <> names.agent <> ".getJoinStatus?" <> URI.encode_query(did: did)
 
       case deps.get_json.(url) do
-        {:ok, %{"status" => s}} when is_binary(s) ->
-          {:ok, s}
+        {:ok, %{"status" => s} = answer} when is_binary(s) ->
+          {:ok, answer}
 
         {:error, {:http, 400, %{"error" => "AccountNotFound"}}} ->
           {:error, :gone}

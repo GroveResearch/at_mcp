@@ -2537,6 +2537,10 @@ defmodule AtMcp.MCP.Schemas do
               "waiting_on" =>
                 nullable_string("Who or what it waits on: a stopper's DID, Grove, the agent"),
               "next" => nullable_string("The step that moves it"),
+              "endorsed" =>
+                nullable_boolean(
+                  "Whether its principal endorses it now; false: the pair is broken (listed up to 30 days)"
+                ),
               "linked_at" => nullable_string(),
               "key_enrolled_at" => nullable_string(),
               "key_suspended_at" => nullable_string(),

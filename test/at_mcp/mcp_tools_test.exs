@@ -182,6 +182,23 @@ defmodule AtMcp.MCP.ToolsTest do
       refute Map.has_key?(structured, :http_status)
     end
 
+    # A step that can't be undone, asked without confirm: its own code.
+    confirm =
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :confirm_needed,
+        message:
+          "This account is its last principal. withdraw_endorsement again with confirm: true."
+      )
+
+    assert {:ok,
+            %{
+              isError: true,
+              structuredContent: %{code: "confirm_needed"},
+              content: [%{text: text}]
+            }, :state} = AtMcp.MCP.Tools.respond({:error, confirm}, :state)
+
+    assert text =~ "last principal" and text =~ "Nothing was sent."
+
     # Its own check of an argument is an argument error, as elsewhere.
     assert {:ok,
             %{

@@ -10222,19 +10222,6 @@ defmodule AtMcp.SpacesSessionTest do
         :down ->
           send_resp(conn, 503, "")
 
-        # A join its principal confirmed that can't complete: why, only to
-        # a caller signed in (#770).
-        {:blocked, blocked} ->
-          signed? = get_req_header(conn, "authorization") != []
-
-          json(
-            conn,
-            Map.merge(
-              %{status: "pendingApproval", origin: "signup"},
-              if(signed?, do: %{blocked: blocked}, else: %{})
-            )
-          )
-
         status ->
           json(conn, %{status: status, origin: "signup"})
       end
@@ -11187,6 +11174,24 @@ defmodule AtMcp.SpacesSessionTest do
       assert count.("oauth.loginOnce") == 2
       assert count.("oauth.endOnce") == 2
       refute_received {:agent_route, :delete, _}
+    end
+
+    # A pair broken by a withdrawn endorsement stays in listAgents up to 30
+    # days, with `endorsed: false`: get_my_agents says so (#600).
+    test "get_my_agents marks an agent its principal no longer endorses", ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_agent_extra) end)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{endorsed: false})
+
+      assert {:ok, %{agents: [a | _]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert a.endorsed == false
+      assert a.next =~ "pair is broken"
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_extra, %{endorsed: true})
+      assert {:ok, %{agents: [a | _]}} = AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+      assert a.endorsed == true
+      refute (a[:next] || "") =~ "pair is broken"
     end
 
     # approveKey no session holds: approve_key signs in once for it with the
@@ -12251,7 +12256,6 @@ defmodule AtMcp.SpacesSessionTest do
       for {error, code} <- [
             {"RequestLapsed", :request_lapsed},
             {"RequestNotFound", :request_not_found},
-            {"NoInviteAvailable", :no_invite_available},
             {"FingerprintRequired", :key_code_required},
             {"AgentDeclined", :agent_declined}
           ] do
@@ -12284,29 +12288,21 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, %{join: "none"}} = endorse.([agent, "HFP3-AYDE"])
       refute_received {:agent_route, :accept, _}
 
-      # Confirmed, but the PDS can't complete the join, and tells this
-      # account why when it reads signed in: said in plain words, nothing
-      # accepted, no key code asked for.
-      for {blocked, said} <- [
-            {"noInviteAvailable", "you have no invite left"},
-            {"principalNotInGoodStanding", "isn't in good standing"}
-          ] do
-        Application.put_env(:at_mcp, :spaces_session_test_join_status, {:blocked, blocked})
-        receive_all()
+      # No Town invite left: acceptRequest's NoInviteAvailable is the
+      # blocked join (#601), an answer, not an error; the endorsement stays,
+      # and the status is read with no session.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [{400, "NoInviteAvailable"}])
+      receive_all()
 
-        for code <- [[], ["HFP3-AYDE"]] do
-          assert {:ok, %{join: "blocked", blocked: ^blocked, next: next}} =
-                   endorse.([agent | code])
+      assert {:ok, %{join: "blocked", blocked: "noInviteAvailable", next: next}} =
+               endorse.([agent, "HFP3-AYDE"])
 
-          assert next =~ said
-          refute_received {:agent_route, :accept, _}
-        end
+      assert next =~ "you have no Town invite left"
+      assert next =~ "Your endorsement is kept"
 
-        assert Enum.any?(
-                 receive_all(),
-                 &match?({:join_status_read, ^agent, ["Bearer " <> _]}, &1)
-               )
-      end
+      refute Enum.any?(receive_all(), &match?({:join_status_read, _, [_ | _]}, &1))
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [%{status: "accepted"}])
 
       # The status can't be read now: endorsed, said as unknown, not accepted.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, :down)
