@@ -10222,6 +10222,19 @@ defmodule AtMcp.SpacesSessionTest do
         :down ->
           send_resp(conn, 503, "")
 
+        # A join its principal confirmed that can't complete: why, only to
+        # a caller signed in (#770).
+        {:blocked, blocked} ->
+          signed? = get_req_header(conn, "authorization") != []
+
+          json(
+            conn,
+            Map.merge(
+              %{status: "pendingApproval", origin: "signup"},
+              if(signed?, do: %{blocked: blocked}, else: %{})
+            )
+          )
+
         status ->
           json(conn, %{status: status, origin: "signup"})
       end
@@ -12270,6 +12283,30 @@ defmodule AtMcp.SpacesSessionTest do
       receive_all()
       assert {:ok, %{join: "none"}} = endorse.([agent, "HFP3-AYDE"])
       refute_received {:agent_route, :accept, _}
+
+      # Confirmed, but the PDS can't complete the join, and tells this
+      # account why when it reads signed in: said in plain words, nothing
+      # accepted, no key code asked for.
+      for {blocked, said} <- [
+            {"noInviteAvailable", "you have no invite left"},
+            {"principalNotInGoodStanding", "isn't in good standing"}
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, {:blocked, blocked})
+        receive_all()
+
+        for code <- [[], ["HFP3-AYDE"]] do
+          assert {:ok, %{join: "blocked", blocked: ^blocked, next: next}} =
+                   endorse.([agent | code])
+
+          assert next =~ said
+          refute_received {:agent_route, :accept, _}
+        end
+
+        assert Enum.any?(
+                 receive_all(),
+                 &match?({:join_status_read, ^agent, ["Bearer " <> _]}, &1)
+               )
+      end
 
       # The status can't be read now: endorsed, said as unknown, not accepted.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, :down)

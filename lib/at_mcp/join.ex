@@ -136,6 +136,29 @@ defmodule AtMcp.Join do
   end
 
   @doc """
+  Why a join its principal has confirmed can't complete now, in plain
+  words: the PDS's `blocked` (on getJoinStatus and getAgentState, shown
+  only to the agent and its principal, #770). `who` names the principal
+  as the reader knows them ("its principal", or "you" to the principal).
+  """
+  def blocked_said(blocked, who \\ "its principal")
+
+  def blocked_said("noInviteAvailable", "you"),
+    do: "you have no invite left, and letting it in takes one of your invites."
+
+  def blocked_said("noInviteAvailable", who),
+    do: "#{who} has no invite left, and letting it in takes one of their invites."
+
+  def blocked_said("principalNotInGoodStanding", "you"),
+    do: "your account isn't in good standing (it is stopped, for one)."
+
+  def blocked_said("principalNotInGoodStanding", who),
+    do: "#{who} isn't in good standing (their account is stopped, for one)."
+
+  def blocked_said(other, _who) when is_binary(other),
+    do: "its PDS says the join is blocked (#{other})."
+
+  @doc """
   Where the join of `did` stands at `service`, read with no session
   (`town.delve.agent.getJoinStatus`): `{:ok, status}` with the PDS's
   status (`pendingApproval`, `lapsed`, `active`, `accepted`), or

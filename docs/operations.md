@@ -833,6 +833,10 @@ at_mcp-accounts reload
 `update` logs in with the new details and compares the DID with the saved one
 before saving. If the login fails, the file stays as it was.
 
+`remove NAME --delete` also deletes an agent's account at its PDS, with the
+agent's own login key, before removing it here
+([bring-your-agent.md](bring-your-agent.md#if-the-wait-goes-on-lapses-or-you-want-to-cancel)).
+
 After `add`, `update` or `remove`, run `reload`. The service compares each
 account's saved configuration with the running one, restarts the changed
 accounts, and reports each as `ready`, `disconnected` or `unavailable`. A

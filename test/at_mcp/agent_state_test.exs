@@ -362,6 +362,32 @@ defmodule AtMcp.AgentStateTest do
       refute text =~ "PDS words about keys"
     end
 
+    # A join its principal confirmed that can't complete (#770): why, in
+    # plain words, from the PDS's `blocked`.
+    test "blocked says why a confirmed join can't complete, in plain words" do
+      assert AgentState.blocked_line(%{"blocked" => "noInviteAvailable"}) =~
+               "its principal has no invite left"
+
+      assert AgentState.blocked_line(%{"blocked" => "principalNotInGoodStanding"}) =~
+               "its principal isn't in good standing"
+
+      assert AgentState.blocked_line(%{"blocked" => "somethingNew"}) =~ "(somethingNew)"
+      assert AgentState.blocked_line(%{"ok" => false}) == nil
+
+      text =
+        AtMcp.Reading.account_context(%{
+          "identity" => %{"did" => @did},
+          "agent" => %{
+            "ok" => false,
+            "refusals" => [%{"reason" => "AgentNoPrincipal", "message" => "No principal yet."}],
+            "blocked" => "noInviteAvailable",
+            "blocked_said" => AgentState.blocked_line(%{"blocked" => "noInviteAvailable"})
+          }
+        })
+
+      assert text =~ "its principal has no invite left"
+    end
+
     test "each refusal is said as its own sentence" do
       text =
         AtMcp.Reading.account_context(%{

@@ -624,6 +624,16 @@ defmodule AtMcp.JoinTest do
                        lxm: "town.delve.agent.getAgentState"
                      }}
 
+    # Endorsed, but the join can't complete: why, in plain words (#770).
+    blocked = Map.put(waiting_state(), "blocked", "noInviteAvailable")
+
+    assert {:ok, %{status: "waiting", blocked: "noInviteAvailable", message: m, next: n}} =
+             AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, blocked}))
+
+    assert m =~ "its principal has no invite left"
+    refute m =~ "hasn't endorsed"
+    assert n =~ "Nothing to do here"
+
     # Another refusal is the PDS's own sentence.
     stopped = %{
       waiting_state()

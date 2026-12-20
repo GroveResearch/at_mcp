@@ -69,6 +69,10 @@ export type MockPds = {
   serviceAuths: { lxm: string | null; aud: string | null; jkt?: string }[]
   /** Refuse getServiceAuth with this status and message, as the PDS refuses a session it doesn't mint for. */
   refuseServiceAuth?: { status: number; message: string }
+  /** deleteSelf calls: the body and the DPoP key's thumbprint. */
+  deleteSelfs: { body: unknown; jkt?: string }[]
+  /** Answer deleteSelf with this status and XRPC error instead of `{}`. */
+  refuseDeleteSelf?: { status: number; error: string; message: string }
   close(): Promise<void>
 }
 
@@ -169,6 +173,15 @@ export async function startMockPds(): Promise<MockPds> {
         state.serviceAuths.push({ lxm: url.searchParams.get('lxm'), aud: url.searchParams.get('aud'), jkt })
         if (state.refuseServiceAuth) return send(state.refuseServiceAuth.status, { error: 'InvalidRequest', message: state.refuseServiceAuth.message })
         return send(200, { token: `svc.${randomBytes(6).toString('hex')}.sig` })
+      }
+      if (url.pathname === '/xrpc/town.delve.agent.deleteSelf') {
+        const token = String(req.headers.authorization ?? '').replace(/^DPoP /, '')
+        if (!accessTokens.has(token)) return send(401, { error: 'InvalidToken', message: 'unknown token' })
+        const { jwk } = decodeProtectedHeader(String(req.headers.dpop ?? ''))
+        const jkt = jwk ? await calculateJwkThumbprint(jwk, 'sha256') : undefined
+        state.deleteSelfs.push({ body: JSON.parse((await read(req)) || 'null'), jkt })
+        if (state.refuseDeleteSelf) return send(state.refuseDeleteSelf.status, { error: state.refuseDeleteSelf.error, message: state.refuseDeleteSelf.message })
+        return send(200, {})
       }
       if (url.pathname === '/oauth/revoke') {
         if (state.refuseRevoke) return send(503, { error: 'temporarily_unavailable' })
@@ -347,6 +360,7 @@ export async function startMockPds(): Promise<MockPds> {
   Object.assign(state, {
     url: origin,
     serviceAuths: [],
+    deleteSelfs: [],
     did,
     handle,
     enroll: (jkt: string) => (enrolled = jkt),

@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **`at_mcp-accounts remove NAME --delete` deletes an agent's account at its PDS for good** (`town.delve.agent.deleteSelf`). An agent with no principal can now be deleted, with no email. It prints the agent's handle and DID and asks for NAME typed back (`--yes` skips that, for scripts). Then it signs in once with the agent's own login key, for `atproto` and deleteSelf alone, sends the deletion from the Spaces helper over that sign-in (the PDS takes it only from a session bound to the live login key), and ends the sign-in. Only once the PDS answers `RepoNotFound` for its repository is the agent removed here, as `remove` does. Its key file is kept. The PDS's refusals keep their names, and nothing is deleted or removed: `RootCredentialRequired`, `AgentStopped`, `HasAgents`, `SoleGroupAdmin`, `GroupCheckUnavailable`. If the answer is lost, its repository is asked, and running the command again removes an account that is already gone, with nothing sent. An operator command only: no MCP tool deletes an account.
+- **A join its principal confirmed that can't complete says why** (delvetown-atproto#770): the principal has no invite left (`noInviteAvailable`), or isn't in good standing (`principalNotInGoodStanding`). `endorse_agent` answers `join: "blocked"` with `blocked`, and asks for no key code, which wouldn't change it. It reads the join signed in, by service auth, since the PDS tells only the agent and its principal. `setup NAME --resume` and `get_account_context` say it in plain words instead of "its principal hasn't endorsed it". The PDS lets the agent in by itself once that changes.
+
 ## 0.6.4
 
 A principal can unpair from an agent with `withdraw_endorsement`, and `endorse_agent` says `accepted` when its endorsement let a waiting agent in. Nothing to do on upgrade.
