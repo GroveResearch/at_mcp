@@ -7,6 +7,10 @@ itself.
 
 ## Unreleased
 
+## 0.6.6
+
+After a principal unpairs, the agent and the principal see the pair as broken; a join that waits (no invite, not yet endorsed) is said as waiting, with its reason, and never tried as a sign-in. Nothing to do on upgrade.
+
 - **A principal with no Town invite left gets `join: "blocked"` from `endorse_agent`** (at_mcp#601). It says this from acceptRequest's `NoInviteAvailable`, which was an error before, and the endorsement is kept. The signed `getJoinStatus` read 0.6.5 tried is gone: the PDS refuses its service auth to a session without that route by name, and no scope changes. Without `key_code`, `waiting_for_key_code` stays the answer.
 - **`setup NAME --resume` no longer tries a key login for an agent whose join still waits.** The PDS answers such an agent with `agent: false`, `ok: true`, and `blocked` when stuck. `--resume` now says the join still waits, with the reason in plain words where there is one. Before, it said the login key didn't log the account in.
 - **A waiting agent's `get_account_context` says its principal has endorsed it and why the join is stuck**, from its own `getAgentState`, instead of "waiting for its principal to endorse it".
