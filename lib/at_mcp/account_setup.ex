@@ -40,7 +40,9 @@ defmodule AtMcp.AccountSetup do
     note: :string,
     resume: :boolean,
     retire_password: :boolean,
-    keep_app_passwords: :boolean
+    keep_app_passwords: :boolean,
+    delete: :boolean,
+    yes: :boolean
   ]
 
   # Asked for, the usage is an answer, not an error.
@@ -597,42 +599,9 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp dispatch(["remove", id], opts, dependencies) do
-    with {:ok, removed} <- AccountConfig.remove(path(opts), id) do
-      # A grant names an account. Leaving one behind for an account that no
-      # longer exists leaves a credential that would start working again the
-      # moment the name is reused.
-      revoked =
-        case AtMcp.Grants.revoke_account(id, path: grants_path(opts)) do
-          {:ok, count} -> count
-          _ -> 0
-        end
-
-      # Its OAuth session ends too, at its server where it answers: said as
-      # it happened, never assumed.
-      session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
-
-      {:ok,
-       %{
-         account: public(removed),
-         file: path(opts),
-         removed: true,
-         grants_revoked: revoked,
-         session_revoked: session_revoked,
-         next:
-           reload_message() <>
-             " This removes saved credentials; it does not revoke the app password at the PDS." <>
-             case session_revoked do
-               true ->
-                 " Its sign-in session was revoked at its server, checked: its refresh token no longer works."
-
-               "unknown" ->
-                 " Its sign-in session was asked to end at its server, but whether it did couldn't be checked: if it didn't, it ends when it expires."
-
-               _ ->
-                 " Its sign-in session, if this installation held one, was not revoked at its server: it ends when it expires."
-             end
-       }}
-    end
+    if opts[:delete] == true,
+      do: delete_account(id, opts, dependencies),
+      else: remove_saved(id, opts, dependencies, %{})
   end
 
   # Makes an account a principal: its public PLC rotation key. The private
@@ -967,13 +936,21 @@ defmodule AtMcp.AccountSetup do
            |> Map.merge(applied_result(applied))}
         end
       else
+        blocked = if is_binary(answer["blocked"]), do: answer["blocked"]
+
         {:ok,
          %{
            account: public(current),
            status: "waiting",
+           blocked: blocked,
            refusals: List.wrap(answer["refusals"]),
-           message: not_yet(answer),
-           next: "Run the same command again once its principal has endorsed it."
+           message: AtMcp.AgentState.blocked_line(answer) || not_yet(answer),
+           next:
+             if(blocked,
+               do:
+                 "Nothing to do here: run the same command again later, and it starts once its PDS has let it in.",
+               else: "Run the same command again once its principal has endorsed it."
+             )
          }}
       end
     else
@@ -3085,6 +3062,242 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # The account taken out of this installation: its entry, its grants and
+  # its sign-in session. Its key file stays where it is.
+  defp remove_saved(id, opts, dependencies, deleted) do
+    with {:ok, removed} <- AccountConfig.remove(path(opts), id) do
+      # A grant names an account. Leaving one behind for an account that no
+      # longer exists leaves a credential that would start working again the
+      # moment the name is reused.
+      revoked =
+        case AtMcp.Grants.revoke_account(id, path: grants_path(opts)) do
+          {:ok, count} -> count
+          _ -> 0
+        end
+
+      # Its OAuth session ends too, at its server where it answers: said as
+      # it happened, never assumed.
+      session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
+
+      {:ok,
+       Map.merge(
+         %{
+           account: public(removed),
+           file: path(opts),
+           removed: true,
+           grants_revoked: revoked,
+           session_revoked: session_revoked,
+           next:
+             reload_message() <>
+               " This removes saved credentials; it does not revoke the app password at the PDS." <>
+               case session_revoked do
+                 true ->
+                   " Its sign-in session was revoked at its server, checked: its refresh token no longer works."
+
+                 "unknown" ->
+                   " Its sign-in session was asked to end at its server, but whether it did couldn't be checked: if it didn't, it ends when it expires."
+
+                 _ ->
+                   " Its sign-in session, if this installation held one, was not revoked at its server: it ends when it expires."
+               end
+         },
+         deleted
+       )}
+    end
+  end
+
+  # `remove NAME --delete`: the agent account deleted at its PDS for good
+  # (`AtMcp.Spaces.delete_self/3`, deleteSelf over a one-off sign-in with
+  # its own login key), and only once its PDS answers RepoNotFound, taken
+  # out of this installation as `remove` does. Its key file is kept: until
+  # the deletion is confirmed it is the only way to try again.
+  defp delete_account(id, opts, dependencies) do
+    with :ok <- node_ready(dependencies, :always),
+         {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, account} <- find(accounts, id),
+         did when is_binary(did) <- account["did"] || {:error, :invalid_account} do
+      repo_state =
+        Keyword.get(dependencies, :repo_state, &AtMcp.Spaces.repo_state_at/2)
+
+      # No repository at its saved PDS (a deletion that answered nothing,
+      # one done elsewhere, or an account that moved or an entry naming the
+      # wrong PDS): nothing to send, only this installation's copy to
+      # remove. Said as deleted only when the PDS its DID document names
+      # has no repository for it either.
+      if repo_state.(account["service"], did) == "deleted" do
+        doc_state =
+          Keyword.get(dependencies, :doc_repo_state, &AtMcp.Spaces.doc_repo_state/1).(did)
+
+        remove_saved(id, opts, dependencies, gone_here_result(account, doc_state))
+      else
+        with :ok <- confirm_delete(id, account, opts, dependencies) do
+          sent =
+            pairing(dependencies, fn deps ->
+              AtMcp.Spaces.delete_self(
+                account,
+                deps.helper,
+                [repo_state: repo_state] ++ Keyword.take(dependencies, [:pds_did])
+              )
+            end)
+
+          case sent do
+            {:ok, "deleted"} ->
+              remove_saved(id, opts, dependencies, deleted_result(account))
+
+            {:ok, state} ->
+              {:error, {:delete_unconfirmed, id, state}}
+
+            {:error, reason} ->
+              {:error, delete_refusal(id, reason)}
+          end
+        end
+      end
+    end
+  end
+
+  # What `remove --delete` adds to `remove`'s answer: said as deleted at the
+  # PDS, which `remove`'s own words (about the app password and the session)
+  # no longer fit.
+  defp deleted_result(account) do
+    %{
+      deleted: true,
+      already_deleted: false,
+      key_file: key_file_of(account),
+      next:
+        "Deleted at its PDS: its repository answers RepoNotFound. It is removed here too. " <>
+          reload_message() <> key_kept()
+    }
+  end
+
+  # Its saved PDS has no repository for it, and nothing was sent. Deleted
+  # only when the PDS its DID document names says so too.
+  defp gone_here_result(account, doc_state) do
+    deleted? = doc_state == "deleted"
+
+    %{
+      deleted: deleted?,
+      already_deleted: deleted?,
+      sent: false,
+      key_file: key_file_of(account),
+      next:
+        "Its saved PDS has no repository for it; nothing was sent; it is removed here. " <>
+          if(deleted?,
+            do:
+              "The PDS its DID document names has no repository for it either: the account was already deleted. ",
+            else:
+              "Whether the account was deleted isn't said: the PDS its DID document names " <>
+                case doc_state do
+                  "unknown" -> "couldn't be asked. "
+                  state -> "answers #{state} for it. "
+                end <>
+                "It may have moved, or its entry here named the wrong PDS. "
+          ) <> reload_message() <> key_kept()
+    }
+  end
+
+  defp key_file_of(account), do: account["key_file"] || AtMcp.Spaces.key_path(account["did"])
+
+  defp key_kept, do: " Its key file is kept here; you can delete it once you no longer need it."
+
+  # The handle and DID said, and the account's name typed back, before a
+  # deletion that can't be undone; --yes for scripts.
+  defp confirm_delete(id, account, opts, dependencies) do
+    if opts[:yes] == true do
+      :ok
+    else
+      ask =
+        Keyword.get(dependencies, :confirm, fn prompt ->
+          IO.write(:stderr, prompt)
+          IO.gets(:stdio, "")
+        end)
+
+      prompt =
+        "This deletes the agent account #{account["handle"] || "(no handle saved)"} " <>
+          "(#{account["did"]}) at its PDS, for good: its repository, its records and " <>
+          "its key at the PDS. It can't be undone.\nType the account's name (#{id}) to delete it: "
+
+      case ask.(prompt) do
+        typed when is_binary(typed) ->
+          if String.trim(typed) == id, do: :ok, else: {:error, {:delete_not_confirmed, id}}
+
+        _ ->
+          {:error, {:delete_not_confirmed, id}}
+      end
+    end
+  end
+
+  defp delete_refusal(id, %AtMcp.Effects.Failure{detail: detail} = failure) do
+    case detail do
+      d when d in ~w(RootCredentialRequired AgentStopped HasAgents SoleGroupAdmin
+                     GroupCheckUnavailable MethodNotImplemented) ->
+        {:delete_refused, id, d}
+
+      :no_login_key ->
+        {:delete_refused, id, "no_login_key"}
+
+      # A stopped agent's sign-in is refused before deleteSelf is sent: the
+      # helper keeps the PDS's error name in its message only.
+      "key_refused" when is_binary(failure.message) ->
+        if String.contains?(failure.message, "(AgentStopped)"),
+          do: {:delete_refused, id, "AgentStopped"},
+          else: {:delete_failed, id, failure}
+
+      :route_not_granted ->
+        {:delete_refused, id, "route_not_granted"}
+
+      _ ->
+        case failure.kind do
+          :indeterminate -> {:delete_unknown, id, failure}
+          _ -> {:delete_failed, id, failure}
+        end
+    end
+  end
+
+  # Failed before deleteSelf was sent: nothing was.
+  defp delete_refusal(id, {:not_sent, %AtMcp.Effects.Failure{} = failure}) do
+    case delete_refusal(id, failure) do
+      {:delete_unknown, id, failure} -> {:delete_not_sent, id, failure}
+      {:delete_failed, id, failure} -> {:delete_not_sent, id, failure}
+      said -> said
+    end
+  end
+
+  defp delete_refusal(id, {:not_sent, reason}), do: delete_refusal(id, reason)
+  defp delete_refusal(id, :no_login_key), do: {:delete_refused, id, "no_login_key"}
+  defp delete_refusal(_id, reason), do: reason
+
+  defp delete_why("RootCredentialRequired"),
+    do:
+      "deleteSelf takes only the account's own live login key, and the key saved here isn't it (it may have been replaced)."
+
+  defp delete_why("AgentStopped"),
+    do:
+      "the agent is stopped by its principal, and a stopped agent can't delete itself. Its principal can start it again, or delete it."
+
+  defp delete_why("HasAgents"),
+    do: "the account answers for agents of its own; delete or unpair them first."
+
+  defp delete_why("SoleGroupAdmin"),
+    do: "the account is the only admin of a group; give the group another admin first."
+
+  defp delete_why("GroupCheckUnavailable"),
+    do: "the PDS couldn't check the account's groups just now; try again shortly."
+
+  defp delete_why("MethodNotImplemented"),
+    do: "this PDS doesn't offer deleteSelf."
+
+  defp delete_why("no_login_key"),
+    do:
+      "no login key is saved for it here, and deleteSelf takes only the account's own login key."
+
+  defp delete_why("route_not_granted"),
+    do: "the one-off sign-in wasn't granted deleteSelf."
+
+  defp delete_why(_), do: ""
+
+  defp failure_said(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
+  defp failure_said(%AtMcp.Effects.Failure{detail: d}), do: inspect(d)
+
   defp find(accounts, id) do
     case Enum.find(accounts, &(&1["id"] == id)) do
       nil -> {:error, :not_found}
@@ -3167,7 +3380,9 @@ defmodule AtMcp.AccountSetup do
       request-key NAME --resume [--did DID]   (saves the key once approved)
       request-key NAME --cancel               (forgets the new key here)
       rotation-key NAME --did-key did:key:...
-      remove NAME
+      remove NAME [--delete [--yes]]   (--delete: deletes the agent account
+                  at its PDS for good, with its own login key, then removes it
+                  here; asks for NAME typed back unless --yes)
       delivery NAME --url URL --token-file ABSOLUTE_PATH
       wake NAME --command CMD | --url URL --secret-file PATH | --disable
       delivery NAME --disable
@@ -3463,6 +3678,35 @@ defmodule AtMcp.AccountSetup do
   defp message({:repair_retired, id}),
     do:
       "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal also presses Replace key first). A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
+
+  defp message({:delete_not_confirmed, id}),
+    do:
+      "The name typed back wasn't #{id}: nothing was deleted. Run it again and type the name, or add --yes in a script."
+
+  defp message({:delete_refused, id, code}) when code in ["no_login_key", "route_not_granted"],
+    do: "Nothing was sent, and #{id} is still saved here: " <> delete_why(code)
+
+  defp message({:delete_refused, id, code}),
+    do:
+      "Nothing was deleted, and #{id} is still saved here: the PDS refused (#{code}). " <>
+        delete_why(code)
+
+  defp message({:delete_not_sent, id, failure}),
+    do:
+      "Nothing was sent, and #{id} is still saved here: the deletion couldn't be prepared (#{failure_said(failure)}). Try again shortly."
+
+  defp message({:delete_unconfirmed, id, state}),
+    do:
+      "The PDS took the deletion of #{id}, but its repository still answers (#{state}), so #{id} is still saved here, with its key. " <>
+        "Check again shortly with: at_mcp-accounts remove #{id} --delete (once its saved PDS answers RepoNotFound, it removes #{id} here without sending anything)."
+
+  defp message({:delete_unknown, id, failure}),
+    do:
+      "Whether #{id} was deleted is unknown (#{failure_said(failure)}), and its repository didn't say it was gone, so #{id} is still saved here, with its key. " <>
+        "Run at_mcp-accounts remove #{id} --delete again: once its saved PDS has no repository for it, it removes #{id} here without sending anything."
+
+  defp message({:delete_failed, id, failure}),
+    do: "Nothing was deleted, and #{id} is still saved here: #{failure_said(failure)}"
 
   defp message(:key_refused),
     do:

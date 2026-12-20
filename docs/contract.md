@@ -856,9 +856,10 @@ Arguments:
 Structured content:
 
 - `agent` (string)
+- `blocked` (string): With join blocked: noInviteAvailable or principalNotInGoodStanding
 - `cid` (string)
 - `handle` (string): The agent's handle, as its DID document names it
-- `join` (string): accepted, waiting_for_key_code, lapsed, unknown or none (no join waits)
+- `join` (string): accepted, waiting_for_key_code, blocked, lapsed, unknown or none (no join waits)
 - `next` (string)
 - `uri` (string)
 
@@ -990,7 +991,7 @@ Arguments:
 
 Structured content:
 
-- `agent` (object): Whether this agent may act now, as its PDS says it (getAgentState): agent (false for an account the check isn't about, such as a person, whose writes go through), ok, enforced (whether the PDS refuses on the check's conditions yet: until it does, only a stop keeps at_mcp from writing, and the other refusals are reported), stopped, its principals and their pairs, its PLC rotation keys (rotation_keys_said when they keep it from being a complete agent), and every refusal in the PDS's words; null for an account that doesn't sign in with a login key
+- `agent` (object): Whether this agent may act now, as its PDS says it (getAgentState): agent (false for an account the check isn't about, such as a person, whose writes go through), ok, enforced (whether the PDS refuses on the check's conditions yet: until it does, only a stop keeps at_mcp from writing, and the other refusals are reported), stopped, its principals and their pairs, its PLC rotation keys (rotation_keys_said when they keep it from being a complete agent), why a confirmed join can't complete yet (blocked, blocked_said), and every refusal in the PDS's words; null for an account that doesn't sign in with a login key
 - `can` (string): What this connection's grant allows: read, write or manage; the view offers only calls it allows
 - `groups` (object)
 - `identity` (object)

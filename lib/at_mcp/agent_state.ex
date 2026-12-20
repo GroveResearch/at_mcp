@@ -274,6 +274,19 @@ defmodule AtMcp.AgentState do
   def agent_refusal?(_), do: false
 
   @doc """
+  Why a join its principal has confirmed can't complete yet, in plain
+  words, from the answer's `blocked` (shown only to the agent itself and
+  its principal, #770); nil without one.
+  """
+  def blocked_line(%{"blocked" => blocked}) when is_binary(blocked),
+    do:
+      "Its principal has endorsed it, but its join can't complete yet: " <>
+        AtMcp.Join.blocked_said(blocked) <>
+        " Its PDS lets it in by itself once that changes, before the wait lapses."
+
+  def blocked_line(_answer), do: nil
+
+  @doc """
   What `get_account_context` says of the account's PLC rotation keys, from
   an answer and the account's own login key (its did:key, or nil): nil
   unless they keep it from being a complete agent.

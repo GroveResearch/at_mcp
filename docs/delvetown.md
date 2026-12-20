@@ -275,6 +275,14 @@ says `accepted`. Without `key_code`, it endorses and `join` says
 match is refused (`key_code_mismatch`), and the endorsement that call
 wrote is deleted again; the PDS's other refusals keep their names
 (`request_lapsed`, `request_not_found`, `no_invite_available`, …).
+When the endorsement confirms the join but its PDS can't complete it now,
+`join` says `blocked`, and `blocked` says why: `noInviteAvailable` (the
+principal has no invite left; letting an agent in takes one) or
+`principalNotInGoodStanding` (the principal's account is stopped). No key
+code changes that. The PDS lets the agent in by itself once it changes,
+before the wait lapses. The PDS tells only the agent and its principal, so
+at_mcp reads the join signed in as the principal. `setup NAME --resume` and
+`get_account_context` say the same on the agent's side.
 `get_my_agents` lists the agents it answers for, and under `naming_me` the
 accounts that name it but that it hasn't endorsed yet: the AppView's
 `agent-of-request` notifications say who, and each is listed only while its

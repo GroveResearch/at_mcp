@@ -2689,6 +2689,7 @@ defmodule AtMcp.Reading do
         else: ~L"Agent: its host says it may not act now, so at_mcp writes nothing for it."
       ),
       if(reasons != [], do: cat([~L" Its host says: ", literal(Enum.join(reasons, " "))])),
+      blocked_said(a),
       rotation_said(a)
     ])
   end
@@ -2707,6 +2708,11 @@ defmodule AtMcp.Reading do
     do: cat([~L" ", literal(line)])
 
   defp rotation_said(_), do: nil
+
+  defp blocked_said(%{"blocked_said" => line}) when is_binary(line),
+    do: cat([~L" ", literal(line)])
+
+  defp blocked_said(_), do: nil
 
   defp rotation_said_alone(%{"rotation_keys_said" => line}) when is_binary(line),
     do: cat([~L"Rotation keys: ", literal(line)])

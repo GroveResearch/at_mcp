@@ -3172,6 +3172,9 @@ defmodule AtMcp.MCP.Tools do
           space: answer["space"],
           rotation_keys: answer["rotationKeys"],
           rotation_keys_said: AtMcp.AgentState.rotation_keys_line(answer, own_key(effects)),
+          # Why a join its principal confirmed can't complete yet (#770).
+          blocked: answer["blocked"],
+          blocked_said: AtMcp.AgentState.blocked_line(answer),
           refusals:
             for(
               %{"message" => m} = r <- List.wrap(answer["refusals"]),

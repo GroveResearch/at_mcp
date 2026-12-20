@@ -167,6 +167,41 @@ test("a one-off sign-in bound to the login key mints its service auth here, and 
   assert.equal(ended.error.data.code, 'once_ended')
 })
 
+test("deleteSelfOnce deletes only the one-off session's own account, over the session bound to the login key", async () => {
+  const keyFile = join(dir, 'agent.json')
+  const wider = `${SCOPE} rpc:town.delve.agent.deleteSelf?aud=did:web:pds.test%23atproto_pds`
+  const { result: key } = await call('key.public', { keyFile })
+  const once = await call('oauth.loginOnce', { account: pds.handle, keyFile, scope: wider, bindLoginKey: true })
+  assert.ifError(once.error)
+
+  // The PDS's refusals keep their XRPC names as the code.
+  for (const [status, error, cls] of [
+    [401, 'RootCredentialRequired', 'refused'],
+    [400, 'HasAgents', 'refused'],
+    [400, 'AgentStopped', 'refused'],
+    [503, 'GroupCheckUnavailable', 'indeterminate'],
+  ] as const) {
+    pds.refuseDeleteSelf = { status, error, message: `no: ${error}` }
+    try {
+      const refusedDelete = await call('oauth.deleteSelfOnce', { handle: once.result.handle })
+      assert.equal(refusedDelete.error.data.code, error)
+      assert.equal(refusedDelete.error.data.class, cls)
+      assert.equal(refusedDelete.error.data.status, status)
+    } finally {
+      pds.refuseDeleteSelf = undefined
+    }
+  }
+
+  const deleted = await call('oauth.deleteSelfOnce', { handle: once.result.handle })
+  assert.ifError(deleted.error)
+  assert.deepEqual(deleted.result, { deleted: true })
+  assert.deepEqual(pds.deleteSelfs.at(-1), { body: { did: pds.did }, jkt: key.jkt })
+
+  assert.deepEqual((await call('oauth.endOnce', { handle: once.result.handle })).result, { ended: true })
+  const ended = await call('oauth.deleteSelfOnce', { handle: once.result.handle })
+  assert.equal(ended.error.data.code, 'once_ended')
+})
+
 test('a one-off session whose revoke fails is retried once, and the failure logged at error', async () => {
   // OAuthSession.signOut swallows a failed revoke (security review of
   // at_mcp#501): endOnce revokes at the endpoint itself so a failure shows.

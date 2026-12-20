@@ -447,6 +447,40 @@ export class OAuthSessions {
     throw indeterminate('service_auth_unknown', failed + why, { status: res.status })
   }
 
+  /**
+   * Deletes the one-off session's own account (`town.delve.agent.deleteSelf`),
+   * over that session itself: the PDS takes it only from an OAuth session
+   * bound to the account's live login key, which never leaves the helper, so
+   * no service token can carry it. Only ever the session's own DID.
+   * The PDS's refusals keep their XRPC names as the code
+   * (RootCredentialRequired, AgentStopped, HasAgents, SoleGroupAdmin,
+   * GroupCheckUnavailable, MethodNotImplemented); a 5xx or no answer is
+   * indeterminate: the account may be gone.
+   */
+  async deleteSelfOnce(handle: string): Promise<{ deleted: true }> {
+    const once = this.#once.get(handle)
+    if (!once) throw refused('once_ended', 'that one-off sign-in has ended: nothing was sent')
+    const failed = 'Deleting the account failed: '
+    let res: Response
+    try {
+      res = await once.session.fetchHandler('/xrpc/town.delve.agent.deleteSelf', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ did: once.did }),
+      })
+    } catch (err) {
+      throw indeterminate('delete_unreached', failed + unreached(once.serviceUrl, err))
+    }
+    const body = (await res.json().catch(() => undefined)) as { error?: unknown; message?: unknown } | undefined
+    if (res.ok) return { deleted: true }
+    const name = typeof body?.error === 'string' && /^[A-Za-z]{1,64}$/.test(body.error) ? body.error : undefined
+    const why = said(String(body?.message ?? body?.error ?? `HTTP ${res.status}`))
+    if (res.status === 401 && name !== 'RootCredentialRequired') throw authRefused(name ?? 'delete_refused', failed + why, { status: res.status })
+    if (res.status < 500) throw refused(name ?? 'delete_refused', failed + why, { status: res.status })
+    throw indeterminate(name ?? 'delete_unknown', failed + why, { status: res.status })
+  }
+
   /** Revokes a one-off session at its server and forgets it. */
   async endOnce(handle: string): Promise<{ ended: boolean }> {
     const once = this.#once.get(handle)

@@ -11062,7 +11062,20 @@ defmodule AtMcp.Spaces do
   defp let_in(session, written, key_code, before, join_before) do
     agent = written.agent
 
-    case pending_join(session, agent) do
+    case pending_join(session, agent, true) do
+      # Confirmed by this endorsement, but its PDS can't complete the join
+      # now, and says why: no key code changes that (#770).
+      {:ok, "pendingApproval", blocked} ->
+        {:ok,
+         Map.merge(written, %{
+           join: "blocked",
+           blocked: blocked,
+           next:
+             "Endorsed, but #{agent} isn't let in yet: " <>
+               AtMcp.Join.blocked_said(blocked, "you") <>
+               " Its PDS lets it in by itself once that changes, before its wait lapses; nothing more is needed from you or its operator."
+         })}
+
       {:ok, "pendingApproval"} when is_nil(key_code) ->
         {:ok,
          Map.merge(written, %{
@@ -11105,20 +11118,55 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Where the agent's join stands at this account's own PDS, read with no
-  # session (`getJoinStatus`). An agent this PDS doesn't host has no join
-  # waiting here: `{:ok, "none"}`.
-  defp pending_join(session, agent) do
+  # Where the agent's join stands at this account's own PDS
+  # (`getJoinStatus`). An agent this PDS doesn't host has no join waiting
+  # here: `{:ok, "none"}`. Read with no session, except after the
+  # endorsement (`signed: true`): then as this account, by service auth,
+  # so a join this account confirmed that can't complete says why
+  # (`blocked`, which the PDS shows only to the agent and its principal),
+  # as `{:ok, "pendingApproval", blocked}`. Where no token can be had it is
+  # read with no session, and says no reason.
+  defp pending_join(session, agent, signed \\ false) do
     with {:ok, names} <- names() do
       url = AtMcp.ATProto.base_url(session) <> "/#{names.agent}.getJoinStatus"
+      token = if signed, do: join_status_token(session, names)
 
-      case http(:get, url, nil, %{did: agent}) do
-        {:ok, %{"status" => status}} when is_binary(status) -> {:ok, status}
-        {:ok, _} -> {:error, Failure.new(:indeterminate, message: "its answer had no status")}
-        {:error, %Failure{detail: "AccountNotFound"}} -> {:ok, "none"}
-        {:error, f} -> {:error, to_failure(f)}
+      case http(:get, url, token, %{did: agent}) do
+        {:ok, %{"status" => "pendingApproval", "blocked" => blocked}}
+        when signed and is_binary(blocked) ->
+          {:ok, "pendingApproval", blocked}
+
+        {:ok, %{"status" => status}} when is_binary(status) ->
+          {:ok, status}
+
+        {:ok, _} ->
+          {:error, Failure.new(:indeterminate, message: "its answer had no status")}
+
+        {:error, %Failure{detail: "AccountNotFound"}} ->
+          {:ok, "none"}
+
+        {:error, f} ->
+          {:error, to_failure(f)}
       end
     end
+  end
+
+  # Service auth for getJoinStatus, as this account, from the session it
+  # has (a read, which no route scope gates); nil where none is minted.
+  defp join_status_token(session, names) do
+    with {:ok, pds} <- pds_did(session),
+         {:ok, token} when is_binary(token) <-
+           AtMcp.ATProto.ServiceAuth.issue_for(
+             session,
+             pds <> "#atproto_pds",
+             "#{names.agent}.getJoinStatus"
+           ) do
+      token
+    else
+      _ -> nil
+    end
+  rescue
+    _ -> nil
   end
 
   defp accept_join(session, written, key_code, before) do
@@ -11727,6 +11775,128 @@ defmodule AtMcp.Spaces do
     else
       {:error, :key_unreadable} -> "key_unreadable"
       _ -> "unavailable"
+    end
+  end
+
+  @doc """
+  Deletes the agent account `account` (a saved accounts-file entry) at its
+  PDS with `town.delve.agent.deleteSelf`, for the operator's
+  `at_mcp-accounts remove NAME --delete`; never an MCP tool.
+
+  The PDS takes deleteSelf only over an OAuth session whose DPoP key is the
+  account's live login key, so it is sent from the Spaces helper
+  (`oauth.deleteSelfOnce`), over a one-off sign-in with that key asking for
+  `atproto` and deleteSelf alone, ended after whatever happened. `call` is a
+  helper call (`AtMcp.Spaces.Helper.call/3` on a helper of the command's
+  own).
+
+  Then the account's PDS is asked for its repository: `{:ok, "deleted"}`
+  only when it answers RepoNotFound. A deletion the PDS took whose
+  repository still answers is `{:ok, state}` with that state ("active",
+  "unknown", ...), for the caller to say as unconfirmed.
+
+  Refusals come back as `{:error, %Failure{}}` with the PDS's own XRPC
+  name as the detail (`"RootCredentialRequired"`, `"AgentStopped"`,
+  `"HasAgents"`, `"SoleGroupAdmin"`, `"GroupCheckUnavailable"`, ...).
+  """
+  def delete_self(%{"did" => did} = account, call, opts \\ [])
+      when is_binary(did) and is_function(call, 2) do
+    method = "town.delve.agent.deleteSelf"
+    key_file = account["key_file"] || key_path(did)
+    pds_did = Keyword.get(opts, :pds_did, &delete_pds/2)
+    state = Keyword.get(opts, :repo_state, &repo_state_at/2)
+
+    # Every failure before deleteSelf itself is `{:error, {:not_sent,
+    # reason}}`: nothing was sent, and that is what is said.
+    with true <- File.exists?(key_file) || {:error, :no_login_key},
+         {:ok, pds} <- not_sent(pds_did.(account["service"], did)) do
+      scope = "atproto rpc:#{method}?aud=#{URI.encode_www_form(pds <> "#atproto_pds")}"
+
+      params = %{
+        account: did,
+        keyFile: key_file,
+        scope: scope,
+        priority: true,
+        bindLoginKey: true
+      }
+
+      case call.("oauth.loginOnce", params) do
+        {:ok, %{"did" => ^did, "handle" => handle} = creds} ->
+          sent =
+            try do
+              if holds_method?(%{scope: creds["scope"]}, method),
+                do: call.("oauth.deleteSelfOnce", %{handle: handle}),
+                else: {:error, Failure.new(:refused, detail: :route_not_granted)}
+            after
+              _ = call.("oauth.endOnce", %{handle: handle})
+            end
+
+          case sent do
+            {:ok, %{"deleted" => true}} ->
+              {:ok, state.(account["service"], did)}
+
+            {:ok, _} ->
+              {:error, Failure.new(:indeterminate, detail: :spaces_helper_unreadable)}
+
+            # Sent with no answer read: the account may be gone. Its
+            # repository says.
+            {:error, %Failure{kind: :indeterminate}} = unknown ->
+              case state.(account["service"], did) do
+                "deleted" -> {:ok, "deleted"}
+                _ -> unknown
+              end
+
+            {:error, _} = error ->
+              error
+          end
+
+        {:ok, %{"handle" => handle}} ->
+          _ = call.("oauth.endOnce", %{handle: handle})
+          {:error, :account_identity_changed}
+
+        {:ok, _} ->
+          {:error, {:not_sent, Failure.new(:indeterminate, detail: :spaces_helper_unreadable)}}
+
+        {:error, reason} ->
+          {:error, {:not_sent, reason}}
+      end
+    end
+  end
+
+  defp not_sent({:ok, _} = ok), do: ok
+  defp not_sent({:error, reason}), do: {:error, {:not_sent, reason}}
+
+  defp delete_pds(service, did) do
+    case service_did(service, did) do
+      {:ok, pds} when is_binary(pds) -> {:ok, pds}
+      _ -> {:error, Failure.new(:indeterminate, detail: :pds_unreadable)}
+    end
+  end
+
+  @doc false
+  # The repository of `did` at its saved PDS (`service`, the operator's own,
+  # trusted by name), as `repo_state/2` says it.
+  def repo_state_at(service, did) when is_binary(service) and is_binary(did) do
+    [
+      method: :get,
+      url:
+        String.trim_trailing(String.trim_trailing(service, "/"), "/xrpc") <>
+          "/xrpc/com.atproto.sync.getRepoStatus",
+      params: [did: did]
+    ]
+    |> Guard.request(cap: Guard.cap(:document), trusted: true)
+    |> repo_status()
+  end
+
+  def repo_state_at(_service, _did), do: "unknown"
+
+  @doc false
+  # The repository of `did` at the PDS its DID document names now, as
+  # `repo_state/2` says it; "unknown" when the document can't be read.
+  def doc_repo_state(did) when is_binary(did) do
+    case AtMcp.Actors.did_document(did) do
+      {:ok, doc} -> repo_state(nil, doc)
+      _ -> "unknown"
     end
   end
 
