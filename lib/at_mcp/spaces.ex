@@ -9708,7 +9708,22 @@ defmodule AtMcp.Spaces do
     }
     |> put_present(:waiting_on, waiting_on)
     |> put_present(:next, next)
+    |> unendorsed(a["endorsed"])
   end
+
+  # Whether its principal endorses it now, as listAgents says (`endorsed`,
+  # for a principal hosted on that PDS): a pair broken by a withdrawn
+  # endorsement stays listed there up to 30 days (#600).
+  defp unendorsed(view, false),
+    do:
+      Map.merge(view, %{
+        endorsed: false,
+        next:
+          "Not endorsed by its principal any more, so the pair is broken: its PDS lists it for up to 30 days after. endorse_agent pairs it again."
+      })
+
+  defp unendorsed(view, true), do: Map.put(view, :endorsed, true)
+  defp unendorsed(view, _), do: view
 
   # Who or what an agent waits on, and the step that moves it, from its
   # state alone; nil for one running.
@@ -11062,20 +11077,7 @@ defmodule AtMcp.Spaces do
   defp let_in(session, written, key_code, before, join_before) do
     agent = written.agent
 
-    case pending_join(session, agent, true) do
-      # Confirmed by this endorsement, but its PDS can't complete the join
-      # now, and says why: no key code changes that (#770).
-      {:ok, "pendingApproval", blocked} ->
-        {:ok,
-         Map.merge(written, %{
-           join: "blocked",
-           blocked: blocked,
-           next:
-             "Endorsed, but #{agent} isn't let in yet: " <>
-               AtMcp.Join.blocked_said(blocked, "you") <>
-               " Its PDS lets it in by itself once that changes, before its wait lapses; nothing more is needed from you or its operator."
-         })}
-
+    case pending_join(session, agent) do
       {:ok, "pendingApproval"} when is_nil(key_code) ->
         {:ok,
          Map.merge(written, %{
@@ -11118,55 +11120,23 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # Where the agent's join stands at this account's own PDS
-  # (`getJoinStatus`). An agent this PDS doesn't host has no join waiting
-  # here: `{:ok, "none"}`. Read with no session, except after the
-  # endorsement (`signed: true`): then as this account, by service auth,
-  # so a join this account confirmed that can't complete says why
-  # (`blocked`, which the PDS shows only to the agent and its principal),
-  # as `{:ok, "pendingApproval", blocked}`. Where no token can be had it is
-  # read with no session, and says no reason.
-  defp pending_join(session, agent, signed \\ false) do
+  # Where the agent's join stands at this account's own PDS, read with no
+  # session (`getJoinStatus`). An agent this PDS doesn't host has no join
+  # waiting here: `{:ok, "none"}`. Why a confirmed join is stuck
+  # (`blocked`) isn't read here: the PDS shows it only to a session holding
+  # getJoinStatus by name, which at_mcp doesn't ask for; acceptRequest's
+  # NoInviteAvailable says it instead.
+  defp pending_join(session, agent) do
     with {:ok, names} <- names() do
       url = AtMcp.ATProto.base_url(session) <> "/#{names.agent}.getJoinStatus"
-      token = if signed, do: join_status_token(session, names)
 
-      case http(:get, url, token, %{did: agent}) do
-        {:ok, %{"status" => "pendingApproval", "blocked" => blocked}}
-        when signed and is_binary(blocked) ->
-          {:ok, "pendingApproval", blocked}
-
-        {:ok, %{"status" => status}} when is_binary(status) ->
-          {:ok, status}
-
-        {:ok, _} ->
-          {:error, Failure.new(:indeterminate, message: "its answer had no status")}
-
-        {:error, %Failure{detail: "AccountNotFound"}} ->
-          {:ok, "none"}
-
-        {:error, f} ->
-          {:error, to_failure(f)}
+      case http(:get, url, nil, %{did: agent}) do
+        {:ok, %{"status" => status}} when is_binary(status) -> {:ok, status}
+        {:ok, _} -> {:error, Failure.new(:indeterminate, message: "its answer had no status")}
+        {:error, %Failure{detail: "AccountNotFound"}} -> {:ok, "none"}
+        {:error, f} -> {:error, to_failure(f)}
       end
     end
-  end
-
-  # Service auth for getJoinStatus, as this account, from the session it
-  # has (a read, which no route scope gates); nil where none is minted.
-  defp join_status_token(session, names) do
-    with {:ok, pds} <- pds_did(session),
-         {:ok, token} when is_binary(token) <-
-           AtMcp.ATProto.ServiceAuth.issue_for(
-             session,
-             pds <> "#atproto_pds",
-             "#{names.agent}.getJoinStatus"
-           ) do
-      token
-    else
-      _ -> nil
-    end
-  rescue
-    _ -> nil
   end
 
   defp accept_join(session, written, key_code, before) do
@@ -11185,6 +11155,18 @@ defmodule AtMcp.Spaces do
 
         {:ok, _unreadable} ->
           {:error, not_let_in(agent, "its answer didn't say whether it accepted")}
+
+        # Endorsed and the key code right, but this account has no Town
+        # invite to let it in with: the join is blocked, not refused, and
+        # its PDS lets it in by itself once an invite accrues (#601).
+        {:error, %Failure{detail: "NoInviteAvailable"}} ->
+          {:ok,
+           Map.merge(written, %{
+             join: "blocked",
+             blocked: "noInviteAvailable",
+             next:
+               "Endorsed, but not let in yet: you have no Town invite left, and letting a new agent in spends one, so #{agent}'s join still waits. Your endorsement is kept. Once you have an invite (get_invite_codes), its PDS lets it in at its next look, before its wait lapses; endorse_agent again with key_code does it at once."
+           })}
 
         # A code that doesn't match may mean the join isn't from the agent
         # its operator set up: the endorsement this call wrote goes, so the
@@ -11297,12 +11279,6 @@ defmodule AtMcp.Spaces do
         "AlreadyHasPrincipal" ->
           {:already_has_principal,
            "#{agent} has a principal already, so it can't join as new." <> kept}
-
-        "NoInviteAvailable" ->
-          {:no_invite_available,
-           "this account has no Town invite left, and letting a new agent in spends one, so #{agent}'s join still waits." <>
-             kept <>
-             " Once you have an invite (get_invite_codes), endorse_agent again with key_code."}
 
         "AccountNotFound" ->
           {:agent_not_found, "#{agent}'s PDS doesn't host it (any more)."}

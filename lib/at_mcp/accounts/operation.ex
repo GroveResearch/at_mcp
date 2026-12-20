@@ -186,7 +186,7 @@ defmodule AtMcp.Accounts.Operation do
         AtMcp.Accounts.Unavailable.clear(id)
 
       error ->
-        AtMcp.Accounts.Unavailable.put(id, error)
+        AtMcp.Accounts.Unavailable.put(id, AtMcp.Join.pending_said(error, opts))
         stop(ctx, id)
     end
 

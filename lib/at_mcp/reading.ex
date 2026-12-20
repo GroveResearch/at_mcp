@@ -2816,6 +2816,10 @@ defmodule AtMcp.Reading do
 
   # What an agent waits on and the step that moves it (as
   # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
+  defp next_step(%{"endorsed" => false}),
+    do:
+      ~L"its principal's endorsement is gone, so the pair is broken; its PDS lists it for up to 30 days. endorse_agent pairs it again."
+
   defp next_step(%{"state" => "taken down"}), do: ~L"waiting on Grove, who took it down."
 
   defp next_step(%{"state" => "stopped"} = a) do
@@ -2897,6 +2901,7 @@ defmodule AtMcp.Reading do
           [
             person(a),
             state,
+            if(a["endorsed"] == false, do: ~L"not endorsed any more (pair broken)"),
             if(is_binary(a["last_active_at"]),
               do: cat([~L"last active ", time(a["last_active_at"])])
             )

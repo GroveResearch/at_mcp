@@ -967,6 +967,12 @@ defmodule AtMcp.AccountSetup do
   # identity unreadable just after the endorsement). The wait itself,
   # AgentNoPrincipal, never starts it, nor does a refusal its PDS enforces
   # (`town.delve.agentPolicy.enforced`, as `AtMcp.AgentState` reads it).
+  # A join that is stuck (`blocked`), or an account its PDS doesn't count as
+  # an agent yet (a pending signup answers `agent: false` with `ok: true`):
+  # still waiting, and no key login is tried, which the pending account
+  # would refuse (#601).
+  defp resumable?(%{"blocked" => blocked}) when is_binary(blocked), do: false
+  defp resumable?(%{"agent" => false}), do: false
   defp resumable?(%{"ok" => true}), do: true
 
   defp resumable?(answer) do
@@ -991,11 +997,14 @@ defmodule AtMcp.AccountSetup do
   # completes), so AgentNoPrincipal alone is the wait, said as such; any
   # other refusal is the PDS's own sentence.
   defp not_yet(answer) do
-    case List.wrap(answer["refusals"]) do
-      [%{"reason" => "AgentNoPrincipal"}] ->
+    case {List.wrap(answer["refusals"]), answer["agent"]} do
+      {[%{"reason" => "AgentNoPrincipal"}], _} ->
         "Not yet: its principal hasn't endorsed it. Until they do, its PDS names no principal for it and it can't act."
 
-      refusals ->
+      {[], false} ->
+        "Not yet: its join still waits for its principal's endorsement. Until the join completes, its PDS doesn't count it as an agent, and it can't act."
+
+      {refusals, _} ->
         "Not yet: its PDS says it may not act. " <>
           Enum.map_join(refusals, " ", &(&1["message"] || ""))
     end
@@ -3148,7 +3157,7 @@ defmodule AtMcp.AccountSetup do
               {:error, {:delete_unconfirmed, id, state}}
 
             {:error, reason} ->
-              {:error, delete_refusal(id, reason)}
+              {:error, delete_refusal(id, reason) |> pending_lapse(account, dependencies)}
           end
         end
       end
@@ -3265,6 +3274,28 @@ defmodule AtMcp.AccountSetup do
   defp delete_refusal(id, {:not_sent, reason}), do: delete_refusal(id, reason)
   defp delete_refusal(id, :no_login_key), do: {:delete_refused, id, "no_login_key"}
   defp delete_refusal(_id, reason), do: reason
+
+  # A join still waiting can't sign in, so deleteSelf is never sent; its
+  # PDS deletes the account itself when the wait lapses, said with when.
+  defp pending_lapse(
+         {:delete_not_sent, id, %AtMcp.Effects.Failure{detail: "pending_approval"}},
+         account,
+         dependencies
+       ) do
+    get_json = Keyword.get(dependencies, :join_get_json, &AtMcp.Join.get_json/1)
+
+    lapses =
+      case AtMcp.Join.join_answer(account["service"], account["did"], %{get_json: get_json}) do
+        {:ok, %{"status" => "pendingApproval", "expiresAt" => at}} when is_binary(at) -> at
+        _ -> nil
+      end
+
+    {:delete_pending, id, lapses}
+  rescue
+    _ -> {:delete_pending, id, nil}
+  end
+
+  defp pending_lapse(reason, _account, _dependencies), do: reason
 
   defp delete_why("RootCredentialRequired"),
     do:
@@ -3690,6 +3721,15 @@ defmodule AtMcp.AccountSetup do
     do:
       "Nothing was deleted, and #{id} is still saved here: the PDS refused (#{code}). " <>
         delete_why(code)
+
+  defp message({:delete_pending, id, lapses}),
+    do:
+      "Nothing was sent, and #{id} is still saved here: its join still waits for its principal, and a waiting account can't sign in to delete itself. " <>
+        if(is_binary(lapses),
+          do: "Its PDS deletes it when the wait lapses, at #{lapses}. ",
+          else: "Its PDS deletes it when the wait lapses (7 days after it signed up). "
+        ) <>
+        "To stop waiting for it here, run at_mcp-accounts setup #{id} --cancel."
 
   defp message({:delete_not_sent, id, failure}),
     do:

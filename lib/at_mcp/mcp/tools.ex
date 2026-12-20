@@ -1174,6 +1174,17 @@ defmodule AtMcp.MCP.Tools do
           change_any(~L"Change the arguments and try again.")
         )
 
+      # A step that can't be undone, asked without confirm: its own code,
+      # as the tool's documentation names it, and the same call with
+      # confirm: true goes ahead.
+      :confirm_needed ->
+        error(
+          state,
+          "confirm_needed",
+          cat([~L"error: ", said, ~L" Nothing was sent."]),
+          change_any(~L"Call it again with confirm: true to go ahead.")
+        )
+
       _ ->
         error(
           state,
@@ -3204,6 +3215,20 @@ defmodule AtMcp.MCP.Tools do
     case Enum.find(principals, &(&1.pair == "complete")) do
       %{did: did} -> %{status: "confirmed", did: did}
       nil -> held
+    end
+  end
+
+  # And the other way (#600): a principal at_mcp's read still holds as
+  # confirmed whose pair the PDS says isn't complete now (its endorsement
+  # withdrawn, say) is named but not confirmed.
+  def principal_now(%{status: "confirmed", did: did} = held, %{principals: principals})
+      when is_list(principals) do
+    case Enum.find(principals, &(&1.did == did)) do
+      %{pair: pair} when is_binary(pair) and pair != "complete" ->
+        Map.put(held, :status, "unconfirmed")
+
+      _ ->
+        held
     end
   end
 
