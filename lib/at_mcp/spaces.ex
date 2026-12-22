@@ -11214,7 +11214,7 @@ defmodule AtMcp.Spaces do
          Map.merge(written, %{
            join: "none",
            next:
-             "This account had endorsed #{agent} already. No join from it is waiting here, so the key code you gave wasn't checked."
+             "The key code you gave wasn't checked: this account had endorsed #{agent} already, and no join from it is waiting here now. If it was still waiting before this call, that earlier endorsement has let it in. If you aren't sure of its code, ask its operator; stop_agent stops it."
          })}
 
       {:ok, _active} ->
