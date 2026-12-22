@@ -904,6 +904,27 @@ defmodule AtMcp.JoinTest do
              )
 
     assert message =~ "In: its principal has endorsed @scout.example"
+
+    # Named, but not endorsed, or not readable now: in, and never said to be
+    # endorsed.
+    for {pair, words} <- [
+          {"noEndorsement", "The principal it names hasn't endorsed it"},
+          {"unknown", "couldn't be read now"}
+        ] do
+      named = [%{"did" => @principal, "pair" => pair, "standing" => "good"}]
+
+      assert {:ok, %{status: "active", message: unpaired}} =
+               AtMcp.AccountSetup.execute(resume,
+                 pairing: fakes(state: {:ok, %{active_state() | "principals" => named}}),
+                 key_login: fn did, _ -> {:ok, %{did: did}} end,
+                 release_root: nil
+               )
+
+      assert unpaired =~ "In: @scout.example may act"
+      assert unpaired =~ words
+      refute unpaired =~ "In: its principal has endorsed"
+    end
+
     assert_received {:key_login, @agent, key_file}
     assert key_file == AtMcp.Spaces.key_path(@agent)
     refute result.applied

@@ -1089,9 +1089,22 @@ defmodule AtMcp.AccountSetup do
     do:
       "In: @#{handle} may act, and its key signs it in. It has no principal; it can name one with name_principal."
 
-  defp in_message(handle, %{"ok" => true}),
-    do:
-      "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
+  # A principal is optional: an account whose identity names someone who
+  # hasn't endorsed it acts all the same, so who has is read from the pairs.
+  defp in_message(handle, %{"ok" => true} = answer) do
+    pairs = for %{"pair" => pair} <- List.wrap(answer["principals"]), do: pair
+
+    cond do
+      "complete" in pairs ->
+        "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
+
+      "noEndorsement" in pairs ->
+        "In: @#{handle} may act, and its key signs it in. The principal it names hasn't endorsed it, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent)."
+
+      true ->
+        "In: @#{handle} may act, and its key signs it in. Whether its principal has endorsed it couldn't be read now."
+    end
+  end
 
   defp in_message(handle, answer),
     do:

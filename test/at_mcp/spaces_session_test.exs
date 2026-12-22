@@ -11632,6 +11632,9 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert named.message =~ "endorse_agent"
       assert named.message =~ "withdraw_principal_name"
+      # A principal is optional: naming one stops nothing.
+      assert named.message =~ "it may act as before"
+      refute named.message =~ "can't act"
 
       assert_received {:agent_route, :name_principal,
                        %{"principal" => ^mira, "currentKeyProof" => proof}, "DPoP"}

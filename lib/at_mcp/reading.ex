@@ -2799,7 +2799,7 @@ defmodule AtMcp.Reading do
   # endorsed yet; said only when there are any.
   defp naming_me_line(%{"naming_me" => [_ | _] = naming}) do
     cat([
-      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; they can't act until then): ",
+      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair): ",
       join(
         for n <- naming do
           if is_binary(n["handle"]),
