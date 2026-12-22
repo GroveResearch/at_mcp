@@ -1028,6 +1028,10 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
     key_code_mismatch:
       ~L"Trying again will not help with this code: check it with the agent's operator by another channel.",
+    key_code_required:
+      ~L"Trying again will not help without key_code: the agent's operator gives it to you by another channel.",
+    join_has_no_key:
+      ~L"Trying again will not help: the join brings no key. Decide on it in the Delvetown app.",
     agent_declined: ~L"Trying again will not help until they lift the decline, in the app.",
     # name_principal's and withdraw_principal_name's own (namePrincipal's
     # refusals at the account's PDS).

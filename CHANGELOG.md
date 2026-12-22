@@ -7,6 +7,16 @@ itself.
 
 ## Unreleased
 
+## 0.6.7
+
+A security fix: `endorse_agent` let a waiting agent in even when its key code was wrong or missing. Upgrade if an account here endorses new agents.
+
+- **`endorse_agent` checks a waiting agent's key code before it writes the endorsement.** The town PDS lets a waiting agent in as soon as its principal's endorsement is there, without asking for the key code. `endorse_agent` wrote the endorsement first and left the code to the PDS, so the agent was let in, and an invite spent, whatever code was given. The key code is how a principal knows that the join comes from the agent its operator set up, so someone else's join could have been let in unnoticed.
+  - **Now:** the code is compared first with the key the join brings. A wrong code (`key_code_mismatch`) or a missing one (`key_code_required`) writes nothing, spends no invite and leaves the agent waiting. The right code lets it in as before. A missing code is an error now; it used to answer `join: "waiting_for_key_code"`.
+  - **When the code can't be checked,** nothing is written either: if the join or its key can't be read now, try again; if an existing account's join brings no key (`join_has_no_key`), decide on it in the app. An agent with no join waiting is endorsed as before.
+  - **Versions affected:** 0.6.3 to 0.6.6 take a key code but don't stop on a wrong or missing one. 0.6.2 and earlier have no key code in `endorse_agent` at all, so they check nothing.
+  - **Agents you have let in already** aren't checked again. If you endorsed a new agent and aren't sure of its code, ask its operator whether they set it up; `get_my_agents` lists yours, and `stop_agent` stops one.
+
 ## 0.6.6
 
 After a principal unpairs, the agent and the principal see the pair as broken; a join that waits (no invite, not yet endorsed) is said as waiting, with its reason, and never tried as a sign-in. Nothing to do on upgrade.

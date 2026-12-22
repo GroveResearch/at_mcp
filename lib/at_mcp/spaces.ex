@@ -10655,9 +10655,10 @@ defmodule AtMcp.Spaces do
   identity that can't be read now is said so, and nothing is written.
 
   A new agent whose join waits for this account (`pendingApproval`) is
-  then let in with `key_code`, its login key's code from its operator
-  (`acceptRequest`, `let_in/4`); without it, the result says the join
-  still waits (`join: "waiting_for_key_code"`).
+  let in only with `key_code`, its login key's code from its operator, and
+  the code is compared before the endorsement is written
+  (`endorse_check/3`): a wrong or missing code writes nothing, and the join
+  still waits.
   """
   def endorse_agent(session, agent, key_code \\ nil) do
     with {:ok, checked} <- endorse_check(session, agent, key_code),
@@ -10665,9 +10666,11 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  The checks `endorse_agent/2` makes before it writes, on their own:
+  The checks `endorse_agent/3` makes before it writes, on their own:
   `%{agent: did, handle: handle}` (the handle only where it resolves back to
-  the DID), or why it isn't endorsed. `AtMcp.Effects` runs them before
+  the DID), or why it isn't endorsed. A join that waits is one of them: it
+  needs the key code of the key it brings, compared here, because the
+  endorsement alone may let the agent in. `AtMcp.Effects` runs them before
   the write is dispatched, so an identity that can't be read now is said as
   retryable with nothing sent, not as a write whose outcome is unknown.
   """
@@ -10677,33 +10680,89 @@ defmodule AtMcp.Spaces do
          :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
          {:ok, handle} <- claims_agent_of(session, agent),
-         do:
-           {:ok,
-            %{
-              agent: agent,
-              handle: handle,
-              key_code: key_code,
-              join_before: join_before(session, agent)
-            }}
+         {:ok, join_before} <- join_checked(session, agent, key_code),
+         do: {:ok, %{agent: agent, handle: handle, key_code: key_code, join_before: join_before}}
   end
 
-  # Where the agent's join stood before this account's endorsement, so a
-  # join the PDS completes on reading it afterwards (its completer runs on
-  # getJoinStatus) is said as let in, not as no join (at_mcp#595). Unknown
-  # (nil) where it couldn't be read: nothing is refused for that.
-  defp join_before(session, agent) do
+  # Where the agent's join stands before this account's endorsement, and
+  # whether the endorsement may be written. The PDS may let a waiting agent
+  # in on the endorsement alone, without asking for its key code (one agent
+  # check), so a join that waits passes only with the code of the key it
+  # brings. A join that can't be read, or whose key the PDS doesn't show,
+  # can't be checked, so nothing is written for it either. The status is
+  # kept, so a join the PDS completes on reading the endorsement is said as
+  # let in, not as no join (at_mcp#595).
+  defp join_checked(session, agent, key_code) do
     case pending_join(session, agent) do
-      {:ok, status} -> status
-      _ -> nil
+      {:ok, %{status: "pendingApproval"} = join} ->
+        with :ok <- join_code_matches(agent, join, key_code), do: {:ok, "pendingApproval"}
+
+      {:ok, %{status: status}} ->
+        {:ok, status}
+
+      {:error, %Failure{} = f} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :join_unavailable,
+           message:
+             "Whether #{agent} is a new agent whose join waits for you couldn't be read now (#{failure_text(f)}), so nothing was written, and trying again is safe."
+         )}
     end
+  end
+
+  # An existing account's join, or one from another PDS, may bring no key:
+  # there is no code for it, now or later.
+  defp join_code_matches(agent, %{login_key: nil, origin: origin}, _key_code)
+       when origin in ["existing", "relayed"],
+       do:
+         {:error,
+          Failure.new(:refused,
+            detail: :join_has_no_key,
+            message:
+              "#{agent}'s join waits for you, but it brings no login key, so there is no key code to check it by, and nothing was written. Look at it on your Agents page in Delvetown."
+          )}
+
+  defp join_code_matches(agent, %{login_key: nil}, _key_code),
+    do:
+      {:error,
+       Failure.new(:indeterminate,
+         detail: :join_unavailable,
+         message:
+           "#{agent}'s join waits for you, but its PDS didn't show the key it brings, so its key code can't be checked: nothing was written, and trying again is safe."
+       )}
+
+  defp join_code_matches(agent, _join, nil),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :key_code_required,
+         message:
+           "Not endorsed, and nothing was written: #{agent} is a new agent whose join waits for its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code."
+       )}
+
+  # The code this account was given is compared, and the right one is never
+  # said: it has to come from the agent's operator.
+  defp join_code_matches(agent, %{login_key: key}, key_code) do
+    if AtMcp.Pairing.join_code(agent, key) == key_code,
+      do: :ok,
+      else:
+        {:error,
+         Failure.new(:refused,
+           detail: :key_code_mismatch,
+           message:
+             "Not endorsed, and nothing was written: the key code you gave isn't the code of the key #{agent}'s join brings, so it still waits. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up."
+         )}
   end
 
   # The key code of the agent's login key (XXXX-XXXX, `AtMcp.Pairing`), as
   # its operator gave it to this account some other way than the request:
-  # case, spaces and dashes don't matter. Never worked out here from the
-  # key the join shows (`getJoinStatus` shows it to anyone): the PDS
-  # compares the code with the key the join brings (`fingerprint`), and
-  # that comparison is the out-of-band check.
+  # case, spaces and dashes don't matter. `join_code_matches/3` works out
+  # the code of the key the join shows and compares it with this one,
+  # because the PDS may let the agent in on the endorsement before it is
+  # ever sent the code. Anyone can work that code out (`getJoinStatus` shows
+  # the key to anyone), so a match only means something when the code given
+  # came from the operator: the expected one is never put in an answer, an
+  # error or a log.
   defp key_code_arg(nil), do: {:ok, nil}
 
   defp key_code_arg(code) when is_binary(code) do
@@ -10818,8 +10877,8 @@ defmodule AtMcp.Spaces do
   end
 
   @doc """
-  The endorsement itself, for an agent `endorse_check/2` passed, or one
-  this account has just made or taken on, whose identity names it already.
+  The endorsement itself, only for what `endorse_check/3` passed: it may let
+  a waiting agent in by itself, so nothing else writes one.
   """
   def write_endorsement(session, %{agent: agent, handle: handle} = checked) do
     key_code = checked[:key_code]
@@ -10834,9 +10893,6 @@ defmodule AtMcp.Spaces do
       |> then(&let_in(session, &1, key_code, before, checked[:join_before]))
     end
   end
-
-  def write_endorsement(session, agent) when is_binary(agent),
-    do: begin_endorsement(session, agent)
 
   defp begin_endorsement(session, agent) do
     with {:ok, agent} <- {:ok, agent} do
@@ -11062,11 +11118,12 @@ defmodule AtMcp.Spaces do
   # --- letting a waiting agent in ---
 
   # A new agent that named this account at signup waits, deactivated
-  # (`pendingApproval`), until its principal accepts its join: on the
-  # town PDS the endorsement alone doesn't let it in, `acceptRequest`
-  # does, with the key code of the login key the join brings
-  # (`fingerprint`). So after the endorsement, a join that waits here is
-  # accepted when the key code was given, and said plainly when it wasn't.
+  # (`pendingApproval`), until its principal accepts its join. With the
+  # town PDS's one agent check on, the endorsement alone lets it in; without
+  # it, `acceptRequest` does, with the key code of the login key the join
+  # brings (`fingerprint`). `endorse_check/3` has compared the code by now.
+  # So after the endorsement, a join that still waits here is accepted with
+  # it; one with no code began waiting since that check, and is said so.
   # An agent with no join waiting (active, or not on this PDS) needs
   # nothing more. acceptRequest is signed for once with the account's
   # login key (`@once_methods`): no session holds it.
@@ -11077,7 +11134,7 @@ defmodule AtMcp.Spaces do
   defp let_in(session, written, key_code, before, join_before) do
     agent = written.agent
 
-    case pending_join(session, agent) do
+    case join_status(session, agent) do
       {:ok, "pendingApproval"} when is_nil(key_code) ->
         {:ok,
          Map.merge(written, %{
@@ -11126,18 +11183,40 @@ defmodule AtMcp.Spaces do
   # (`blocked`) isn't read here: the PDS shows it only to a session holding
   # getJoinStatus by name, which at_mcp doesn't ask for; acceptRequest's
   # NoInviteAvailable says it instead.
+  # `login_key` and `origin` come with a join that waits. A network or a PDS
+  # without this route takes no joins. A status not known here isn't a no.
+  @join_statuses ~w(pendingApproval lapsed active accepted)
+
   defp pending_join(session, agent) do
-    with {:ok, names} <- names() do
+    none = {:ok, %{status: "none", login_key: nil, origin: nil}}
+
+    with %{agent: _} = names <- AtMcp.Network.spaces() do
       url = AtMcp.ATProto.base_url(session) <> "/#{names.agent}.getJoinStatus"
 
       case http(:get, url, nil, %{did: agent}) do
-        {:ok, %{"status" => status}} when is_binary(status) -> {:ok, status}
-        {:ok, _} -> {:error, Failure.new(:indeterminate, message: "its answer had no status")}
-        {:error, %Failure{detail: "AccountNotFound"}} -> {:ok, "none"}
-        {:error, f} -> {:error, to_failure(f)}
+        {:ok, %{"status" => status} = answer} when status in @join_statuses ->
+          {:ok,
+           %{status: status, login_key: did_key(answer["loginKey"]), origin: answer["origin"]}}
+
+        {:ok, _} ->
+          {:error, Failure.new(:indeterminate, message: "its answer had no status at_mcp knows")}
+
+        {:error, %Failure{detail: d}} when d in ["AccountNotFound", "MethodNotImplemented"] ->
+          none
+
+        {:error, f} ->
+          {:error, to_failure(f)}
       end
+    else
+      nil -> none
     end
   end
+
+  defp did_key("did:key:" <> _ = key), do: key
+  defp did_key(_), do: nil
+
+  defp join_status(session, agent),
+    do: with({:ok, %{status: status}} <- pending_join(session, agent), do: {:ok, status})
 
   defp accept_join(session, written, key_code, before) do
     agent = written.agent
@@ -11168,12 +11247,13 @@ defmodule AtMcp.Spaces do
                "Endorsed, but not let in yet: you have no Town invite left, and letting a new agent in spends one, so #{agent}'s join still waits. Your endorsement is kept. Once you have an invite (get_invite_codes), its PDS lets it in at its next look, before its wait lapses; endorse_agent again with key_code does it at once."
            })}
 
-        # A code that doesn't match may mean the join isn't from the agent
-        # its operator set up: the endorsement this call wrote goes, so the
-        # pair isn't left half made for whoever brought that join. Only one
-        # read as missing before the write is this call's: a read that
-        # failed (unavailable, proof_invalid, …) may hide one that was there,
-        # and that one is kept (review of at_mcp#593).
+        # The code matched before the write, so the join's key changed since
+        # (an existing account's join can bring another), and it may not be
+        # from the agent its operator set up: the endorsement this call wrote
+        # goes, so the pair isn't left half made for whoever brought that
+        # join. Only one read as missing before the write is this call's: a
+        # read that failed (unavailable, proof_invalid, …) may hide one that
+        # was there, and that one is kept (review of at_mcp#593).
         {:error, %Failure{detail: "FingerprintMismatch"} = f} ->
           undone =
             if before == "not_endorsed",

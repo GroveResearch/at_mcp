@@ -19,6 +19,13 @@ defmodule AtMcp.EndorseAgentTest do
     plug(:match)
     plug(:dispatch)
 
+    # The account's PDS: no join of this agent's waits there.
+    get "/xrpc/town.delve.agent.getJoinStatus" do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(400, Jason.encode!(%{"error" => "AccountNotFound"}))
+    end
+
     get "/:did" do
       case Application.get_env(:at_mcp, :endorse_test_docs, %{})[did] do
         nil ->
@@ -115,7 +122,7 @@ defmodule AtMcp.EndorseAgentTest do
         handle: "agent.test",
         access_jwt: "app-password-jwt",
         refresh_jwt: "unused",
-        service_url: "https://pds.delve.town/xrpc"
+        service_url: ctx.plc <> "/xrpc"
       }
     }
   end
