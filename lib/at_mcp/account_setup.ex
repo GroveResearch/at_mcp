@@ -1099,7 +1099,7 @@ defmodule AtMcp.AccountSetup do
         "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
 
       "noEndorsement" in pairs ->
-        "In: @#{handle} may act, and its key signs it in. The principal it names hasn't endorsed it, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent)."
+        "In: @#{handle} may act, and its key signs it in. Its PDS sees no endorsement from the principal it names, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent). If they just did, it can take up to a minute to show: run this again then."
 
       true ->
         "In: @#{handle} may act, and its key signs it in. Whether its principal has endorsed it couldn't be read now."

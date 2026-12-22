@@ -908,7 +908,7 @@ defmodule AtMcp.JoinTest do
     # Named, but not endorsed, or not readable now: in, and never said to be
     # endorsed.
     for {pair, words} <- [
-          {"noEndorsement", "The principal it names hasn't endorsed it"},
+          {"noEndorsement", "If they just did, it can take up to a minute to show"},
           {"unknown", "couldn't be read now"}
         ] do
       named = [%{"did" => @principal, "pair" => pair, "standing" => "good"}]
