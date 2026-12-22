@@ -136,6 +136,34 @@ test("a writer's host that fails or stalls does what a first read does: fails th
   assert.deepEqual(inbox, await fresh(m, { untrusted: true, timeoutMs: 300 }))
 })
 
+// A group read has no deadline of its own, before or after this: it waits as
+// long as the connection does.
+test("a writer's host that stalls in a group read: asked for changes it is given up on and the repo downloaded; stalled altogether, the read waits and then fails, never answered from memory", async () => {
+  const { m, s } = await warm()
+  ;(s.kept as { limits: typeof KEPT }).limits = { ...KEPT, syncMs: 100 }
+  await m.write(ANA, 'a1', null)
+  const stalled = (req: Request) => new Promise<never>((_, no) => req.signal.addEventListener('abort', () => no(req.signal.reason)))
+  m.fault(ANA, (method, req) => (method === 'listRepoOps' ? stalled(req) : undefined))
+  assert.deepEqual(texts(await read(s)).sort(), ['ana three', 'ben one'])
+  assert.equal(m.count('getRepo', ANA), 1)
+
+  const again = await warm()
+  ;(again.s.kept as { limits: typeof KEPT }).limits = { ...KEPT, syncMs: 100 }
+  let cut = () => {}
+  const connection = new Promise<never>((_, no) => (cut = () => no(new TypeError('fetch failed'))))
+  again.m.fault(ANA, (method, req) => (method === 'listRepoOps' ? stalled(req) : connection))
+  let settled = false
+  const reading = read(again.s).finally(() => (settled = true))
+  reading.catch(() => {})
+  while (!again.m.count('getRepo', ANA)) await new Promise((r) => setTimeout(r, 5))
+  await new Promise((r) => setTimeout(r, 200))
+  assert.equal(settled, false)
+  cut()
+  await assert.rejects(reading)
+  again.m.fault(ANA)
+  assert.equal(texts(await read(again.s)).length, 3)
+})
+
 test('a failed first download keeps nothing, and the next read downloads it whole', async () => {
   const m = await mockSpace()
   m.allow(ME)
