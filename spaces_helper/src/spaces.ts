@@ -9,17 +9,18 @@ import {
   MemberspacePolicyManager,
   SpaceClient,
   SpaceManager,
+  SpaceRef,
   listSpaces,
   managedspace,
   memberspace,
   personalspace,
   type SpaceReader,
 } from '@atproto/lex-space'
-import { XrpcResponseError } from '@atproto/lex-client'
 import { createDidResolver, DidCacheMemory } from '@atproto-labs/did-resolver'
 import { createHash } from 'node:crypto'
 import { classify } from './classify.ts'
 import { refused } from './errors.ts'
+import { isGone, KeptRepos, KeptSpaceClient } from './kept.ts'
 import type { OAuthSessions } from './oauth.ts'
 import { FileStore } from './store.ts'
 import { spaceSchema } from './types.ts'
@@ -42,7 +43,9 @@ type SyncCopy = {
 const json = (value: unknown) => lexToJson(value as LexValue)
 
 export class Spaces {
-  #open = new Map<string, SpaceClient>()
+  #open = new Map<string, KeptSpaceClient>()
+  // What full reads keep between them (kept.ts), each open space its own.
+  readonly kept = new KeptRepos()
   // The session key (its DPoP key) each account's open spaces were opened
   // with. A space client is bound to its session's DPoP key; a new sign-in
   // makes a new key, and another process (`at_mcp-accounts login` while the
@@ -106,7 +109,7 @@ export class Spaces {
       if (!movedAnswer(err)) throw err
       const { uri } = this.#uri(did, space)
       const authority = uri.split('/')[1]
-      this.#open.delete(`${did} ${uri}`)
+      this.#close(`${did} ${uri}`)
       const before = await this.#hostOf(authority, false)
       const after = await this.#hostOf(authority, true)
       if (!after || after === before) throw err
@@ -131,11 +134,13 @@ export class Spaces {
     const known = this.#open.get(key)
     if (known) return known
     const client = await this.client(did)
-    const opened = SpaceClient.openSpace(spaceSchema(type), uri as never, {
-      agent: client.agent,
+    // Another call may have opened it meanwhile: one client, so one kept copy.
+    const meanwhile = this.#open.get(key)
+    if (meanwhile) return meanwhile
+    const opened = new KeptSpaceClient(this.kept.scope(), client.agent as never, spaceSchema(type) as never, SpaceRef.parse(uri), {
       fetch: this.config.fetch,
       didResolver: this.didResolver,
-    } as Parameters<typeof SpaceClient.openSpace>[2])
+    } as never)
     this.#open.set(key, opened)
     return opened
   }
@@ -179,8 +184,6 @@ export class Spaces {
       const manager = await SpaceManager.open(client.agent, space.uri, { policies: [MemberspacePolicyManager] })
       await manager.putMembers(all.map((m) => ({ did: m.did, read: m.read ?? true, write: m.write ?? false })) as never)
     }
-    await this.#current(did)
-    this.#open.set(`${did} ${space.uri}`, space)
     return { space: space.uri.toString(), members: all }
   }
 
@@ -303,7 +306,8 @@ export class Spaces {
   }
 
   /**
-   * Every record of every writer, verified, up to `limit`. With
+   * Every record of every writer, verified, up to `limit`. A repo read
+   * before is brought up to date rather than downloaded again (kept.ts). With
    * `untrusted` (a publicWrite space: an invite inbox, an agent inbox),
    * each writer is read on its own (`readWriters`): one whose host refuses
    * or fails is skipped and reported, never failing the read, and a read
@@ -411,7 +415,12 @@ export class Spaces {
   }
 
   forget(did: string) {
-    for (const k of [...this.#open.keys()]) if (k.startsWith(`${did} `)) this.#open.delete(k)
+    for (const k of [...this.#open.keys()]) if (k.startsWith(`${did} `)) this.#close(k)
+  }
+
+  #close(key: string) {
+    this.#open.get(key)?.close()
+    this.#open.delete(key)
   }
 }
 
@@ -516,9 +525,6 @@ export type WriterSource = {
  */
 export const UNTRUSTED_READ = { maxWriters: 50, perWriter: 5, perWriterMs: 8_000, hostLookupMs: 2_000, timeoutMs: 15_000, concurrency: 4 }
 
-// A writer lex-space's allRecords skips too: its repo holds nothing readable.
-const GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated']
-
 // Only valid records are kept, at most `perWriter` of each writer, its newest
 // by `createdAt`: a writer is anyone, and the newest writers are read first,
 // so one writer serving hundreds of records must not fill the read's `limit`
@@ -604,8 +610,7 @@ export async function readWriters(
             records.push(...valid.slice(0, perWriter))
           }
         } catch (err) {
-          const code = (err as { error?: unknown }).error
-          if (err instanceof XrpcResponseError && typeof code === 'string' && GONE.includes(code)) return
+          if (isGone(err)) return
           // The account's own repo is its own PDS's: a failure there fails
           // the read, as listWriters' does, never a silent loss of its
           // declines and codes (code review of #508).
