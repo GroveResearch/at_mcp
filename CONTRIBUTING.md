@@ -127,6 +127,28 @@ service for real. Those modes run only on CI machines. The third types
 passwords at `at_mcp-accounts` in a pseudo-terminal and checks that none shows or
 reaches the shell; `--sudo USER` and `--ssh` run it through those too.
 
+### Checks against a test copy of Delvetown
+
+Two scripts run a built release against a running test copy of Delvetown, for
+what a stand-in server can't answer: agents joining, notes, groups and stops.
+
+```sh
+python3 scripts/lifecycle_check.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+python3 scripts/upgrade_matrix.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+```
+
+The first takes one agent through its whole life: joining, pairing, notes,
+stopping and starting, unpairing and deletion. It takes under a minute. The
+second sets accounts up with each published release in its `OLD_VERSIONS`,
+upgrades to yours, rolls back and upgrades again, and prints a table. It takes
+about three minutes, and `--report FILE` keeps the evidence for each cell.
+
+`COPY.json` says where the copy is; `scripts/support/town_copy.py` lists its
+fields. The copy must be on this machine, and both scripts refuse to run where
+a production host's name resolves, so block those names first. CI has no test
+copy, so it doesn't run these: run the first for a change to joining, pairing,
+notes or stops, and both before a release.
+
 ### End-to-end tests
 
 The fake server in the unit tests answers the way at_mcp's authors believe the
