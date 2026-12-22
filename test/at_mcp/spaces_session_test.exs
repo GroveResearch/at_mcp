@@ -10222,6 +10222,11 @@ defmodule AtMcp.SpacesSessionTest do
         :down ->
           send_resp(conn, 503, "")
 
+        {status, error} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: error}))
+
         # A join that waits shows the key it brings: a test may give another
         # one, or a whole answer.
         "pendingApproval" ->
@@ -12238,7 +12243,7 @@ defmodule AtMcp.SpacesSessionTest do
         refute Enum.any?(seen, &match?({:request, :post, _, _, _}, &1))
         refute Enum.any?(seen, &match?({:agent_route, :accept, _}, &1))
         assert Application.get_env(:at_mcp, :spaces_session_test_join_status) == join
-        assert f.message =~ "nothing was written"
+        assert f.message =~ ~r/nothing was written|This call wrote nothing/
         {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
         # The right code has to come from the operator: never said.
         shown = inspect({f, said}, limit: :infinity, printable_limit: :infinity)
@@ -12250,8 +12255,12 @@ defmodule AtMcp.SpacesSessionTest do
 
       with_key = Map.put(waiting, :loginKey, key)
 
-      assert {%{kind: :refused, detail: :key_code_mismatch}, "key_code_mismatch"} =
+      assert {%{kind: :refused, detail: :key_code_mismatch, message: m}, "key_code_mismatch"} =
                refused.(with_key, [agent, "AAAA-BBBB"])
+
+      # One written earlier may be there: never said that there is none.
+      refute m =~ "Not endorsed"
+      assert m =~ "wrote earlier still counts" and m =~ "withdraw_endorsement"
 
       # The code of the key alone, or for another agent, isn't this join's.
       for other <- [
@@ -12263,7 +12272,9 @@ defmodule AtMcp.SpacesSessionTest do
       assert {%{kind: :refused, detail: :key_code_required, message: m}, "key_code_required"} =
                refused.(with_key, [agent])
 
-      assert m =~ "waits for its key code" and m =~ "Not endorsed"
+      assert m =~ "waits for its key code"
+      refute m =~ "Not endorsed"
+      assert m =~ "wrote earlier still counts" and m =~ "withdraw_endorsement"
 
       # Its key isn't shown, or isn't one; the join can't be read; a status
       # not known here: it can't be checked, so it may be tried again.
@@ -12272,6 +12283,7 @@ defmodule AtMcp.SpacesSessionTest do
             Map.put(waiting, :loginKey, "zJoinKey"),
             %{status: "pendingApproval"},
             :down,
+            {401, "AuthMissing"},
             %{},
             %{status: "waiting"}
           ],
@@ -12292,6 +12304,72 @@ defmodule AtMcp.SpacesSessionTest do
       # One that brings a key is checked as a new agent's is.
       assert {%{detail: :key_code_mismatch}, _} =
                refused.(%{with_key | origin: "existing"}, [agent, "AAAA-BBBB"])
+
+      # No join waits here, so a code can't be compared: refused, not
+      # ignored, unless this account's endorsement is proved to be there.
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      for join <- [nil, "active", "lapsed", "accepted", {501, "MethodNotImplemented"}] do
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+
+        assert {%{kind: :refused, detail: :key_code_not_checked, message: m},
+                "key_code_not_checked"} = refused.(join, [agent, code])
+
+        assert m =~ "without key_code endorses the account with no check"
+        assert m =~ if(join == "lapsed", do: "has lapsed", else: "no join from it is waiting")
+
+        # Not read, or not proved: not taken for one.
+        for unread <- [nil, "ProofInvalid", "KeyUnreadable"] do
+          write_fixture(ctx, %{verify: %{me => unread}})
+
+          assert {%{kind: :indeterminate, detail: :endorsement_unavailable}, _} =
+                   refused.(join, [agent, code])
+        end
+      end
+    end
+
+    # A retry after the agent was let in, with the code: this account's
+    # endorsement is there, so it succeeds, and says the code wasn't checked.
+    # Without a code nothing changes.
+    test "endorse_agent with no join waiting: a code passes only over an endorsement already there",
+         ctx do
+      ctx.write_accounts.(nil)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      endorse = &AtMcp.Effects.spaces(ctx.effects, :endorse_agent, &1)
+
+      for {join, said} <- [{nil, "none"}, {"active", "none"}, {"lapsed", "lapsed"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, join)
+
+        write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
+        assert {:ok, %{join: ^said, next: next}} = endorse.([agent, "AAAA-BBBB"])
+        assert next =~ "wasn't checked"
+
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+        receive_all()
+        assert {:ok, %{join: ^said} = plain} = endorse.([agent])
+        refute (plain[:next] || "") =~ "wasn't checked"
+
+        assert Enum.any?(
+                 receive_all(),
+                 &(match?({:request, :post, _, _, _}, &1) and elem(&1, 2) =~ "putRecord")
+               )
+      end
     end
 
     # On the town PDS a new agent's join waits (pendingApproval) until its
@@ -12379,8 +12457,10 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, %{join: "accepted"}} = endorse.([agent, code])
 
-      # No join waiting here: endorsed, nothing accepted, the code unused.
+      # Let in already, and asked again: nothing accepted, the code unused.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, "active")
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
       receive_all()
       assert {:ok, %{join: "none"}} = endorse.([agent, code])
       refute_received {:agent_route, :accept, _}

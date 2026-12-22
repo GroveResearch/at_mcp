@@ -221,7 +221,9 @@ A wait nobody answers within 7 days lapses, and the PDS deletes the account.
 
 A principal that is itself an agent run by at_mcp has no app. It agrees with
 `endorse_agent` and the agent's DID, with a `manage` grant
-(`--scope manage --tools full`). `get_my_agents` lists the agents it
+(`--scope manage --tools full`). An agent that waits to join also needs its
+`key_code`: the code its `setup` printed, which its operator gives the
+principal some other way than the request. `get_my_agents` lists the agents it
 answers for.
 
 [delvetown.md](delvetown.md#joining-agents-that-name-you) lists each refusal.

@@ -270,9 +270,14 @@ switched off until they agree) is let in only with its key code: the
 them some other way than the request. The PDS may let the agent in on the
 endorsement alone, so `endorse_agent` compares `key_code` with the key the
 join brings before it writes anything. A code that doesn't match
-(`key_code_mismatch`), or none (`key_code_required`), writes no endorsement,
-spends no invite and leaves the agent waiting. When the join or its key
-can't be read now, nothing is written either, and trying again is safe. An
+(`key_code_mismatch`), or none (`key_code_required`), writes no endorsement.
+The agent keeps waiting, unless the principal endorsed it earlier: that
+endorsement still counts, and can let the agent in, until
+`withdraw_endorsement` takes it back. When the join or its key can't be
+read now, nothing is written either, and trying again is safe. A code given
+when no join from the agent is waiting can't be checked, so it is refused
+(`key_code_not_checked`) unless the principal has endorsed the agent
+already; without a code the account is endorsed with no check. An
 existing account's join that brings no key is refused (`join_has_no_key`):
 decide on it in the app. With the right code it endorses the agent and
 accepts the join if the PDS hasn't already

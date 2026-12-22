@@ -10657,8 +10657,8 @@ defmodule AtMcp.Spaces do
   A new agent whose join waits for this account (`pendingApproval`) is
   let in only with `key_code`, its login key's code from its operator, and
   the code is compared before the endorsement is written
-  (`endorse_check/3`): a wrong or missing code writes nothing, and the join
-  still waits.
+  (`endorse_check/3`): a wrong or missing code writes nothing. An
+  endorsement this account wrote earlier still counts at the PDS.
   """
   def endorse_agent(session, agent, key_code \\ nil) do
     with {:ok, checked} <- endorse_check(session, agent, key_code),
@@ -10691,14 +10691,16 @@ defmodule AtMcp.Spaces do
   # brings. A join that can't be read, or whose key the PDS doesn't show,
   # can't be checked, so nothing is written for it either. The status is
   # kept, so a join the PDS completes on reading the endorsement is said as
-  # let in, not as no join (at_mcp#595).
+  # let in, not as no join (at_mcp#595). A code given where no join waits
+  # can't be compared, so it is refused rather than ignored
+  # (`uncompared_code/4`).
   defp join_checked(session, agent, key_code) do
     case pending_join(session, agent) do
       {:ok, %{status: "pendingApproval"} = join} ->
         with :ok <- join_code_matches(agent, join, key_code), do: {:ok, "pendingApproval"}
 
       {:ok, %{status: status}} ->
-        {:ok, status}
+        with :ok <- uncompared_code(session, agent, status, key_code), do: {:ok, status}
 
       {:error, %Failure{} = f} ->
         {:error,
@@ -10709,6 +10711,45 @@ defmodule AtMcp.Spaces do
          )}
     end
   end
+
+  # Whoever gives a code means it to be checked. With no join waiting here
+  # there is no key to check it by, so nothing is written, unless this
+  # account's endorsement is there already: that is a retry after the agent
+  # was let in. Only an endorsement its repository proves counts; one that
+  # can't be read isn't taken for one.
+  defp uncompared_code(_session, _agent, _status, nil), do: :ok
+
+  defp uncompared_code(session, agent, status, _key_code) do
+    case endorsement(session, Session.did(session), agent) do
+      "confirmed" ->
+        :ok
+
+      "not_endorsed" ->
+        why =
+          if status == "lapsed",
+            do: "its join has lapsed, so none is waiting here",
+            else: "no join from it is waiting here"
+
+        {:error,
+         Failure.new(:refused,
+           detail: :key_code_not_checked,
+           message:
+             "This call wrote nothing: the key code you gave for #{agent} can't be checked, because #{why}. endorse_agent without key_code endorses the account with no check of who holds its key."
+         )}
+
+      _unread ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :endorsement_unavailable,
+           message:
+             "No join from #{agent} is waiting here, so the key code you gave can't be checked, and whether this account has endorsed it already couldn't be read now: nothing was written, and trying again is safe."
+         )}
+    end
+  end
+
+  # An endorsement written before this call isn't looked for when a code is
+  # refused, but it counts at the PDS all the same.
+  @earlier_endorsement " An endorsement of it that this account wrote earlier still counts, and can still let it in, until withdraw_endorsement takes it back."
 
   # An existing account's join, or one from another PDS, may bring no key:
   # there is no code for it, now or later.
@@ -10737,7 +10778,8 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :key_code_required,
          message:
-           "Not endorsed, and nothing was written: #{agent} is a new agent whose join waits for its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code."
+           "This call wrote nothing: #{agent} is a new agent whose join waits for its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code." <>
+             @earlier_endorsement
        )}
 
   # The code this account was given is compared, and the right one is never
@@ -10750,7 +10792,8 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :key_code_mismatch,
            message:
-             "Not endorsed, and nothing was written: the key code you gave isn't the code of the key #{agent}'s join brings, so it still waits. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up."
+             "This call wrote nothing: the key code you gave isn't the code of the key #{agent}'s join brings. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up." <>
+               @earlier_endorsement
          )}
   end
 
@@ -11151,7 +11194,8 @@ defmodule AtMcp.Spaces do
          Map.merge(written, %{
            join: "lapsed",
            next:
-             "Endorsed, but #{agent}'s join waited over 7 days and has lapsed: its PDS is deleting the account. Its operator signs it up again if it still wants to join."
+             "Endorsed, but #{agent}'s join waited over 7 days and has lapsed: its PDS is deleting the account. Its operator signs it up again if it still wants to join." <>
+               if(key_code, do: " The key code you gave wasn't checked.", else: "")
          })}
 
       # Waiting before the endorsement and active after it: the PDS let it
@@ -11162,6 +11206,15 @@ defmodule AtMcp.Spaces do
            join: "accepted",
            next:
              "Let in: #{agent}'s join waited for you, and its PDS let it in on your endorsement, so you are its principal and its account is switched on. Its operator's at_mcp-accounts setup NAME --resume finishes on their side; get_my_agents lists it, and stop_agent stops it."
+         })}
+
+      # Endorsed before this call (`uncompared_code/4`).
+      {:ok, _active} when is_binary(key_code) ->
+        {:ok,
+         Map.merge(written, %{
+           join: "none",
+           next:
+             "This account had endorsed #{agent} already. No join from it is waiting here, so the key code you gave wasn't checked."
          })}
 
       {:ok, _active} ->

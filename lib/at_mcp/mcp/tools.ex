@@ -1030,6 +1030,8 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help with this code: check it with the agent's operator by another channel.",
     key_code_required:
       ~L"Trying again will not help without key_code: the agent's operator gives it to you by another channel.",
+    key_code_not_checked:
+      ~L"Trying again with this code will not help while no join from the agent is waiting here.",
     join_has_no_key:
       ~L"Trying again will not help: the join brings no key. Decide on it in the Delvetown app.",
     agent_declined: ~L"Trying again will not help until they lift the decline, in the app.",
