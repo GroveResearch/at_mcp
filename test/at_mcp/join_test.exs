@@ -1,8 +1,9 @@
 defmodule AtMcp.JoinTest do
   @moduledoc """
   An agent joining by naming its principal (`AtMcp.Join`, `at_mcp-accounts
-  setup NAME --principal HANDLE`, `--resume`, `--cancel`): the signup's body
-  and proof, every named refusal, codes refused, the account saved with
+  setup NAME --principal HANDLE`, `--resume`, `--cancel`), or with a Town
+  invite and no principal (`--code`, `--code-stdin`): the signup's body and
+  proof, every named refusal, the invite never said, the account saved with
   nothing kept about the wait, and `--resume` / `--cancel` asking the PDS
   (getAgentState by keyProof) each time. The helper, the PDS's reads and
   the signup's POST are functions here.
@@ -185,7 +186,7 @@ defmodule AtMcp.JoinTest do
 
   # --- the signup ---
 
-  test "signup sends the handle, the key and its proof bound to the principal, and the terms signature; never a code" do
+  test "signup sends the handle, the key and its proof bound to the principal, and the terms signature" do
     assert {:ok, joined} = signup(%{}, fakes())
 
     assert joined == %{
@@ -223,12 +224,62 @@ defmodule AtMcp.JoinTest do
              "tosSignature" => "tos-sig"
            }
 
-    # A code given anyway is never sent: the one join has none.
+    # A PDS that serves no terms: signed up without a signature.
     drain()
-    assert {:ok, _} = signup(%{code: "ABCD-1234-WXYZ"}, fakes(terms: false))
+    assert {:ok, _} = signup(%{}, fakes(terms: false))
     assert {:posted, _, body} = Enum.find(drain(), &match?({:posted, _, _}, &1))
     refute Map.has_key?(body, "code")
     refute Map.has_key?(body, "tosSignature")
+  end
+
+  @invite "delve-town-abcde-fghij"
+
+  defp active_answer,
+    do: %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-22T23:00:00Z"}
+
+  test "signup with an invite sends it with a proof bound to its hash, and names no principal anywhere" do
+    assert {:ok, %{did: @agent, principal: nil, status: "active"}} =
+             signup(%{principal: nil, code: @invite}, fakes(answer: {:ok, active_answer()}))
+
+    msgs = drain()
+    assert {:proved, proof} = Enum.find(msgs, &match?({:proved, _}, &1))
+
+    # The PDS's own hash: upper case, without dashes and spaces.
+    assert proof.codeHash ==
+             Base.url_encode64(:crypto.hash(:sha256, "DELVETOWNABCDEFGHIJ"), padding: false)
+
+    refute Map.has_key?(proof, :principal)
+
+    assert {:posted, _, body} = Enum.find(msgs, &match?({:posted, _, _}, &1))
+
+    assert body == %{
+             "handle" => "scout.example",
+             "loginKey" => @did_key,
+             "loginKeyProof" => "proof-jwt",
+             "code" => @invite,
+             "tosSignature" => "tos-sig"
+           }
+
+    # Both: refused before a key is made or anything is sent.
+    assert {:error, %Failure{detail: :code_and_principal}} = signup(%{code: @invite}, fakes())
+    refute Enum.any?(drain(), &match?({t, _} when t in [:generated, :proved], &1))
+  end
+
+  test "an invite the PDS refuses is said in plain words, and never repeated" do
+    for {error, detail} <- [
+          {"InvalidCode", :invalid_code},
+          {"InviteRequired", :invite_required},
+          {"SomethingNew", "SomethingNew"}
+        ] do
+      answer =
+        {:error, {:http, 400, %{"error" => error, "message" => "no good: #{@invite}"}}}
+
+      assert {:error, %Failure{kind: :refused, detail: ^detail, message: m}} =
+               signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+
+      assert m =~ "Nothing was made", error
+      refute m =~ @invite, error
+    end
   end
 
   test "a signup without a principal is refused before anything is made or sent" do
@@ -314,31 +365,147 @@ defmodule AtMcp.JoinTest do
 
   # --- the command ---
 
-  test "setup with --code or --code-stdin is refused: codes are gone; bare setup says --principal",
+  defp invite_args(path, extra),
+    do: ["--file", path, "setup", "scout", "--service", @service] ++ extra
+
+  test "setup with an invite, on the command line or on stdin, saves an agent that is in with no principal, and says so",
        %{path: path} do
-    for extra <- [["--code", "ABCD-EFGH-JKMN"], ["--code-stdin"]] do
-      assert {:error, {:join_code_retired, "scout"} = reason} =
-               AtMcp.AccountSetup.execute(setup_args(path, extra),
-                 pairing: fakes(),
-                 code: fn -> "ABCD-EFGH-JKMN\n" end,
+    for {extra, stdin} <- [
+          {["--code", @invite], fn -> flunk("stdin read") end},
+          {["--code-stdin"], fn -> "  #{@invite}\n" end}
+        ] do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(invite_args(path, extra),
+                 pairing: fakes(answer: {:ok, active_answer()}),
+                 code: stdin,
                  release_root: nil
                )
 
-      assert AtMcp.AccountSetup.said(reason) =~ "setup scout --principal HANDLE"
+      key_file = AtMcp.Spaces.key_path(@agent)
+      assert result.status == "active"
+      assert result.principal == nil
+      assert result.message =~ "@scout.example is in, and may act now. It has no principal"
+      assert result.message =~ "name_principal"
+      assert result.message =~ "keep a copy of #{key_file}"
+      refute result.message =~ "Waiting"
+      refute result.next =~ "Waiting"
+      refute result.next =~ "--resume"
+      assert is_map(result.mcp)
+
+      # The invite is in no output and no file.
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ @invite
+      refute File.read!(path) =~ @invite
+
+      for f <- Path.wildcard(Path.join(Path.dirname(path), "**/*")),
+          File.regular?(f),
+          do: refute(File.read!(f) =~ @invite, f)
+
+      assert {:posted, _, %{"code" => @invite} = body} =
+               Enum.find(drain(), &match?({:posted, _, _}, &1))
+
+      refute Map.has_key?(body, "principal")
+      assert {:ok, [%{"id" => "scout", "key_file" => ^key_file}]} = AtMcp.AccountConfig.load(path)
+
+      {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+      File.rm(key_file)
     end
+  end
 
-    assert {:error, {:principal_missing, "scout"} = reason} =
-             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--service", @service],
-               pairing: fakes(),
-               release_root: nil
-             )
+  test "setup refuses what no PDS would take, before a key is made or anything is sent", %{
+    path: path
+  } do
+    boss = ["--principal", "boss.example"]
 
-    assert AtMcp.AccountSetup.said(reason) =~ "at_mcp-accounts setup scout --principal HANDLE"
-    refute AtMcp.AccountSetup.said(reason) =~ "--code"
+    for {extra, stdin, reason, words} <- [
+          {[], "", {:principal_missing, "scout"}, "setup scout --principal HANDLE"},
+          {["--code", @invite | boss], "", {:code_and_principal, "scout"}, "not both"},
+          {["--code", @invite, "--code-stdin"], @invite, :code_given_twice, "not both"},
+          {["--code", @invite, "--note", "hi"], "", :note_without_principal, "--note"},
+          {["--code", " "], "", :code_empty, "no invite was given"},
+          {["--code-stdin"], "\n", :code_empty, "no invite was given"},
+          # The old "Create an agent" codes, however they are typed.
+          {["--code", "ABCD-EFGH-JKMN"], "", {:old_agent_code, "scout"}, "no longer work"},
+          {["--code", "abcdefghjkmn" | boss], "", {:old_agent_code, "scout"}, "no longer work"},
+          {["--code-stdin"], "ABCD-EFGH-JKMN for @mira.delve.town\n", {:old_agent_code, "scout"},
+           "Create an agent"}
+        ] do
+      assert {:error, ^reason} =
+               AtMcp.AccountSetup.execute(invite_args(path, extra),
+                 pairing: fakes(),
+                 code: fn -> stdin end,
+                 release_root: nil
+               )
+
+      said = AtMcp.AccountSetup.said(reason)
+      assert said =~ words
+      assert said =~ ~r/Nothing was made/, inspect(reason)
+      refute said =~ @invite
+    end
 
     seen = drain()
     refute Enum.any?(seen, &match?({:posted, _, _}, &1))
     refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
+  test "--resume of an agent in with no principal signs it in; one whose join waits still waits",
+       %{
+         path: path
+       } do
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(invite_args(path, ["--code", @invite]),
+               pairing: fakes(answer: {:ok, active_answer()}),
+               release_root: nil
+             )
+
+    # What the PDS answers for both: not counted as an agent, nothing refused.
+    state = %{active_state() | "agent" => false, "principals" => []}
+
+    resume = fn status ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--resume"],
+        pairing: fakes(state: {:ok, state}, join_status: status),
+        key_login: fn _, _ -> {:ok, %{did: @agent, handle: "scout.example"}} end,
+        release_root: nil
+      )
+    end
+
+    assert {:ok, %{status: "active", principals: [], message: m}} =
+             resume.({:ok, %{"status" => "active"}})
+
+    assert m =~ "It has no principal"
+    refute m =~ "endorsed"
+
+    for status <- [{:ok, %{"status" => "pendingApproval"}}, {:error, :timeout}],
+        do: assert({:ok, %{status: "waiting"}} = resume.(status))
+  end
+
+  test "a signup with an invite whose answer was lost is retried with the same key; another invite may follow a refused one",
+       %{path: path} do
+    setup = fn extra, answer ->
+      AtMcp.AccountSetup.execute(invite_args(path, extra),
+        pairing: fakes(answer: answer),
+        release_root: nil
+      )
+    end
+
+    refused = {:error, {:http, 400, %{"error" => "InvalidCode"}}}
+    assert {:error, %Failure{detail: :invalid_code}} = setup.(["--code", "town-typo-x"], refused)
+    pending_key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    assert File.exists?(pending_key)
+    refute File.read!(pending_key <> ".for") =~ "town-typo-x"
+
+    assert {:error, %Failure{kind: :indeterminate}} =
+             setup.(["--code", @invite], {:error, :timeout})
+
+    # Asked another way with that key: refused, saying how to start over.
+    assert {:error, {:join_retry_differs, "scout", _} = reason} =
+             setup.(["--principal", "boss.example"], {:ok, ok_answer()})
+
+    assert AtMcp.AccountSetup.said(reason) =~ "asked for an invite and no principal"
+    drain()
+
+    assert {:ok, %{status: "active"}} = setup.(["--code", @invite], {:ok, active_answer()})
+    refute Enum.any?(drain(), &match?({:generated, _}, &1))
+    refute File.exists?(pending_key)
   end
 
   test "setup --note sends a few words for the principal; a longer one is refused before anything is made",

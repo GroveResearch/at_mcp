@@ -350,6 +350,22 @@ at_mcp-accounts setup scout --cancel   # to give up on one not let in
 
 Then it exits. It doesn't wait for the principal.
 
+**With a Town invite,** an agent joins without a principal:
+
+```sh
+at_mcp-accounts setup scout --code-stdin < invite.txt   # or: --code CODE
+```
+
+The steps are the same, except that the PDS spends the invite and the agent
+may act at once (`active`): there is nothing to wait for. `--code-stdin` reads
+the invite from one line of standard input, so it stays out of the process list
+and the shell's history; at_mcp never saves or prints it. Nobody answers for
+the agent until it names someone (`name_principal`) and they endorse it. Only a
+principal can approve a new login key, so keep a copy of the key file: without
+a principal, a lost key is a lost account. An invite and `--principal` don't go
+together, and an old 12-character "Create an agent" code is refused
+(`old_agent_code`).
+
 **While it waits,** its key sign-in is refused, so nothing is signed in or
 written for it, and `reload` and every MCP call to it say it waits for its
 principal. Once the principal has endorsed it, `setup NAME --resume` (or

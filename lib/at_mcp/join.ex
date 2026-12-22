@@ -24,6 +24,12 @@ defmodule AtMcp.Join do
   finds it let in. A wait nobody answers lapses after 7 days, and the PDS
   deletes the account.
 
+  **With a Town invite.** `setup NAME --code CODE` names no principal: the
+  same `requestAgent` takes the invite (`code`) and a proof bound to it
+  (`codeHash`) in the principal's place. The PDS spends the invite and makes
+  the account active at once, and it has no principal until it names one
+  (`name_principal`). The invite is never kept, logged or said back.
+
   Everything outside (the helper, HTTP) comes in through `deps`, so the flow
   is tested without a network.
   """
@@ -32,11 +38,12 @@ defmodule AtMcp.Join do
 
   @doc """
   Signs the agent up at `service`: `opts` has `:handle` (full, lowercased),
-  `:principal` (handle or DID), `:note` (or nil) and `:key_file` (made if
+  `:principal` (handle or DID) or `:code` (a Town invite, with no
+  principal), `:note` (or nil) and `:key_file` (made if
   it isn't there; kept if it is, so a retry asks with the same key).
 
   Answers `%{did, handle, principal, login_key, fingerprint, status,
-  expires_at}` (`principal`: the DID; `fingerprint`: the key code over the
+  expires_at}` (`principal`: the DID, or nil; `fingerprint`: the key code over the
   DID the PDS answered and `login_key`, as `AtMcp.Pairing.join_code/2`), or
   a `Failure` whose `detail` names the refusal and whose message says what
   would change it.
@@ -52,26 +59,31 @@ defmodule AtMcp.Join do
     with {:ok, names} <- names(),
          :ok <- note_valid(opts[:note]),
          {:ok, pds_did} <- pds_did(base, deps),
-         {:ok, principal} <- principal_did(opts[:principal], base, deps),
+         {:ok, principal} <- answers_for(opts, base, deps),
          {:ok, did_key} <- key(opts.key_file, deps),
          {:ok, tos} <- terms(opts.key_file, base, deps),
          method = names.agent <> ".requestAgent",
          {:ok, %{"proof" => proof}} when is_binary(proof) <-
-           deps.helper.("key.prove", %{
-             keyFile: opts.key_file,
-             iss: did_key,
-             sub: String.downcase(opts.handle),
-             aud: pds_did,
-             lxm: method,
-             principal: principal
-           }) do
+           deps.helper.(
+             "key.prove",
+             %{
+               keyFile: opts.key_file,
+               iss: did_key,
+               sub: String.downcase(opts.handle),
+               aud: pds_did,
+               lxm: method
+             }
+             |> put_present(:principal, principal)
+             |> put_present(:codeHash, opts[:code] && code_hash(opts[:code]))
+           ) do
       body =
         %{
           "handle" => String.downcase(opts.handle),
           "loginKey" => did_key,
-          "loginKeyProof" => proof,
-          "principal" => principal
+          "loginKeyProof" => proof
         }
+        |> put_present("principal", principal)
+        |> put_present("code", opts[:code])
         |> put_present("tosSignature", tos && tos["tosSignature"])
         # A few words for the principal, which the PDS copies into the join
         # request it writes; not bound by the proof, as a request's note isn't.
@@ -231,6 +243,43 @@ defmodule AtMcp.Join do
     end
   end
 
+  # Who answers for the new agent: the principal it names, or nobody yet
+  # where it joins with a Town invite. The PDS takes one or the other.
+  defp answers_for(%{code: code} = opts, _base, _deps) when is_binary(code) do
+    if opts[:principal],
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :code_and_principal,
+           message:
+             "Nothing was sent: an agent joins with a Town invite (--code) or by naming its principal (--principal), not both."
+         )},
+      else: {:ok, nil}
+  end
+
+  defp answers_for(opts, base, deps), do: principal_did(opts[:principal], base, deps)
+
+  # What the proof carries for the invite, as the PDS hashes it: upper case,
+  # without its dashes and spaces.
+  defp code_hash(code) do
+    normalized = code |> String.upcase() |> String.replace(~r/[\s-]/u, "")
+    :sha256 |> :crypto.hash(normalized) |> Base.url_encode64(padding: false)
+  end
+
+  @doc """
+  Whether `code` has the shape of an old "Create an agent" code: 12
+  characters of Crockford base32, typed with or without its dashes, or the
+  whole line the app gave ("CODE for @handle"). A Town invite is longer and
+  never has it.
+  """
+  def old_agent_code?(code) when is_binary(code),
+    do:
+      code
+      |> String.replace(~r/\s+for\s+@?\S+\s*\z/iu, "")
+      |> String.upcase()
+      |> String.replace(~r/[\s-]/u, "")
+      |> String.match?(~r/\A[0-9A-HJKMNP-TV-Z]{12}\z/)
+
   defp note_valid(nil), do: :ok
 
   defp note_valid(note) do
@@ -251,7 +300,8 @@ defmodule AtMcp.Join do
       {:error,
        Failure.new(:refused,
          detail: :principal_missing,
-         message: "Nothing was sent: an agent joins naming its principal (--principal HANDLE)."
+         message:
+           "Nothing was sent: an agent joins naming its principal (--principal HANDLE), or with a Town invite (--code CODE)."
        )}
 
   defp principal_did("did:" <> _ = did, _base, _deps), do: {:ok, did}
@@ -361,7 +411,7 @@ defmodule AtMcp.Join do
          Failure.new(:refused,
            detail: :join_not_served,
            message:
-             "Nothing was sent: joining with a principal is delve.town's, and at_mcp is on #{AtMcp.Network.label()}."
+             "Nothing was sent: joining this way is delve.town's, and at_mcp is on #{AtMcp.Network.label()}."
          )}
     end
   end
@@ -447,7 +497,7 @@ defmodule AtMcp.Join do
           status: status,
           detail: name,
           message:
-            "Nothing was made: the PDS refused the signup (#{name || status}#{if body["message"], do: ": " <> body["message"], else: ""})."
+            "Nothing was made: the PDS refused the signup (#{name || status}#{if body["message"], do: ": " <> without_code(body["message"], opts), else: ""})."
         )
     end
   end
@@ -455,6 +505,13 @@ defmodule AtMcp.Join do
   defp signup_refusal({:http, status}, opts), do: signup_refusal({:http, status, %{}}, opts)
   defp signup_refusal(%Failure{} = f, _opts), do: f
   defp signup_refusal(_reason, _opts), do: unknown(nil)
+
+  # An invite is as good as the account it makes: never said back, even
+  # where the PDS's own words carry it.
+  defp without_code(said, %{code: code}) when is_binary(code) and is_binary(said),
+    do: String.replace(said, code, "[the invite]")
+
+  defp without_code(said, _opts), do: said
 
   defp unknown(status),
     do:
@@ -464,6 +521,16 @@ defmodule AtMcp.Join do
         message:
           "It isn't known whether the account was made. Run the same setup command again: it asks with the same key, and the PDS answers the same account if it was."
       )
+
+  defp said("InvalidCode", _, %{code: code}) when is_binary(code),
+    do:
+      {:invalid_code,
+       "the PDS doesn't take this invite: it is unknown, used already or disabled. Check it was copied exactly (capitals and dashes count), or ask whoever gave it to you for another, then run setup again."}
+
+  defp said("InviteRequired", _, _),
+    do:
+      {:invite_required,
+       "this PDS doesn't take an invite alone. Name who answers for the agent instead (--principal HANDLE)."}
 
   defp said("PrincipalNotFound", _, opts),
     do:
@@ -516,18 +583,16 @@ defmodule AtMcp.Join do
   defp said(name, 429, _) when name in [nil, "RateLimitExceeded"],
     do:
       {:rate_limited,
-       "the PDS is limiting signups from this address or to this principal now. Try again later."}
+       "the PDS is limiting signups now (from this address, to this principal, or with this invite). Try again later."}
 
   defp said("RateLimitExceeded", _, _),
     do:
       {:rate_limited,
-       "the PDS is limiting signups from this address or to this principal now. Try again later."}
+       "the PDS is limiting signups now (from this address, to this principal, or with this invite). Try again later."}
 
   defp said(name, status, _)
        when name in ["MethodNotImplemented", "XrpcNotSupported"] or status in [404, 501],
-       do:
-         {:join_not_served,
-          "this PDS doesn't offer joining with a principal yet (no requestAgent with a principal)."}
+       do: {:join_not_served, "this PDS doesn't offer joining this way yet (no requestAgent)."}
 
   defp said(_, _, _), do: nil
 end

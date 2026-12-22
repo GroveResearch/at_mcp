@@ -701,20 +701,23 @@ defmodule AtMcp.AccountSetup do
 
   defp dispatch(_, _, _), do: {:error, :usage}
 
-  # --- joining: setup --principal, --resume, --cancel ---
+  # --- joining: setup --principal or --code, --resume, --cancel ---
 
   # The key a signup is made with, kept under NAME until the PDS has answered
   # an account for it: a retry with the same NAME asks with the same key, and
   # the PDS answers the same account (same key and handle).
   defp join_key_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "join-#{id}.json")
 
-  # What the kept key was asked for (principal and handle, as given),
+  # What the kept key was asked for (principal or an invite, and handle),
   # beside it: a retry asks with the same key, so it must ask the same; one
   # that differs is refused until --cancel discards the key.
   defp join_meta_file(id), do: join_key_file(id) <> ".for"
 
-  defp same_signup(id, principal, handle) do
-    asked = %{"principal" => principal, "handle" => handle}
+  defp same_signup(id, opts) do
+    asked = %{"principal" => opts[:principal], "handle" => opts[:handle]}
+    # That it joined with an invite, never the invite: another one may be
+    # given where the first was refused.
+    asked = if opts[:code], do: Map.put(asked, "invite", true), else: asked
     meta = join_meta_file(id)
 
     if File.exists?(join_key_file(id)) do
@@ -751,6 +754,67 @@ defmodule AtMcp.AccountSetup do
   # One signup per NAME at a time: two at once would each make a key at
   # `join-NAME.json`, and the account saved for one could hold the other's.
   defp sign_up(id, opts, dependencies) do
+    with {:ok, opts} <- code_from_stdin(opts, dependencies),
+         :ok <- joins_with(id, opts),
+         do: sign_up_alone(id, opts, dependencies)
+  end
+
+  # --code-stdin: the invite as one line of standard input, as
+  # --password-stdin reads a password, so it stays out of the process list
+  # and the shell's history.
+  defp code_from_stdin(opts, dependencies) do
+    code = if is_binary(opts[:code]), do: String.trim(opts[:code])
+
+    cond do
+      opts[:code_stdin] && code ->
+        {:error, :code_given_twice}
+
+      opts[:code_stdin] ->
+        read = Keyword.get(dependencies, :code, fn -> IO.read(:stdio, :line) end)
+
+        case read.() do
+          line when is_binary(line) ->
+            if String.trim(line) == "",
+              do: {:error, :code_empty},
+              else: {:ok, Keyword.put(opts, :code, String.trim(line))}
+
+          _ ->
+            {:error, :code_empty}
+        end
+
+      code == "" ->
+        {:error, :code_empty}
+
+      code ->
+        {:ok, Keyword.put(opts, :code, code)}
+
+      true ->
+        {:ok, opts}
+    end
+  end
+
+  # An agent joins naming its principal, or with a Town invite and no
+  # principal: the PDS takes a plain invite only alone. Checked before
+  # anything is made or sent.
+  defp joins_with(id, opts) do
+    case {opts[:code], opts[:principal]} do
+      {nil, nil} ->
+        {:error, {:principal_missing, id}}
+
+      {nil, _} ->
+        :ok
+
+      {code, principal} ->
+        cond do
+          AtMcp.Join.old_agent_code?(code) -> {:error, {:old_agent_code, id}}
+          principal -> {:error, {:code_and_principal, id}}
+          opts[:note] -> {:error, :note_without_principal}
+          true -> :ok
+        end
+    end
+  end
+
+  defp sign_up_alone(id, opts, dependencies) do
     lock = join_key_file(id) <> ".lock"
 
     case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
@@ -775,12 +839,7 @@ defmodule AtMcp.AccountSetup do
 
     with :ok <- node_ready(dependencies, :always),
          :ok <- if(opts[:force], do: {:error, :force_without_cancel}, else: :ok),
-         # Codes are gone with the one join: the agent names its principal,
-         # and the principal's endorsement is their agreement.
-         :ok <-
-           if(opts[:code] || opts[:code_stdin], do: {:error, {:join_code_retired, id}}, else: :ok),
-         principal when is_binary(principal) <-
-           opts[:principal] || {:error, {:principal_missing, id}},
+         principal = opts[:principal],
          # The connection it ends with, checked before anything is sent.
          {:ok, _} <- scope(opts),
          {:ok, _} <- format(opts),
@@ -795,7 +854,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- not_saved_yet(accounts, id),
          :ok <- name_valid(id, opts[:handle]),
          service = opts[:service] || AtMcp.Network.default_service(),
-         :ok <- same_signup(id, principal, opts[:handle]),
+         :ok <- same_signup(id, opts),
          {:ok, joined} <-
            pairing(dependencies, fn deps ->
              with {:ok, handle} <-
@@ -816,6 +875,7 @@ defmodule AtMcp.AccountSetup do
                  %{
                    handle: handle,
                    principal: principal,
+                   code: opts[:code],
                    note: opts[:note],
                    key_file: pending_key
                  },
@@ -846,6 +906,9 @@ defmodule AtMcp.AccountSetup do
       File.rm(pending_key)
       File.rm(join_meta_file(id))
 
+      # An invite someone made for an agent of theirs still waits for them.
+      who = principal || "whoever made the invite"
+
       %{
         account: public(saved),
         status: joined.status,
@@ -855,12 +918,17 @@ defmodule AtMcp.AccountSetup do
         file: path(opts),
         key_file: key_file,
         message:
-          if(joined.status == "active",
-            do: "@#{joined.handle} is in: #{principal} has endorsed it already.",
-            else:
-              "Asked #{principal} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
+          cond do
+            joined.status == "active" and is_nil(principal) ->
+              no_principal_line(joined.handle, key_file)
+
+            joined.status == "active" ->
+              "@#{joined.handle} is in: #{principal} has endorsed it already."
+
+            true ->
+              "Asked #{who} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
                 waiting_line(id, joined.expires_at, joined.fingerprint)
-          )
+          end
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
       |> Map.put(:status, joined.status)
@@ -873,7 +941,7 @@ defmodule AtMcp.AccountSetup do
           Map.put(
             result,
             :next,
-            "Waiting for #{principal}. " <>
+            "Waiting for #{who}. " <>
               if(Map.has_key?(result, :left),
                 do: AtMcp.AgentState.sentence(result.next) <> " ",
                 else:
@@ -889,6 +957,13 @@ defmodule AtMcp.AccountSetup do
       _ -> {:error, :usage}
     end
   end
+
+  # An agent that joined with a Town invite: in, and nobody answers for it.
+  # Its key is its only way in until someone does, since only a principal
+  # approves a new one.
+  defp no_principal_line(handle, key_file),
+    do:
+      "@#{handle} is in, and may act now. It has no principal: nobody answers for it. To name one later, the agent calls name_principal with their handle, and they endorse it (in the app, or with endorse_agent). Until then nobody can approve a new login key for it, so keep a copy of #{key_file} somewhere safe: if that key is lost, so is the account."
 
   # What is said while a new agent waits: until when, and the key code of
   # the login key it signed up with, which the app may ask its principal for.
@@ -929,7 +1004,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- node_ready(dependencies, :always),
          {:ok, answer} <-
            join_state(dependencies, current) |> gone_said(id, current, dependencies) do
-      if resumable?(answer) do
+      if resumable?(answer) or in_with_no_principal?(answer, current, dependencies) do
         with {:ok, _verified} <- key_login(did, current["key_file"], dependencies) do
           applied = finish_reload(dependencies, id, did)
 
@@ -993,6 +1068,26 @@ defmodule AtMcp.AccountSetup do
       not AtMcp.AgentState.enforced?(answer) and
       not Enum.any?(List.wrap(answer["refusals"]), &match?(%{"reason" => "AgentNoPrincipal"}, &1))
   end
+
+  # An agent that joined with a Town invite and names no principal: its PDS
+  # doesn't count it as an agent (`agent: false`, `ok: true`), as it doesn't
+  # one whose join waits, so where the join stands is asked. Only "active"
+  # is in; an answer that can't be read isn't.
+  defp in_with_no_principal?(
+         %{"agent" => false, "ok" => true} = answer,
+         current,
+         dependencies
+       ),
+       do:
+         not is_binary(answer["blocked"]) and
+           not AtMcp.AgentState.stopped?(answer) and
+           match?({:ok, "active"}, join_status(dependencies, current))
+
+  defp in_with_no_principal?(_answer, _current, _dependencies), do: false
+
+  defp in_message(handle, %{"agent" => false}),
+    do:
+      "In: @#{handle} may act, and its key signs it in. It has no principal; it can name one with name_principal."
 
   defp in_message(handle, %{"ok" => true}),
     do:
@@ -3412,6 +3507,11 @@ defmodule AtMcp.AccountSetup do
                  (signs the agent up with its own key, naming who answers for
                  it; saved with its wake command and connection, switched off
                  until they endorse it)
+      setup NAME (--code CODE | --code-stdin) [the same options, no --note]
+                 (signs the agent up with a Town invite and no principal: it
+                 may act at once, and can name one later; --code-stdin reads
+                 the invite from one line of standard input, so it isn't in
+                 the process list)
       setup NAME --resume    (asks its PDS whether it may act yet, and starts it)
       setup NAME --cancel    (forgets a new agent its principal hasn't endorsed)
       repair NAME --cancel [--force]   (repair is retired: this only forgets
@@ -3645,16 +3745,31 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:principal_missing, id}),
     do:
-      "setup #{id} needs who answers for the agent: at_mcp-accounts setup #{id} --principal HANDLE. Nothing was made."
+      "setup #{id} needs who answers for the agent: at_mcp-accounts setup #{id} --principal HANDLE. With a Town invite it joins without a principal: --code CODE, or --code-stdin. Nothing was made."
 
-  defp message({:join_code_retired, id}),
+  defp message({:old_agent_code, id}),
     do:
-      "Nothing was made or sent: codes and agent invites are gone. An agent names who answers for it, and they agree by endorsing it: at_mcp-accounts setup #{id} --principal HANDLE."
+      "Nothing was made or sent: this is an old \"Create an agent\" code, and those no longer work. Name the person who gave it to you instead, and they agree by endorsing the agent: at_mcp-accounts setup #{id} --principal HANDLE. Or join with a Town invite, which is longer: --code CODE."
+
+  defp message({:code_and_principal, id}),
+    do:
+      "Nothing was made or sent: an agent joins with a Town invite or by naming its principal, not both. To name who answers for it: at_mcp-accounts setup #{id} --principal HANDLE, without the invite. To join with the invite and no principal, leave --principal out; the agent can name one later (name_principal)."
+
+  defp message(:note_without_principal),
+    do:
+      "Nothing was made or sent: --note is a few words for the principal, and an agent that joins with an invite has none. Leave it out."
+
+  defp message(:code_given_twice),
+    do: "Nothing was made or sent: give the invite with --code or --code-stdin, not both."
+
+  defp message(:code_empty),
+    do:
+      "Nothing was made or sent: no invite was given. Give it after --code, or as one line of standard input with --code-stdin."
 
   defp message({:join_retry_differs, id, was}),
     do:
       "Nothing was sent: the key kept for #{id}'s unfinished signup was asked for " <>
-        "principal #{was["principal"] || "unknown"}, handle #{was["handle"] || "from NAME"}, and this run asks differently. " <>
+        "#{if was["invite"], do: "an invite and no principal", else: "principal #{was["principal"] || "unknown"}"}, handle #{was["handle"] || "from NAME"}, and this run asks differently. " <>
         "Run it again as it was first asked, or discard that key first (at_mcp-accounts setup #{id} --cancel) and sign up anew."
 
   defp message({:join_gone, id}),
