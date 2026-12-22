@@ -10222,8 +10222,21 @@ defmodule AtMcp.SpacesSessionTest do
         :down ->
           send_resp(conn, 503, "")
 
+        {status, error} ->
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{error: error, message: error}))
+
+        # A join that waits shows the key it brings: a test may give another
+        # one, or a whole answer.
+        "pendingApproval" ->
+          json(conn, %{status: "pendingApproval", origin: "signup", loginKey: "did:key:zJoinKey"})
+
+        %{} = answer ->
+          json(conn, answer)
+
         status ->
-          json(conn, %{status: status, origin: "signup"})
+          json(conn, %{status: status})
       end
     end
 
@@ -12190,12 +12203,180 @@ defmodule AtMcp.SpacesSessionTest do
       assert [_] = written.()
     end
 
+    # The PDS may let a waiting agent in on the endorsement alone (one agent
+    # check), so the key code is compared before one is written: whatever
+    # doesn't pass writes nothing, and the join still waits.
+    test "endorse_agent writes no endorsement for a waiting agent before its key code is checked",
+         ctx do
+      ctx.write_accounts.(nil)
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+      # As the PDS does with one agent check on: any endorsement lets it in.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status_after_put, "active")
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status,
+              :spaces_session_test_join_status_after_put
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      key = "did:key:zJoinKey"
+      code = AtMcp.Pairing.join_code(agent, key)
+      waiting = %{status: "pendingApproval", origin: "signup"}
+
+      refused = fn join, args ->
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, join)
+        receive_all()
+
+        assert {:error, %AtMcp.Effects.Failure{} = f} =
+                 AtMcp.Effects.spaces(ctx.effects, :endorse_agent, args)
+
+        seen = receive_all()
+        refute Enum.any?(seen, &match?({:request, :post, _, _, _}, &1))
+        refute Enum.any?(seen, &match?({:agent_route, :accept, _}, &1))
+        assert Application.get_env(:at_mcp, :spaces_session_test_join_status) == join
+        assert f.message =~ ~r/nothing was written|This call wrote nothing/
+        {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+        # The right code has to come from the operator: never said.
+        shown = inspect({f, said}, limit: :infinity, printable_limit: :infinity)
+        refute shown =~ code
+        refute shown =~ String.replace(code, "-", "")
+        refute shown =~ key
+        {f, said.structuredContent.code}
+      end
+
+      with_key = Map.put(waiting, :loginKey, key)
+
+      assert {%{kind: :refused, detail: :key_code_mismatch, message: m}, "key_code_mismatch"} =
+               refused.(with_key, [agent, "AAAA-BBBB"])
+
+      # One written earlier may be there: never said that there is none.
+      refute m =~ "Not endorsed"
+      assert m =~ "wrote earlier still counts" and m =~ "withdraw_endorsement"
+
+      # The code of the key alone, or for another agent, isn't this join's.
+      for other <- [
+            AtMcp.Pairing.fingerprint(key),
+            AtMcp.Pairing.join_code("did:plc:wrenxxxxxxxxxxxxxxxxxxxx", key)
+          ],
+          do: assert({%{detail: :key_code_mismatch}, _} = refused.(with_key, [agent, other]))
+
+      assert {%{kind: :refused, detail: :key_code_required, message: m}, "key_code_required"} =
+               refused.(with_key, [agent])
+
+      assert m =~ "waits for its key code"
+      refute m =~ "Not endorsed"
+      assert m =~ "wrote earlier still counts" and m =~ "withdraw_endorsement"
+
+      # Its key isn't shown, or isn't one; the join can't be read; a status
+      # not known here: it can't be checked, so it may be tried again.
+      for join <- [
+            waiting,
+            Map.put(waiting, :loginKey, "zJoinKey"),
+            %{status: "pendingApproval"},
+            :down,
+            {401, "AuthMissing"},
+            %{},
+            %{status: "waiting"}
+          ],
+          args <- [[agent, code], [agent]] do
+        assert {%{kind: :indeterminate, detail: :join_unavailable, message: m}, _} =
+                 refused.(join, args)
+
+        assert m =~ "trying again is safe"
+      end
+
+      # An existing account's join, or a relayed one, with no key: it never
+      # has a code.
+      for origin <- ["existing", "relayed"], args <- [[agent, code], [agent]] do
+        assert {%{kind: :refused, detail: :join_has_no_key}, "join_has_no_key"} =
+                 refused.(%{waiting | origin: origin}, args)
+      end
+
+      # One that brings a key is checked as a new agent's is.
+      assert {%{detail: :key_code_mismatch}, _} =
+               refused.(%{with_key | origin: "existing"}, [agent, "AAAA-BBBB"])
+
+      # No join waits here, so a code can't be compared: refused, not
+      # ignored, unless this account's endorsement is proved to be there.
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+
+      for join <- [nil, "active", "lapsed", "accepted", {501, "MethodNotImplemented"}] do
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+
+        assert {%{kind: :refused, detail: :key_code_not_checked, message: m},
+                "key_code_not_checked"} = refused.(join, [agent, code])
+
+        assert m =~ "without key_code endorses the account with no check"
+        assert m =~ if(join == "lapsed", do: "has lapsed", else: "no join from it is waiting")
+
+        # Not read, or not proved: not taken for one.
+        for unread <- [nil, "ProofInvalid", "KeyUnreadable"] do
+          write_fixture(ctx, %{verify: %{me => unread}})
+
+          assert {%{kind: :indeterminate, detail: :endorsement_unavailable}, _} =
+                   refused.(join, [agent, code])
+        end
+      end
+    end
+
+    # A retry after the agent was let in, with the code: this account's
+    # endorsement is there, so it succeeds, and says the code wasn't checked.
+    # Without a code nothing changes.
+    test "endorse_agent with no join waiting: a code passes only over an endorsement already there",
+         ctx do
+      ctx.write_accounts.(nil)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      endorse = &AtMcp.Effects.spaces(ctx.effects, :endorse_agent, &1)
+
+      for {join, said} <- [{nil, "none"}, {"active", "none"}, {"lapsed", "lapsed"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, join)
+
+        write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
+        assert {:ok, %{join: ^said, next: next}} = endorse.([agent, "AAAA-BBBB"])
+        assert next =~ "wasn't checked"
+
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+        receive_all()
+        assert {:ok, %{join: ^said} = plain} = endorse.([agent])
+        refute (plain[:next] || "") =~ "wasn't checked"
+
+        assert Enum.any?(
+                 receive_all(),
+                 &(match?({:request, :post, _, _, _}, &1) and elem(&1, 2) =~ "putRecord")
+               )
+      end
+    end
+
     # On the town PDS a new agent's join waits (pendingApproval) until its
     # principal accepts it with the key code of the login key the join
     # brings: endorse_agent endorses, then accepts it on a one-off sign-in
-    # with the account's key (acceptRequest is in no session's scope), and
-    # says plainly when the code wasn't given.
-    test "endorse_agent lets a waiting agent in with its key code, and says so when the code is missing",
+    # with the account's key (acceptRequest is in no session's scope).
+    test "endorse_agent lets a waiting agent in with its key code",
          ctx do
       ctx.write_accounts.(nil)
       agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
@@ -12225,13 +12406,8 @@ defmodule AtMcp.SpacesSessionTest do
       count = fn m -> Enum.count(calls(ctx.log), &(&1["method"] == m)) end
       endorse = &AtMcp.Effects.spaces(ctx.effects, :endorse_agent, &1)
 
-      # No code: endorsed, and the join said to wait for it; nothing accepted,
-      # no sign-in.
-      assert {:ok, r} = endorse.([agent])
-      assert r.join == "waiting_for_key_code"
-      assert r.next =~ "key_code" and r.next =~ "setup printed"
-      refute_received {:agent_route, :accept, _}
-      assert count.("oauth.loginOnce") == 0
+      code = AtMcp.Pairing.join_code(agent, "did:key:zJoinKey")
+      typed = code |> String.downcase() |> String.replace("-", " ")
 
       # A malformed code: refused before anything is read or written.
       assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
@@ -12239,12 +12415,11 @@ defmodule AtMcp.SpacesSessionTest do
 
       # With the code, as typed: accepted with the code normalized, on a
       # one-off sign-in asking for acceptRequest by name, ended after.
-      assert {:ok, r} = endorse.([agent, "hfp3 aydE"])
+      assert {:ok, r} = endorse.([agent, typed])
       assert r.join == "accepted"
       assert r.next =~ "--resume"
 
-      assert_received {:agent_route, :accept,
-                       %{"agent" => ^agent, "fingerprint" => "HFP3-AYDE"} = body}
+      assert_received {:agent_route, :accept, %{"agent" => ^agent, "fingerprint" => ^code} = body}
 
       assert map_size(body) == 2
       assert [once] = Enum.filter(calls(ctx.log), &(&1["method"] == "oauth.loginOnce"))
@@ -12253,7 +12428,7 @@ defmodule AtMcp.SpacesSessionTest do
       assert count.("oauth.endOnce") == 1
 
       # The PDS's named refusals, with their codes; the endorsement kept.
-      for {error, code} <- [
+      for {error, named} <- [
             {"RequestLapsed", :request_lapsed},
             {"RequestNotFound", :request_not_found},
             {"FingerprintRequired", :key_code_required},
@@ -12262,8 +12437,8 @@ defmodule AtMcp.SpacesSessionTest do
         Application.put_env(:at_mcp, :spaces_session_test_accept, [{400, error}])
         receive_all()
 
-        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^code, message: m}} =
-                 endorse.([agent, "HFP3-AYDE"])
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: ^named, message: m}} =
+                 endorse.([agent, code])
 
         assert m =~ "Endorsed, but not let in"
 
@@ -12280,12 +12455,14 @@ defmodule AtMcp.SpacesSessionTest do
         %{status: "accepted"}
       ])
 
-      assert {:ok, %{join: "accepted"}} = endorse.([agent, "HFP3-AYDE"])
+      assert {:ok, %{join: "accepted"}} = endorse.([agent, code])
 
-      # No join waiting here: endorsed, nothing accepted, the code unused.
+      # Let in already, and asked again: nothing accepted, the code unused.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, "active")
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
       receive_all()
-      assert {:ok, %{join: "none"}} = endorse.([agent, "HFP3-AYDE"])
+      assert {:ok, %{join: "none"}} = endorse.([agent, code])
       refute_received {:agent_route, :accept, _}
 
       # No Town invite left: acceptRequest's NoInviteAvailable is the
@@ -12296,25 +12473,20 @@ defmodule AtMcp.SpacesSessionTest do
       receive_all()
 
       assert {:ok, %{join: "blocked", blocked: "noInviteAvailable", next: next}} =
-               endorse.([agent, "HFP3-AYDE"])
+               endorse.([agent, code])
 
       assert next =~ "you have no Town invite left"
       assert next =~ "Your endorsement is kept"
 
       refute Enum.any?(receive_all(), &match?({:join_status_read, _, [_ | _]}, &1))
       Application.put_env(:at_mcp, :spaces_session_test_accept, [%{status: "accepted"}])
-
-      # The status can't be read now: endorsed, said as unknown, not accepted.
-      Application.put_env(:at_mcp, :spaces_session_test_join_status, :down)
-      assert {:ok, %{join: "unknown", next: next}} = endorse.([agent, "HFP3-AYDE"])
-      assert next =~ "endorse_agent again is safe"
-      refute_received {:agent_route, :accept, _}
     end
 
-    # A code that doesn't match may mean the join isn't from the agent its
-    # operator set up: the endorsement this call wrote is deleted again, and
-    # one that was there before is never taken down.
-    test "endorse_agent withdraws its own endorsement when the key code doesn't match", ctx do
+    # The code matched before the write, and the PDS says it doesn't: the
+    # join's key changed in between. The endorsement this call wrote is
+    # deleted again, and one that was there before is never taken down.
+    test "endorse_agent withdraws its own endorsement when the PDS refuses a code that matched",
+         ctx do
       ctx.write_accounts.(nil)
       agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
       Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
@@ -12336,7 +12508,8 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       me = "did:plc:oauthagentxxxxxxxxxxxxxx"
-      mismatch = fn -> AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, "HFP3-AYDE"]) end
+      code = AtMcp.Pairing.join_code(agent, "did:key:zJoinKey")
+      mismatch = fn -> AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, code]) end
 
       deleted? = fn ->
         Enum.any?(receive_all(), fn
@@ -12529,7 +12702,8 @@ defmodule AtMcp.SpacesSessionTest do
         Application.delete_env(:at_mcp, :spaces_session_test_join_status_after_put)
       end)
 
-      assert {:ok, r} = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent])
+      code = AtMcp.Pairing.join_code(agent, "did:key:zJoinKey")
+      assert {:ok, r} = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, code])
       assert r.join == "accepted"
       assert r.next =~ "let it in on your endorsement"
       refute_received {:agent_route, :accept, _}

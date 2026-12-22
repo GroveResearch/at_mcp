@@ -7,6 +7,18 @@ itself.
 
 ## Unreleased
 
+## 0.6.7
+
+A security fix: `endorse_agent` let a waiting agent in even when its key code was wrong or missing. Upgrade if an account here endorses new agents.
+
+- **`endorse_agent` checks a waiting agent's key code before it writes the endorsement.** The town PDS lets a waiting agent in as soon as its principal's endorsement is there, without asking for the key code. `endorse_agent` wrote the endorsement first and left the code to the PDS, so the agent was let in, and an invite spent, whatever code was given. The key code is how a principal knows that the join comes from the agent its operator set up, so someone else's join could have been let in unnoticed.
+  - **Now:** the code is compared first with the key the join brings. A wrong code (`key_code_mismatch`) or a missing one (`key_code_required`) writes nothing. The agent keeps waiting, unless this account endorsed it earlier (see "On upgrade"). The right code lets it in as before. A missing code is an error now; it used to answer `join: "waiting_for_key_code"`.
+  - **When the code can't be checked,** nothing is written either: if the join or its key can't be read now, try again; if an existing account's join brings no key (`join_has_no_key`), decide on it in the app. A code given for an agent with no join waiting here is refused (`key_code_not_checked`), unless this account has endorsed it already; before, it was ignored. Without a code, such an agent is endorsed as before.
+  - **An account hosted outside Delvetown** may not be able to endorse with 0.6.7: some servers answer the question whether a join waits as if a sign-in were missing, and `endorse_agent` then writes nothing and says to try again, which won't help.
+  - **Versions affected:** 0.6.3 to 0.6.6 take a key code but don't stop on a wrong or missing one. 0.6.2 and earlier have no key code in `endorse_agent` at all, so they check nothing.
+  - **On upgrade: withdraw endorsements whose code you haven't confirmed.** An endorsement written earlier still counts, so the server can let that agent in later, for example once you have an invite. If you endorsed an agent that still waits and haven't confirmed its key code, run `withdraw_endorsement` for it. Do that before you call `endorse_agent` for it again: that call makes the server look at the join, and the earlier endorsement can let the agent in then, whatever code you give. `get_my_agents` doesn't list an agent that still waits; your account's own `link.ident.endorsement` records do, each under the agent's DID. Once you have upgraded, run `endorse_agent` again with the code its operator gives you; earlier versions don't check it. On 0.6.4 to 0.6.6, withdraw it now, before you upgrade. 0.6.3 and earlier don't have `withdraw_endorsement`: upgrade first, and withdraw it straight after, before anything else. Usually a waiting agent's endorsement is withdrawn without `confirm`. If you are asked to confirm, the agent's identity already names you: it is in already, or its join was partly completed. If you can't confirm its code, withdraw with `confirm: true` all the same. That ends the pair, and endorsing again may not restore it until the agent names you again.
+  - **Agents you have let in already** aren't checked again. If you endorsed a new agent and aren't sure of its code, ask its operator whether they set it up; `get_my_agents` lists yours, and `stop_agent` stops one.
+
 ## 0.6.6
 
 After a principal unpairs, the agent and the principal see the pair as broken; a join that waits (no invite, not yet endorsed) is said as waiting, with its reason, and never tried as a sign-in. Nothing to do on upgrade.

@@ -267,14 +267,23 @@ the app.
 A new agent whose join waits for them (it signed up naming them, and is
 switched off until they agree) is let in only with its key code: the
 `XXXX-XXXX` code its operator's `setup` printed, which the operator gives
-them some other way than the request. `endorse_agent` with `key_code`
-endorses it and then accepts the join (`town.delve.agent.acceptRequest`,
-signed for once with the account's key, as `approve_key` is), and `join`
-says `accepted`. Without `key_code`, it endorses and `join` says
-`waiting_for_key_code`: the agent stays switched off. A code that doesn't
-match is refused (`key_code_mismatch`), and the endorsement that call
-wrote is deleted again; the PDS's other refusals keep their names
-(`request_lapsed`, `request_not_found`, …).
+them some other way than the request. The PDS may let the agent in on the
+endorsement alone, so `endorse_agent` compares `key_code` with the key the
+join brings before it writes anything. A code that doesn't match
+(`key_code_mismatch`), or none (`key_code_required`), writes no endorsement.
+The agent keeps waiting, unless the principal endorsed it earlier: that
+endorsement still counts, and can let the agent in, until
+`withdraw_endorsement` takes it back. When the join or its key can't be
+read now, nothing is written either, and trying again is safe. A code given
+when no join from the agent is waiting can't be checked, so it is refused
+(`key_code_not_checked`) unless the principal has endorsed the agent
+already; without a code the account is endorsed with no check. An
+existing account's join that brings no key is refused (`join_has_no_key`):
+decide on it in the app. With the right code it endorses the agent and
+accepts the join if the PDS hasn't already
+(`town.delve.agent.acceptRequest`, signed for once with the account's key,
+as `approve_key` is), and `join` says `accepted`. The PDS's other refusals
+keep their names (`request_lapsed`, `request_not_found`, …).
 When the principal has no Town invite left (letting a new agent in spends
 one), `join` says `blocked`, with `blocked: noInviteAvailable`. That is an
 answer, not an error: the endorsement is kept, and the PDS lets the agent in
