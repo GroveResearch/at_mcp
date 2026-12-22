@@ -1821,15 +1821,8 @@ defmodule AtMcp.Reading do
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
 
-  # The groups a stopped, deleted or handed-off agent was the only admin
-  # of, and what was done about it.
-  # Deleted under the PDS's own check (the agent's key no longer signs in,
-  # so its groups couldn't be read as it): the PDS refuses a group's only
-  # admin, so it wasn't one.
-  defp last_admin(%{"last_admin" => %{"checked" => false, "checked_by" => "pds"}}),
-    do:
-      ~L" at_mcp couldn't sign in as it here, so its groups couldn't be read as it, and the PDS's own check decided: it wasn't the only admin of any group."
-
+  # The groups a stopped agent was the only admin of, and what was done
+  # about it.
   defp last_admin(%{"last_admin" => %{"checked" => false} = l}),
     do:
       cat([
@@ -2244,48 +2237,6 @@ defmodule AtMcp.Reading do
             ~L". get_notifications with since: last_read reads them; reading marks nothing seen, update_seen does."
           ])
       )
-
-  defp written_line("delete_agent", %{"deletion_scheduled" => true} = r),
-    do:
-      cat([
-        ~L"Not deleted yet: ",
-        ident(r["did"]),
-        ~L"'s PDS took the deletion and says it takes effect at ",
-        time(r["effective_at"]),
-        ~L". Its PDS may have stopped it and deactivated its account already. The account is still there until then, so its key here and this account's endorsement stay, and at_mcp won't remove them later: once it is deleted, remove the endorsement with delete_record (collection link.ident.endorsement, rkey the agent's DID). at_mcp can't change or cancel the deletion.",
-        last_admin(r)
-      ])
-
-  defp written_line("delete_agent", r),
-    do:
-      cat([
-        ~L"Deleted ",
-        ident(r["did"]),
-        ~L": its account and repository.",
-        case r["endorsement"] do
-          %{"removed" => true} ->
-            ~L" This account's endorsement of it is deleted too, so no reader takes it for an agent."
-
-          %{"removed" => false} = e ->
-            cat([
-              ~L" This account's endorsement of it couldn't be deleted (",
-              literal(e["why"] || ""),
-              ~L"): remove it with delete_record (collection link.ident.endorsement, rkey the agent's DID), or readers keep taking it for this account's agent."
-            ])
-
-          _ ->
-            nil
-        end,
-        last_admin(r)
-      ])
-
-  defp written_line("replace_key", r),
-    do:
-      cat([
-        ~L"Started a key replacement for ",
-        ident(r["did"]),
-        ~L": its old key no longer works, it is stopped until a principal starts it after its new key is approved, and its principals and the agent get a notice."
-      ])
 
   defp written_line("approve_key", r),
     do:
@@ -3770,7 +3721,7 @@ defmodule AtMcp.Reading do
     next =
       if reason == "agent-request",
         do:
-          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in; a place handed on is accepted on the Agents page in Delvetown.",
+          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in.",
         else: ~L"Next: see list_notices; get_principals says who this account's principals are."
 
     join([header | body(item)] ++ [next, ids(item)], :line)

@@ -218,7 +218,8 @@
       "required": [
         "agent",
         "confirm"
-      ]
+      ],
+      "remove_after": "2027-03-22"
     },
     "delete_draft": {
       "arguments": {
@@ -905,7 +906,8 @@
       "required": [
         "agent",
         "to"
-      ]
+      ],
+      "remove_after": "2027-03-22"
     },
     "hide_reply": {
       "arguments": {
@@ -1152,7 +1154,8 @@
       },
       "required": [
         "agent"
-      ]
+      ],
+      "remove_after": "2027-03-22"
     },
     "reply": {
       "arguments": {

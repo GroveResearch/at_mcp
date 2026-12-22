@@ -2741,10 +2741,7 @@ defmodule AtMcp.MCP.Schemas do
             "properties" => %{
               "agent" => nullable_string(),
               "agent_handle" => nullable_string(),
-              "kind" =>
-                nullable_string(
-                  "join, addPrincipal, handOn, or key (a new login key after a Replace key)"
-                ),
+              "kind" => nullable_string("join, addPrincipal, handOn, or key (a new login key)"),
               "login_key" =>
                 nullable_string(
                   "key: the new key's did:key, for display; approving is bound by the key code the agent's operator gives you"

@@ -2343,7 +2343,7 @@ defmodule AtMcp.AccountSetup do
             else:
               " Run the same command again without --cancel to save it here (a setup still waiting saves it at its next look)."
           ) <>
-          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and its principal can delete its account (delete_agent, or Delete on the agents page)."
+          " To remove it: at_mcp-accounts remove #{id} takes it off this installation, and with --delete deletes its account at its PDS for good."
     }
   end
 
@@ -3725,7 +3725,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:repair_retired, id}),
     do:
-      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal also presses Replace key first). A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
+      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal stops the agent first with stop_agent, and starts it once the new key is approved). A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
 
   defp message({:delete_not_confirmed, id}),
     do:

@@ -1,5 +1,5 @@
 # A session's access token and DPoP key never print: a crash report or a
-# log line that inspects a session (a one-off session for deleteAgent
+# log line that inspects a session (a one-off session for approveKey
 # among them) shows whose it is and nothing it could be used with.
 defimpl Inspect, for: ProtoRune.Atproto.OAuth.Session do
   def inspect(session, opts) do

@@ -576,9 +576,9 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
-- `confirm` (boolean): true, to confirm: deleting an agent can't be undone
-- `make_principal_admin` (boolean): true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway.
+- `agent` (string): Not used: this tool is retired
+- `confirm` (boolean): Not used: this tool is retired
+- `make_principal_admin` (boolean): Not used: this tool is retired
 
 Structured content:
 
@@ -2229,9 +2229,9 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
-- `note` (string): A few words for them, at most 300 characters
-- `to` (string): Who takes this account's place: their handle or DID
+- `agent` (string): Not used: this tool is retired
+- `note` (string): Not used: this tool is retired
+- `to` (string): Not used: this tool is retired
 
 Structured content:
 
@@ -2927,7 +2927,7 @@ A write. Its text is a sentence saying what it did; the structured content is it
 
 Arguments:
 
-- `agent` (string): The agent's DID
+- `agent` (string): Not used: this tool is retired
 
 Structured content:
 

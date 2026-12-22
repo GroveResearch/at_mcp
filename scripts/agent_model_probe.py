@@ -17,9 +17,6 @@ credentials:
 It then reads each lexicon from the authority that `_lexicon.<authority
 domain>` names in DNS.
 
-0.5.3 doesn't use a delete window: deleteAgent is checked as served only,
-whether it deletes at once or later.
-
 Usage: scripts/agent_model_probe.py [--pds https://pds.delve.town]
 Exit status: 0 when everything is ready, 1 when something isn't, 2 when the
 probe itself couldn't run (the network, DNS).
@@ -36,32 +33,25 @@ NS = "town.delve.agent"
 
 # Routes 0.5.3 relies on in place of the old ones (each must be served).
 SERVED = [
-    "replaceKey",  # replace_key: a principal starts a key replacement
     "sendRequest",  # request-key: the agent files its new key with the code
     "acceptRequest",  # approve_request, kind key among them
     "startAgent",  # start_agent: start again with the agent's own key
     "revokeSessions",  # stop_agent
-    "deleteAgent",  # delete_agent
-    "offerHandOn",  # hand_on: hand on a place
 ]
 
 # Routes a key sign-in asks for by name (lib/at_mcp/spaces.ex, the rpc:
 # scopes for the account's own PDS). Keep in step with that list: a PDS that
-# can't resolve one of these lexicons refuses every key sign-in. deleteAgent
-# is asked for only in delete_agent's one-off sign-in; a PDS that can't
-# resolve it refuses that, so it is checked here too.
+# can't resolve one of these lexicons refuses every key sign-in.
 ASKED_BY_NAME = [
     "acceptRequest",
     "sendRequest",
     "startAgent",
-    "replaceKey",
-    "deleteAgent",
     "createAgentInvite",
     "listAgentInvites",
 ]
 
 # Lexicons whose published output must carry these fields.
-OUTPUT_FIELDS = {"replaceKey": ["code", "expiresAt"]}
+OUTPUT_FIELDS = {}
 
 SERVED_ERRORS = {"AuthMissing", "AuthRequired", "MissingJwt", "InvalidToken", "BadJwt"}
 # What a served route without a session answers to the empty body.

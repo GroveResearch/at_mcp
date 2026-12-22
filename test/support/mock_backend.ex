@@ -561,7 +561,6 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(op, [agent | _])
        when op in [
               :revoke_agent_sessions,
-              :delete_agent,
               :stop_agent,
               :start_agent
             ],
@@ -660,13 +659,6 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:request_write, [%{candidate: who}]),
     do: spaces_summary(:request_principal, [who])
 
-  defp spaces_summary(:replace_key, [agent]),
-    do: %{
-      did: agent,
-      replacement_started: true,
-      next: "Its operator runs request-key NAME; approve_key with its key code."
-    }
-
   defp spaces_summary(:approve_key, [agent, _key_code]),
     do: %{
       did: agent,
@@ -675,12 +667,6 @@ defmodule AtMcp.Test.MockBackend do
       stopped_by: [],
       next: "Approved; start_agent starts it."
     }
-
-  defp spaces_summary(:hand_on_check, [agent, to, note]),
-    do: %{agent: agent, to: to, candidate: to, note: note}
-
-  defp spaces_summary(:hand_on_write, [%{agent: agent, candidate: to}]),
-    do: %{agent: agent, to: to, kind: "handOn", uri: "at:space/x", next: "Offered."}
 
   defp spaces_summary(:request_principal, [who | _]),
     do: %{

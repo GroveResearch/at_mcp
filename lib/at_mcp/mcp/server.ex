@@ -4504,7 +4504,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Delete one of this account's agents, or an agent below one of them: its account and everything in its repository, on its PDS, at once. It can't be undone. It is refused while the agent is the only admin of a group, checked just before the deletion (a change to a group's admins in that moment isn't caught), and while it has agents of its own. It needs this account's login key in at_mcp: an account signed in through the browser deletes in the app instead (delete_needs_app). Only on delve.town."
+         "Retired: removed after 2027-03-22. An agent's operator deletes its account (at_mcp-accounts remove NAME --delete); its principal can stop it with stop_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
@@ -4516,34 +4516,19 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:agent))
-    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:agent, :string, required: true, description: "Not used: this tool is retired")
+    param(:confirm, :boolean, required: true, description: "Not used: this tool is retired")
+    param(:make_principal_admin, :boolean, description: "Not used: this tool is retired")
 
-    param(:confirm, :boolean,
-      required: true,
-      description: "true, to confirm: deleting an agent can't be undone"
-    )
-
-    param(:make_principal_admin, :boolean,
-      description:
-        "true: first make this account an admin of each group the agent is the only admin of (an invite, where you aren't a member). Otherwise a deletion that would leave a group without an admin, or whose check couldn't run, is refused; there is no way to delete anyway."
-    )
-
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :delete_agent, [
-          Map.fetch!(a, :agent),
-          a[:confirm],
-          a[:make_principal_admin]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:delete_agent)}, state)
     end)
   end
 
   tool "replace_key",
        write_description(
          :replace_key,
-         "Replace one of this account's agents' login keys, as the app's Replace key does: for a leaked key, or one the agent's operator no longer trusts. The agent's PDS revokes its current key at once and stops the agent. Its operator then runs at_mcp-accounts request-key NAME and gives you the key code (XXXX-XXXX-XXXX-XXXX) it prints; approve_key with that code installs the new key, and start_agent starts the agent (approving lifts no stop). Every principal of the agent, and the agent, get a notice. Needs this account's own key or password sign-in. Only on delve.town."
+         "Retired: removed after 2027-03-22. For a leaked key: stop_agent, then approve_key with the key code the agent's operator gives you, then start_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:replace_key, %{
@@ -4555,20 +4540,17 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_key_replacement))
-    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:agent, :string, required: true, description: "Not used: this tool is retired")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :replace_key, [Map.fetch!(a, :agent)]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:replace_key)}, state)
     end)
   end
 
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Retired: removed after 2027-03-04. A principal hands its own place on with hand_on; the other principals stay. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. End your pair with withdraw_endorsement; the agent then names the new person with name_principal. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4594,7 +4576,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_agent_handoff_offers",
-       "Retired: removed after 2027-03-04. A place handed on to this account is accepted on its Agents page in Delvetown. This tool refuses and reads nothing." do
+       "Retired: removed after 2027-03-04. Agents are no longer handed on with an offer: the agent names its new principal. This tool refuses and reads nothing." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff_offers))
 
@@ -4606,7 +4588,7 @@ defmodule AtMcp.MCP.Server do
   tool "accept_agent_handoff",
        write_description(
          :accept_agent_handoff,
-         "Retired: removed after 2027-03-04. A place handed on to this account (hand_on) is accepted on its Agents page in Delvetown. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. The agent names you with name_principal, and you endorse it with endorse_agent. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:accept_agent_handoff, %{
@@ -4842,7 +4824,7 @@ defmodule AtMcp.MCP.Server do
   tool "approve_request",
        write_description(
          :approve_request,
-         "Retired: removed after 2027-03-16. An agent's principal agrees by endorsing it (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you; a place handed on is accepted on the Agents page in Delvetown. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-16. An agent's principal agrees by endorsing it (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:approve_request, %{
@@ -4924,7 +4906,7 @@ defmodule AtMcp.MCP.Server do
   tool "hand_on",
        write_description(
          :hand_on,
-         "Hand this account's place as one of an agent's principals on to someone else: a request in their agent inbox, which they accept on their Agents page in Delvetown. The agent's PDS then puts them in this account's place, and its other principals stay. Only on delve.town."
+         "Retired: removed after 2027-03-22. End your pair with withdraw_endorsement; the agent then names the new person with name_principal, and they endorse it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:hand_on, %{
@@ -4936,24 +4918,12 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:handed_on))
-    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:agent, :string, required: true, description: "Not used: this tool is retired")
+    param(:to, :string, required: true, description: "Not used: this tool is retired")
+    param(:note, :string, description: "Not used: this tool is retired")
 
-    param(:to, :string,
-      required: true,
-      description: "Who takes this account's place: their handle or DID"
-    )
-
-    param(:note, :string, description: "A few words for them, at most 300 characters")
-
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :hand_on, [
-          Map.fetch!(a, :agent),
-          Map.fetch!(a, :to),
-          a[:note]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:hand_on)}, state)
     end)
   end
 end

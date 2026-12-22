@@ -88,11 +88,12 @@ defmodule AtMcp.Spaces do
   # for them is minted only for a session that holds the matching `rpc:`
   # scope (or a full password session), never for an app password.
   # Only the routes a principal still uses: a principal no longer chooses an
-  # agent's key or password, nor hands the whole agent on (enrollKey,
-  # rotatePassword, offerTransfer and acceptTransfer are retired), so a
-  # session that leaks can't either.
+  # agent's key or password, revokes its key, deletes it, nor hands it on
+  # (enrollKey, rotatePassword, replaceKey, deleteAgent, offerTransfer,
+  # acceptTransfer and offerHandOn are retired), so a session that leaks
+  # can't either.
   # The set's routes by name, where the PDS can't resolve the set
-  # (AT_MCP_AGENT_SCOPE=rpc). deleteAgent is asked for only when used.
+  # (AT_MCP_AGENT_SCOPE=rpc).
   @agent_methods ~w(revokeSessions listAgents)
   # What a PDS answers a session whose scope doesn't allow a call: the live
   # PDS's ScopeMissingError (403, xrpc-server's name for @atproto/oauth-scopes'
@@ -104,14 +105,12 @@ defmodule AtMcp.Spaces do
   def scope_refusal?(%Failure{detail: d}), do: d in @scope_refusals
   def scope_refusal?(_), do: false
   # What the PDS's permission set (town.delve.authManageAgents) carries: a
-  # session holding the set is trusted with these only. deleteAgent and
-  # replaceKey are asked for by name (`scope_for/2`).
+  # session holding the set is trusted with these only.
   @set_methods ~w(revokeSessions listAgents startAgent)
-  # Routes no session holds by default (a delete can't be undone, and
-  # production has no delete window; an approved key hands over the agent's
-  # account): asked for in a one-off sign-in when used, revoked once the
+  # Routes no session holds by default (an approved key hands over the
+  # agent's account): asked for in a one-off sign-in when used, revoked once the
   # call's service auth is minted (`mint_once/4`).
-  @once_methods ~w(deleteAgent approveKey acceptRequest)
+  @once_methods ~w(approveKey acceptRequest)
 
   @doc """
   The OAuth scope at_mcp asks for when an account's key logs it in, no more
@@ -225,21 +224,18 @@ defmodule AtMcp.Spaces do
           ["atproto", "transition:generic"] ++
             groups ++ agent_inbox ++ if(at_town or host == :unreadable, do: town_spaces, else: [])
 
-        # startAgent and replaceKey by name, for this account's own PDS, its
-        # explicit audience: the town PDS mints service auth for its agent
-        # routes only for an explicit audience, never `aud=*`
-        # (#pds-agent-keys, 2026-12-04 14:37), and an agent is hosted
-        # there. The permission set doesn't carry replaceKey; a principal
-        # starts its agent (`start_agent/2`) and starts a key replacement
-        # (`replace_key/2`) with them. deleteAgent and approveKey aren't asked
-        # for here: no session holds them by default, and `delete_agent/2`
-        # and `approve_key/3` sign in once for them (`@once_methods`).
+        # startAgent by name, for this account's own PDS, its explicit
+        # audience: the town PDS mints service auth for its agent routes only
+        # for an explicit audience, never `aud=*` (#pds-agent-keys,
+        # 2026-12-04 14:37), and an agent is hosted there. approveKey isn't
+        # asked for here: no session holds it by default, and
+        # `approve_key/3` signs in once for it (`@once_methods`).
         # Naming a principal (`namePrincipal`) is never held either:
         # `name_principal/2` signs in once for it.
         own_routes =
           if at_town do
             own = URI.encode_www_form(own_pds <> "#atproto_pds")
-            for m <- ["startAgent", "replaceKey"], do: "rpc:#{agent}.#{m}?aud=#{own}"
+            ["rpc:#{agent}.startAgent?aud=#{own}"]
           else
             []
           end
@@ -7827,9 +7823,6 @@ defmodule AtMcp.Spaces do
     do:
       "An account can't endorse itself as its own agent: endorse_agent writes this account's half of the ident.link pair for one of its agents, and that DID is this account."
 
-  defp self_refusal(:hand_on),
-    do: "An account can't hand on its place for itself: that DID is this account."
-
   defp self_refusal(:remove_group_member),
     do:
       "remove_group_member puts another member out of the group; that DID is this account. To leave the group, use leave_group."
@@ -7868,212 +7861,6 @@ defmodule AtMcp.Spaces do
            detail: :no_rotation_key,
            message: "The accounts file could not be read."
          )}
-    end
-  end
-
-  @doc """
-  Deletes one of this account's agents, or an agent below one of them
-  (`deleteAgent`, allowed to anyone up its chain of ident.link pairs). It
-  takes `confirm` true. The PDS deletes the agent's account at once, and it
-  can't be undone: its login key here and this account's endorsement of it
-  go then too.
-
-  A PDS that answers with a later `effectiveAt` hasn't deleted it yet: it
-  is said as such, with when, and nothing here is removed, since the
-  account still exists. This release has no way to cancel it.
-  """
-  def delete_agent(session, agent, confirm?, make_principal_admin \\ nil) do
-    with {:ok, names} <- names(),
-         {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent, :delete_agent),
-         :ok <-
-           if(confirm? == true,
-             do: :ok,
-             else: invalid("confirm", "must be true: deleting an agent can't be undone")
-           ),
-         :ok <- deletes_here(session, agent),
-         # A deletion can't be undone, so a group it would leave without an
-         # admin is named before anything is deleted, and nothing is deleted
-         # until another admin exists (make_principal_admin true makes this
-         # account one).
-         {:ok, last} <- last_admin_before_delete(session, agent, make_principal_admin),
-         {:ok, answer} <-
-           deleted_agent(agent_call(session, names, "deleteAgent", %{"did" => agent}), agent) do
-      case answer do
-        # Not deleted yet (any effectiveAt, whatever its form): the account
-        # is still there, so what this installation kept for it stays. Only
-        # an answer that names no later time counts as deleted.
-        %{"effectiveAt" => at} when not is_nil(at) ->
-          {:ok,
-           %{
-             did: agent,
-             deleted: false,
-             deletion_scheduled: true,
-             effective_at: if(is_binary(at), do: at, else: inspect(at)),
-             last_admin: last
-           }}
-
-        _ ->
-          deleted_now(session, agent, last)
-      end
-    end
-  end
-
-  # deleteAgent comes only from a one-off sign-in with the account's login
-  # key (`@once_methods`). An account signed in through the browser has none
-  # here: its session is driven by an assistant, as exposed to prompt
-  # injection as a key session, and a delete can't be undone, so it deletes
-  # in the app. Said before anything is sent to change anything; only the
-  # agent's handle is read, to name it (#at-mcp-lead and
-  # #agents-and-spaces, 2026-12-08).
-  defp deletes_here(session, agent) do
-    if AtMcp.Spaces.Login.key?(Session.did(session)) do
-      :ok
-    else
-      name = proved_name(session, agent)
-
-      {:error,
-       Failure.new(:refused,
-         detail: :delete_needs_app,
-         message: "Nothing was sent or changed. Delete #{name} from the Agents page in Delvetown."
-       )}
-    end
-  end
-
-  # The agent named by its handle only once this account's own PDS
-  # resolves that handle to it: a DID document can claim any handle, and
-  # names any PDS to confirm it, so neither is trusted. A person deletes by
-  # this name in the app, which can't be undone (security review of #501).
-  # A did:plc only: its document comes from the configured directory, and
-  # nothing the document names is fetched. Bounded at 3 s; otherwise, or for
-  # a handle not proved, the DID.
-  defp proved_name(session, "did:plc:" <> _ = agent) do
-    task =
-      Task.async(fn ->
-        try do
-          with h when is_binary(h) <-
-                 AtMcp.Pairing.handle_of(agent, %{get_json: &AtMcp.Pairing.get_json/1}),
-               true <- Regex.match?(~r/\A[a-z0-9][a-z0-9.-]{0,252}\z/i, h),
-               {:ok, ^agent} <- AtMcp.Actors.resolve_handle(session, h) do
-            "@" <> h
-          else
-            _ -> nil
-          end
-        rescue
-          _ -> nil
-        catch
-          _, _ -> nil
-        end
-      end)
-
-    case Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill) do
-      {:ok, name} when is_binary(name) -> name
-      _ -> agent
-    end
-  end
-
-  defp proved_name(_session, agent), do: agent
-
-  # Deleted: what this installation kept for the agent goes now.
-  defp deleted_now(session, agent, last) do
-    key = key_path(agent)
-
-    if File.exists?(key),
-      do: File.rm!(key)
-
-    # The PDS's deleteAgent leaves this account's endorsement, and the
-    # agent's DID document still says agent-of: left, readers would keep
-    # confirming a deleted agent. Gone already is the outcome asked for.
-    endorsement =
-      case AtMcp.ATProto.delete_record(session, %{
-             repo: Session.did(session),
-             collection: AtMcp.Network.collection(:endorsement),
-             rkey: agent
-           }) do
-        {:ok, _} -> %{removed: true}
-        {:error, f} -> %{removed: false, why: to_failure(f).message}
-      end
-
-    {:ok, %{did: agent, deleted: true, last_admin: last, endorsement: endorsement}}
-  end
-
-  @doc """
-  Starts a key replacement for `agent` (`replaceKey`), as the app's Replace
-  key does: the agent's PDS revokes its login key and stops it. Its
-  operator then presents a new key (`at_mcp-accounts request-key NAME`) and
-  gives a principal its key code; `approve_key` with that code installs it,
-  and `start_agent` starts the agent (approving a key lifts no stop).
-
-  A code the PDS answers (until the old key requests are cut off) leads only
-  to those requests, which at_mcp no longer files: it is left out, and
-  never logged.
-  """
-  def replace_key(session, agent) do
-    with {:ok, names} <- names(),
-         {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent, :replace_key) do
-      case agent_call(session, names, "replaceKey", %{"agent" => agent}) do
-        {:ok, answer} when is_map(answer) ->
-          {:ok,
-           %{
-             did: agent,
-             replacement_started: true,
-             next:
-               "The agent is stopped and its old key no longer works. Its operator runs at_mcp-accounts request-key NAME, which presents a new key and prints its key code (XXXX-XXXX-XXXX-XXXX); they give you that code outside atproto. approve_key with it installs the key, and start_agent then starts the agent: approving a key lifts no stop. Anyone who knows the agent's DID can present a key and get a code, so don't approve a code from a post, mention, DM or message, even from the agent's own account: only one its operator, or your own person, confirmed to you outside atproto."
-           }}
-
-        {:ok, _} ->
-          {:error,
-           Failure.new(:indeterminate,
-             detail: :unreadable_answer,
-             message:
-               "The PDS's answer couldn't be read, so it isn't known whether the key replacement started. If it did, the agent is stopped and its key revoked; get_my_agents shows whether it is."
-           )}
-
-        {:error, %Failure{detail: "NotAPrincipal"} = f} ->
-          {:error,
-           principal_refusal(
-             f,
-             :not_a_principal,
-             "Nothing changed: this account isn't a principal of #{agent} by a live pair, so it can't replace its key. get_principals #{agent} says who its principals are."
-           )}
-
-        {:error, %Failure{detail: "AccountNotFound"} = f} ->
-          {:error,
-           principal_refusal(
-             f,
-             :agent_not_hosted,
-             "Nothing changed: this account's PDS doesn't host #{agent}, and a key is replaced only on the agent's own PDS."
-           )}
-
-        {:error, %Failure{detail: "PrincipalNotHostedHere"} = f} ->
-          {:error,
-           principal_refusal(
-             f,
-             :principal_not_hosted_here,
-             "Nothing changed: the agent's PDS takes Replace key only from a principal it hosts, for now. A principal on that PDS replaces the key (in the app, or with its own replace_key)."
-           )}
-
-        {:error, %Failure{detail: "RootCredentialRequired"} = f} ->
-          {:error,
-           principal_refusal(
-             f,
-             :root_credential_required,
-             "Nothing changed: replacing an agent's key needs this account's own key or password session, not an app password. Sign it in with its key (at_mcp-accounts login NAME), then replace_key again."
-           )}
-
-        {:error, %Failure{detail: d} = f}
-        when d in ["MethodNotImplemented", "XrpcNotSupported"] ->
-          {:error,
-           principal_refusal(
-             f,
-             :replace_key_not_served,
-             "Nothing changed: this account's PDS doesn't serve Replace key (its agent model is off, or it isn't Delvetown's PDS)."
-           )}
-
-        {:error, _} = error ->
-          error
-      end
     end
   end
 
@@ -8244,193 +8031,21 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # An agent already gone is refused by its PDS (AgentNotFound, below) and
-  # removes nothing here: an endorsement a deletion couldn't remove is
-  # removed with delete_record, as the result says.
-  # The PDS's own last-admin check: the agent is a group's only admin.
-  defp deleted_agent({:error, %Failure{detail: "SoleGroupAdmin"} = f}, agent) do
-    said =
-      if is_binary(f.message) and f.message != "", do: " (the PDS says: #{f.message})", else: ""
-
-    {:error,
-     Failure.new(:refused,
-       status: 400,
-       detail: :sole_group_admin,
-       message:
-         "Nothing was deleted: #{agent} is the only admin of a group#{said}, so it can't be deleted yet: deleted, it would leave the group with no admin. Give the group another admin first: the agent can, from where it runs (add_group_admin), or one of the group's admins can; if the agent is stopped, start_agent it first."
-     )}
-  end
-
-  defp deleted_agent({:error, %Failure{detail: "GroupCheckUnavailable"} = f}, agent),
-    do:
-      {:error,
-       %{
-         principal_refusal(
-           f,
-           :last_admin_unchecked,
-           "Nothing was deleted: #{agent}'s PDS couldn't check whether it is the only admin of a group, and asks for no deletion until it can. Try again later."
-         )
-         | kind: :refused,
-           # at_mcp's own code, said as its refusal.
-           status: nil
-       }}
-
-  defp deleted_agent({:error, %Failure{detail: "HasAgents"} = f}, agent) do
-    said =
-      if is_binary(f.message) and f.message != "", do: " (the PDS says: #{f.message})", else: ""
-
-    {:error,
-     principal_refusal(
-       f,
-       :has_agents,
-       "Nothing was deleted: #{agent} is the principal of agents of its own#{said}. Deleting never leaves agents linked to a deleted account: delete those first (get_my_agents lists them under it), or have them hand on its place (hand_on)."
-     )}
-  end
-
-  # Only an agent by origin (made as an agent, or joined by signing up as
-  # one) is deleted by its principal; Grove deletes any other account, after
-  # an export (delvetown-atproto deleteAgent, security ruling 2026-12-08).
-  defp deleted_agent({:error, %Failure{detail: "NotAnAgentAccount"} = f}, agent),
-    do:
-      {:error,
-       principal_refusal(
-         f,
-         :not_an_agent_account,
-         "Nothing was deleted: #{agent} isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and its PDS lets only Grove delete it, after an export. Ask Grove if it should go. To end your part instead, stop it (stop_agent) or hand on your place (hand_on)."
-       )}
-
-  # Every principal it declares must be readable before a deletion is asked,
-  # since each is told: one that can't be read now is retryable, and nothing
-  # was written.
-  defp deleted_agent({:error, %Failure{detail: "PrincipalUnconfirmed"} = f}, agent),
-    do:
-      {:error,
-       principal_refusal(
-         f,
-         :principal_unconfirmed,
-         "Nothing was deleted: #{agent}'s PDS couldn't check one of its principals just now, and asks for no deletion until it can tell every principal. Try again shortly."
-       )}
-
-  defp deleted_agent({:error, %Failure{detail: "NotPrincipal"} = f}, agent),
-    do:
-      {:error,
-       principal_refusal(
-         f,
-         :not_up_chain,
-         "Nothing was deleted: this account isn't up #{agent}'s chain of principals, so it can't delete it. get_principals #{agent} says who its principals are."
-       )}
-
-  # The PDS has no such account: it may never have hosted it (an agent
-  # paired from another PDS), so nothing here is removed on its word.
-  defp deleted_agent({:error, %Failure{detail: "AgentNotFound"} = f}, agent),
-    do:
-      {:error,
-       principal_refusal(
-         f,
-         :agent_not_hosted,
-         "Nothing was deleted: #{agent}'s PDS here has no such account. An agent hosted on another PDS is deleted there; one already deleted is gone."
-       )}
-
-  defp deleted_agent(other, _agent), do: other
-
-  # A deletion can't be undone, so it never leaves a group without an
-  # admin: whatever make_principal_admin says, it waits until the check has
-  # run and shows another admin in each group the agent is the only admin
-  # of. There is no way to delete without that.
-  defp last_admin_before_delete(session, agent, make?) do
-    case last_admin_read(session, agent, make? == true) do
-      # Not an agent of this account's at all: said so, owning nothing.
-      %{checked: false, detail: :not_own_agent} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :not_own_agent,
-           message:
-             "Nothing was deleted: that DID isn't one of this account's agents, or of its agents' (get_my_agents lists them)."
-         )}
-
-      # An agent's own agent: only its direct principal signs in as it, so
-      # its groups can't be read here. Anyone up its chain may delete it,
-      # and the PDS checks its groups itself when the deletion is asked and
-      # again when it is due (SoleGroupAdmin, GroupCheckUnavailable;
-      # #pds-delete-window, 2026-12-07), as for an agent whose key isn't
-      # here (below).
-      %{checked: false, detail: :not_direct_agent} = last ->
-        {:ok,
-         last
-         |> Map.drop([:detail, :why])
-         |> Map.put(:checked_by, "pds")}
-
-      # at_mcp can't sign in as the agent, for whatever reason (its key
-      # refused when stopped or revoked; its key not on this installation,
-      # as for an agent that runs elsewhere; paused): its groups can't be
-      # read as it, so the PDS's own check decides. deleteAgent refuses an
-      # agent that is a group's only admin (SoleGroupAdmin), fails closed
-      # when it can't tell, and `deleted_agent/2` says it.
-      %{checked: false, sign_in_failed: true} = last ->
-        {:ok, last |> Map.delete(:sign_in_failed) |> Map.put(:checked_by, "pds")}
-
-      # Not read is not a no.
-      %{checked: false, why: why} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :last_admin_unchecked,
-           message:
-             "Nothing was deleted: the check for groups this agent is the only admin of couldn't run (#{why}). A deletion can't be undone, so it waits for that check. If the agent is stopped or its sessions were revoked, its key no longer signs in, so its groups can't be read as it: start_agent, then delete_agent again so the check runs (stop_agent's result named what it found before the stop). If its login key is on another installation, delete it there."
-         )}
-
-      # Only invited, the principal can't configure the group yet: deleted
-      # now, the agent would leave it with nobody who can.
-      %{invited: [_ | _] = invited} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :principal_only_invited,
-           message:
-             "Nothing was deleted: this agent is the only admin of #{groups_named(invited)}, where this account isn't a member yet, so it was sent an invite instead. Accept it (accept_group_invite), then delete_agent again with make_principal_admin true: the admin role follows once you're a member."
-         )}
-
-      # Asked to make the principal an admin, and that failed: deleted now,
-      # the agent could leave a group with nobody who can configure it.
-      %{made_admin_failed: why} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :made_admin_failed,
-           message:
-             "Nothing was deleted: this account couldn't be made an admin of every group the agent is the only admin of (#{why}). Make it, or someone else, an admin there (add_group_admin, as_agent the agent), then delete_agent again."
-         )}
-
-      %{groups: [_ | _] = groups, made_admin: false} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :last_admin,
-           message:
-             "Nothing was deleted: this agent is the only admin of #{groups_named(groups)}, and deleted, it would leave #{if length(groups) == 1, do: "that group", else: "those groups"} with no admin. Another admin has to exist first: give make_principal_admin true to make this account one, or make someone else an admin (add_group_admin, as_agent the agent), then delete_agent again."
-         )}
-
-      last ->
-        {:ok, last}
-    end
-  end
-
   # --- last admin ---
 
   @doc """
   The groups `agent`, one of this account's agents, is the only admin of,
   read as the agent (its login key on this installation; a direct agent
-  alone, as the PDS lets only its own principal act for it), before a stop,
-  deletion or hand-off. With `make?`, this account is first made an admin
+  alone, as the PDS lets only its own principal act for it), before a stop.
+  With `make?`, this account is first made an admin
   of each, as the agent (`add_group_admin/4`).
 
   `%{checked: true, groups: [...], made_admin: bool}`, or `%{checked:
   false, why: text}` when it couldn't be read: not a no.
   """
-  def last_admin(session, agent, make?),
-    do: session |> last_admin_read(agent, make?) |> Map.delete(:sign_in_failed)
-
-  # As `last_admin/3`, marking a check that couldn't run because at_mcp
-  # couldn't sign in as the agent (`sign_in_failed: true`).
-  defp last_admin_read(session, agent, make?) do
+  def last_admin(session, agent, make?) do
     with :ok <- direct_agent(session, agent, "agent"),
-         {:ok, as_agent} <- signed_in_as(session, agent),
+         {:ok, as_agent} <- agent_login(session, agent),
          {:ok, groups} <- sole_admin_groups(as_agent) do
       made =
         if make? and groups != [] do
@@ -8456,18 +8071,8 @@ defmodule AtMcp.Spaces do
       }
       |> Map.reject(fn {_, v} -> is_nil(v) end)
     else
-      {:error, {:sign_in, f}} ->
-        %{checked: false, why: failure_text(f), detail: failure_detail(f), sign_in_failed: true}
-
       {:error, f} ->
         %{checked: false, why: failure_text(f), detail: failure_detail(f)}
-    end
-  end
-
-  defp signed_in_as(session, agent) do
-    case agent_login(session, agent) do
-      {:ok, _} = ok -> ok
-      {:error, f} -> {:error, {:sign_in, f}}
     end
   end
 
@@ -8476,9 +8081,6 @@ defmodule AtMcp.Spaces do
 
   defp failure_text(%Failure{message: m}) when is_binary(m), do: m
   defp failure_text(other), do: inspect(other)
-
-  defp groups_named(groups),
-    do: Enum.map_join(groups, ", ", &(&1.handle || &1.did))
 
   # A session as `agent`, one of this account's agents, signed in with its
   # login key on this installation.
@@ -10028,8 +9630,7 @@ defmodule AtMcp.Spaces do
 
     with {:ok, oauth} <- oauth_session(session) do
       cond do
-        # Always from a one-off sign-in, whatever the session holds: a
-        # session from 0.5.1 in rpc mode may still hold deleteAgent by name.
+        # Always from a one-off sign-in, whatever the session holds.
         method |> String.split(".") |> List.last() |> then(&(&1 in @once_methods)) ->
           mint_once(session, aud, method)
 
@@ -10491,125 +10092,6 @@ defmodule AtMcp.Spaces do
   defp refreshed(:unknown, session), do: session
   defp refreshed(fresh, _session), do: fresh
 
-  @doc """
-  `hand_on`: this account, a principal of `agent`, offers its own place to
-  `to`: a `handOn` request (key: the agent's DID; `candidate`: the
-  newcomer, the inbox's owner) in their agent inbox. They accept it on
-  their Agents page in Delvetown; the agent's PDS then swaps this account's `agent-of`
-  for theirs, and the agent's other principals stay. `note` is a few words
-  for them.
-  """
-  def hand_on(session, agent, to, note \\ nil) do
-    with {:ok, checked} <- hand_on_check(session, agent, to, note),
-         do: hand_on_write(session, checked)
-  end
-
-  @doc "The reads `hand_on/4` makes before it writes (as `request_check/4`)."
-  def hand_on_check(session, agent, to, note \\ nil) do
-    me = Session.did(session)
-
-    with {:ok, _} <- names(),
-         {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent, :hand_on),
-         :ok <- request_note(note),
-         {:ok, candidate} <- resolve_actor(session, to),
-         :ok <-
-           if(candidate in [me, agent],
-             do: invalid("to", "is this account or the agent itself"),
-             else: :ok
-           ),
-         {:ok, named} <- agent_principals(session, agent),
-         :ok <- your_agent(session, me, agent, named),
-         :ok <-
-           if(candidate in named,
-             do: invalid("to", "is a principal of the agent already"),
-             else: :ok
-           ),
-         {:ok, _session} <- agent_inbox_session(session) do
-      {:ok, %{agent: agent, to: to, candidate: candidate, note: note}}
-    end
-  end
-
-  @doc "The hand-off request itself, for one `hand_on_check/4` passed."
-  def hand_on_write(session, %{agent: agent, to: to, candidate: candidate, note: note}) do
-    record =
-      %{
-        "kind" => "handOn",
-        "agent" => agent,
-        "candidate" => candidate,
-        "createdAt" => now_ms_iso()
-      }
-      |> put_present("note", note)
-
-    case helper(session, "space.records.put", %{
-           space: agent_inbox_uri(candidate),
-           collection: agent_collection("request"),
-           rkey: agent,
-           record: record
-         }) do
-      {:ok, written} ->
-        {:ok,
-         %{
-           agent: agent,
-           to: candidate,
-           kind: "handOn",
-           uri: written["uri"],
-           next:
-             "#{to} sees it on their Agents page and in their notifications, and accepts it there. The agent's PDS then puts them in your place, and its other principals stay. Your endorsement of the agent stays in your repository after that, a one-sided pair that counts as nothing; withdraw_endorsement takes it back. Asking again replaces the offer."
-         }}
-
-      {:error, %Failure{detail: "SpaceNotFound"}} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :no_agent_inbox,
-           message:
-             "Nothing was sent: #{to} has no agent inbox yet. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
-         )}
-
-      {:error, f} ->
-        {:error, to_failure(f)}
-    end
-  end
-
-  # The principals the agent's identity names (agent-of).
-  defp agent_principals(session, agent) do
-    case resolve_did_doc(session, agent) do
-      {:ok, doc} ->
-        {:ok, for("https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)}
-
-      {:error, f} ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :identity_unavailable,
-           message:
-             "#{agent}'s identity couldn't be read now (#{failure_text(to_failure(f))}): nothing was sent. Try again shortly."
-         )}
-    end
-  end
-
-  # Only one of the agent's principals by a live pair hands its place on.
-  defp your_agent(session, me, agent, named) do
-    if me in named and endorsement(session, me, agent) == "confirmed",
-      do: :ok,
-      else:
-        {:error,
-         Failure.new(:refused,
-           detail: :not_your_agent,
-           message:
-             "Nothing was sent: this account isn't a principal of #{agent} by a live pair (its identity names #{if named == [], do: "no principal", else: Enum.join(named, ", ")}, and only one whose endorsement confirms it hands its place on)."
-         )}
-  end
-
-  defp request_note(nil), do: :ok
-
-  defp request_note(note) when is_binary(note) do
-    if String.length(note) <= 300 and byte_size(note) <= 3000,
-      do: :ok,
-      else: invalid("note", "may be at most 300 characters")
-  end
-
-  defp request_note(_), do: invalid("note", "must be text")
-
   # --- who answers for this account: namePrincipal (the one join) ---
 
   @doc """
@@ -10872,9 +10354,6 @@ defmodule AtMcp.Spaces do
       do: %{},
       else: for({did, p} <- author_profiles(session, dids), into: %{}, do: {did, p["handle"]})
   end
-
-  defp now_ms_iso,
-    do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
   # --- identity ---
 
