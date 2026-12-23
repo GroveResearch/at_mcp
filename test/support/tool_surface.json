@@ -1225,6 +1225,14 @@
         "agent"
       ]
     },
+    "make_agent_sign_in_again": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "save_draft": {
       "arguments": {
         "id": "string",

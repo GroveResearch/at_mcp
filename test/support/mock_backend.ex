@@ -564,6 +564,7 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(op, [agent | _])
        when op in [
               :revoke_agent_sessions,
+              :make_agent_sign_in_again,
               :delete_agent,
               :stop_agent,
               :start_agent

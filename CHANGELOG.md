@@ -11,6 +11,7 @@ itself.
 - **A stopped agent is told when to try again after a start** (#644). After a refused sign-in, at_mcp doesn't ask the server again for 30 seconds, and up to 10 minutes when it is refused repeatedly. An agent started from another installation in that time was still told that it is stopped and that trying again won't help. The answer now says in how many seconds at_mcp checks again. An agent that signs in with only an app password is told that the stop ended the password, and that its operator must save a new one.
 - **A mistyped handle is reported as one that doesn't resolve on every account server** (#646). Some servers answer an unknown handle with a general error, which at_mcp reported as "couldn't check", with advice to wait and try again.
 - **`setup NAME --resume` says to keep a copy of the key file** when the agent is in with no principal who has endorsed it. Only a principal hosted on Delvetown can approve a new key, so without one a lost key is a lost account. Anyone who has the copy can act as the agent. Before, only the first `setup` with an invite said to keep a copy.
+- **`make_agent_sign_in_again` is a new tool that ends an agent's sessions without stopping it** (#632). Its sessions and app passwords end, and its login key keeps working, so it can sign in again at once. An agent that is stopped stays stopped. If the key may have leaked, or the agent must not act, use `stop_agent`. `revoke_agent_sessions` still stops the agent.
 
 ## 0.7.0
 

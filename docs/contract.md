@@ -40,8 +40,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -148,8 +149,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -431,8 +433,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -598,8 +601,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -889,8 +893,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -2445,6 +2450,54 @@ Structured content:
 - `records` (array) Fields: `cid`, `collection`, `created_at`, `readable_by`, `record`, `rkey`, `space`, `updated_at`, `uri`.
 - `space` (string): The agent's space
 
+## `make_agent_sign_in_again`
+
+A write. Its text is a sentence saying what it did; the structured content is its whole summary.
+
+Arguments:
+
+- `agent` (string): The agent's DID
+
+Structured content:
+
+- `agent_space` (string or object)
+- `already_stopped` (boolean): stop_agent: this account's own stop already stood; nothing changed
+- `automation_label` (string): Whether the agent's profile carries the Automation label (bot), and how it changes
+- `automation_label_error` (string): Why the label wasn't set, as the service said
+- `deleted` (boolean)
+- `deletion_scheduled` (boolean): delete_agent: the PDS took the deletion but hasn't deleted the agent yet (effective_at); nothing here was removed
+- `did` (string)
+- `effective_at` (string): delete_agent: when the PDS says the deletion takes effect
+- `elsewhere` (string): What other services hold, which no PDS ends
+- `endorsement` (object)
+- `endorsement_confirmed` (string): accept_agent_handoff: confirmed (this account's endorsement, read back from its repository), unconfirmed, or unavailable (couldn't be read now)
+- `enrolled` (boolean)
+- `handle` (string)
+- `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
+- `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
+- `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
+- `new_login_key` (boolean)
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
+- `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
+- `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
+- `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
+- `password` (string)
+- `previous_principal` (string): Its principal before the hand-off
+- `principal` (string): The agent's principal, after a hand-off
+- `principal_changed` (boolean): accept_agent_handoff: this account is now the agent's principal
+- `reactivated` (boolean)
+- `records_carried` (boolean): accept_agent_handoff: null: the agent's notes stay in its own space, and any from before the agent model are copied by its own at_mcp, which this can't see
+- `revocation_complete_at` (string): When the PDS says nothing it issued works any more
+- `revoked` (boolean)
+- `rotation_key` (string): This account's rotation key, on the agent's identity below Delvetown's key and above the agent's own
+- `signed_in` (boolean): start_agent: the agent's key, kept on this installation, signs in as it here
+- `state` (string): active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read
+- `state_space_ready` (boolean): accept_agent_handoff: the agent's own space exists (the agent's at_mcp makes it at its first note); null when that couldn't be read
+- `status` (string)
+- `still_stopped_by` (array): start_agent: the stops still standing, others' this account may not lift; the agent stays stopped while any does Fields: `at`, `kind`, `started_by`, `stopper`.
+- `stopped_by` (array): The stops standing on the agent, as its PDS named them Fields: `at`, `kind`, `started_by`, `stopper`.
+
 ## `make_code`
 
 A write. Its text is a sentence saying what it did; the structured content is its whole summary.
@@ -3089,8 +3142,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -3296,8 +3350,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -3634,8 +3689,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls
@@ -3682,8 +3738,9 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
+- `login_key_kept` (boolean): make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already
 - `new_login_key` (boolean)
-- `next` (string): How to run the new agent
+- `next` (string): How to run the new agent; after make_agent_sign_in_again, how to stop it
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
 - `outstanding` (array or object or string): What the PDS says may outlive the revoke, as it gives it
 - `pairing_required` (boolean): accept_agent_handoff: the agent is stopped until it is paired again with a key this account enrolls

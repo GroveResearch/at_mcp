@@ -11903,6 +11903,43 @@ defmodule AtMcp.SpacesSessionTest do
       assert said =~ "15 minutes more"
     end
 
+    # With keepLoginKey the PDS records no stop (#632).
+    test "make_agent_sign_in_again keeps the agent's login key, and says that it is no stop",
+         ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+
+      assert {:ok, ended} =
+               AtMcp.Effects.spaces(ctx.effects, :make_agent_sign_in_again, [agent])
+
+      assert_received {:agent_route, :revoke, sent}
+      assert sent == %{"did" => agent, "keepLoginKey" => true}
+      assert ended.login_key_kept == true
+      assert ended.next == "This did not stop the agent. To stop it, call stop_agent."
+      refute Map.has_key?(ended, :state)
+
+      said =
+        AtMcp.Reading.written("make_agent_sign_in_again", Jason.decode!(Jason.encode!(ended)))
+
+      assert String.starts_with?(
+               said,
+               "#{agent} must sign in again, but isn't stopped by this. To stop it, use stop_agent."
+             )
+
+      assert said =~ "If it was stopped already, it stays stopped."
+      assert said =~ "An agent without a login key may need a new app password"
+      refute said =~ "This did not stop"
+
+      # The two stops are sent as stops.
+      for stop <- [:revoke_agent_sessions, :stop_agent] do
+        assert {:ok, stopped} = AtMcp.Effects.spaces(ctx.effects, stop, [agent])
+        assert_received {:agent_route, :revoke, sent}
+        assert sent == %{"did" => agent}
+        refute Map.has_key?(stopped, :login_key_kept)
+      end
+    end
+
     test "the Automation label keeps the profile's other labels and fields, and isn't written twice",
          ctx do
       ctx.write_accounts.(@rotation)

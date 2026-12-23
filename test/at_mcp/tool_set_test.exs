@@ -144,7 +144,9 @@ defmodule AtMcp.ToolSetTest do
   # endorsement back (at_mcp#477); full set only: 152,129.
   # 2026-12-23: +158 for revoke_agent_sessions saying that it stops the
   # agent (at_mcp#632).
-  @full_bound 152_350
+  # 2026-12-23: +750 for make_agent_sign_in_again, which ends an agent's
+  # sessions without stopping it (at_mcp#632); full set only: 153,092.
+  @full_bound 153_200
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

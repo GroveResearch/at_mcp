@@ -2400,7 +2400,14 @@ defmodule AtMcp.MCP.Schemas do
         "elsewhere" => nullable_string("What other services hold, which no PDS ends"),
         "deleted" => nullable_boolean(),
         "last_admin" => last_admin_schema(),
-        "next" => nullable_string("How to run the new agent"),
+        "login_key_kept" =>
+          nullable_boolean(
+            "make_agent_sign_in_again: the agent's login key wasn't suspended, so it can sign in again, unless it was stopped already"
+          ),
+        "next" =>
+          nullable_string(
+            "How to run the new agent; after make_agent_sign_in_again, how to stop it"
+          ),
         "status" => nullable_string(),
         "principal" => nullable_string("The agent's principal, after a hand-off"),
         "principal_changed" =>
