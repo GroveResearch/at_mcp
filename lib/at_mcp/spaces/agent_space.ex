@@ -188,6 +188,11 @@ defmodule AtMcp.Spaces.AgentSpace do
             :persistent_term.put(key, {false, now})
             {:ok, false}
 
+          # What is wrong is the account's server or its sign-in: said as that.
+          {:error, %Failure{detail: detail}} = said
+          when detail in [:no_space_for_notes, :sign_in_needed, :sign_in_ended] ->
+            said
+
           # Nothing was written: said as a refusal to try again, not as a
           # write whose outcome is unknown.
           {:error, reason} ->
@@ -209,11 +214,27 @@ defmodule AtMcp.Spaces.AgentSpace do
         %{"agentFeatures" => %{"managedSpace" => managed}} when is_boolean(managed) ->
           {:ok, managed}
 
+        # Another server than the town's, which says nothing of the town: it
+        # makes no such space, and no sign-in asks it for one
+        # (`AtMcp.Spaces.scope_for/2`).
+        nil ->
+          if Spaces.without_town_model?(session),
+            do: {:error, no_space(session)},
+            else: own_space_managed(session)
+
         _ ->
           own_space_managed(session)
       end
     end
   end
+
+  defp no_space(session),
+    do:
+      Failure.new(:refused,
+        detail: :no_space_for_notes,
+        message:
+          "This account's server (#{Spaces.own_server_name(session)}) has no space for notes or an agent's own records: only Delvetown's server does, and this account is hosted elsewhere. Nothing was written or read. Signing in another way doesn't change that. Keep notes somewhere else, or use an account hosted on Delvetown."
+      )
 
   # No `managedSpace` in describeServer: whether this account's own space is
   # there, managed by its PDS. Only its authority reads its policy.

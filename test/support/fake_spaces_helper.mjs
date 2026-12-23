@@ -305,6 +305,8 @@ const methods = {
     return { uri: `${p.space}/${did}/${p.collection}/${p.rkey}`, cid: keyedCid(p.record) }
   },
   'space.records.get': (p) => {
+    // Its host is down, where a test says so.
+    if (fixture().record_reads_down) throw { class: 'indeterminate', code: 'Unavailable', status: 503, message: 'host down' }
     const uri = `${p.space}/${p.repo ?? did}/${p.collection}/${p.rkey}`
     // Its own agent space, not made yet: no such space.
     if (String(p.space).startsWith(`at:space/${did}/town.delve.space.agent/self`) && !ownAgentSpaceMade(p.space)) {

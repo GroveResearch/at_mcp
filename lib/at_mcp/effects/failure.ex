@@ -72,13 +72,14 @@ defmodule AtMcp.Effects.Failure do
 
   # Indeterminate failures that came before the request itself was sent:
   # a sign-in or a service token that didn't complete, the service's DID
-  # unreadable. Trying again is safe, and a write that failed so did
+  # unreadable, or a repeated write's check. Trying again is safe, and a write that failed so did
   # nothing.
   @unsent_details [
     :fresh_login_failed,
     :unreadable_server,
     :service_auth_unavailable,
-    :route_not_called
+    :route_not_called,
+    :check_failed_unwritten
   ]
 
   @doc """

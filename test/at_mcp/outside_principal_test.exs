@@ -371,6 +371,78 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert [%{query: %{"aud" => "did:web:localhost#atproto_pds"}}] = FakePDS.sent(s.home, @mint)
   end
 
+  # at_mcp#624: what an account's own server doesn't have is said as that, and
+  # never with a sign-in or a retry that can't help.
+  test "naming a principal from outside: said that no sign-in helps, and who can" do
+    s = servers()
+
+    for call <- [
+          fn -> Spaces.name_principal(s.session, @agent) end,
+          fn -> Spaces.withdraw_principal_name(s.session) end
+        ] do
+      assert {:error, %Failure{kind: :refused, detail: :naming_not_served} = f} = call.()
+      assert f.message =~ "Nothing was sent"
+      assert f.message =~ "however it is signed in"
+      assert f.message =~ "https://ident.link/agent-of/"
+      refute f.message =~ "at_mcp-accounts"
+      assert %{code: "naming_not_served", retry: "no"} = said(f)
+    end
+
+    assert agent_calls(s.home) == [] and FakePDS.methods(s.town) == []
+  end
+
+  test "naming a principal with no login key, on Delvetown: said that it takes one, not a sign-in" do
+    s = servers()
+    Application.put_env(:at_mcp, :town_pds_did, "did:web:elsewhere.test")
+
+    assert {:error, %Failure{kind: :refused, detail: :use_delvetown} = f} =
+             Spaces.name_principal(s.session, @agent)
+
+    assert f.message =~ "only this account's login key can sign this"
+    assert f.message =~ "in the Delvetown app"
+    assert f.message =~ "at_mcp-accounts own-key NAME"
+    refute f.message =~ "at_mcp-accounts login"
+    # What giving it a key does to one it has elsewhere.
+    assert f.message =~ "replaces any login key the account already has"
+    assert %{code: "use_delvetown", retry: "no", message: answer} = said(f)
+    assert answer =~ "needs a login key here"
+    refute answer =~ "sign this account in with its login key"
+    assert agent_calls(s.home) == []
+  end
+
+  test "an outside account with an app password: groups need a browser sign-in, never own-key" do
+    s = servers()
+    none = Failure.new(:auth_refused, detail: "no_session", message: "none")
+    held = fn _ -> {:ok, %{"held" => false}} end
+
+    f = Spaces.sign_in_needed(s.session, none, held)
+    assert f.detail == :sign_in_needed
+    assert f.message =~ "Sign it in with at_mcp-accounts login"
+    refute f.message =~ "own-key" or f.message =~ "login key" or f.message =~ "otes"
+    {:ok, answer, _} = Tools.respond({:error, f}, %{})
+    assert %{code: "sign_in_needed", retry: "no"} = answer.structuredContent
+    refute hd(answer.content).text =~ "login key"
+
+    # On Delvetown a login key is another way.
+    Application.put_env(:at_mcp, :town_pds_did, "did:web:elsewhere.test")
+    assert Spaces.sign_in_needed(s.session, none, held).message =~ "own-key"
+  end
+
+  test "an outside account's own key: said that its server takes none, and no key is made" do
+    s = servers()
+    payload = Base.url_encode64(~s({"scope":"com.atproto.access"}), padding: false)
+    session = %{s.session | access_jwt: "a.#{payload}.c"}
+    helper = fn method, _ -> flunk("#{method} was called") end
+
+    assert {:error, %Failure{detail: :own_key_not_served} = f} =
+             Spaces.enroll_root_key(session, helper: helper)
+
+    assert f.message =~ "only if its server supports Spaces"
+    assert f.message =~ "Nothing changed" and f.message =~ "hosted outside Delvetown"
+    refute f.message =~ "Try again" or f.message =~ "upgraded"
+    assert agent_calls(s.home) == []
+  end
+
   test "the town's address on Delvetown is its own server's" do
     Application.delete_env(:at_mcp, :town_pds_did)
     assert AtMcp.Network.town_pds_url() == "https://pds.delve.town"

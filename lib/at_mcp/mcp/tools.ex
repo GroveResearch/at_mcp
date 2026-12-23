@@ -894,7 +894,7 @@ defmodule AtMcp.MCP.Tools do
       "sign_in_needed",
       cat([~L"error: ", own_words(refusal), ~L" Nothing was sent."]),
       stop(
-        ~L"Trying again won't help until the account's operator signs it in, or gives it a login key of its own: tell the person who runs you."
+        ~L"Trying again won't help until the account's operator signs it in as the message says: tell the person who runs you."
       )
     )
   end
@@ -1045,8 +1045,19 @@ defmodule AtMcp.MCP.Tools do
     principal_cycle: ~L"Trying again will not help: that would make a loop of principals.",
     chain_too_deep:
       ~L"Trying again will not help: that chain of principals is as long as it may be.",
+    not_group_admin:
+      ~L"Trying again will not help until one of the group's admins makes this account one.",
+    # Not on this account's own server, whatever the sign-in.
+    naming_not_served:
+      ~L"Trying again will not help: tell the person who runs you, who can ask the account's owner.",
+    no_space_for_notes:
+      ~L"Trying again will not help: this account's server has no place for them.",
+    agent_space_not_served:
+      ~L"Trying again will not help until the account's PDS has agents' own spaces.",
+    agent_space_scope_missing:
+      ~L"Trying again will not help until the account's operator signs it in again as the message says: tell the person who runs you.",
     use_delvetown:
-      ~L"Trying again will not help: name the principal in the Delvetown app, or sign this account in with its login key.",
+      ~L"Trying again will not help: do it in the Delvetown app, or tell the person who runs you that this account needs a login key here.",
     not_a_principal:
       ~L"Trying again will not help: only a principal of the agent, by a live pair, can do this.",
     # A key replacement and a key's approval (`AtMcp.Spaces` replace_key,
@@ -1216,6 +1227,10 @@ defmodule AtMcp.MCP.Tools do
           cat([~L"error: ", said, ~L" Nothing was sent."]),
           change_any(~L"Call it again with confirm: true to go ahead.")
         )
+
+      # Its message says to try again: a read that failed for now.
+      :agent_space_switch_unread ->
+        error(state, "agent_space_switch_unread", cat([~L"error: ", said]), now())
 
       _ ->
         error(
