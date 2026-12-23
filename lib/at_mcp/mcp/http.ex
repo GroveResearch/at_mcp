@@ -149,7 +149,7 @@ defmodule AtMcp.MCP.HTTP do
            grant(conn),
          {:ok, effects} <- effects(account, granted),
          :ok <- confirmed_binding(conn, effects) do
-      watch_stream(conn)
+      if conn.method == "GET", do: watch_stream(conn)
 
       conn
       |> put_private(:at_mcp_unavailable, nil)
@@ -271,11 +271,12 @@ defmodule AtMcp.MCP.HTTP do
         "The Authorization header holds no grant. at_mcp-accounts connection doesn't print it: the whole MCP entry, grant included, is in the file it prints as mcp_file (or pass --show-secret)."
     }
 
-  # A stream (MCP's GET) stays open past the request that opened it: it is
-  # closed once its grant expires or is revoked, checked every
-  # `AT_MCP_GRANT_WATCH_MS` (30 s). A POST is answered and done; the next
-  # request is checked anew.
-  defp watch_stream(%Plug.Conn{method: "GET"} = conn) do
+  # A stream (MCP's GET, or a `subscriptions/listen` POST) stays open past
+  # the request that opened it: it is closed once its grant expires or is
+  # revoked, checked every `AT_MCP_GRANT_WATCH_MS` (30 s). Any other POST is
+  # answered and done, and never cut off while it is; the next request is
+  # checked anew.
+  defp watch_stream(conn) do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] ->
         watch_grant(self(), token, Application.get_env(:at_mcp, :grant_watch_ms, 30_000))
@@ -284,8 +285,6 @@ defmodule AtMcp.MCP.HTTP do
         :ok
     end
   end
-
-  defp watch_stream(_conn), do: :ok
 
   @doc false
   # Kills `handler` once `token` no longer names a live grant, looking every
@@ -427,7 +426,10 @@ defmodule AtMcp.MCP.HTTP do
   defp authorize(%{method: "POST"} = conn, scope, opts) do
     case read_body(conn, length: opts.body_limit, read_length: opts.body_limit) do
       {:ok, body, conn} ->
-        case {conn.private[:at_mcp_unavailable], requested_tool(body)} do
+        call = Jason.decode(body)
+        if match?({:ok, %{"method" => "subscriptions/listen"}}, call), do: watch_stream(conn)
+
+        case {conn.private[:at_mcp_unavailable], requested_tool(call)} do
           {nil, requested} -> authorize_body(conn, body, requested, scope, opts)
           {reason, requested} -> while_unavailable(conn, body, requested, reason, opts)
         end
@@ -548,8 +550,8 @@ defmodule AtMcp.MCP.HTTP do
   # a body ExMCP will reject itself — carries no scope question here, and ExMCP
   # stays the one place that decides whether a body is well formed. `tools/list`
   # is answered by the handler from the scope passed in `handler_opts`.
-  defp requested_tool(body) do
-    case Jason.decode(body) do
+  defp requested_tool(call) do
+    case call do
       {:ok, %{"method" => "tools/call", "params" => %{"name" => name}} = call}
       when is_binary(name) ->
         {:ok, name, Map.get(call, "id")}
