@@ -443,7 +443,31 @@ class Checks:
         t.type(SECRET + "\n")
         assert t.ended() == 0, t.text()
         self.echo_back(t)
+        # The same option, written with its value.
+        t.run(self.command(t, "update", after=" --password-stdin=true"))
+        t.see(PROMPT, 3)
+        t.type(SECRET + "\n")
+        assert t.ended() == 0, t.text()
+        self.echo_back(t)
         self.clean(t)
+
+    def stdin_never_at_a_terminal(self):
+        """Where the script can't ask, --password-stdin doesn't read the terminal either."""
+        for name, before, after in (
+            # An option it doesn't know: it takes "hi" for the command.
+            ("unknown-option", "--note hi ", " --password-stdin"),
+            ("unknown-option-value", "--note hi ", " --password-stdin=true"),
+            # In the background when it starts, and brought back after.
+            ("background-stdin", "", " --password-stdin & sleep 1; fg"),
+        ):
+            t = Terminal(self.root, name)
+            command = self.command(t, after=after).replace(" --file ", f" {before}--file ", 1)
+            t.run(command)
+            # It ends by itself: nothing is typed, and nothing is waited for.
+            assert t.ended() != 0, t.text()
+            assert PROMPT not in t.text(), t.text()
+            assert not os.path.exists(t.file), t.text()
+            self.clean(t)
 
     def own_key(self):
         t = Terminal(self.root, "own-key", "dash")
@@ -513,7 +537,7 @@ def main():
     cases = [c.right_password, c.echo_as_it_was, c.wrong_password, c.typed_before_the_prompt, c.corrected,
              c.not_asked_in_vain, c.echo_that_stays_on, c.nowhere_to_ask, c.interrupted,
              c.interrupted_often, c.interrupted_early, c.ctrl_y, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
-             c.in_the_background, c.no_terminal, c.stdin_at_a_terminal, c.own_key]
+             c.in_the_background, c.no_terminal, c.stdin_at_a_terminal, c.stdin_never_at_a_terminal, c.own_key]
     named = [(f.__name__, f) for f in cases]
     if "--sudo" in args:
         user = args[args.index("--sudo") + 1]

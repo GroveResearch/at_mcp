@@ -159,7 +159,10 @@ esac
 if [ -n "$prompt" ] && [ -t 0 ] && foreground; then
   left=$#
   while [ "$left" -gt 0 ]; do
-    [ "$1" = --password-stdin ] || set -- "$@" "$1"
+    case "$1" in
+      --password-stdin | --password-stdin=true) ;;
+      *) set -- "$@" "$1" ;;
+    esac
     shift
     left=$((left - 1))
   done
@@ -175,5 +178,15 @@ done
 if [ -n "$prompt" ]; then
   if [ -t 0 ] && foreground; then ask "$prompt" "$@"; fi
   exec </dev/null
+fi
+
+# A password is never read from the terminal with its echo on: not in the
+# background, nor where this script takes another word for the command.
+if [ -t 0 ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --password-stdin | --password-stdin=true) exec </dev/null ;;
+    esac
+  done
 fi
 setup "$@"
