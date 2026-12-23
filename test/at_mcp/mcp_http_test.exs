@@ -152,6 +152,8 @@ defmodule AtMcp.MCP.HTTPTest do
 
     assert response.status == 401
     assert response.body["error"] == "grant_required"
+    assert response.body["message"] =~ "has no Authorization header"
+    assert response.body["message"] =~ "at_mcp-accounts connection NAME"
     assert Req.Response.get_header(response, "www-authenticate") == [~s(Bearer realm="at_mcp")]
 
     revoked = Grant.token("http_uncredentialed")
@@ -166,6 +168,46 @@ defmodule AtMcp.MCP.HTTPTest do
 
     assert refused.status == 401
     assert refused.body["error"] == "unknown_grant"
+    assert refused.body["message"] =~ "revoked, or issued for another accounts file"
+    assert refused.body["message"] =~ "at_mcp-accounts connection NAME issues a new one"
+    assert refused.body["message"] =~ "mcp_file"
+
+    # A made-up token gets the same words: which grants were ever issued here,
+    # or for whom, doesn't show.
+    made_up =
+      Req.post!(Grant.url(),
+        headers: Grant.headers("at_mcp-made-up"),
+        json: request("identity_status", %{"format" => "json"}),
+        retry: false
+      )
+
+    assert made_up.status == 401
+    assert made_up.body == refused.body
+
+    # One past its time says that, and the same way to a new one.
+    expired = Grant.token("http_uncredentialed", :manage, expires_in_days: 1)
+    past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
+    data = AtMcp.Grants.path() |> File.read!() |> Jason.decode!()
+
+    data =
+      update_in(data["grants"], fn rows ->
+        Enum.map(rows, &if(&1["expires_at"], do: Map.put(&1, "expires_at", past), else: &1))
+      end)
+
+    File.write!(AtMcp.Grants.path(), Jason.encode!(data))
+
+    late =
+      Req.post!(Grant.url(),
+        headers: Grant.headers(expired),
+        json: request("identity_status", %{"format" => "json"}),
+        retry: false
+      )
+
+    assert late.status == 401
+    assert late.body["error"] == "grant_expired"
+    assert late.body["message"] =~ "This grant has expired."
+    assert late.body["message"] =~ "at_mcp-accounts connection NAME issues a new one"
+    refute late.body["message"] =~ "http_uncredentialed"
 
     # What `connection` prints in the grant's place, or no grant after
     # Bearer: told where the grant is, and never counted as a failed grant,

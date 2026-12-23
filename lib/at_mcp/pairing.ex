@@ -614,7 +614,7 @@ defmodule AtMcp.Pairing do
 
     case deps.get_json.(base <> "/xrpc/com.atproto.server.describeServer") do
       {:ok, %{"did" => "did:" <> _} = server} -> {:ok, server}
-      _ -> {:error, :unreadable_server}
+      other -> {:error, {:unreadable_server, AtMcp.Join.undescribed_said(base, other)}}
     end
   end
 

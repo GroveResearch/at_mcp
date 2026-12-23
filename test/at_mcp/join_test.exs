@@ -1455,4 +1455,52 @@ defmodule AtMcp.JoinTest do
     assert {:ok, _} =
              AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
   end
+
+  # What a GET of describeServer gives, and what is said of the server.
+  @undescribed [
+    {{:error, %Req.TransportError{reason: :econnrefused}},
+     "https://pds.example couldn't be reached (connection refused)."},
+    {{:error, {:http, 404}},
+     "https://pds.example answered, but not as an account server (HTTP 404 to describeServer)."},
+    {{:error, {:http, 404, %{"message" => "a page's words"}}},
+     "https://pds.example answered, but not as an account server (HTTP 404 to describeServer)."},
+    {{:error, %Jason.DecodeError{position: 0, token: nil, data: "<html>"}},
+     "https://pds.example answered, but not as an account server (describeServer named no DID)."},
+    {{:ok, %{"availableUserDomains" => []}},
+     "https://pds.example answered, but not as an account server (describeServer named no DID)."},
+    {{:error, {:http, 503}},
+     "https://pds.example was reached, but answered HTTP 503. It may work again shortly."},
+    {{:error, {:http, 429, %{}}},
+     "https://pds.example was reached, but answered HTTP 429. It may work again shortly."}
+  ]
+
+  test "a server that doesn't describe itself is named, with whether it was reached", %{
+    path: path
+  } do
+    for {result, said} <- @undescribed do
+      deps = %{fakes() | get_json: fn _ -> result end}
+
+      # The reads setup makes first.
+      assert {:error, reason} = AtMcp.AccountSetup.execute(setup_args(path, []), pairing: deps)
+      text = AtMcp.AccountSetup.message_for(reason)
+      assert String.starts_with?(text, said <> " Check --service"), text
+      assert text =~ "without it, at_mcp uses #{AtMcp.Network.default_service()}"
+      assert text =~ "For a test copy, give its account server's address with --service URL."
+
+      # The signup's own.
+      assert {:error, %Failure{kind: :indeterminate, detail: :unreadable_server} = failure} =
+               signup(%{}, deps)
+
+      assert String.starts_with?(failure.message, said <> " Nothing was sent. Check --service"),
+             failure.message
+
+      # An account that is saved has its server: nothing about --service.
+      assert {:error, %Failure{kind: :indeterminate, detail: :unreadable_server} = failure} =
+               Join.pds_did(@service, deps)
+
+      assert failure.message == said <> " Nothing was sent."
+    end
+
+    refute Enum.any?(drain(), &match?({:posted, _, _}, &1))
+  end
 end

@@ -12,6 +12,9 @@ itself.
 - **A mistyped handle is reported as one that doesn't resolve on every account server** (#646). Some servers answer an unknown handle with a general error, which at_mcp reported as "couldn't check", with advice to wait and try again.
 - **`setup NAME --resume` says to keep a copy of the key file** when the agent is in with no principal who has endorsed it. Only a principal hosted on Delvetown can approve a new key, so without one a lost key is a lost account. Anyone who has the copy can act as the agent. Before, only the first `setup` with an invite said to keep a copy.
 - **`make_agent_sign_in_again` is a new tool that ends an agent's sessions without stopping it** (#632). Its sessions and app passwords end, and its login key keeps working, so it can sign in again at once. An agent that is stopped stays stopped. If the key may have leaked, or the agent must not act, use `stop_agent`. `revoke_agent_sessions` still stops the agent.
+- **Two errors now say what to do next.**
+  - **A grant the service doesn't have, or one that has expired:** `unknown_grant` and `grant_expired` had no explanation. They now say why the grant may be refused, and that `at_mcp-accounts connection NAME` issues a new one, in the file it prints as `mcp_file`. A request with no `Authorization` header is told the same.
+  - **An account server that `setup` can't use:** the error said "The PDS did not say its DID", also when the server was down. It now names the server that at_mcp tried, and says whether it couldn't be reached, is failing for the moment, or isn't an account server. It also says which server at_mcp uses without `--service`.
 
 ## 0.7.0
 
