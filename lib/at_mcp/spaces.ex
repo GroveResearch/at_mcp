@@ -11315,8 +11315,18 @@ defmodule AtMcp.Spaces do
       written
       |> Map.put(:handle, handle)
       |> then(&let_in(session, &1, key_code, before, checked[:join_before]))
+      |> never_repeated()
     end
   end
+
+  # The endorsement is written: a refused sign-in after it must not reach
+  # `AtMcp.Effects` as one, which would sign in again and repeat the whole
+  # write. That would put back an endorsement withdrawn in between, and take
+  # the one this call wrote for an earlier one.
+  defp never_repeated({:error, %Failure{kind: :auth_refused} = f}),
+    do: {:error, %{f | kind: :refused}}
+
+  defp never_repeated(result), do: result
 
   defp begin_endorsement(session, agent) do
     with {:ok, agent} <- {:ok, agent} do
@@ -11769,6 +11779,13 @@ defmodule AtMcp.Spaces do
         {:error, %Failure{kind: :indeterminate} = f} ->
           {:error, not_let_in(agent, failure_text(f))}
 
+        # acceptRequest itself refused the sign-in it came with. Asked anew,
+        # it is signed for again, after every check.
+        {:error, %Failure{kind: :auth_refused, status: status, detail: detail} = f}
+        when is_integer(status) and detail != "key_refused" ->
+          why = "it refused this account's sign-in for that step: #{failure_text(f)}"
+          {:error, not_let_in(agent, why)}
+
         {:error, %Failure{} = f} ->
           {:error, join_refusal(f, agent, nil)}
 
@@ -11811,7 +11828,7 @@ defmodule AtMcp.Spaces do
       Failure.new(:refused,
         detail: :accept_not_done,
         message:
-          "Endorsed, but not let in yet: the agent's PDS didn't settle it (#{why}). Your endorsement is kept, and endorse_agent again with the same key_code is safe: it lets #{agent} in if it still waits."
+          "Endorsed, but not let in yet: the agent's PDS didn't settle it (#{why}). Your endorsement was written, and can let #{agent} in on its own; withdraw_endorsement takes it back. Unless it has been withdrawn since, endorse_agent again with the same key_code is safe: it lets #{agent} in if it still waits."
       )
 
   # Deleted only as this call wrote it (`swapRecord`, the CID it wrote): a

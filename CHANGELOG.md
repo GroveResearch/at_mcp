@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **Security: `endorse_agent` no longer repeats an endorsement on an old check.** When the account's sign-in was refused partway, at_mcp signed in again and repeated only the write.
+  - **Refused before the endorsement was written:** the key code wasn't compared again, so an endorsement could be written for an agent whose key had changed. Now every check runs again first, and a key that no longer matches writes nothing.
+  - **Refused after it was written:** the repeat could put back an endorsement you had withdrawn in between, which alone can let a waiting agent in. If the agent's key had changed, the endorsement stayed although the key code no longer matched. Now nothing is repeated: the answer (`accept_not_done`) says that the endorsement was written, how to take it back, and that calling `endorse_agent` again with the key code is safe unless it has been withdrawn since.
 - **Requests sent while at_mcp is starting no longer fail by accident** (#627). When several accounts signed in at the same moment, a request could reach a connection pool that had only half started, and fail with `:noproc`. It now waits until the pool is up. The table that counts requests per server now stays for as long as at_mcp runs. Before, it disappeared with the first process that sent a request, which lost the counts and could make another request crash.
 - **Refusals say what is really wrong, and advise only what can help** (#624). Several answers sent an account hosted outside Delvetown to a sign-in that changes nothing, or said to try again:
   - Notes and an agent's own records: its server has no space for them (`no_space_for_notes`), whatever the sign-in.
