@@ -147,6 +147,56 @@ defmodule AtMcp.SignInHoldTest do
     assert AtMcp.Effects.stopped(effects) == nil
   end
 
+  # A start made in another installation isn't seen here before the hold ends
+  # (#644): the answer says when to try again, and never after it ended.
+  test "a held stop says when at_mcp checks again, for an agent started elsewhere since" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+    answer(stopped())
+    effects = owner(key_file: "/nonexistent/login.json")
+    assert AtMcp.Effects.sign_in_held(effects) == nil
+
+    said = fn ->
+      {:ok, %{structuredContent: %{code: "agent_stopped"}, content: [%{text: text}]}, _} =
+        AtMcp.MCP.Tools.respond(AtMcp.Effects.get_profile(effects, "me"), %{effects: effects})
+
+      text
+    end
+
+    for _ <- 1..2 do
+      text = said.()
+
+      assert [_, s] =
+               Regex.run(~r/at_mcp checks again at the first call after (\d+) seconds/, text)
+
+      assert String.to_integer(s) in 50..60
+    end
+
+    assert [_] = logins()
+
+    # A bare key refusal, which names no stopper, says it too.
+    bare = Failure.new(:auth_refused, status: 401, detail: "key_refused", message: "refused")
+
+    {:ok, %{content: [%{text: text}]}, _} =
+      AtMcp.MCP.Tools.respond({:error, bare}, %{effects: effects})
+
+    assert text =~ "If it has been started since, this answer is out of date"
+
+    GenServer.cast(effects, {:started, @did, :start})
+    assert AtMcp.Effects.sign_in_held(effects) == nil
+  end
+
+  test "a stopped agent with only an app password is told that a start doesn't bring it back" do
+    Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
+    answer(stopped())
+    effects = owner(password: "saved-app-password")
+
+    {:ok, %{structuredContent: %{code: "agent_stopped"}, content: [%{text: text}]}, _} =
+      AtMcp.MCP.Tools.respond(AtMcp.Effects.get_profile(effects, "me"), %{effects: effects})
+
+    assert text =~ "at_mcp-accounts update NAME"
+    refute text =~ "try again then"
+  end
+
   test "a start ends a stop's hold, never a refused app password's" do
     Application.put_env(:at_mcp, :key_refused_hold_ms, 60_000)
     answer(password_refused())

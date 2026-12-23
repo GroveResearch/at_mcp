@@ -92,12 +92,24 @@ defmodule AtMcp.Actors do
     end
   end
 
-  # resolveHandle's own error for a handle no account has (its lexicon's
-  # HandleNotFound): any other 400 isn't a no.
-  defp handle_not_found?(%Failure{detail: detail}),
-    do: detail in ["HandleNotFound", :handle_not_found]
+  # What the reference PDS says with a plain InvalidRequest (#646).
+  @unresolved "Unable to resolve handle"
 
-  defp handle_not_found?(%{reason: reason}), do: reason in [:handle_not_found, "handle_not_found"]
+  # resolveHandle's own error for a handle no account has (its lexicon's
+  # HandleNotFound), or the reference PDS's InvalidRequest with its message
+  # for one. InvalidRequest is also the answer to a malformed request, so
+  # with another message, as any other 400, it isn't a no.
+  defp handle_not_found?(%Failure{detail: detail, message: message}),
+    do:
+      detail in ["HandleNotFound", :handle_not_found] or
+        (detail in ["InvalidRequest", :invalid_request] and message == @unresolved)
+
+  defp handle_not_found?(%{reason: reason} = error),
+    do:
+      reason in [:handle_not_found, "handle_not_found"] or
+        (reason in [:invalid_request, "InvalidRequest"] and
+           Map.get(error, :message) == @unresolved)
+
   defp handle_not_found?(_reason), do: false
 
   @doc """

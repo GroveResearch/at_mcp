@@ -136,8 +136,12 @@ defmodule AtMcp.SpacesSessionTest do
             handle == "broken.test" ->
               {503, %{error: "InternalServerError", message: "resolver failed"}}
 
-            # A 400 that isn't the lexicon's HandleNotFound.
+            # A 400 that isn't a no: a request it calls malformed.
             handle == "unclear.test" ->
+              {400, %{error: "InvalidRequest", message: "Error: handle must be a valid handle"}}
+
+            # The reference PDS's no (#646).
+            handle == "typo.test" ->
               {400, %{error: "InvalidRequest", message: "Unable to resolve handle"}}
 
             is_nil(Application.get_env(:at_mcp, :spaces_session_test_handles, %{})[handle]) ->
@@ -3364,6 +3368,11 @@ defmodule AtMcp.SpacesSessionTest do
     # A handle its PDS says no account has.
     assert {"handle_not_resolved", text} = said.(AtMcp.Spaces.get_principals(s, "nobody.test"))
     assert text =~ "@nobody.test doesn't resolve to an account right now."
+
+    # The same from the reference PDS, which names no HandleNotFound (#646).
+    assert {"handle_not_resolved", text} = said.(AtMcp.Spaces.get_principals(s, "typo.test"))
+    assert text =~ "@typo.test doesn't resolve to an account right now."
+    refute text =~ "Wait about"
 
     # A DID its directory has no document for.
     assert {"account_not_found", text} = said.(AtMcp.Spaces.get_principals(s, gone))
