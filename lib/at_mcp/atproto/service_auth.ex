@@ -98,7 +98,7 @@ defmodule AtMcp.ATProto.ServiceAuth do
         claims["lxm"] != lxm ->
           "it isn't bound to this method"
 
-        not is_integer(claims["exp"]) or
+        not is_number(claims["exp"]) or
             claims["exp"] > System.system_time(:second) + @longest_s ->
           "it doesn't end within minutes"
 

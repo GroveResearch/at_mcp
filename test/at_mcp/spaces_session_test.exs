@@ -12163,6 +12163,33 @@ defmodule AtMcp.SpacesSessionTest do
                sign_out.()
 
       assert f.message =~ "at_mcp-accounts login NAME"
+
+      # The account's login key refused: final, about its own server's
+      # refusal, and never `:auth_refused`, which is answered as a stop.
+      final = fn ->
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused} = f} = sign_out.()
+        assert f.detail == :host_refused_service_auth
+        assert f.message =~ "won't help"
+        refute f.message =~ "Trying again is safe"
+
+        assert {:ok, %{structuredContent: %{code: "host_refused_service_auth", retry: "no"}}, _} =
+                 AtMcp.MCP.Tools.respond({:error, f}, %{})
+      end
+
+      write_fixture(ctx, %{no_session_dids: [], refused_dids: [me]})
+      final.()
+
+      # No Spaces helper runs here: the same.
+      helper = Process.whereis(AtMcp.Spaces.Helper)
+      Process.unregister(AtMcp.Spaces.Helper)
+
+      try do
+        assert {:error, :not_started} = AtMcp.Spaces.Helper.available()
+        final.()
+      after
+        Process.register(helper, AtMcp.Spaces.Helper)
+      end
+
       assert reached.() == 2
     end
 

@@ -233,6 +233,23 @@ defmodule AtMcp.OutsidePrincipalTest do
     end
   end
 
+  # The JWT standard's NumericDate may have a fraction.
+  test "a token whose end is a decimal is sent on; one an hour away isn't" do
+    now = System.system_time(:second)
+    issue = &AtMcp.Test.ServiceToken.issue(@me, &1.query, %{"exp" => &2})
+
+    s = servers(%{@mint => &{200, %{token: issue.(&1, now + 60.5)}}})
+    assert {:ok, _} = Spaces.start_agent(s.session, @agent)
+    assert length(FakePDS.sent(s.town, @start)) == 1
+
+    s = servers(%{@mint => &{200, %{token: issue.(&1, now + 3600.5)}}})
+
+    assert {:error, %Failure{detail: :service_token_not_as_asked}} =
+             Spaces.start_agent(s.session, @agent)
+
+    assert FakePDS.methods(s.town) == []
+  end
+
   test "a host that limits its requests: said to wait, and no other sign-in is tried" do
     s = servers(%{@mint => {429, %{error: "RateLimitExceeded", message: "Too many"}}})
 

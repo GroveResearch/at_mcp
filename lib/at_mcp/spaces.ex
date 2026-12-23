@@ -9934,9 +9934,17 @@ defmodule AtMcp.Spaces do
       {:error, %Failure{detail: :no_login_key}} ->
         {:error, host_refused(session, method, refused)}
 
-      # One may be there, and can't be read now.
       {:error, reason} ->
-        {:error, browser_unread(method, to_failure(reason))}
+        case to_failure(reason) do
+          # No Spaces helper here to hold one, or the account's login key was
+          # refused: trying again won't help.
+          %Failure{kind: kind} when kind in [:refused, :auth_refused] ->
+            {:error, host_refused(session, method, refused)}
+
+          # One may be there, and can't be read now.
+          f ->
+            {:error, browser_unread(method, f)}
+        end
     end
   end
 
