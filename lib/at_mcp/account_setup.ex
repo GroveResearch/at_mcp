@@ -1040,7 +1040,7 @@ defmodule AtMcp.AccountSetup do
              account: public(current),
              status: "active",
              principals: for(%{"did" => p} <- List.wrap(answer["principals"]), do: p),
-             message: in_message(current["handle"], answer),
+             message: in_message(current["handle"], answer, current["key_file"]),
              next:
                case applied do
                  {:ok, _} -> "Done: the service runs it now."
@@ -1157,13 +1157,13 @@ defmodule AtMcp.AccountSetup do
   defp join_standing({:error, :gone}), do: :gone
   defp join_standing(_unread), do: :unknown
 
-  defp in_message(handle, %{"agent" => false}),
+  defp in_message(handle, %{"agent" => false}, key_file),
     do:
-      "In: @#{handle} may act, and its key signs it in. It has no principal; it can name one with name_principal."
+      "In: @#{handle} may act, and its key signs it in. #{keep_the_key(key_file)} It has no principal; it can name one with name_principal."
 
   # A principal is optional: an account whose identity names someone who
   # hasn't endorsed it acts all the same, so who has is read from the pairs.
-  defp in_message(handle, %{"ok" => true} = answer) do
+  defp in_message(handle, %{"ok" => true} = answer, key_file) do
     pairs = for %{"pair" => pair} <- List.wrap(answer["principals"]), do: pair
 
     cond do
@@ -1171,18 +1171,25 @@ defmodule AtMcp.AccountSetup do
         "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
 
       "noEndorsement" in pairs ->
-        "In: @#{handle} may act, and its key signs it in. Its PDS sees no endorsement from the principal it names, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent). If they just did, it can take up to a minute to show: run this again then."
+        "In: @#{handle} may act, and its key signs it in. #{keep_the_key(key_file)} Its PDS sees no endorsement from the principal it names, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent). If they just did, it can take up to a minute to show: run this again then."
 
       true ->
-        "In: @#{handle} may act, and its key signs it in. Whether its principal has endorsed it couldn't be read now."
+        "In: @#{handle} may act, and its key signs it in. #{keep_the_key(key_file)} Whether its principal has endorsed it couldn't be read now."
     end
   end
 
-  defp in_message(handle, answer),
+  defp in_message(handle, answer, _key_file),
     do:
       "In: its principal has endorsed @#{handle}, and its key signs it in. Its PDS reports what it would refuse it for once it enforces this (" <>
         Enum.map_join(List.wrap(answer["refusals"]), " ", &(&1["message"] || &1["reason"] || "")) <>
         "), but doesn't refuse on that yet, so at_mcp starts it; get_account_context says the same."
+
+  # For an agent with no confirmed principal, as far as is known here. Said
+  # again on --resume, since whoever finishes an interrupted setup may not
+  # have seen it (#619).
+  defp keep_the_key(key_file),
+    do:
+      "Keep a copy of its key file, #{key_file}, somewhere safe and private: only a principal hosted on Delvetown can approve a new key, so without one, if that key is lost, so is the account. Anyone who has the copy can act as the agent."
 
   # Why a new agent may not act yet. While its join waits, its PDS names no
   # principal for it (agent-of goes into its identity when the join
