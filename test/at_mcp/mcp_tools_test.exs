@@ -1287,6 +1287,8 @@ defmodule AtMcp.MCP.ToolsTest do
     repair = AtMcp.AccountSetup.said({:repair_retired, "scout"})
     assert repair =~ "starting it makes the leaked key work again"
     assert repair =~ "Only a principal hosted on the agent's PDS can approve a key."
+    # A peer can't lift another's stop.
+    assert repair =~ "then whoever stopped it can start it"
     refute repair =~ "Grove"
   end
 

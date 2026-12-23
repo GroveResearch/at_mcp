@@ -12835,6 +12835,11 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert text =~ "add_group_admin"
 
+      # It says to start the agent, so also when not to: it may have been
+      # stopped for a leaked key.
+      assert text =~
+               "If its key leaked, don't start it until a new key is approved: starting it makes the leaked key work again. To run it"
+
       # The agent's groups were read with a fresh session (refreshed, or
       # signed in again with its key), never a kept one whose token its
       # stop, revoke or new key may have ended at the PDS.
@@ -12846,8 +12851,13 @@ defmodule AtMcp.SpacesSessionTest do
 
       # Not a member, the principal is sent an invite as the agent, never
       # accepted for them.
-      assert {:ok, %{last_admin: %{made_admin: false, invited: [_]}}} =
+      assert {:ok, %{last_admin: %{made_admin: false, invited: [_]} = last}} =
                AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent, true])
+
+      for r <- [%{last_admin: last}, %{already_stopped: true, did: agent}] do
+        assert AtMcp.Reading.written("stop_agent", Jason.decode!(Jason.encode!(r))) =~
+                 "if its key leaked, only once a new key is approved"
+      end
 
       [invite] =
         for %{"method" => "group.act", "params" => p} <- calls(ctx.log),

@@ -1841,7 +1841,7 @@ defmodule AtMcp.Reading do
           named,
           ~L". This account isn't a member of ",
           join(Enum.map(l["invited"], &group_named(%{"group" => &1})), :comma),
-          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (start_agent it first if it's stopped)."
+          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (if it's stopped, start_agent it first; if its key leaked, only once a new key is approved)."
         ])
 
       l["made_admin"] == true ->
@@ -1863,7 +1863,7 @@ defmodule AtMcp.Reading do
         cat([
           ~L" It was the only admin of ",
           named,
-          ~L", which now has no admin who can act. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
+          ~L", which now has no admin who can act. If its key leaked, don't start it until a new key is approved: starting it makes the leaked key work again. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
         ])
     end
   end
@@ -2253,7 +2253,7 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Already stopped: this account's own stop of ",
         ident(r["did"]),
-        ~L" stands. start_agent lifts it.",
+        ~L" stands. start_agent lifts it; if its key leaked, only once a new key is approved.",
         last_admin(r)
       ])
 
