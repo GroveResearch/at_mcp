@@ -2330,7 +2330,7 @@ defmodule AtMcp.MCP.Schemas do
         "revoked" => nullable_boolean(),
         "login_key_kept" =>
           nullable_boolean(
-            "revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped"
+            "revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped"
           ),
         "state" =>
           nullable_string(

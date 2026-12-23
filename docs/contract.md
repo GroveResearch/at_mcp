@@ -40,7 +40,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -149,7 +149,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -433,7 +433,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -601,7 +601,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -893,7 +893,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -3094,7 +3094,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -3302,7 +3302,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -3641,7 +3641,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.
@@ -3690,7 +3690,7 @@ Structured content:
 - `key_restored` (boolean): start_agent: the login key the stop suspended, the agent's own, is live again
 - `last_admin` (object): The groups the agent is the only admin of, read as it first: checked false (with why) when that couldn't be read, which isn't a none Fields: `checked`, `groups`, `invited`, `made_admin`, `made_admin_failed`, `why`.
 - `login_key` (string): The agent's public login key, a did:key
-- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped
+- `login_key_kept` (boolean): revoke_agent_sessions: the agent's login key wasn't suspended, so it can sign in again, unless the agent is stopped: then it stays stopped
 - `new_login_key` (boolean)
 - `next` (string): How to run the new agent
 - `next_steps` (array): accept_agent_handoff: what is left, in order, each with who acts Fields: `step`, `who`.

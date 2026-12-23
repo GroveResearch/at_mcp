@@ -2334,7 +2334,7 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Signed ",
         ident(r["did"]),
-        ~L" out: every session and app password ended. This is not a stop: its login key still works, so it can sign in again unless it is stopped. If the key may have leaked, use stop_agent.",
+        ~L" out: every session and app password ended. This places no stop and lifts none: an agent that isn't stopped can sign in again with its login key; one that is stopped stays so until start_agent. If the key may have leaked, use stop_agent.",
         if(is_binary(r["revocation_complete_at"]),
           do:
             cat([

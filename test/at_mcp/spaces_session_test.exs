@@ -11883,7 +11883,8 @@ defmodule AtMcp.SpacesSessionTest do
       refute Map.has_key?(revoked, :state)
 
       said = AtMcp.Reading.written("revoke_agent_sessions", Jason.decode!(Jason.encode!(revoked)))
-      assert said =~ "This is not a stop: its login key still works"
+      assert said =~ "This places no stop and lifts none"
+      assert said =~ "one that is stopped stays so until start_agent"
       assert said =~ "If the key may have leaked, use stop_agent"
 
       assert {:ok, stopped} = AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent])
