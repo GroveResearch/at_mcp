@@ -63,8 +63,11 @@ const methods = {
     if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
     // An account with no session of its key here (an app password alone),
     // where a test says so: the helper's own answer for it.
-    if ((fixture().no_session_dids ?? []).includes(p.did)) throw { class: 'refused', code: 'no_session', message: 'no OAuth session for this account' }
-    // An agent whose key the PDS refuses (stopped), where a test says so.
+    if ((fixture().no_session_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'no_session', message: `no OAuth session is held for ${p.did}` }
+    // One whose PDS says that it is stopped: with the PDS's status, as the
+    // helper passes it on (oauth.ts), unlike a key refused as invalid_token.
+    if ((fixture().stopped_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', status: 400, message: "the PDS refused this account's login key (AgentStopped): This agent was stopped by its principal" }
+    // An agent whose key the PDS refuses, where a test says so.
     if ((fixture().refused_dids ?? []).includes(p.did)) throw { class: 'auth_refused', code: 'key_refused', message: "the PDS refused this account's login key (invalid_token)" }
     if (p.relogin?.scope && currentScope === 'atproto transition:generic') {
       currentScope = withholdMethods(p.relogin.scope)
@@ -113,7 +116,9 @@ const methods = {
   // login key; a refusal where a test says so (service_auth_once_refused).
   'oauth.serviceAuthOnce': (p) => {
     const refusal = fixture().service_auth_once_refused
-    if (refusal) throw { class: 'refused', code: 'service_auth_refused', status: 400, message: `Home PDS service-token issuance failed: ${refusal}` }
+    // A 401 is the session's refusal, as the helper classes it.
+    const status = fixture().service_auth_once_status ?? 400
+    if (refusal) throw { class: status === 401 ? 'auth_refused' : 'refused', code: 'service_auth_refused', status, message: `Home PDS service-token issuance failed: ${refusal}` }
     if (fixture().service_auth_once_unknown) throw { class: 'indeterminate', code: 'service_auth_unknown', status: 503, message: 'Home PDS service-token issuance failed: HTTP 503' }
     return { token: `once.${p.handle}.${p.lxm.split('.').pop()}` }
   },

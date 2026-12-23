@@ -12718,20 +12718,28 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "in the Delvetown app, with a Town invite to spend"
       refute_received {:agent_route, :accept, _}
 
-      # A login key its PDS refuses, after the endorsement was written: the
-      # same, not a stop's answer, which says that nothing was applied.
+      # Its own PDS refusing the login key (this account is stopped, which it
+      # says with a status), after
+      # the endorsement was written: the same, not a stop's answer or a
+      # refusal's, which say that nothing was applied.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
-      write_fixture(ctx, %{no_session_dids: [], refused_dids: [me]})
 
-      assert {:error, %AtMcp.Effects.Failure{} = f} =
-               AtMcp.Spaces.endorse_agent(session, agent, code)
+      for {fixture, words} <- [
+            {%{stopped_dids: [me]}, "stopped by its principal. Your endorsement is kept"}
+          ] do
+        write_fixture(ctx, Map.put(fixture, :no_session_dids, []))
 
-      assert %{kind: :refused, detail: :endorsed_not_let_in} = f
-      assert f.message =~ "refused this account's login key"
-      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
-      assert said.structuredContent.code == "endorsed_not_let_in"
-      refute hd(said.content).text =~ "Nothing was applied"
-      refute_received {:agent_route, :accept, _}
+        assert {:error, %AtMcp.Effects.Failure{} = f} =
+                 AtMcp.Spaces.endorse_agent(session, agent, code)
+
+        assert %{kind: :refused, detail: :endorsed_not_let_in} = f
+        assert f.message =~ words
+        {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+        assert said.structuredContent.code == "endorsed_not_let_in"
+        refute hd(said.content).text =~ "Nothing was applied"
+        refute hd(said.content).text =~ "not applied"
+        refute_received {:agent_route, :accept, _}
+      end
     end
 
     # A retry after the agent was let in, with the code: this account's
