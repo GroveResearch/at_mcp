@@ -9244,7 +9244,7 @@ defmodule AtMcp.Spaces do
          :ok <- not_self(session, agent, :stop_agent) do
       last = last_admin(session, agent, make_principal_admin == true)
 
-      case revoke_agent_sessions(session, agent) do
+      case end_sessions(session, agent, %{}) do
         {:ok, revoked} ->
           {:ok, Map.merge(revoked, %{state: "stopped", last_admin: last})}
 
@@ -9509,10 +9509,24 @@ defmodule AtMcp.Spaces do
   defp flatten_agents(agents),
     do: Enum.flat_map(agents, &[&1 | flatten_agents(&1[:agents] || [])])
 
+  @doc """
+  Signs one of this account's agents, or an agent below one of them, out:
+  every session and app password ends, and its login key keeps working
+  (`revokeSessions` with `keepLoginKey`), so the agent can sign in again by
+  itself. It places no stop and lifts none. Without the option the PDS
+  records a stop, which is `stop_agent/3`'s (#632).
+  """
   def revoke_agent_sessions(session, agent) do
+    with {:ok, revoked} <- end_sessions(session, agent, %{"keepLoginKey" => true}),
+         do: {:ok, Map.put(revoked, :login_key_kept, true)}
+  end
+
+  # `options` says whether this is a stop: with none, the PDS records one.
+  defp end_sessions(session, agent, options) do
     with {:ok, names} <- names(),
          {:ok, agent} <- did_arg(agent, "agent"),
-         {:ok, answer} <- agent_call(session, names, "revokeSessions", %{"did" => agent}) do
+         {:ok, answer} <-
+           agent_call(session, names, "revokeSessions", Map.put(options, "did", agent)) do
       answer = if is_map(answer), do: answer, else: %{}
 
       # What may outlive the revoke, as the PDS says it (stateless tokens,

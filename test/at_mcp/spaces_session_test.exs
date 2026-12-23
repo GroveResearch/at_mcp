@@ -11867,6 +11867,32 @@ defmodule AtMcp.SpacesSessionTest do
       assert revoked.elsewhere =~ "15 minutes"
     end
 
+    # Without keepLoginKey the PDS records a stop: the agent can't sign in
+    # again until a principal starts it (#632).
+    test "revoke_agent_sessions keeps the agent's login key; stop_agent doesn't", ctx do
+      ctx.write_accounts.(@rotation)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+
+      assert {:ok, revoked} =
+               AtMcp.Effects.spaces(ctx.effects, :revoke_agent_sessions, [agent])
+
+      assert_received {:agent_route, :revoke, sent}
+      assert sent == %{"did" => agent, "keepLoginKey" => true}
+      assert revoked.login_key_kept == true
+      refute Map.has_key?(revoked, :state)
+
+      said = AtMcp.Reading.written("revoke_agent_sessions", Jason.decode!(Jason.encode!(revoked)))
+      assert said =~ "This is not a stop: its login key still works"
+      assert said =~ "If the key may have leaked, use stop_agent"
+
+      assert {:ok, stopped} = AtMcp.Effects.spaces(ctx.effects, :stop_agent, [agent])
+      assert_received {:agent_route, :revoke, sent}
+      assert sent == %{"did" => agent}
+      assert stopped.state == "stopped"
+      refute Map.has_key?(stopped, :login_key_kept)
+    end
+
     test "the Automation label keeps the profile's other labels and fields, and isn't written twice",
          ctx do
       ctx.write_accounts.(@rotation)

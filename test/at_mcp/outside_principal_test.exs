@@ -110,7 +110,12 @@ defmodule AtMcp.OutsidePrincipalTest do
       assert lxm == call.method and aud == s.town_did <> "#atproto_pds"
     end
 
-    assert [%{body: %{"did" => @agent}} | _] = FakePDS.sent(s.town, @revoke)
+    # The stop as a stop; the sign-out keeps the login key.
+    assert Enum.map(FakePDS.sent(s.town, @revoke), & &1.body) == [
+             %{"did" => @agent},
+             %{"did" => @agent, "keepLoginKey" => true}
+           ]
+
     assert [%{body: %{"did" => @agent}}] = FakePDS.sent(s.town, @start)
 
     # A new token per call, for that method and the town PDS, 60 seconds.

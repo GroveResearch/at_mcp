@@ -2328,6 +2328,10 @@ defmodule AtMcp.MCP.Schemas do
         "endorsement" => any_object(),
         "enrolled" => nullable_boolean(),
         "revoked" => nullable_boolean(),
+        "login_key_kept" =>
+          nullable_boolean(
+            "revoke_agent_sessions: the agent's login key still works, so it can sign in again unless it is stopped"
+          ),
         "state" =>
           nullable_string(
             "active, stopped or deactivated, after the call; not_started when its key here didn't sign in; unknown when it couldn't be read"

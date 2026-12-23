@@ -2329,6 +2329,26 @@ defmodule AtMcp.Reading do
         last_admin(r)
       ])
 
+  defp written_line("revoke_agent_sessions", r),
+    do:
+      cat([
+        ~L"Signed ",
+        ident(r["did"]),
+        ~L" out: every session and app password ended. This is not a stop: its login key still works, so it can sign in again unless it is stopped. If the key may have leaked, use stop_agent.",
+        if(is_binary(r["revocation_complete_at"]),
+          do:
+            cat([
+              ~L" Tokens it already holds work until they expire, at the latest ",
+              time(r["revocation_complete_at"]),
+              ~L"."
+            ])
+        ),
+        if(is_binary(r["elsewhere"]),
+          do:
+            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
+        )
+      ])
+
   defp written_line("start_agent", r) do
     cat([
       case r["still_stopped_by"] do

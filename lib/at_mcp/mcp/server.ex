@@ -4394,7 +4394,7 @@ defmodule AtMcp.MCP.Server do
   tool "revoke_agent_sessions",
        write_description(
          :revoke_agent_sessions,
-         "Sign one of this account's agents out: its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). Only on delve.town."
+         "Sign one of this account's agents, or an agent below one of them, out: its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). This doesn't stop the agent: its login key still works, so it can sign in again at once. If the key may have leaked, or the agent must not act, use stop_agent. Only on delve.town."
        ) do
     annotations(
       write_annotations(:revoke_agent_sessions, %{
