@@ -285,6 +285,12 @@ class Checks:
         t.run(self.command(t, before=f"PATH={fake}:$PATH "))
         assert t.ended() == 1, t.text()
         self.refused(t.text())
+        # Nor with --password-stdin typed there: told a way that works, not that one again.
+        t.run(self.command(t, before=f"PATH={fake}:$PATH ", after=" --password-stdin"))
+        assert t.ended() == 1, t.text()
+        said = t.screen[t.at:].decode("utf-8", "replace")
+        self.refused(said)
+        assert "--password-stdin < FILE" in said and "not typed" in said, said
         self.echo_back(t)
         self.clean(t)
 

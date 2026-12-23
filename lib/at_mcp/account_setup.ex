@@ -3626,7 +3626,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:no_hidden_prompt),
     do:
-      "Nothing was asked for and nothing changed: this command needs a password, and typing can't be hidden here (it has no terminal, runs in the background, or can't turn the terminal's echo off). Don't type the password now: it would show. Give it on standard input with --password-stdin, for example from a file only you can read: at_mcp-accounts ... --password-stdin < FILE."
+      "Nothing was asked for and nothing changed: this command needs a password, and typing can't be hidden here (it has no terminal, runs in the background, or can't turn the terminal's echo off). Don't type the password now: it would show. Give it from a file only you can read, or through a pipe, not typed: at_mcp-accounts ... --password-stdin < FILE."
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
