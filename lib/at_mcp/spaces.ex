@@ -12099,7 +12099,7 @@ defmodule AtMcp.Spaces do
 
   defp unknown_key(next),
     do:
-      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{next} saves it only if it signs the account in. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
 
   # The key into its place, never over another, then the accounts that sign
   # in as it from now on (those saved here without a key). A failure to save

@@ -518,7 +518,7 @@ defmodule AtMcp.AccountSetup do
              if(saved?,
                do: "",
                else:
-                 " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+                 " The accounts file wasn't updated: at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(enrolled.key_file)} saves it."
              ) <>
              if(forgot?,
                do:
@@ -888,6 +888,7 @@ defmodule AtMcp.AccountSetup do
                signup.(
                  service,
                  %{
+                   name: id,
                    handle: handle,
                    principal: principal,
                    code: opts[:code],
@@ -1314,7 +1315,7 @@ defmodule AtMcp.AccountSetup do
 
   defp save_again(current, at),
     do:
-      "save it here again with at_mcp-accounts add-agent #{current["id"]} --did #{current["did"]} --key-file #{at}."
+      "at_mcp-accounts add-agent #{current["id"]} --did #{current["did"]} --key-file #{AtMcp.Shell.quote(at)} saves it here again."
 
   # A signup whose outcome wasn't known leaves only its kept key
   # (`join-NAME.json`) and no account: --cancel moves that key aside, so the
@@ -2041,7 +2042,7 @@ defmodule AtMcp.AccountSetup do
       [
         match?({:error, _}, wake) && wake_command(id, opts),
         match?({:error, {:other_file, _}}, applied) &&
-          "restart the service with AT_MCP_ACCOUNTS_FILE=#{path(opts)}",
+          "restart the service with AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(path(opts))}",
         # Not when at_mcp is trying the account again by itself, nor for an
         # agent waiting for its principal: a reload changes nothing for it.
         (match?({:error, _}, applied) and
@@ -2196,7 +2197,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp wake_command(id, opts),
-    do: "at_mcp-accounts wake #{id} --command #{shell_quote(opts[:wake])}" <> file_flag(opts)
+    do:
+      "at_mcp-accounts wake #{id} --command #{AtMcp.Shell.quote(opts[:wake])}" <> file_flag(opts)
 
   # The same connection flags `setup` was given.
   defp connection_command(id, opts) do
@@ -2210,20 +2212,15 @@ defmodule AtMcp.AccountSetup do
       ]
       |> Enum.reject(fn {_, v} -> is_nil(v) end)
       |> Enum.map(fn {k, v} ->
-        " --" <> String.replace(Atom.to_string(k), "_", "-") <> " " <> shell_quote(to_string(v))
+        " --" <>
+          String.replace(Atom.to_string(k), "_", "-") <> " " <> AtMcp.Shell.quote(to_string(v))
       end)
 
     "at_mcp-accounts connection #{id}" <> Enum.join(flags) <> file_flag(opts)
   end
 
   defp file_flag(opts),
-    do: if(opts[:file], do: " --file " <> shell_quote(path(opts)), else: "")
-
-  defp shell_quote(value) do
-    if value =~ ~r/\A[A-Za-z0-9_@%+=:,.\/-]+\z/,
-      do: value,
-      else: "'" <> String.replace(value, "'", "'\\''") <> "'"
-  end
+    do: if(opts[:file], do: " --file " <> AtMcp.Shell.quote(path(opts)), else: "")
 
   defp reload_message do
     "Saved configuration changed. The running service is unchanged; apply this file with at_mcp-accounts reload, or restart it."
@@ -3800,11 +3797,11 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_stopped, "setup", id, handle, did, key_file}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{key_file} (under another name if #{id} is taken now)."
+      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{AtMcp.Shell.quote(key_file)} (under another name if #{id} is taken now)."
 
   defp message({:found_but_stopped, "repair", id, _handle, did, key_file}),
     do:
-      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: give it to #{id} with at_mcp-accounts key #{id} --key-file #{key_file}, or remove it."
+      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(key_file)} gives it to #{id}, or remove it."
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
@@ -3825,7 +3822,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_stopped, id, key_file}),
     do:
-      "This pairing was stopped (--cancel --force) while this command waited. Its key stays in #{key_file}: if an agent was made from a link it printed, save it with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{key_file} (delve.town/agents lists its DID); otherwise remove the file."
+      "This pairing was stopped (--cancel --force) while this command waited. Its key stays in #{key_file}: if an agent was made from a link it printed, save it with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{AtMcp.Shell.quote(key_file)} (delve.town/agents lists its DID); otherwise remove the file."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
@@ -4000,7 +3997,7 @@ defmodule AtMcp.AccountSetup do
            "them"},
         else: {"", "put it back (as #{join_key_file(id)}, if no file is there now)", "it"}
 
-    "#{id} was never saved here. If its signup did go through, the account may be active, or become so once its principal endorses it, with this key as its only way in. So the key was moved to #{kept}, not deleted#{beside}. If the agent is active, save it here with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{kept} (the principal sees its DID on delve.town/agents). If you don't know whether it was made, #{back} and run the same setup command again. Delete #{them} only once you're sure no account was made, or that it is gone."
+    "#{id} was never saved here. If its signup did go through, the account may be active, or become so once its principal endorses it, with this key as its only way in. So the key was moved to #{kept}, not deleted#{beside}. If the agent is active, save it here with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{AtMcp.Shell.quote(kept)} (the principal sees its DID on delve.town/agents). If you don't know whether it was made, #{back} and run the same setup command again. Delete #{them} only once you're sure no account was made, or that it is gone."
   end
 
   defp message({:key_not_set_aside, key_file}),

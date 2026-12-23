@@ -97,7 +97,7 @@ defmodule AtMcp.Join do
            Failure.new(:refused,
              detail: :join_lapsed,
              message:
-               "Nothing was made: this key's earlier signup lapsed (its principal didn't endorse it within 7 days), and the PDS is deleting that account. Run at_mcp-accounts setup NAME --cancel, which moves its key (#{opts.key_file}) aside, then setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
+               "Nothing was made: this key's earlier signup lapsed (its principal didn't endorse it within 7 days), and the PDS is deleting that account. Run at_mcp-accounts setup #{name(opts)} --cancel, which moves its key (#{opts.key_file}) aside, then setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
            )}
 
         {:ok, %{"did" => "did:" <> _ = did} = answer} ->
@@ -493,7 +493,10 @@ defmodule AtMcp.Join do
           detail: code,
           retry_after: body["retryAfter"],
           message:
-            if(invite?, do: "This run made nothing: ", else: "Nothing was made: ") <> message
+            if(invite? or code == :key_in_use,
+              do: "This run made nothing: ",
+              else: "Nothing was made: "
+            ) <> message
         )
 
       nil when invite? and status < 500 and status != 408 ->
@@ -562,17 +565,17 @@ defmodule AtMcp.Join do
       {:invalid_handle,
        "the PDS doesn't give that handle. Choose one under its handle domain, 3 to 18 letters, digits or hyphens before it."}
 
-  # With an invite, the account that has this key may be this signup's own,
+  # Whether or not an invite was given, the account that has this key may be this signup's own,
   # active already, and the key its only way in.
   defp said("KeyInUse", _, opts),
     do:
       {:key_in_use,
-       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside, and says where and how to save that account here. If that account isn't yours, or you want another one, run setup again with another NAME or --handle: a new key is made."}
+       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup #{name(opts)} --cancel moves it aside, and says where and how to save that account here. If that account isn't yours, or you want another one, run setup again with another NAME or --handle: a new key is made."}
 
   defp said("UnsupportedKeyType", _, opts),
     do:
       {:key_refused,
-       "the PDS didn't take this key (#{opts.key_file}). Run at_mcp-accounts setup NAME --cancel, which moves it aside, then setup again: a new key is made."}
+       "the PDS didn't take this key (#{opts.key_file}). Run at_mcp-accounts setup #{name(opts)} --cancel, which moves it aside, then setup again: a new key is made."}
 
   defp said("InvalidKeyProof", _, _),
     do:
@@ -613,4 +616,7 @@ defmodule AtMcp.Join do
        do: {:join_not_served, "this PDS doesn't offer joining this way yet (no requestAgent)."}
 
   defp said(_, _, _), do: nil
+
+  # The account's name here, for the commands a refusal names.
+  defp name(opts), do: opts[:name] || "NAME"
 end

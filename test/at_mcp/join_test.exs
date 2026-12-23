@@ -11,6 +11,7 @@ defmodule AtMcp.JoinTest do
   use ExUnit.Case, async: false
 
   alias AtMcp.Effects.Failure
+  alias AtMcp.Test.ShellWords
   alias AtMcp.Join
 
   @service "https://pds.example"
@@ -346,9 +347,14 @@ defmodule AtMcp.JoinTest do
         ] do
       body = if error, do: %{"error" => error}, else: %{}
 
-      assert {:error, %Failure{kind: :refused, detail: ^code, message: "Nothing was made: " <> _}} =
+      # A key in use may be an earlier run's own account's.
+      made = if error == "KeyInUse", do: "This run made nothing: ", else: "Nothing was made: "
+
+      assert {:error, %Failure{kind: :refused, detail: ^code, message: said}} =
                signup(%{}, fakes(answer: {:error, {:http, status, body}})),
              "#{status} #{error}"
+
+      assert String.starts_with?(said, made)
     end
 
     for answer <- [
@@ -1084,7 +1090,8 @@ defmodule AtMcp.JoinTest do
     assert m =~
              "If the principal has endorsed the agent, or still does, this key is its only way in"
 
-    assert m =~ "at_mcp-accounts add-agent scout --did #{@agent} --key-file #{kept}."
+    assert m =~
+             "at_mcp-accounts add-agent scout --did #{@agent} --key-file #{kept} saves it here again."
 
     assert m =~ "lapses"
     assert {:ok, []} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
@@ -1098,6 +1105,36 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(["--file", path, "setup", "nobody", "--cancel"],
                pairing: fakes()
              )
+  end
+
+  # The key folder is under "Application Support" on a Mac.
+  test "a printed command's path is one word to a shell, with a space or a quote in it", %{
+    path: path
+  } do
+    cancel = ["--file", path, "setup", "scout", "--cancel"]
+
+    for folder <- ["Application Support", "scout's keys"] do
+      keys = Path.join([Path.dirname(path), folder, "keys"])
+      Application.put_env(:at_mcp, :keys_dir, keys)
+
+      # A saved account that waits, whose key is moved aside.
+      signed_up(path)
+      assert {:ok, %{message: m}} = AtMcp.AccountSetup.execute(cancel, pairing: fakes())
+      assert [kept] = Path.wildcard(Path.join(keys, "login-*.kept-*"))
+      assert ShellWords.after_flag(m, "--key-file", " saves it here again") == [kept]
+
+      # A signup that never finished.
+      assert {:error, _} =
+               AtMcp.AccountSetup.execute(setup_args(path, []),
+                 pairing: fakes(answer: {:error, :timeout}),
+                 release_root: nil
+               )
+
+      assert {:ok, %{key_file: kept, message: m}} =
+               AtMcp.AccountSetup.execute(cancel, pairing: fakes())
+
+      assert ShellWords.after_flag(m, "--key-file", " (the principal sees") == [kept]
+    end
   end
 
   test "--cancel leaves a waiting signup's key where it is when it can't be moved, and says so",
@@ -1119,7 +1156,7 @@ defmodule AtMcp.JoinTest do
 
     assert File.read!(key_file) == key
     assert m =~ "Its login key was left at #{key_file}, since it couldn't be moved"
-    assert m =~ "add-agent scout --did #{@agent} --key-file #{key_file}."
+    assert m =~ "add-agent scout --did #{@agent} --key-file #{key_file} saves it here again."
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
   end
 
@@ -1226,7 +1263,7 @@ defmodule AtMcp.JoinTest do
     assert {:error, %Failure{detail: :key_in_use, message: m}} =
              setup.({:error, {:http, 400, %{"error" => "KeyInUse"}}})
 
-    assert m =~ "Don't delete the key" and m =~ "setup NAME --cancel moves it aside"
+    assert m =~ "Don't delete the key" and m =~ "setup scout --cancel moves it aside"
     assert m =~ "run setup again with another NAME or --handle"
 
     assert {:ok, %{status: "set_aside", key_file: kept, message: m}} =
@@ -1339,7 +1376,10 @@ defmodule AtMcp.JoinTest do
       assert {:error, %Failure{detail: :key_in_use, message: m}} =
                AtMcp.AccountSetup.execute(args, pairing: fakes(answer: in_use))
 
-      assert m =~ "setup NAME --cancel"
+      assert m =~ "setup scout --cancel"
+      # An earlier run may have made the account.
+      assert m =~ "This run made nothing"
+      refute m =~ "Nothing was made"
       refute m =~ "Delete"
 
       assert {:ok, _} =

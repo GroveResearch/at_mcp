@@ -174,6 +174,20 @@ defmodule AtMcp.OwnKeyTest do
     end
   end
 
+  test "the command that checks such a key works with a space or a quote in the key folder's path",
+       ctx do
+    for folder <- ["Application Support", "scout's keys"] do
+      keys = Path.join([Path.dirname(ctx.accounts), folder, "keys"])
+      Application.put_env(:at_mcp, :keys_dir, keys)
+      answer(500, %{"error" => "InternalServerError", "message" => "upstream failed"})
+
+      assert {:error, %Failure{kind: :indeterminate, message: message}} = enroll(ctx)
+
+      assert AtMcp.Test.ShellWords.after_flag(message, "--key-file", " saves it") ==
+               [Spaces.key_path(@me) <> ".next"]
+    end
+  end
+
   test "a key whose enrollment outcome isn't known is kept, and the next try is refused until it's checked",
        ctx do
     for status <- [500, 502] do
