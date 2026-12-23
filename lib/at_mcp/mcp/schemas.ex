@@ -2496,6 +2496,10 @@ defmodule AtMcp.MCP.Schemas do
           }
         },
         "naming_me_note" => nullable_string(),
+        "list_note" =>
+          nullable_string(
+            "Present for an account hosted outside Delvetown: an agent it paired with recently can be missing from the list, and can be stopped all the same"
+          ),
         "count" => %{
           "type" => ["integer", "null"],
           "description" => "Agents listed, at every depth"

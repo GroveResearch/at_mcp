@@ -2783,7 +2783,7 @@ defmodule AtMcp.Reading do
     to_text(
       join(
         [header | Enum.flat_map(agents, &agent_lines(&1, 0))] ++
-          [truncated, naming_me_line(r), naming_me_note(r)],
+          [truncated, list_note(r), naming_me_line(r), naming_me_note(r)],
         :line
       )
     )
@@ -2811,6 +2811,9 @@ defmodule AtMcp.Reading do
   defp naming_me_line(_), do: nil
 
   # Why the list above is missing or may be incomplete, when it is.
+  defp list_note(%{"list_note" => note}) when is_binary(note), do: literal(note)
+  defp list_note(_), do: nil
+
   defp naming_me_note(%{"naming_me_note" => note}) when is_binary(note), do: literal(note)
   defp naming_me_note(_), do: nil
 

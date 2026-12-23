@@ -9513,11 +9513,28 @@ defmodule AtMcp.Spaces do
 
       {:ok,
        %{agents: top, count: length(views)}
+       |> put_present(:list_note, list_note(session))
        |> put_present(
          :truncated_at,
          if(listed["truncated"] == true, do: listed["truncatedAt"] || [])
        )
        |> Map.merge(naming_me(session, me, listed_dids))}
+    end
+  end
+
+  # The town PDS lists the pairs it has looked up. For a principal hosted
+  # elsewhere it doesn't look for new ones when asked for the list (the test
+  # town, 2026-12-23: a new pair was missing until its first stop), so a
+  # list from there may be short, and that is said.
+  defp list_note(session) do
+    town = AtMcp.Network.town_pds_did()
+
+    case pds_did(session) do
+      {:ok, own} when is_binary(town) and own != town ->
+        "This account is hosted outside Delvetown, so an agent it paired with recently can be missing from this list, and asking again may not show it. stop_agent works for it all the same, with its DID."
+
+      _ ->
+        nil
     end
   end
 
@@ -9848,7 +9865,9 @@ defmodule AtMcp.Spaces do
   #
   # The session as it is issues it: `transition:generic`, which every
   # sign-in asks for, and an app password both cover it on the reference
-  # PDS, so nothing more is asked for, and no fresh sign-in is made.
+  # PDS, so nothing more is asked for, and no fresh sign-in is made. A host
+  # that refuses an app password this is asked once more with the account's
+  # browser sign-in, where it has one.
   defp town_call(session, town, verb, method, payload) do
     with {:ok, url} <- town_url(town),
          {:ok, token} <- town_token(session, town, method) do
@@ -9877,11 +9896,22 @@ defmodule AtMcp.Spaces do
 
       {:error, reason} ->
         case to_failure(reason) do
-          %Failure{kind: :refused} = f -> {:error, host_refused(session, method, f)}
+          %Failure{kind: :refused} = f -> browser_token(session, town, method, f)
           # A lapsed session is refreshed and the call made again.
           %Failure{kind: :auth_refused} = f -> {:error, f}
           f -> unsent({:error, f})
         end
+    end
+  end
+
+  defp browser_token(%ProtoRune.Atproto.OAuth.Session{} = session, _town, method, refused),
+    do: {:error, host_refused(session, method, refused)}
+
+  defp browser_token(session, town, method, refused) do
+    case oauth_session(session) do
+      {:ok, oauth} -> town_token(oauth, town, method)
+      # None saved, or none that can be used now.
+      _ -> {:error, host_refused(session, method, refused)}
     end
   end
 
@@ -9891,7 +9921,7 @@ defmodule AtMcp.Spaces do
       if match?(%ProtoRune.Atproto.OAuth.Session{}, session),
         do: "",
         else:
-          " It is signed in with an app password, which its server may allow less: its operator can sign it in with a browser instead (at_mcp-accounts login NAME)."
+          " It is signed in with an app password, which its server may allow less: its operator can add a browser sign-in, which is then tried too (at_mcp-accounts login NAME)."
 
     Failure.new(:refused,
       status: f.status,

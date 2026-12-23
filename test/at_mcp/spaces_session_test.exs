@@ -12048,6 +12048,59 @@ defmodule AtMcp.SpacesSessionTest do
       assert AtMcp.Spaces.RouteHold.check(did, "town.delve.agent.listAgents") == :ok
     end
 
+    # An app password its own server won't issue the token to: the account's
+    # browser sign-in, which the helper holds, is asked before giving up.
+    test "a principal hosted elsewhere whose app password is refused uses its browser sign-in",
+         ctx do
+      alias AtMcp.Test.FakePDS
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      {home, home_pds} =
+        FakePDS.start(
+          answers: %{
+            "com.atproto.server.describeServer" => {200, %{did: "did:web:elsewhere.test"}},
+            "com.atproto.server.getServiceAuth" =>
+              {400, %{error: "InvalidRequest", message: "no"}}
+          }
+        )
+
+      base = String.replace_suffix(home.service_url, "/xrpc", "")
+      :persistent_term.erase({AtMcp.Spaces, :service_did, base})
+      {town, town_pds} = FakePDS.start()
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+
+      Application.put_env(
+        :at_mcp,
+        :town_pds_url,
+        String.replace_suffix(town.service_url, "/xrpc", "")
+      )
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+        Application.delete_env(:at_mcp, :town_pds_url)
+      end)
+
+      _ = receive_requests_with_auth()
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+
+      assert {:ok, %{revoked: true}} =
+               AtMcp.Spaces.revoke_agent_sessions(%{home | did: me}, agent)
+
+      assert [_] = FakePDS.sent(home_pds, "com.atproto.server.getServiceAuth")
+
+      assert ["DPoP " <> _] =
+               for(
+                 {:request, _, url, auth, _} <- receive_requests_with_auth(),
+                 url =~ "getServiceAuth",
+                 do: auth
+               )
+
+      assert [%{authorization: "Bearer aaa.bbb.ccc"}] =
+               FakePDS.sent(town_pds, "town.delve.agent.revokeSessions")
+    end
+
     # Two calls at once, right after the account became a principal: one
     # fresh login between them, the second waiting for the first and taking
     # its session, never the advice for a session that began too early.

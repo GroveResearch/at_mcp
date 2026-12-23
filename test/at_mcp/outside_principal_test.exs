@@ -86,6 +86,12 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert {:ok, %{count: 1, agents: [%{did: @agent, state: "active"}]}} =
              Spaces.get_my_agents(s.session)
 
+    # An agent paired with a moment ago can be missing: said, with what works.
+    assert {:ok, %{list_note: note} = listed} = Spaces.get_my_agents(s.session)
+    assert note =~ "stop_agent works for it all the same"
+    text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(%{listed | agents: [], count: 0})))
+    assert to_string(text) =~ "stop_agent works for it all the same"
+
     assert {:ok, %{revoked: true, state: "stopped"}} = Spaces.stop_agent(s.session, @agent)
     assert {:ok, %{state: "active"}} = Spaces.start_agent(s.session, @agent)
     assert {:ok, %{revoked: true}} = Spaces.revoke_agent_sessions(s.session, @agent)
