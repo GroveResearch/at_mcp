@@ -67,6 +67,9 @@ ask() {
   trap 'stopped 131' QUIT
   trap 'stopped 143' TERM
   trap 'stopped 129' HUP
+  # Also where the prompt can't be written (a closed pipe, no standard error).
+  trap 'finish 1' PIPE
+  trap 'finish $?' EXIT
 
   # Ctrl-Z would leave the shell without echo, so it is off meanwhile.
   stty -echo -echonl icanon susp undef <&3 2>/dev/null || :
@@ -76,7 +79,7 @@ ask() {
     *)
       # Not hidden: nothing is asked for, and the command says why.
       stty "$saved" <&3 || :
-      trap - INT QUIT TERM HUP TTOU
+      trap - INT QUIT TERM HUP PIPE EXIT TTOU
       setup "$@" </dev/null
       ;;
   esac
@@ -115,7 +118,8 @@ drop_typed() {
 }
 
 finish() {
-  trap '' INT QUIT TERM HUP
+  trap '' INT QUIT TERM HUP PIPE
+  trap - EXIT
   for part in $runtime $reader; do
     kill -KILL "$part" 2>/dev/null || :
     wait "$part" 2>/dev/null || :

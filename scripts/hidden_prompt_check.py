@@ -13,6 +13,11 @@ Each case checks the screen, the shell's history, that the terminal's echo is
 as it was, and that nothing typed was left for the shell to run. `--sudo USER`
 also runs it as docs/operations.md does (`sudo -u USER env ...`), and `--ssh`
 over `ssh -t` and `ssh` to an sshd started here; both need that installed.
+
+Most cases run in `dash`, which macOS has too: it leaves the terminal as the
+command left it. A shell with line editing (bash, and so macOS's `sh`) turns
+echo off itself at its prompt, and bash puts the terminal right after a command
+that was killed, so neither shows what the command did.
 """
 import concurrent.futures
 import getpass
@@ -73,11 +78,16 @@ class Terminal:
         self.master, self.slave = pty.openpty()
         self.screen = b""
         env = dict(os.environ, PS1="READY> ", HISTFILE=self.history, TERM="dumb", HOME=self.dir)
-        args = ["bash", "--norc", "--noprofile", "-i"] if shell == "bash" else ["sh", "-i"]
+        args = ["bash", "--norc", "--noprofile", "-i"] if shell == "bash" else ["dash", "-i"]
         self.shell = subprocess.Popen(args, stdin=self.slave, stdout=self.slave, stderr=self.slave,
                                       env=env, cwd=self.dir, preexec_fn=self.own_terminal)
         threading.Thread(target=self.read, daemon=True).start()
         self.see("READY> ")
+        if shell == "dash":
+            # What the cases compare with: a shell that changes these at its
+            # prompt would hide what the command did.
+            self.settings = termios.tcgetattr(self.slave)
+            assert self.echo(), "dash turned echo off at its own prompt"
 
     @staticmethod
     def own_terminal():
@@ -186,11 +196,11 @@ class Checks:
     def saved(self, t):
         return os.path.exists(t.file) and SECRET in open(t.file).read()
 
-    # `sh` reads lines from the terminal as it finds it, so the echo flag there
-    # is what the command left; bash sets its own.
+    # The terminal as the command left it (dash changes nothing there).
     def echo_back(self, t):
         t.until(t.echo, "echo to come back")
-        assert t.flags() & termios.ICANON, "the terminal was left out of line mode"
+        now = termios.tcgetattr(t.slave)
+        assert now == t.settings, f"the terminal's settings changed: {t.settings} to {now}"
 
     def right_password(self):
         t = Terminal(self.root, "right")
@@ -208,17 +218,16 @@ class Checks:
         self.clean(t)
 
     def echo_as_it_was(self):
-        t = Terminal(self.root, "sh", "sh")
-        before = termios.tcgetattr(t.slave)
+        t = Terminal(self.root, "sh", "dash")
         t.run(self.command(t))
         t.see(PROMPT)
         t.type(SECRET + "\n")
         assert t.ended() == 0, t.text()
-        assert termios.tcgetattr(t.slave) == before, "the terminal's settings changed"
+        self.echo_back(t)
         self.clean(t)
 
     def wrong_password(self):
-        t = Terminal(self.root, "wrong", "sh")
+        t = Terminal(self.root, "wrong", "dash")
         t.run(self.command(t))
         t.see(PROMPT)
         t.type(WRONG + "\n" + "echo LEFT" + "OVER\n")
@@ -229,7 +238,7 @@ class Checks:
 
     def typed_before_the_prompt(self):
         """Thrown away: neither shown, nor the password, nor left for the shell."""
-        t = Terminal(self.root, "early", "sh")
+        t = Terminal(self.root, "early", "dash")
         t.run(self.command(t))
         t.hidden()
         assert PROMPT not in t.text(), "the prompt came first: nothing was typed early"
@@ -243,7 +252,7 @@ class Checks:
 
     def corrected(self):
         """Backspace and Ctrl-U edit the line; no TERM is needed."""
-        t = Terminal(self.root, "corrected", "sh")
+        t = Terminal(self.root, "corrected", "dash")
         t.run(self.command(t, before="env -u TERM "))
         t.see(PROMPT)
         erase = termios.tcgetattr(t.slave)[6][termios.VERASE].decode()
@@ -255,7 +264,7 @@ class Checks:
 
     def not_asked_in_vain(self):
         """A command that can't go ahead says so without asking."""
-        t = Terminal(self.root, "in-vain", "sh")
+        t = Terminal(self.root, "in-vain", "dash")
         t.run(self.command(t, "update", "nobody"))
         assert t.ended() == 1, t.text()
         assert PROMPT not in t.text(), t.text()
@@ -264,7 +273,7 @@ class Checks:
 
     def echo_that_stays_on(self):
         """If echo can't be turned off, nothing is asked for."""
-        t = Terminal(self.root, "stays-on", "sh")
+        t = Terminal(self.root, "stays-on", "dash")
         real = shutil.which("stty")
         fake = os.path.join(t.dir, "bin")
         os.makedirs(fake)
@@ -276,8 +285,20 @@ class Checks:
         self.echo_back(t)
         self.clean(t)
 
+    def nowhere_to_ask(self):
+        """The prompt can't be written: the command ends, and the terminal is put back."""
+        for name, after, ends in (("pipe", " 2>&1 | true", (0,)), ("closed", " 2>&-", (1, 2))):
+            t = Terminal(self.root, "nowhere-" + name, "dash")
+            t.run(self.command(t, after=after))
+            t.hidden()
+            t.type(SECRET)
+            assert t.ended() in ends, t.text()
+            self.echo_back(t)
+            assert not self.saved(t)
+            self.clean(t)
+
     def interrupted(self):
-        for shell in ("sh", "bash"):
+        for shell in ("dash", "bash"):
             t = Terminal(self.root, "interrupt-" + shell, shell)
             t.run(self.command(t))
             t.see(PROMPT)
@@ -286,12 +307,12 @@ class Checks:
             time.sleep(0.3)
             t.type("\x03")
             self.next_prompt(t, 2)
-            self.echo_back(t) if shell == "sh" else None
+            self.echo_back(t) if shell == "dash" else None
             assert not self.saved(t)
             self.clean(t)
 
     def interrupted_early(self):
-        t = Terminal(self.root, "interrupt-early", "sh")
+        t = Terminal(self.root, "interrupt-early", "dash")
         t.run(self.command(t))
         t.hidden()
         t.type(SECRET + "\x03")
@@ -303,7 +324,7 @@ class Checks:
         t.until(lambda: t.text().count("READY> ") >= count or "ENDED=1" in t.text(), "the shell's prompt")
 
     def killed(self, name, what, sig):
-        t = Terminal(self.root, "killed-" + name, "sh")
+        t = Terminal(self.root, "killed-" + name, "dash")
         t.run(self.command(t))
         t.see(PROMPT)
         t.type(SECRET)
@@ -331,7 +352,7 @@ class Checks:
         if not shutil.which("timeout"):
             return "skipped: no timeout command"
         for name, how in (("timeout", "timeout 7 "), ("timeout-foreground", "timeout --foreground 7 ")):
-            t = Terminal(self.root, name, "sh")
+            t = Terminal(self.root, name, "dash")
             t.run(self.command(t, before=how))
             t.see(PROMPT)
             t.type(SECRET)
@@ -372,7 +393,7 @@ class Checks:
         assert SECRET not in done.stdout + done.stderr
 
     def own_key(self):
-        t = Terminal(self.root, "own-key", "sh")
+        t = Terminal(self.root, "own-key", "dash")
         self.stdin(t)
         t.run(self.command(t, "own-key"))
         t.see("(hidden; it isn't stored):")
@@ -383,7 +404,7 @@ class Checks:
         self.clean(t, (SECRET, WRONG))
 
     def with_sudo(self, user):
-        t = Terminal(self.root, "sudo", "sh")
+        t = Terminal(self.root, "sudo", "dash")
         t.run(self.command(t, before=f"sudo -n -u {user} env LANG=C.UTF-8 "))
         t.see(PROMPT)
         t.type(SECRET + "\n")
@@ -412,7 +433,7 @@ class Checks:
             time.sleep(1)
             ssh = (f"ssh -p {port} -i {d}/user -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
                    f"-o LogLevel=ERROR {getpass.getuser()}@127.0.0.1")
-            t = Terminal(self.root, "ssh", "sh")
+            t = Terminal(self.root, "ssh", "dash")
             t.run(f"{ssh} -t '{self.command(t)}'")
             t.see(PROMPT)
             t.type(SECRET + "\n")
@@ -429,13 +450,15 @@ class Checks:
 def main():
     args = sys.argv[1:]
     release = args.pop(0)
+    if not shutil.which("dash"):
+        sys.exit("this check needs dash (see the top of the script)")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PDS)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     root = tempfile.mkdtemp(prefix="hidden-prompt-")
     os.chmod(root, 0o755)
     c = Checks(release, root, server.server_port)
     cases = [c.right_password, c.echo_as_it_was, c.wrong_password, c.typed_before_the_prompt, c.corrected,
-             c.not_asked_in_vain, c.echo_that_stays_on, c.interrupted,
+             c.not_asked_in_vain, c.echo_that_stays_on, c.nowhere_to_ask, c.interrupted,
              c.interrupted_early, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
              c.in_the_background, c.no_terminal, c.own_key]
     named = [(f.__name__, f) for f in cases]

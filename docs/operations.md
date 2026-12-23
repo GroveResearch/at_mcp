@@ -200,9 +200,12 @@ in front of each command.
 
 `add` asks for the app password in a hidden prompt, logs in to check it, and
 saves the account under the local name given, `alice` here. What you type
-doesn't show; Backspace and Ctrl-U correct it, and Ctrl-C stops without saving
-anything. Type it after the prompt appears: anything typed before it is thrown
-away. `update` and `own-key` ask in the same way.
+doesn't show; Backspace and Ctrl-U correct it, and Ctrl-C before Enter stops
+without saving anything. Type it after the prompt appears: anything typed before
+it is thrown away. `update` and `own-key` ask in the same way.
+
+After Enter, Ctrl-C may come too late: the command may already have saved the
+account, or, with `own-key`, the server may already have added the key.
 
 If the command is killed with `kill -9`, nothing can put the terminal back, and a
 half-typed password can reach your shell. Press Ctrl-U before you press Enter:
