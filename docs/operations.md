@@ -308,6 +308,12 @@ account. Anything but the account's password session (an app password,
 an OAuth sign-in) is refused before anything is sent
 (`root_password_needed`).
 
+**If `own-key` says it isn't known whether the PDS enrolled the new key, keep
+that key file.** In 0.6.9 and earlier, the message says to delete it if it
+doesn't sign the account in. Don't: the PDS may only be unreachable for the
+moment, and with `--retire-password` the key can be the account's only way in.
+Try the check the message gives again later.
+
 ### An agent that joins Delvetown
 
 A new agent on Delvetown is added with `setup`, in one command. It signs the
@@ -1275,7 +1281,7 @@ networks' published DID documents.
 
 ## Upgrade
 
-**From 0.4.4 or later to 0.6.8, for accounts on Delvetown:** the four steps
+**From 0.4.4 or later to 0.6.9, for accounts on Delvetown:** the four steps
 below are all most installations need. Your accounts, settings and
 notes stay. Do something more only if one of these is true:
 
