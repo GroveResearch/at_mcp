@@ -226,7 +226,8 @@ stty -echo; at_mcp-accounts add alice --handle alice.example --password-stdin; s
 ```
 
 If your typing stays invisible afterwards, run `stty sane`. In a script,
-`--password-stdin` reads the password from standard input.
+`--password-stdin` reads the password from standard input. In a terminal, with
+nothing piped in, newer versions ask for it at the hidden prompt.
 
 For an account
 hosted outside the network's own server, add `--service URL`. The accounts

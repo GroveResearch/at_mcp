@@ -2944,7 +2944,7 @@ defmodule AtMcp.MCP.Schemas do
         "server_notices" => %{
           "type" => ["array", "null"],
           "description" =>
-            "What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), each still in force: no Sunset, or one not yet past",
+            "What the account's PDS and AppView said this session about routes going away (Deprecation, Sunset, Delvetown-Notice headers), and whether a newer at_mcp is out, each still in force: no Sunset, or one not yet past",
           "items" => AtMcp.ServerNotice.schema()
         }
       })

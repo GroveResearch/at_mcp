@@ -27,6 +27,9 @@ config :at_mcp,
   # An agent's own space, as on a PDS that has them (`AtMcp.Spaces.AgentSpace.managed?/1`);
   # the tests of the switch itself set `:detect` or `:old`.
   agent_space_switch: :own,
+  # No describeServer read for the upgrade notice at sign-in, so other tests'
+  # requests stay as they are; `AtMcp.UpgradeNoticeTest` turns it on.
+  upgrade_notice: false,
   accounts_file: Path.join(test_root, "accounts.json"),
   inbound_state_dir: Path.join(test_root, "inbound"),
   jetstream_enabled: false,

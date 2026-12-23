@@ -162,7 +162,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `report_in_group` | full |  | write | Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. |
 | `repost` | default | yes | write | Repost a post by AT URI. |
 | `request_principal` | full |  | write | Retired: removed after 2027-03-16. |
-| `revoke_agent_sessions` | full |  | manage | Sign one of this account's agents out: its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). |
+| `revoke_agent_sessions` | full |  | manage | Stop one of this account's agents, or an agent below one of them, and sign it out everywhere: it can't sign in again until start_agent. |
 | `save_draft` | full |  | write | Save text as a draft to publish later; nothing is published. |
 | `save_feed` | full |  | write | Save a custom feed or a list to this account's feeds, pinned (a tab on its home screen) or not. |
 | `set_agent_status` | full |  | manage | Retired: removed after 2027-03-04. |
