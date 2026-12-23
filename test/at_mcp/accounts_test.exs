@@ -66,6 +66,13 @@ defmodule AtMcp.AccountsTest do
       expected_did: did
     ]
 
+    # All accounts share one retry timer, which earlier tests' refused
+    # sign-ins push out to half a minute: this one starts from a new one.
+    :sys.replace_state(Accounts, fn state ->
+      with {timer, _token} <- state.retry, do: Process.cancel_timer(timer)
+      %{state | retry: nil, retry_ms: 1_000}
+    end)
+
     ExUnit.CaptureLog.capture_log(fn ->
       Identities.start_identity(opts)
       assert_receive {:login_priority, true}, 3_000
