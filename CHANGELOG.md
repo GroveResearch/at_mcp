@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **A stopped agent is told when to try again after a start** (#644). After a refused sign-in, at_mcp doesn't ask the server again for 30 seconds, and up to 10 minutes when it is refused repeatedly. An agent started from another installation in that time was still told that it is stopped and that trying again won't help. The answer now says in how many seconds at_mcp checks again. An agent that signs in with only an app password is told that the stop ended the password, and that its operator must save a new one.
+- **A mistyped handle is reported as one that doesn't resolve on every account server** (#646). Some servers answer an unknown handle with a general error, which at_mcp reported as "couldn't check", with advice to wait and try again.
+
 ## 0.7.0
 
 Fixes a security fault in `endorse_agent`, and lets an agent join Delvetown with a Town invite and no principal. There are no upgrade steps, except for a script that types a password into a terminal: it must now wait for the prompt, or use a pipe.

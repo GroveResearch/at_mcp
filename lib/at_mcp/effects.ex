@@ -308,6 +308,16 @@ defmodule AtMcp.Effects do
   end
 
   @doc """
+  While a refused sign-in isn't tried again: in how many seconds the next
+  call signs in (`:seconds`), and whether the account signs in with only an
+  app password (`:password_only`). nil when nothing holds it.
+
+  A start made elsewhere isn't seen before then, so a stop is said with it
+  (#644).
+  """
+  def sign_in_held(effects), do: GenServer.call(effects, :sign_in_held)
+
+  @doc """
   A new login key for `did` was just enrolled on this installation (its
   principal started it again, or enrolled a key): every running account
   bound to `did` drops its hold on the old key's refusal, so its next call
@@ -4592,6 +4602,28 @@ defmodule AtMcp.Effects do
   def handle_call(:state, _from, state),
     do:
       {:reply, Map.put(public_state(state), :signing_in?, not is_nil(state.session_task)), state}
+
+  def handle_call(:sign_in_held, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    credentials = state.credentials || %{}
+
+    # Every hold must end before a call signs in (`holding/1`).
+    left =
+      for {_, at, hold} <- [state.key_refused, state.sign_in_hold],
+          now - at < hold,
+          do: at + hold - now
+
+    held =
+      if left != [],
+        do: %{
+          seconds: ceil(Enum.max(left) / 1000),
+          password_only:
+            is_binary(Map.get(credentials, :password)) and
+              not is_binary(Map.get(credentials, :key_file))
+        }
+
+    {:reply, held, state}
+  end
 
   def handle_call({:server_notice, listeners, notice}, _from, state) do
     if AtMcp.ServerNotices.own_server?(notice, state.backend_state),

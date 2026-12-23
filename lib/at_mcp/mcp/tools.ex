@@ -2689,7 +2689,9 @@ defmodule AtMcp.MCP.Tools do
         if(is_binary(at), do: cat([~L" since ", time(at)]), else: ~L""),
         ~L": its sessions are ended and it can't sign in. Nothing was applied. Trying again will not help until ",
         lifts,
-        ~L". Tell the person you're talking to."
+        ~L".",
+        once_started(state),
+        ~L" Tell the person you're talking to."
       ])
 
     error(
@@ -2701,6 +2703,39 @@ defmodule AtMcp.MCP.Tools do
       |> Map.merge(%{stopper: stopper, stopped_at: at})
       |> put_principal(who)
     )
+  end
+
+  # After a refused sign-in at_mcp doesn't ask the PDS again for a while, so
+  # an agent started since is still said to be stopped (#644): when that
+  # ends. A stop also ends the agent's app passwords, which a start doesn't
+  # bring back.
+  defp once_started(state) do
+    case sign_in_held(state) do
+      %{password_only: true} ->
+        ~L" A stop also ends its app password, so once it is started, its operator must save a new one (at_mcp-accounts update NAME)."
+
+      %{seconds: s} ->
+        cat([
+          ~L" If it has been started since, this answer is out of date: at_mcp checks again at the first call after ",
+          int(s),
+          ~L" seconds, so try again then."
+        ])
+
+      nil ->
+        ~L""
+    end
+  end
+
+  defp sign_in_held(state) do
+    case is_map(state) && Map.get(state, :effects) do
+      effects when is_pid(effects) or is_atom(effects) or is_tuple(effects) ->
+        if effects in [nil, false], do: nil, else: AtMcp.Effects.sign_in_held(effects)
+
+      _ ->
+        nil
+    end
+  catch
+    _, _ -> nil
   end
 
   defp principal_did(state) do
@@ -2732,7 +2767,9 @@ defmodule AtMcp.MCP.Tools do
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L"); if it was only stopped, Start on delve.town brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator. Tell the person you're talking to",
+        ~L"); if it was only stopped, Start on delve.town brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator.",
+        once_started(state),
+        ~L" Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
