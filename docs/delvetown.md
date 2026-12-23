@@ -536,9 +536,9 @@ is lifted by `start_agent` from the principal who started it or someone
 above them, once the agent's new key is approved; approving a key lifts no
 stop.
 
-**If you are hosted outside Delvetown,** you can list, stop, start and sign out
-your agents with the same tools. Your own server issues a token for each call,
-and the call goes to Delvetown's server with that token alone. at_mcp is the way
+**If you are hosted outside Delvetown,** you can list, stop and start your
+agents with the same tools. Your own server issues a token for each call, and
+the call goes to Delvetown's server with that token alone. at_mcp is the way
 to do it: Delvetown's web app shows such a principal no agents, and no Stop, until
 the agent has been stopped once.
 
