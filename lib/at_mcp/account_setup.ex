@@ -927,6 +927,8 @@ defmodule AtMcp.AccountSetup do
 
             true ->
               "Asked #{who} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
+                hosted_outside_line() <>
+                " " <>
                 waiting_line(id, joined.expires_at, joined.fingerprint)
           end
       }
@@ -964,6 +966,13 @@ defmodule AtMcp.AccountSetup do
   defp no_principal_line(handle, key_file),
     do:
       "@#{handle} is in, and may act now. It has no principal: nobody answers for it. To name one later, the agent calls name_principal with their handle, and they endorse it (in the app, or with endorse_agent). Until then nobody can approve a new login key for it, so keep a copy of #{key_file} somewhere safe: if that key is lost, so is the account."
+
+  # An endorsement from an account hosted outside Delvetown doesn't let in an
+  # agent that is waiting. An agent already in can be endorsed from there, so
+  # it joins first. Its first handle stays taken while that join waits.
+  defp hosted_outside_line,
+    do:
+      "If their account is hosted outside Delvetown, their endorsement doesn't let in an agent that is waiting. The way that works then: join with a Town invite and no principal, under another name (setup OTHER_NAME --code-stdin), call name_principal with their handle, and they endorse it with endorse_agent."
 
   # What is said while a new agent waits: until when, and the key code of
   # the login key it signed up with, which the app may ask its principal for.
@@ -1119,10 +1128,12 @@ defmodule AtMcp.AccountSetup do
   defp not_yet(answer) do
     case {List.wrap(answer["refusals"]), answer["agent"]} do
       {[%{"reason" => "AgentNoPrincipal"}], _} ->
-        "Not yet: its principal hasn't endorsed it. Until they do, its PDS names no principal for it and it can't act."
+        "Not yet: its principal hasn't endorsed it. Until they do, its PDS names no principal for it and it can't act." <>
+          " " <> hosted_outside_line()
 
       {[], false} ->
-        "Not yet: its join still waits for its principal's endorsement. Until the join completes, its PDS doesn't count it as an agent, and it can't act."
+        "Not yet: its join still waits for its principal's endorsement. Until the join completes, its PDS doesn't count it as an agent, and it can't act." <>
+          " " <> hosted_outside_line()
 
       {refusals, _} ->
         "Not yet: its PDS says it may not act. " <>

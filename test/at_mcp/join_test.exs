@@ -560,6 +560,10 @@ defmodule AtMcp.JoinTest do
     assert result.principal == @principal
     assert result.message =~ "Asked boss.example to answer for @scout.example"
     assert result.message =~ "endorse_agent"
+    # An endorsement from outside Delvetown doesn't let a waiting agent in.
+    assert result.message =~ "hosted outside Delvetown"
+    assert result.message =~ "setup OTHER_NAME --code-stdin"
+    assert result.message =~ "name_principal"
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
     code = AtMcp.Pairing.join_code(@agent, @did_key)
     assert result.fingerprint == code
@@ -780,6 +784,7 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(resume, pairing: fakes())
 
     assert m =~ "Not yet: its principal hasn't endorsed it"
+    assert m =~ "hosted outside Delvetown"
     refute m =~ "alsoKnownAs"
     assert_received {:agent_state, %{"did" => @agent, "keyProof" => "proof-jwt"}}
 
@@ -818,6 +823,7 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, pending}))
 
     assert m =~ "its join still waits for its principal's endorsement"
+    assert m =~ "hosted outside Delvetown"
 
     # Another refusal is the PDS's own sentence.
     stopped = %{
