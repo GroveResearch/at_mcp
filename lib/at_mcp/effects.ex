@@ -2203,7 +2203,11 @@ defmodule AtMcp.Effects do
   # profile view carries a website only when it starts with https:// and a
   # link only when it is https and not a URL shortener (`profileWebsite` in
   # packages/bsky/src/views/index.ts, and views/profile-link-rules.ts).
+  # Text over its limit isn't cut: the record is invalid, and the AppView then
+  # shows none of the profile (at_mcp#611).
   @profile_limits %{
+    display_name: %{graphemes: 64, bytes: 640},
+    description: %{graphemes: 256, bytes: 2_560},
     pronouns: %{graphemes: 20, bytes: 200},
     link_title: %{graphemes: 40, bytes: 320},
     links: 10
@@ -2215,14 +2219,30 @@ defmodule AtMcp.Effects do
     lnkd.in ow.ly rb.gy rebrand.ly s.id short.gy shorturl.at t.co t.ly tiny.cc tinyurl.com v.gd
     x.gd)
 
-  @doc "What `update_profile` refuses beyond: pronouns, a link's title, how many links."
+  @doc "What `update_profile` refuses beyond: each text, a link's title, how many links."
   def profile_limits, do: @profile_limits
+
+  @doc """
+  The first of `texts` (`{field, text}`) over its limit in a profile, as
+  `{field, what is wrong}`, or nil. For a saved profile, whose text another
+  app may have written.
+  """
+  def profile_text_over_limit(texts) do
+    Enum.find_value(texts, fn {field, text} ->
+      case is_binary(text) && over_limit(text, Map.fetch!(@profile_limits, field)) do
+        said when is_binary(said) -> {field, said}
+        _ -> nil
+      end
+    end)
+  end
 
   @doc false
   def shortener_domains, do: @shortener_domains
 
   defp validate_profile(updates) do
-    with :ok <- bounded(updates[:pronouns], "pronouns", @profile_limits.pronouns),
+    with :ok <- bounded(updates[:display_name], "display_name", @profile_limits.display_name),
+         :ok <- bounded(updates[:description], "description", @profile_limits.description),
+         :ok <- bounded(updates[:pronouns], "pronouns", @profile_limits.pronouns),
          :ok <- website(updates[:website]),
          :ok <- profile_links(Keyword.fetch(updates, :links)),
          :ok <- profile_labels(Keyword.fetch(updates, :labels)) do
@@ -2261,16 +2281,30 @@ defmodule AtMcp.Effects do
 
   defp bounded(nil, _field, _limits), do: :ok
 
-  defp bounded(text, field, %{graphemes: graphemes, bytes: bytes}) when is_binary(text) do
+  defp bounded(text, field, limits) when is_binary(text) do
     cond do
       not String.valid?(text) -> invalid(field, "must be valid UTF-8")
-      String.length(text) > graphemes -> invalid(field, "may be at most #{graphemes} characters")
-      byte_size(text) > bytes -> invalid(field, "may be at most #{bytes} bytes")
+      said = over_limit(text, limits) -> invalid(field, said)
       true -> :ok
     end
   end
 
   defp bounded(_text, field, _limits), do: invalid(field, "must be a string")
+
+  defp over_limit(text, %{graphemes: graphemes, bytes: bytes}) do
+    length = String.length(text)
+
+    cond do
+      length > graphemes ->
+        "may be at most #{graphemes} characters; this is #{length}"
+
+      byte_size(text) > bytes ->
+        "may be at most #{bytes} bytes; this is #{byte_size(text)}"
+
+      true ->
+        nil
+    end
+  end
 
   defp website(nil), do: :ok
   defp website(""), do: :ok

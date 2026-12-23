@@ -39,7 +39,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-08: + list_notices and get_principals (staging story 3: an
   # agent's notice that a principal acted on it pointed to tools the
   # default set didn't list), both read-only: 65,341 with the above.
-  @default_with_notes_bound 65_400
+  # 2026-12-23: +100 for update_profile's limits on a display name and a
+  # description (at_mcp#611): 65,429.
+  @default_with_notes_bound 65_500
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
