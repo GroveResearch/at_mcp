@@ -104,12 +104,25 @@ defmodule AtMcp.MCP.HTTP do
     do: AtMcp.Effects.answered_within() + AtMcp.PostImages.fetch_ms() + @result_margin_ms
 
   @doc false
+  # The DID a client's session is bound to: the account its grant names,
+  # whether or not that account runs. ExMCP answers a session whose DID
+  # changed with `Session not found`, so an account that isn't signed in yet
+  # (an agent waiting for its principal, a start under way) has the DID it
+  # is configured with, which is the only one it can sign in as.
   def principal(conn) do
     case conn.private do
-      %{at_mcp_effects: nil} -> nil
-      %{at_mcp_effects: effects} -> AtMcp.Effects.account_did(effects)
-      _ -> nil
+      %{at_mcp_effects: effects, at_mcp_account: account} ->
+        running_did(effects) || AtMcp.Accounts.known_did(account)
+
+      _ ->
+        nil
     end
+  end
+
+  defp running_did(nil), do: nil
+
+  defp running_did(effects) do
+    AtMcp.Effects.account_did(effects)
   catch
     :exit, _ -> nil
   end
@@ -125,6 +138,7 @@ defmodule AtMcp.MCP.HTTP do
       conn
       |> put_private(:at_mcp_unavailable, nil)
       |> put_private(:at_mcp_effects, effects)
+      |> put_private(:at_mcp_account, account)
       |> put_private(:at_mcp_scope, scope)
       |> put_private(:at_mcp_format, format)
       |> put_private(:at_mcp_tools, tools)
@@ -140,6 +154,7 @@ defmodule AtMcp.MCP.HTTP do
         conn
         |> put_private(:at_mcp_unavailable, reason)
         |> put_private(:at_mcp_effects, nil)
+        |> put_private(:at_mcp_account, granted.account)
         |> put_private(:at_mcp_scope, granted.scope)
         |> put_private(:at_mcp_format, granted.format)
         |> put_private(:at_mcp_tools, granted.tools)

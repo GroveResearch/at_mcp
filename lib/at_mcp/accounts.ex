@@ -62,6 +62,17 @@ defmodule AtMcp.Accounts do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
+  @doc """
+  The DID account `id` is configured with, else the one it last signed in
+  as, or nil: known also while the account isn't running.
+  """
+  def known_did(id) do
+    case call({:known_did, to_string(id)}) do
+      {:ok, did} -> did
+      _ -> nil
+    end
+  end
+
   def start_identity(opts) do
     case Keyword.fetch(opts, :id) do
       {:ok, id} when is_binary(id) or is_atom(id) -> call({:start, opts})
@@ -300,6 +311,16 @@ defmodule AtMcp.Accounts do
   # cancels affected Store workers before replacing this state.
   defp handle_request({:delivery_route, did}, _, state),
     do: {:reply, route(state, did), state}
+
+  defp handle_request({:known_did, id}, _, state) do
+    did =
+      case state.configs[id][:expected_did] do
+        did when is_binary(did) -> did
+        _ -> get_in(Store.accounts(), [id, :did])
+      end
+
+    {:reply, {:ok, did}, state}
+  end
 
   defp handle_request(:status, _, state) do
     stalls = Store.stalls()

@@ -88,17 +88,20 @@ defmodule AtMcp.JoinGateTest do
       # disconnected it, nor that its key was stopped or replaced.
       token = AtMcp.Test.Grant.token(id)
 
-      response =
+      call = fn headers, rpc_id ->
         Req.post!(AtMcp.Test.Grant.url(),
-          headers: AtMcp.Test.Grant.headers(token),
+          headers: headers,
           json: %{
             jsonrpc: "2.0",
-            id: 1,
+            id: rpc_id,
             method: "tools/call",
-            params: %{name: "get_account_context", arguments: %{}}
+            params: %{name: "identity_status", arguments: %{}}
           },
           retry: false
         )
+      end
+
+      response = call.(AtMcp.Test.Grant.headers(token), 1)
 
       assert %{"code" => "account_unavailable", "reason" => "pending_approval", "retry" => "no"} =
                response.body["result"]["structuredContent"]
@@ -108,6 +111,9 @@ defmodule AtMcp.JoinGateTest do
       refute text =~ "disconnected"
       refute text =~ "replaced"
 
+      # A client that connects while it waits: its connection is used below.
+      connected = AtMcp.Test.Grant.session!(token)
+
       # Not tried again by itself: the first retry would come after a second.
       refute_receive {:login, _}, 1_500
 
@@ -116,6 +122,42 @@ defmodule AtMcp.JoinGateTest do
       assert {:ok, _} = Identities.start_identity(opts)
       assert_received {:login, ^did}
       assert AtMcp.Identity.whereis(id)
+
+      # The connection made while it waited serves the agent now (#610), and
+      # reaches the account that signed in.
+      now = call.(connected, 2)
+      assert now.status == 200
+      refute now.body["result"]["isError"]
+      assert hd(now.body["result"]["content"])["text"] =~ did
+
+      # And still answers once the account is no longer running.
+      :ok = Identities.stop_identity(id)
+      assert %{status: 200} = later = call.(connected, 3)
+      assert later.body["result"]["structuredContent"]["code"] == "account_unavailable"
+
+      # Another waiting agent's grant doesn't reach that connection.
+      other = "#{id}-other"
+      :persistent_term.put({Probe, "#{other}.test"}, self())
+      on_exit(fn -> :persistent_term.erase({Probe, "#{other}.test"}) end)
+
+      assert {:error, _} =
+               Identities.start_identity(
+                 Keyword.merge(opts,
+                   id: other,
+                   handle: "#{other}.test",
+                   expected_did: "did:plc:#{other}"
+                 )
+               )
+
+      [_ | session] = connected
+      headers = AtMcp.Test.Grant.headers(AtMcp.Test.Grant.token(other)) ++ session
+      list = %{jsonrpc: "2.0", id: 4, method: "tools/list", params: %{}}
+
+      refused =
+        Req.post!(AtMcp.Test.Grant.url(), headers: headers, json: list, retry: false)
+
+      assert refused.status == 404
+      assert refused.body["error"]["message"] == "Session not found"
     end)
   end
 end
