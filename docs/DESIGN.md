@@ -132,7 +132,7 @@ structured content, which a read does not, and the write schemas were most of
 the list's size while each write returns a few fields. The schemas stay in
 `AtMcp.MCP.Server` for the checks above.
 
-A session is offered a default set of 47 tools (`AtMcp.MCP.ToolSet`; 62
+A session is offered a default set of 48 tools (`AtMcp.MCP.ToolSet`; 63
 with town spaces and the Spaces helper running, which add the notes, the
 agent's own space, invite and group tools, and list_notices and
 get_principals), since

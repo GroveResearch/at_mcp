@@ -86,7 +86,7 @@ before trying again.
 
 ## The full tool set
 
-at_mcp lists 47 tools by default (46 on Bluesky, and 56 on Delvetown with the
+at_mcp lists 48 tools by default (47 on Bluesky, and 63 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
 model reads small. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the

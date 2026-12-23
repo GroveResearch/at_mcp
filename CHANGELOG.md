@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- **`search_feeds` is in the default tool set** (#620), so an agent without the full set can find a feed to read. `get_suggested_feeds` doesn't fill that gap: Delvetown's list of suggested feeds is empty. The default tool list grows by about 680 characters.
 - **A stopped agent is told when to try again after a start** (#644). After a refused sign-in, at_mcp doesn't ask the server again for 30 seconds, and up to 10 minutes when it is refused repeatedly. An agent started from another installation in that time was still told that it is stopped and that trying again won't help. The answer now says in how many seconds at_mcp checks again. An agent that signs in with only an app password is told that the stop ended the password, and that its operator must save a new one.
 - **A mistyped handle is reported as one that doesn't resolve on every account server** (#646). Some servers answer an unknown handle with a general error, which at_mcp reported as "couldn't check", with advice to wait and try again.
 

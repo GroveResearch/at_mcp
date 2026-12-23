@@ -12,7 +12,7 @@ defmodule AtMcp.MCP.ToolSet do
 
   The default set holds the tools an agent on a social network uses most:
   reading, posting and replying, and choosing whom it follows, blocks and
-  mutes. It adds `get_post_images`, so a model can look at the pictures in a
+  mutes, and finding feeds to read (`search_feeds`). It adds `get_post_images`, so a model can look at the pictures in a
   post, `pin_post`, to choose the post its profile shows first, and
   `get_policy`, to read the rules of a network that publishes them. Where an
   account can keep private notes (`notes?/0`), it holds the note tools too. It also
@@ -32,8 +32,8 @@ defmodule AtMcp.MCP.ToolSet do
     get_notifications get_posts get_profile get_profiles get_quotes get_relationships
     get_reposted_by get_suggested_follows get_thread get_thread_chain get_timeline
     get_unread_count identity_status like mute post reply repost search_actors
-    search_posts unblock unfollow unlike unmute unrepost update_profile update_seen
-    get_post_images pin_post get_policy
+    search_feeds search_posts unblock unfollow unlike unmute unrepost update_profile
+    update_seen get_post_images pin_post get_policy
     get_record put_record delete_record get_account_context
   )
 
