@@ -116,9 +116,7 @@ const methods = {
   // login key; a refusal where a test says so (service_auth_once_refused).
   'oauth.serviceAuthOnce': (p) => {
     const refusal = fixture().service_auth_once_refused
-    // A 401 is the session's refusal, as the helper classes it.
-    const status = fixture().service_auth_once_status ?? 400
-    if (refusal) throw { class: status === 401 ? 'auth_refused' : 'refused', code: 'service_auth_refused', status, message: `Home PDS service-token issuance failed: ${refusal}` }
+    if (refusal) throw { class: 'refused', code: 'service_auth_refused', status: 400, message: `Home PDS service-token issuance failed: ${refusal}` }
     if (fixture().service_auth_once_unknown) throw { class: 'indeterminate', code: 'service_auth_unknown', status: 503, message: 'Home PDS service-token issuance failed: HTTP 503' }
     return { token: `once.${p.handle}.${p.lxm.split('.').pop()}` }
   },

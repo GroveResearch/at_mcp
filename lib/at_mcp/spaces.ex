@@ -11898,11 +11898,11 @@ defmodule AtMcp.Spaces do
       # Refused before acceptRequest was sent: no login key to sign it with,
       # or one its PDS refuses. The endorsement was written, so it has a code
       # of its own, never "refused before sending", nor a stop's, whose
-      # answer says that nothing was applied. The first two carry the status
-      # its own PDS refused the sign-in (a stopped account's) or the service
-      # token with, which is no answer to acceptRequest.
+      # answer says that nothing was applied. A refused key can carry a
+      # status (a stopped account's does): the sign-in's, no answer to
+      # acceptRequest.
       nil
-      when f.detail in ["key_refused", "service_auth_refused"] or
+      when f.detail == "key_refused" or
              (is_nil(f.status) and f.kind in [:refused, :auth_refused]) ->
         %{
           f
