@@ -19,11 +19,14 @@ defmodule AtMcp.Pairing.Pending do
   agent's alike. So a cancelled pairing that showed a link keeps its key for
   the pairing's whole time (`cancelled_until`), one that showed none has it
   discarded at once; a waiting setup stops, and running the same command
-  again within that time takes it up again; after it, the next look
-  discards the key. A pending pairing older than #{7} days is discarded when next
-  looked at: its links expired long ago, and a principal who acted on one
-  has an agent whose key `repair` can replace.
+  again within that time takes it up again. Past that time, and for a
+  pending pairing older than #{7} days, the next look forgets the pairing.
+  Its key file goes only if no link was ever shown: a principal may have
+  acted on one, and only a principal hosted on Delvetown can approve
+  another key, so the file stays in the key folder and its path is logged.
   """
+
+  require Logger
 
   @max_age_s 7 * 86_400
   # How long a printed link stays usable: the age of key proof the PDS takes.
@@ -32,7 +35,8 @@ defmodule AtMcp.Pairing.Pending do
   defp path(name), do: Path.join(AtMcp.Spaces.keys_dir(), "pairing-#{name}.json")
 
   @doc """
-  The pending pairing for `name`, or `:none`. An expired one is discarded.
+  The pending pairing for `name`, or `:none`. An expired one is
+  forgotten, its key file kept if a link was ever shown.
   A record whose key file is missing is one of two things:
   `{:unfinished, pending}` when it shows no link was ever printed (a setup
   that stopped before its key was made: nothing can exist for it), and
@@ -52,10 +56,10 @@ defmodule AtMcp.Pairing.Pending do
 
       cond do
         now > kept_until(pending) ->
-          do_discard(name)
+          expire(name, pending)
 
         is_integer(pending["cancelled_until"]) and now >= pending["cancelled_until"] ->
-          do_discard(name)
+          expire(name, pending)
 
         true ->
           case stat(key_file) do
@@ -67,7 +71,7 @@ defmodule AtMcp.Pairing.Pending do
             # was (or a record from before links were recorded): an agent may
             # exist.
             {:error, :enoent} ->
-              if Map.has_key?(pending, "link_at") and is_nil(pending["link_at"]),
+              if never_shown?(pending),
                 do: {:unfinished, pending},
                 else: {:error, {:pairing_key_missing, key_file}}
 
@@ -149,8 +153,9 @@ defmodule AtMcp.Pairing.Pending do
   The operator gives up on it. With no link ever shown, the key is
   discarded now (`{:ok, {:discarded, nil}}`). Once one was, the key is kept
   until the pairing's #{7} days are up (`{:ok, {:kept, until, link_until}}`,
-  with when the newest link stops or stopped working), and the next look
-  after that discards it: a refused key can be an agent made and stopped. One already cancelled is
+  with when the newest link stops or stopped working); the next look after
+  that forgets the pairing and leaves the key file: a refused key can be an
+  agent made and stopped. One already cancelled is
   no pending pairing. Under the pairing's lock, so a link being made waits
   for it, or it for the link (`link/2`).
   """
@@ -365,9 +370,6 @@ defmodule AtMcp.Pairing.Pending do
     end
   end
 
-  @doc "Its key and record go, now: refused before any link was shown, or past its time."
-  def discard(name), do: locked(name, fn -> do_discard(name) end)
-
   @doc """
   The pairing whose key is `key_file` goes, refused before any link was
   shown: its record and key, only when the record is still this pairing's
@@ -389,14 +391,28 @@ defmodule AtMcp.Pairing.Pending do
     end)
   end
 
-  defp do_discard(name) do
-    with {:ok, body} <- File.read(path(name)),
-         {:ok, %{"key_file" => key_file}} <- Jason.decode(body),
-         do: File.rm(key_file)
+  # Past its time: forgotten. Its key goes only if no link was ever shown;
+  # otherwise an agent may have it as its only key, so the file stays.
+  defp expire(name, %{"key_file" => key_file} = pending) do
+    _ = File.rm(path(name))
 
-    File.rm(path(name))
+    if never_shown?(pending) do
+      _ = File.rm(key_file)
+    else
+      if File.exists?(key_file),
+        do:
+          Logger.warning(
+            "The pairing for #{name} is past its time and forgotten. An agent may have been made with its key, so the key file stays: #{key_file}"
+          )
+    end
+
     :none
   end
+
+  # Its record shows that no link was ever printed. One from before links
+  # were recorded shows nothing either way.
+  defp never_shown?(pending),
+    do: Map.has_key?(pending, "link_at") and is_nil(pending["link_at"])
 
   # Removed, or said what is left in place: a record gone already is gone.
   defp remove(file) do

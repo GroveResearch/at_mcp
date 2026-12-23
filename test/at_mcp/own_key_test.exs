@@ -174,6 +174,20 @@ defmodule AtMcp.OwnKeyTest do
     end
   end
 
+  test "the command that checks such a key works with a space or a quote in the key folder's path",
+       ctx do
+    for folder <- ["Application Support", "scout's keys"] do
+      keys = Path.join([Path.dirname(ctx.accounts), folder, "keys"])
+      Application.put_env(:at_mcp, :keys_dir, keys)
+      answer(500, %{"error" => "InternalServerError", "message" => "upstream failed"})
+
+      assert {:error, %Failure{kind: :indeterminate, message: message}} = enroll(ctx)
+
+      assert AtMcp.Test.ShellWords.after_flag(message, "--key-file", " saves it") ==
+               [Spaces.key_path(@me) <> ".next"]
+    end
+  end
+
   test "a key whose enrollment outcome isn't known is kept, and the next try is refused until it's checked",
        ctx do
     for status <- [500, 502] do
@@ -191,6 +205,17 @@ defmodule AtMcp.OwnKeyTest do
       assert again =~ next
       assert [] = sent()
 
+      # A check that fails may mean only that the PDS is down, and the key may
+      # be the only way in: never told to delete it.
+      for said <- [message, again] do
+        assert said =~ "try again later" and said =~ "Don't delete the key"
+        refute said =~ "they delete it"
+      end
+
+      # Moved aside, as the message says, it no longer stops a new one.
+      File.rename!(next, next <> ".aside")
+      assert {:error, %Failure{kind: :indeterminate}} = enroll(ctx)
+      assert [_] = sent()
       File.rm!(next)
     end
   end
@@ -210,6 +235,32 @@ defmodule AtMcp.OwnKeyTest do
 
     refute File.exists?(Spaces.key_path(@me) <> ".next")
     assert [] = sent()
+  end
+
+  # The second would find the first one's key file in its way, and remove it.
+  test "a second own-key while one runs is refused, and the first one's key stays", ctx do
+    answer(200, %{})
+    next = Spaces.key_path(@me) <> ".next"
+
+    helper = fn
+      "key.prove", params ->
+        assert {:error, %Failure{kind: :refused, detail: :own_key_running, message: m}} =
+                 Task.await(Task.async(fn -> enroll(ctx) end))
+
+        assert m =~ "Nothing was sent"
+        assert File.exists?(next)
+        helper().("key.prove", params)
+
+      method, params ->
+        helper().(method, params)
+    end
+
+    _ = Spaces.enroll_root_key(ctx.session, helper: helper, accounts_file: ctx.accounts)
+    assert [_] = sent()
+    assert File.exists?(Spaces.key_path(@me)) or File.exists?(next)
+
+    # The lock goes with the run.
+    refute match?({:error, %Failure{detail: :own_key_running}}, enroll(ctx))
   end
 
   test "refused before anything is sent: another network, another kind of session",

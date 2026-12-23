@@ -178,7 +178,7 @@ defmodule AtMcp.KeyRequestTest do
       {400, "AccountNotFound", :refused, :account_not_found, "doesn't host the agent"},
       {400, "NotAnAgent", :refused, :not_an_agent, "name_principal"},
       {400, "InvalidKeyProof", :refused, :invalid_key_proof, "clock"},
-      {400, "KeyInUse", :refused, :key_in_use, "Delete the new key (#{ctx.pending})"},
+      {400, "KeyInUse", :refused, :key_in_use, "Don't delete it (#{ctx.pending})"},
       {501, "MethodNotImplemented", :refused, :key_requests_not_served,
        "doesn't take presented keys yet"},
       {404, nil, :refused, :key_requests_not_served, "doesn't take presented keys yet"},
@@ -211,6 +211,15 @@ defmodule AtMcp.KeyRequestTest do
   end
 
   # --- at_mcp-accounts request-key ---
+
+  test "request-key names the account in the command a key in use calls for", ctx do
+    in_use = %{post_json: fn _, _ -> {:error, {:http, 400, %{"error" => "KeyInUse"}}} end}
+
+    assert {:error, %Failure{detail: :key_in_use, message: text}} =
+             cli(ctx, ["request-key", "scout"], in_use)
+
+    assert text =~ "Run at_mcp-accounts request-key scout --cancel"
+  end
 
   test "request-key NAME presents the key and prints its key code, keeping only the key file",
        ctx do
@@ -492,7 +501,7 @@ defmodule AtMcp.KeyRequestTest do
 
   # An earlier release kept `request-key-NAME.json.did`, the agent its key
   # was filed for: that key is presented or saved only for that agent, the
-  # record then goes, and --cancel deletes both.
+  # record then goes, and --cancel moves both aside.
   test "a key an earlier release filed for another agent is refused until --cancel; one for this agent loses its record",
        ctx do
     meta = ctx.pending <> ".did"
@@ -509,9 +518,13 @@ defmodule AtMcp.KeyRequestTest do
     refute_received {:posted, _, _}
     assert File.read!(ctx.pending) == ~s({"kept":"key"})
 
-    assert {:ok, %{status: "cancelled"}} = cli(ctx, ["request-key", "scout", "--cancel"])
+    assert {:ok, %{status: "cancelled", key_file: kept}} =
+             cli(ctx, ["request-key", "scout", "--cancel"])
+
     refute File.exists?(ctx.pending)
     refute File.exists?(meta)
+    assert File.read!(kept) == ~s({"kept":"key"})
+    assert File.read!(kept <> ".did") == "did:plc:otheragentxxxxxxxxxxxxx"
 
     # A record with no key beside it (that run made none) binds nothing:
     # it goes, and a new key is presented.
@@ -535,8 +548,14 @@ defmodule AtMcp.KeyRequestTest do
 
     File.write!(ctx.pending, ~s({"new":"key"}))
 
-    assert {:ok, %{status: "cancelled", message: text}} =
+    assert {:ok, %{status: "cancelled", key_file: kept, message: text}} =
              cli(ctx, ["request-key", "scout", "--cancel"])
+
+    # Approved already, it would be the agent's only key: moved, not deleted,
+    # and put back it is found.
+    assert File.read!(kept) == ~s({"new":"key"})
+    assert text =~ "set aside, at #{kept}"
+    assert text =~ "move it back to #{ctx.pending} and run request-key scout --resume"
 
     assert text =~ "up to 24 hours"
     assert text =~ "don't let anyone approve its key code"

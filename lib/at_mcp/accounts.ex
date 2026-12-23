@@ -384,7 +384,7 @@ defmodule AtMcp.Accounts do
   defp handle_request(:reload, _, %{config_path: nil} = state) do
     message =
       "This service was started without AT_MCP_ACCOUNTS_FILE, so it reads no accounts file and reload has nothing to apply. " <>
-        "Add AT_MCP_ACCOUNTS_FILE=#{AtMcp.AccountConfig.path()} (the file at_mcp-accounts saves to) to its environment file and restart it; from then on, reload applies changes to that file."
+        "Add AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(AtMcp.AccountConfig.path())} (the file at_mcp-accounts saves to) to its environment file and restart it; from then on, reload applies changes to that file."
 
     {:reply, {:error, {:named_configuration_required, message}}, state}
   end

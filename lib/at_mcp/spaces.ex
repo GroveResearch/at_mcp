@@ -10724,9 +10724,9 @@ defmodule AtMcp.Spaces do
          message:
            if(endorsed,
              do:
-               "Named: #{who} answers for this account, and has endorsed it already. Its PDS may take up to a minute to let it act.",
+               "Named: #{who} answers for this account, and has endorsed it already. It may act as before.",
              else:
-               "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then it can't act#{if answer["lapsesAt"], do: ", and the name lapses at #{answer["lapsesAt"]}", else: ""}. withdraw_principal_name takes it back."
+               "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then this account has no confirmed principal, and it may act as before#{if answer["lapsesAt"], do: ". The name lapses at #{answer["lapsesAt"]}", else: ""}. withdraw_principal_name takes it back."
            )
        }}
     end
@@ -11963,11 +11963,53 @@ defmodule AtMcp.Spaces do
         _ -> nil
       end
 
-    helper = Keyword.get(opts, :helper, &Helper.call/2)
     did = Session.did(session)
 
+    # Off the town's network, nothing is made here, a lock included.
     with {:ok, names} <- own_key_network(),
-         :ok <- no_unknown_key(did),
+         do:
+           one_own_key_at_a_time(did, fn ->
+             enroll_root_key(session, names, did, password, opts)
+           end)
+  end
+
+  # From the check for a kept key until this try's key is in place or gone:
+  # a second run that passed the check meanwhile would find its key file
+  # taken, and remove it, the first run's key, while the PDS enrolls it.
+  defp one_own_key_at_a_time(did, fun) do
+    path = key_path(did)
+
+    with :ok <- AtMcp.PrivateFile.prepare_directory(Path.dirname(path)),
+         {:ok, held} <-
+           AtMcp.NativeLock.flock(path <> ".next.lock", wait: false, monitor_owner: false) do
+      try do
+        fun.()
+      after
+        AtMcp.NativeLock.unflock(held)
+      end
+    else
+      {:error, :eagain} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :own_key_running,
+           message:
+             "Nothing was sent: another own-key for this account is running here. Wait until it has finished and see what it says; run this again only if it made no key."
+         )}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_folder_unusable,
+           message:
+             "Nothing was sent: the key folder (#{Path.dirname(path)}) can't be used. Check that this user owns it and can write there."
+         )}
+    end
+  end
+
+  defp enroll_root_key(session, names, did, password, opts) do
+    helper = Keyword.get(opts, :helper, &Helper.call/2)
+
+    with :ok <- no_unknown_key(did),
          :ok <- password_session(session),
          :ok <- full_session(session),
          {:ok, pds_did} <- pds_did(session),
@@ -11975,7 +12017,7 @@ defmodule AtMcp.Spaces do
       final = key_path(did)
       # One path per account, never removed here before a try: a key left
       # by a try whose outcome wasn't known refuses the next one
-      # (`no_unknown_key/1`), as does a try running at the same time.
+      # (`no_unknown_key/1`). A try running now holds the lock.
       next = final <> ".next"
       method = names.agent <> ".enrollKey"
 
@@ -12057,7 +12099,7 @@ defmodule AtMcp.Spaces do
 
   defp unknown_key(next),
     do:
-      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{next} saves it only if it signs the account in; if it doesn't, they delete it and run at_mcp-accounts own-key NAME again."
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
 
   # The key into its place, never over another, then the accounts that sign
   # in as it from now on (those saved here without a key). A failure to save

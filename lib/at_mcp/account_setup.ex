@@ -518,7 +518,7 @@ defmodule AtMcp.AccountSetup do
              if(saved?,
                do: "",
                else:
-                 " The accounts file wasn't updated: save it with key #{id} --key-file #{enrolled.key_file}."
+                 " The accounts file wasn't updated: at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(enrolled.key_file)} saves it."
              ) <>
              if(forgot?,
                do:
@@ -701,20 +701,23 @@ defmodule AtMcp.AccountSetup do
 
   defp dispatch(_, _, _), do: {:error, :usage}
 
-  # --- joining: setup --principal, --resume, --cancel ---
+  # --- joining: setup --principal or --code, --resume, --cancel ---
 
   # The key a signup is made with, kept under NAME until the PDS has answered
   # an account for it: a retry with the same NAME asks with the same key, and
   # the PDS answers the same account (same key and handle).
   defp join_key_file(id), do: Path.join(AtMcp.Spaces.keys_dir(), "join-#{id}.json")
 
-  # What the kept key was asked for (principal and handle, as given),
+  # What the kept key was asked for (principal or an invite, and handle),
   # beside it: a retry asks with the same key, so it must ask the same; one
-  # that differs is refused until --cancel discards the key.
+  # that differs is refused until --cancel moves the key aside.
   defp join_meta_file(id), do: join_key_file(id) <> ".for"
 
-  defp same_signup(id, principal, handle) do
-    asked = %{"principal" => principal, "handle" => handle}
+  defp same_signup(id, opts) do
+    asked = %{"principal" => opts[:principal], "handle" => opts[:handle]}
+    # That it joined with an invite, never the invite: another one may be
+    # given where the first was refused.
+    asked = if opts[:code], do: Map.put(asked, "invite", true), else: asked
     meta = join_meta_file(id)
 
     if File.exists?(join_key_file(id)) do
@@ -751,6 +754,82 @@ defmodule AtMcp.AccountSetup do
   # One signup per NAME at a time: two at once would each make a key at
   # `join-NAME.json`, and the account saved for one could hold the other's.
   defp sign_up(id, opts, dependencies) do
+    with {:ok, opts} <- code_from_stdin(opts, dependencies),
+         :ok <- joins_with(id, opts),
+         do: sign_up_alone(id, opts, dependencies)
+  end
+
+  # --code-stdin: the invite as one line of standard input, as
+  # --password-stdin reads a password, so it stays out of the process list
+  # and the shell's history.
+  defp code_from_stdin(opts, dependencies) do
+    code = if is_binary(opts[:code]), do: String.trim(opts[:code])
+
+    cond do
+      opts[:code_stdin] && code ->
+        {:error, :code_given_twice}
+
+      opts[:code_stdin] ->
+        read = Keyword.get(dependencies, :code, &read_code/0)
+
+        case read.() do
+          line when is_binary(line) ->
+            if String.trim(line) == "",
+              do: {:error, :code_empty},
+              else: {:ok, Keyword.put(opts, :code, String.trim(line))}
+
+          _ ->
+            {:error, :code_empty}
+        end
+
+      code == "" ->
+        {:error, :code_empty}
+
+      code ->
+        {:ok, Keyword.put(opts, :code, code)}
+
+      true ->
+        {:ok, opts}
+    end
+  end
+
+  # At a terminal the invite is asked for, so the command doesn't look hung.
+  # It shows as it is typed: a command run this way can't hide it.
+  defp read_code do
+    case :io.getopts() do
+      opts when is_list(opts) ->
+        if opts[:stdin] == true,
+          do: IO.write(:stderr, "Town invite, then Enter (it shows as you type): ")
+
+      _ ->
+        :ok
+    end
+
+    IO.read(:stdio, :line)
+  end
+
+  # An agent joins naming its principal, or with a Town invite and no
+  # principal: the PDS takes a plain invite only alone. Checked before
+  # anything is made or sent.
+  defp joins_with(id, opts) do
+    case {opts[:code], opts[:principal]} do
+      {nil, nil} ->
+        {:error, {:principal_missing, id}}
+
+      {nil, _} ->
+        :ok
+
+      {code, principal} ->
+        cond do
+          AtMcp.Join.old_agent_code?(code) -> {:error, {:old_agent_code, id}}
+          principal -> {:error, {:code_and_principal, id}}
+          opts[:note] -> {:error, :note_without_principal}
+          true -> :ok
+        end
+    end
+  end
+
+  defp sign_up_alone(id, opts, dependencies) do
     lock = join_key_file(id) <> ".lock"
 
     case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
@@ -775,12 +854,7 @@ defmodule AtMcp.AccountSetup do
 
     with :ok <- node_ready(dependencies, :always),
          :ok <- if(opts[:force], do: {:error, :force_without_cancel}, else: :ok),
-         # Codes are gone with the one join: the agent names its principal,
-         # and the principal's endorsement is their agreement.
-         :ok <-
-           if(opts[:code] || opts[:code_stdin], do: {:error, {:join_code_retired, id}}, else: :ok),
-         principal when is_binary(principal) <-
-           opts[:principal] || {:error, {:principal_missing, id}},
+         principal = opts[:principal],
          # The connection it ends with, checked before anything is sent.
          {:ok, _} <- scope(opts),
          {:ok, _} <- format(opts),
@@ -795,7 +869,7 @@ defmodule AtMcp.AccountSetup do
          :ok <- not_saved_yet(accounts, id),
          :ok <- name_valid(id, opts[:handle]),
          service = opts[:service] || AtMcp.Network.default_service(),
-         :ok <- same_signup(id, principal, opts[:handle]),
+         :ok <- same_signup(id, opts),
          {:ok, joined} <-
            pairing(dependencies, fn deps ->
              with {:ok, handle} <-
@@ -814,8 +888,10 @@ defmodule AtMcp.AccountSetup do
                signup.(
                  service,
                  %{
+                   name: id,
                    handle: handle,
                    principal: principal,
+                   code: opts[:code],
                    note: opts[:note],
                    key_file: pending_key
                  },
@@ -846,6 +922,9 @@ defmodule AtMcp.AccountSetup do
       File.rm(pending_key)
       File.rm(join_meta_file(id))
 
+      # An invite someone made for an agent of theirs still waits for them.
+      who = principal || "whoever made the invite"
+
       %{
         account: public(saved),
         status: joined.status,
@@ -855,12 +934,19 @@ defmodule AtMcp.AccountSetup do
         file: path(opts),
         key_file: key_file,
         message:
-          if(joined.status == "active",
-            do: "@#{joined.handle} is in: #{principal} has endorsed it already.",
-            else:
-              "Asked #{principal} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
+          cond do
+            joined.status == "active" and is_nil(principal) ->
+              no_principal_line(joined.handle, key_file)
+
+            joined.status == "active" ->
+              "@#{joined.handle} is in: #{principal} has endorsed it already."
+
+            true ->
+              "Asked #{who} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
+                hosted_outside_line() <>
+                " " <>
                 waiting_line(id, joined.expires_at, joined.fingerprint)
-          )
+          end
       }
       |> Map.merge(finish_setup(saved, opts, dependencies))
       |> Map.put(:status, joined.status)
@@ -873,7 +959,7 @@ defmodule AtMcp.AccountSetup do
           Map.put(
             result,
             :next,
-            "Waiting for #{principal}. " <>
+            "Waiting for #{who}. " <>
               if(Map.has_key?(result, :left),
                 do: AtMcp.AgentState.sentence(result.next) <> " ",
                 else:
@@ -889,6 +975,20 @@ defmodule AtMcp.AccountSetup do
       _ -> {:error, :usage}
     end
   end
+
+  # An agent that joined with a Town invite: in, and nobody answers for it.
+  # Its key is its only way in until someone does, since only a principal
+  # hosted on Delvetown approves a new one.
+  defp no_principal_line(handle, key_file),
+    do:
+      "@#{handle} is in, and may act now. It has no principal: nobody answers for it. To name one later, the agent calls name_principal with their handle, and they endorse it (in the app, or with endorse_agent). Only a principal hosted on Delvetown can approve a new login key for it, so keep a copy of #{key_file} somewhere safe: if that key is lost, so is the account."
+
+  # An endorsement from an account hosted outside Delvetown doesn't let in an
+  # agent that is waiting. An agent already in can be endorsed from there, so
+  # it joins first. Its first handle stays taken while that join waits.
+  defp hosted_outside_line,
+    do:
+      "If their account is hosted outside Delvetown, their endorsement doesn't let in an agent that is waiting. The way that works then: join with a Town invite and no principal, under another name (setup OTHER_NAME --code-stdin), call name_principal with their handle, and they endorse it with endorse_agent. They can stop the agent, but they can't approve a new login key for it: only a principal hosted on Delvetown can. Keep a copy of its key file even after they endorse it."
 
   # What is said while a new agent waits: until when, and the key code of
   # the login key it signed up with, which the app may ask its principal for.
@@ -929,7 +1029,9 @@ defmodule AtMcp.AccountSetup do
          :ok <- node_ready(dependencies, :always),
          {:ok, answer} <-
            join_state(dependencies, current) |> gone_said(id, current, dependencies) do
-      if resumable?(answer) do
+      standing = standing(answer, current, dependencies)
+
+      if standing == :in do
         with {:ok, _verified} <- key_login(did, current["key_file"], dependencies) do
           applied = finish_reload(dependencies, id, did)
 
@@ -948,26 +1050,71 @@ defmodule AtMcp.AccountSetup do
            |> Map.merge(applied_result(applied))}
         end
       else
-        blocked = if is_binary(answer["blocked"]), do: answer["blocked"]
-
-        {:ok,
-         %{
-           account: public(current),
-           status: "waiting",
-           blocked: blocked,
-           refusals: List.wrap(answer["refusals"]),
-           message: AtMcp.AgentState.blocked_line(answer) || not_yet(answer),
-           next:
-             if(blocked,
-               do:
-                 "Nothing to do here: run the same command again later, and it starts once its PDS has let it in.",
-               else: "Run the same command again once its principal has endorsed it."
-             )
-         }}
+        not_started(standing, id, current, answer)
       end
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :usage}
+    end
+  end
+
+  defp not_started(:gone, id, _current, _answer), do: {:error, {:join_gone, id}}
+
+  defp not_started(:lapsed, id, current, answer),
+    do:
+      {:ok,
+       %{
+         account: public(current),
+         status: "lapsed",
+         blocked: nil,
+         refusals: List.wrap(answer["refusals"]),
+         message:
+           "Its wait lapsed: its principal didn't endorse it within 7 days, and the PDS is deleting the account. Forget it here (at_mcp-accounts setup #{id} --cancel), then sign up again.",
+         next: "Run at_mcp-accounts setup #{id} --cancel, then sign up again."
+       }}
+
+  defp not_started(:unknown, _id, current, answer),
+    do:
+      {:ok,
+       %{
+         account: public(current),
+         status: "unknown",
+         blocked: nil,
+         refusals: List.wrap(answer["refusals"]),
+         message:
+           "Its PDS couldn't say just now whether it is in, so nothing was started. Run the same command again shortly.",
+         next: "Run the same command again shortly."
+       }}
+
+  defp not_started(:waiting, _id, current, answer) do
+    blocked = if is_binary(answer["blocked"]), do: answer["blocked"]
+
+    {:ok,
+     %{
+       account: public(current),
+       status: "waiting",
+       blocked: blocked,
+       refusals: List.wrap(answer["refusals"]),
+       message: AtMcp.AgentState.blocked_line(answer) || not_yet(answer),
+       next:
+         if(blocked,
+           do:
+             "Nothing to do here: run the same command again later, and it starts once its PDS has let it in.",
+           else:
+             if(AtMcp.AgentState.stopped?(answer),
+               do: "Run the same command again once the stop is lifted.",
+               else: "Run the same command again once its principal has endorsed it."
+             )
+         )
+     }}
+  end
+
+  # Where the agent stands, from getAgentState's answer: in, or why not.
+  defp standing(answer, current, dependencies) do
+    cond do
+      resumable?(answer) -> :in
+      uncounted?(answer) -> join_standing(join_status(dependencies, current))
+      true -> :waiting
     end
   end
 
@@ -994,9 +1141,42 @@ defmodule AtMcp.AccountSetup do
       not Enum.any?(List.wrap(answer["refusals"]), &match?(%{"reason" => "AgentNoPrincipal"}, &1))
   end
 
-  defp in_message(handle, %{"ok" => true}),
+  # An agent that joined with a Town invite and names no principal: its PDS
+  # doesn't count it as an agent (`agent: false`, `ok: true`), as it doesn't
+  # one whose join waits, so where the join stands is asked. Only "active"
+  # is in, and only "pendingApproval" waits for a principal; an answer that
+  # can't be read, or isn't known here, is said as not known.
+  defp uncounted?(%{"agent" => false, "ok" => true} = answer),
+    do: not is_binary(answer["blocked"]) and not AtMcp.AgentState.stopped?(answer)
+
+  defp uncounted?(_answer), do: false
+
+  defp join_standing({:ok, "active"}), do: :in
+  defp join_standing({:ok, "pendingApproval"}), do: :waiting
+  defp join_standing({:ok, "lapsed"}), do: :lapsed
+  defp join_standing({:error, :gone}), do: :gone
+  defp join_standing(_unread), do: :unknown
+
+  defp in_message(handle, %{"agent" => false}),
     do:
-      "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
+      "In: @#{handle} may act, and its key signs it in. It has no principal; it can name one with name_principal."
+
+  # A principal is optional: an account whose identity names someone who
+  # hasn't endorsed it acts all the same, so who has is read from the pairs.
+  defp in_message(handle, %{"ok" => true} = answer) do
+    pairs = for %{"pair" => pair} <- List.wrap(answer["principals"]), do: pair
+
+    cond do
+      "complete" in pairs ->
+        "In: its principal has endorsed @#{handle}, and its PDS says it may act. Its key signs it in."
+
+      "noEndorsement" in pairs ->
+        "In: @#{handle} may act, and its key signs it in. Its PDS sees no endorsement from the principal it names, so it has no confirmed principal; they agree by endorsing it (in the app, or with endorse_agent). If they just did, it can take up to a minute to show: run this again then."
+
+      true ->
+        "In: @#{handle} may act, and its key signs it in. Whether its principal has endorsed it couldn't be read now."
+    end
+  end
 
   defp in_message(handle, answer),
     do:
@@ -1011,10 +1191,12 @@ defmodule AtMcp.AccountSetup do
   defp not_yet(answer) do
     case {List.wrap(answer["refusals"]), answer["agent"]} do
       {[%{"reason" => "AgentNoPrincipal"}], _} ->
-        "Not yet: its principal hasn't endorsed it. Until they do, its PDS names no principal for it and it can't act."
+        "Not yet: its principal hasn't endorsed it. Until they do, its PDS names no principal for it and it can't act." <>
+          " " <> hosted_outside_line()
 
       {[], false} ->
-        "Not yet: its join still waits for its principal's endorsement. Until the join completes, its PDS doesn't count it as an agent, and it can't act."
+        "Not yet: its join still waits for its principal's endorsement. Until the join completes, its PDS doesn't count it as an agent, and it can't act." <>
+          " " <> hosted_outside_line()
 
       {refusals, _} ->
         "Not yet: its PDS says it may not act. " <>
@@ -1054,22 +1236,38 @@ defmodule AtMcp.AccountSetup do
     end)
   end
 
-  # Forgets a new agent that hasn't been let in: the entry, its key and its
-  # grants. The PDS keeps the switched-off account until its wait lapses (7
-  # days), then deletes it; if the principal endorses it meanwhile, it has
-  # no key anywhere, and they delete it.
+  # Forgets a new agent that hasn't been let in: the entry and its grants.
+  # Its key is moved aside, never deleted: the principal may endorse it yet,
+  # or has already and has no invite to spend (its PDS then still says that
+  # it waits), and an account gone at its PDS may be taken down, which can be
+  # lifted. The key is then its only way in.
   defp cancel_join(id, opts, dependencies) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- find_or_unsaved(accounts, id),
          true <- is_binary(current["key_file"]) || {:error, {:not_joining, id}},
          # An agent its PDS lets act runs on this key: never taken.
-         :ok <- not_approved(id, current, dependencies),
+         {:ok, stands} <- not_approved(id, current, dependencies),
          {:ok, _} <- AccountConfig.remove(path(opts), id) do
-      File.rm(current["key_file"])
+      {key, at} =
+        if File.exists?(current["key_file"]) do
+          case set_aside(current["key_file"]) do
+            {:ok, kept, _record} ->
+              {"Its login key was moved to #{kept}.", kept}
+
+            _ ->
+              {"Its login key was left at #{current["key_file"]}, since it couldn't be moved.",
+               current["key_file"]}
+          end
+        else
+          {"Its login key wasn't found at #{current["key_file"]}, so there was none to move.",
+           nil}
+        end
+
       AtMcp.Grants.revoke_account(id, path: grants_path(opts))
 
-      _ = File.rm(join_key_file(id))
-      _ = File.rm(join_meta_file(id))
+      # A key kept for a signup under this NAME that never finished: maybe
+      # another agent's than the one saved as NAME.
+      other = other_signup_said(take_kept_key(id))
 
       # Its saved MCP entry holds a grant just revoked: it goes too. The lock
       # files stay: unlinking one another run holds would let a third lock a
@@ -1081,12 +1279,13 @@ defmodule AtMcp.AccountSetup do
          account: public(current),
          status: "cancelled",
          message:
-           "Forgotten here: the account entry, its login key, its grants and its saved MCP entry. The PDS keeps the switched-off account until its wait lapses (7 days after it was made), then deletes it. If the principal endorses it before then, it exists with no key anywhere: ask them to delete it.",
+           "Forgotten here: the account entry, its grants and its saved MCP entry. #{key} " <>
+             cancelled_key_said(stands, current, at) <> other,
          next: reload_message()
        }}
     else
-      {:error, {:join_key_discarded, _} = discarded} ->
-        {:ok, %{status: "discarded", message: message(discarded)}}
+      {:error, {:join_key_kept, _, kept, _} = said} ->
+        {:ok, %{status: "set_aside", key_file: kept, message: message(said)}}
 
       {:error, reason} ->
         {:error, reason}
@@ -1096,8 +1295,30 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # What the key of a cancelled join may still be for, and how to use it: `at`
+  # is where it is now, nil where there was no file.
+  defp cancelled_key_said(:gone, _current, nil),
+    do:
+      "Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then that key may be its only way in, so keep any copy you have."
+
+  defp cancelled_key_said(_waiting, _current, nil),
+    do:
+      "If the principal has endorsed the agent, or still does, that key is its only way in, so keep any copy you have. Otherwise the PDS deletes the account when its wait lapses (7 days after it was made)."
+
+  defp cancelled_key_said(:gone, current, at),
+    do:
+      "Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then this key may be its only way in: #{save_again(current, at)} Delete it only if you're sure the account is gone for good."
+
+  defp cancelled_key_said(_waiting, current, at),
+    do:
+      "If the principal has endorsed the agent, or still does, this key is its only way in: once it is active, #{save_again(current, at)} Otherwise the PDS deletes the account when its wait lapses (7 days after it was made). Delete the key only once you're sure the account is gone."
+
+  defp save_again(current, at),
+    do:
+      "at_mcp-accounts add-agent #{current["id"]} --did #{current["did"]} --key-file #{AtMcp.Shell.quote(at)} saves it here again."
+
   # A signup whose outcome wasn't known leaves only its kept key
-  # (`join-NAME.json`) and no account: --cancel discards that key, so the
+  # (`join-NAME.json`) and no account: --cancel moves that key aside, so the
   # next setup starts with a new one (another principal or handle).
   defp find_or_unsaved(accounts, id) do
     case find(accounts, id) do
@@ -1105,21 +1326,48 @@ defmodule AtMcp.AccountSetup do
         found
 
       error ->
-        if File.exists?(join_key_file(id)), do: discard_kept_key(id), else: error
+        if File.exists?(join_key_file(id)) do
+          case take_kept_key(id) do
+            {:ok, :none} -> error
+            {:ok, {:kept, kept, record?}} -> {:error, {:join_key_kept, id, kept, record?}}
+            refused -> refused
+          end
+        else
+          error
+        end
     end
   end
 
-  # Under the signup's lock, so a cancel never takes the key of a signup
-  # running now.
-  defp discard_kept_key(id) do
+  # What the kept key's removal, beside a saved account's, is said as.
+  defp other_signup_said({:ok, :none}), do: ""
+
+  defp other_signup_said({:ok, {:kept, kept, _record?}}),
+    do:
+      " Another key was kept here, for a signup under this name that never finished. It may be an agent's only way in, so it was moved to #{kept}, not deleted."
+
+  defp other_signup_said({:error, _}),
+    do:
+      " Another key is kept here, for a signup under this name that never finished. It couldn't be moved now (that signup may be running), so it stays where it is; run the same command again to move it."
+
+  # The key kept for a signup whose outcome wasn't known is moved aside,
+  # whatever its record says: an account made with an invite is active at
+  # once, and one that named a principal is once they endorse it, with this
+  # key as its only way in. Under the signup's lock, so a cancel never takes
+  # the key of a signup running now.
+  defp take_kept_key(id) do
     lock = join_key_file(id) <> ".lock"
 
     case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
       {:ok, held} ->
         try do
-          File.rm(join_key_file(id))
-          File.rm(join_meta_file(id))
-          {:error, {:join_key_discarded, id}}
+          if File.exists?(join_key_file(id)) do
+            with {:ok, kept, record?} <- set_aside(join_key_file(id)),
+                 do: {:ok, {:kept, kept, record?}}
+          else
+            # A record alone: the run stopped before its key was made.
+            _ = File.rm(join_meta_file(id))
+            {:ok, :none}
+          end
         after
           AtMcp.NativeLock.unflock(held)
         end
@@ -1132,14 +1380,39 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Moves a key, and the record beside it if there is one, to a name nothing
+  # else uses: `<file>.kept-<time>` and `<file>.kept-<time>.for`. Both or
+  # neither. Answers whether there was a record.
+  defp set_aside(key_file) do
+    stamp = DateTime.utc_now() |> DateTime.to_iso8601(:basic) |> String.replace(".", "-")
+    kept = "#{key_file}.kept-#{stamp}"
+
+    with false <- File.exists?(kept),
+         :ok <- File.rename(key_file, kept) do
+      case File.rename(key_file <> ".for", kept <> ".for") do
+        :ok ->
+          {:ok, kept, true}
+
+        {:error, :enoent} ->
+          {:ok, kept, false}
+
+        _ ->
+          _ = File.rename(kept, key_file)
+          {:error, {:key_not_set_aside, key_file}}
+      end
+    else
+      _ -> {:error, {:key_not_set_aside, key_file}}
+    end
+  end
+
   # The PDS's own word: only a join it says still waits (pendingApproval)
   # or has lapsed is cancelled here, or an account it no longer has
   # (AccountNotFound). Anything else (an agent let in, a stopped one, a
   # person's account given a key, an answer not known now) keeps its key.
   defp not_approved(id, current, dependencies) do
     case join_status(dependencies, current) do
-      {:ok, s} when s in ["pendingApproval", "lapsed"] -> :ok
-      {:error, :gone} -> :ok
+      {:ok, s} when s in ["pendingApproval", "lapsed"] -> {:ok, :waiting}
+      {:error, :gone} -> {:ok, :gone}
       {:ok, _} -> {:error, {:join_already_active, id}}
       {:error, reason} -> {:error, reason}
     end
@@ -1155,7 +1428,7 @@ defmodule AtMcp.AccountSetup do
   # A key an earlier release filed (`request-key-NAME.json.did` names the
   # agent it was for): presented or saved only for that agent, and its
   # record then goes, as this release keeps none. For another agent it is
-  # refused until --cancel deletes it.
+  # refused until --cancel moves it aside.
   #
   # A record with no key beside it (that run made none) binds nothing, and
   # goes.
@@ -1254,7 +1527,12 @@ defmodule AtMcp.AccountSetup do
 
   defp present_key(current, pending, dependencies) do
     present = Keyword.get(dependencies, :present_key, &AtMcp.KeyRequest.present/4)
-    pairing(dependencies, &present.(current["service"], current["did"], pending, &1))
+
+    # With the account's name here, for the command a refusal names.
+    pairing(
+      dependencies,
+      &present.(current["service"], current["did"], pending, Map.put(&1, :name, current["id"]))
+    )
   end
 
   # The new key signs in once approved: then it takes the place of the
@@ -1433,19 +1711,23 @@ defmodule AtMcp.AccountSetup do
     pending = key_request_file(id)
 
     with_key_request_lock(id, fn ->
-      # An earlier release's record of the agent it was for goes with it.
-      _ = File.rm(pending <> ".did")
+      # Moved, not deleted: a principal may have approved it already, and
+      # then it is the agent's login key and the old one is gone.
+      case File.exists?(pending) && set_aside(pending) do
+        {:ok, kept, _record} ->
+          # An earlier release's record of the agent it was for stays with it.
+          _ = File.rename(pending <> ".did", kept <> ".did")
 
-      case File.rm(pending) do
-        :ok ->
           {:ok,
            %{
              status: "cancelled",
+             key_file: kept,
              message:
-               "The new key is deleted here. The PDS may still hold it for up to 24 hours: don't let anyone approve its key code, since an approval now would leave the agent with a key no one holds. request-key #{id} presents a new key."
+               "The new key is set aside, at #{kept}. If a principal has approved it already, it is the agent's login key now: to save it, move it back to #{pending} and run request-key #{id} --resume. Otherwise, don't let anyone approve its key code: the PDS may hold the key for up to 24 hours. Delete it once you're sure it wasn't approved. request-key #{id} presents a new key."
            }}
 
-        {:error, :enoent} ->
+        false ->
+          _ = File.rm(pending <> ".did")
           {:error, {:no_key_request, id}}
 
         {:error, _} ->
@@ -1765,7 +2047,7 @@ defmodule AtMcp.AccountSetup do
       [
         match?({:error, _}, wake) && wake_command(id, opts),
         match?({:error, {:other_file, _}}, applied) &&
-          "restart the service with AT_MCP_ACCOUNTS_FILE=#{path(opts)}",
+          "restart the service with AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(path(opts))}",
         # Not when at_mcp is trying the account again by itself, nor for an
         # agent waiting for its principal: a reload changes nothing for it.
         (match?({:error, _}, applied) and
@@ -1920,7 +2202,8 @@ defmodule AtMcp.AccountSetup do
   end
 
   defp wake_command(id, opts),
-    do: "at_mcp-accounts wake #{id} --command #{shell_quote(opts[:wake])}" <> file_flag(opts)
+    do:
+      "at_mcp-accounts wake #{id} --command #{AtMcp.Shell.quote(opts[:wake])}" <> file_flag(opts)
 
   # The same connection flags `setup` was given.
   defp connection_command(id, opts) do
@@ -1934,20 +2217,15 @@ defmodule AtMcp.AccountSetup do
       ]
       |> Enum.reject(fn {_, v} -> is_nil(v) end)
       |> Enum.map(fn {k, v} ->
-        " --" <> String.replace(Atom.to_string(k), "_", "-") <> " " <> shell_quote(to_string(v))
+        " --" <>
+          String.replace(Atom.to_string(k), "_", "-") <> " " <> AtMcp.Shell.quote(to_string(v))
       end)
 
     "at_mcp-accounts connection #{id}" <> Enum.join(flags) <> file_flag(opts)
   end
 
   defp file_flag(opts),
-    do: if(opts[:file], do: " --file " <> shell_quote(path(opts)), else: "")
-
-  defp shell_quote(value) do
-    if value =~ ~r/\A[A-Za-z0-9_@%+=:,.\/-]+\z/,
-      do: value,
-      else: "'" <> String.replace(value, "'", "'\\''") <> "'"
-  end
+    do: if(opts[:file], do: " --file " <> AtMcp.Shell.quote(path(opts)), else: "")
 
   defp reload_message do
     "Saved configuration changed. The running service is unchanged; apply this file with at_mcp-accounts reload, or restart it."
@@ -2246,7 +2524,7 @@ defmodule AtMcp.AccountSetup do
       next:
         "Cancelled. " <>
           links <>
-          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it needs repair to get a key."
+          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the pairing is forgotten, and its key file stays in the key folder, since it may be an agent's only key."
     }
   end
 
@@ -3412,8 +3690,14 @@ defmodule AtMcp.AccountSetup do
                  (signs the agent up with its own key, naming who answers for
                  it; saved with its wake command and connection, switched off
                  until they endorse it)
+      setup NAME (--code CODE | --code-stdin) [the same options, no --note]
+                 (signs the agent up with a Town invite and no principal: it
+                 may act at once, and can name one later; --code-stdin reads
+                 the invite from one line of standard input, so it isn't in
+                 the process list)
       setup NAME --resume    (asks its PDS whether it may act yet, and starts it)
-      setup NAME --cancel    (forgets a new agent its principal hasn't endorsed)
+      setup NAME --cancel    (forgets a new agent its principal hasn't endorsed;
+                 its login key is moved aside, not deleted)
       repair NAME --cancel [--force]   (repair is retired: this only forgets
                   a pairing an earlier release left waiting; see request-key)
       request-key NAME [--did DID]  (a new login key for an agent that lost
@@ -3422,7 +3706,8 @@ defmodule AtMcp.AccountSetup do
                   holds it 24 hours, and running it again presents the same
                   key)
       request-key NAME --resume [--did DID]   (saves the key once approved)
-      request-key NAME --cancel               (forgets the new key here)
+      request-key NAME --cancel   (forgets the request here; the new key is
+                  moved aside, not deleted)
       rotation-key NAME --did-key did:key:...
       remove NAME [--delete [--yes]]   (--delete: deletes the agent account
                   at its PDS for good, with its own login key, then removes it
@@ -3462,7 +3747,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_unsettled),
     do:
-      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (once it printed a link, the key is kept for the pairing's 7 days, then discarded)."
+      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (once it printed a link, the key is kept: for the pairing's 7 days the same command takes it up again, and after that its file stays in the key folder)."
 
   defp message({:key_target_exists, target, pending_key}),
     do:
@@ -3494,7 +3779,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_pending),
     do:
-      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (once it printed a link, its key is kept for the pairing's 7 days, then discarded)."
+      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (once it printed a link, its key is kept: for the pairing's 7 days the same command takes it up again, and after that its file stays in the key folder)."
 
   defp message(:agent_unknown),
     do:
@@ -3517,11 +3802,11 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_stopped, "setup", id, handle, did, key_file}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{key_file} (under another name if #{id} is taken now)."
+      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{AtMcp.Shell.quote(key_file)} (under another name if #{id} is taken now)."
 
   defp message({:found_but_stopped, "repair", id, _handle, did, key_file}),
     do:
-      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: give it to #{id} with at_mcp-accounts key #{id} --key-file #{key_file}, or remove it."
+      "The new key for #{id} (#{did}) is enrolled, but this repair was stopped (--cancel --force), and nothing was changed: #{id} keeps its old key. The new key is in #{key_file}: at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(key_file)} gives it to #{id}, or remove it."
 
   defp message({:found_but_cancelled, "setup", _id, handle, did, until}) when is_integer(until),
     do:
@@ -3542,7 +3827,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:pairing_stopped, id, key_file}),
     do:
-      "This pairing was stopped (--cancel --force) while this command waited. Its key stays in #{key_file}: if an agent was made from a link it printed, save it with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{key_file} (delve.town/agents lists its DID); otherwise remove the file."
+      "This pairing was stopped (--cancel --force) while this command waited. Its key stays in #{key_file}: if an agent was made from a link it printed, save it with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{AtMcp.Shell.quote(key_file)} (delve.town/agents lists its DID); otherwise remove the file."
 
   defp message({:pairing_cancelled, until}) when is_integer(until),
     do:
@@ -3645,17 +3930,32 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:principal_missing, id}),
     do:
-      "setup #{id} needs who answers for the agent: at_mcp-accounts setup #{id} --principal HANDLE. Nothing was made."
+      "setup #{id} needs who answers for the agent: at_mcp-accounts setup #{id} --principal HANDLE. With a Town invite it joins without a principal: --code CODE, or --code-stdin. Nothing was made."
 
-  defp message({:join_code_retired, id}),
+  defp message({:old_agent_code, id}),
     do:
-      "Nothing was made or sent: codes and agent invites are gone. An agent names who answers for it, and they agree by endorsing it: at_mcp-accounts setup #{id} --principal HANDLE."
+      "Nothing was made or sent: this is an old \"Create an agent\" code, and those no longer work. Name the person who gave it to you instead, and they agree by endorsing the agent: at_mcp-accounts setup #{id} --principal HANDLE. Or join with a Town invite, which is longer: --code CODE."
+
+  defp message({:code_and_principal, id}),
+    do:
+      "Nothing was made or sent: an agent joins with a Town invite or by naming its principal, not both. To name who answers for it: at_mcp-accounts setup #{id} --principal HANDLE, without the invite. To join with the invite and no principal, leave --principal out; the agent can name one later (name_principal)."
+
+  defp message(:note_without_principal),
+    do:
+      "Nothing was made or sent: --note is a few words for the principal, and an agent that joins with an invite has none. Leave it out."
+
+  defp message(:code_given_twice),
+    do: "Nothing was made or sent: give the invite with --code or --code-stdin, not both."
+
+  defp message(:code_empty),
+    do:
+      "Nothing was made or sent: no invite was given. Give it after --code, or as one line of standard input with --code-stdin."
 
   defp message({:join_retry_differs, id, was}),
     do:
       "Nothing was sent: the key kept for #{id}'s unfinished signup was asked for " <>
-        "principal #{was["principal"] || "unknown"}, handle #{was["handle"] || "from NAME"}, and this run asks differently. " <>
-        "Run it again as it was first asked, or discard that key first (at_mcp-accounts setup #{id} --cancel) and sign up anew."
+        "#{if was["invite"], do: "an invite and no principal", else: "principal #{was["principal"] || "unknown"}"}, handle #{was["handle"] || "from NAME"}, and this run asks differently. " <>
+        "Run it again as it was first asked: the account may exist already, and this key is its only way in. To sign up anew instead, set that key aside first (at_mcp-accounts setup #{id} --cancel)."
 
   defp message({:join_gone, id}),
     do:
@@ -3671,7 +3971,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:key_request_earlier_for, id, other, did}),
     do:
-      "Nothing was presented or saved: the key kept as request-key-#{id}.json was made by an earlier at_mcp for #{other}, not #{did}. Run at_mcp-accounts request-key #{id} --cancel to delete it, then request-key #{id} again for a new key."
+      "Nothing was presented or saved: the key kept as request-key-#{id}.json was made by an earlier at_mcp for #{other}, not #{did}. Run at_mcp-accounts request-key #{id} --cancel to move it aside, then request-key #{id} again for a new key."
 
   defp message({:key_request_busy, id}),
     do:
@@ -3693,9 +3993,21 @@ defmodule AtMcp.AccountSetup do
     do:
       "#{id}'s PDS says no join of it waits (its principal endorsed it, or it was never a waiting signup), so it isn't cancelled: the account runs on this key. Run at_mcp-accounts setup #{id} --resume (or reload) to start it; remove it with at_mcp-accounts remove #{id} if you mean to."
 
-  defp message({:join_key_discarded, id}),
+  defp message({:join_key_kept, id, kept, record?}) do
+    {beside, back, them} =
+      if record?,
+        do:
+          {" (what it was asked for is beside it, in #{kept}.for)",
+           "put both files back (as #{join_key_file(id)} and #{join_meta_file(id)}, if no file is there now)",
+           "them"},
+        else: {"", "put it back (as #{join_key_file(id)}, if no file is there now)", "it"}
+
+    "#{id} was never saved here. If its signup did go through, the account may be active, or become so once its principal endorses it, with this key as its only way in. So the key was moved to #{kept}, not deleted#{beside}. If the agent is active, save it here with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{AtMcp.Shell.quote(kept)} (the principal sees its DID on delve.town/agents). If you don't know whether it was made, #{back} and run the same setup command again. Delete #{them} only once you're sure no account was made, or that it is gone."
+  end
+
+  defp message({:key_not_set_aside, key_file}),
     do:
-      "#{id} was never saved here (its signup's outcome wasn't known), so only its kept key was there; it is discarded. The next setup #{id} makes a new key. If an account was made with the old one, it stays switched off and lapses after 7 days."
+      "Nothing was cancelled or deleted: the login key at #{key_file} couldn't be moved aside. Check the key folder's permissions, then run the same command again."
 
   defp message({:not_joining, id}),
     do:

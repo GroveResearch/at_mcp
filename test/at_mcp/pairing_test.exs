@@ -386,6 +386,36 @@ defmodule AtMcp.PairingTest do
     refute File.exists?(record) or File.exists?(pending["key_file"])
   end
 
+  # Past its time the pairing is forgotten; its key goes only when the record
+  # shows that no link was printed, since an agent may have been made from one.
+  test "an expired pairing's key stays once a link was printed, or when that isn't on record" do
+    record = Path.join(AtMcp.Spaces.keys_dir(), "pairing-scout.json")
+    old = System.os_time(:second) - 8 * 86_400
+
+    for {change, stays?} <- [
+          {&Map.merge(&1, %{"started_at" => old, "link_at" => old}), true},
+          {&(&1 |> Map.put("started_at", old) |> Map.delete("link_at")), true},
+          {&Map.merge(&1, %{"link_at" => old, "cancelled_until" => old + 300}), true},
+          {&Map.put(&1, "started_at", old), false}
+        ] do
+      {:ok, pending} =
+        AtMcp.Pairing.Pending.start("scout", %{"kind" => "repair", "service" => @service})
+
+      key = pending["key_file"]
+      File.write!(key, ~s({"kty":"EC"}))
+      File.write!(record, pending |> change.() |> Jason.encode!())
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert AtMcp.Pairing.Pending.load("scout") == :none
+        end)
+
+      refute File.exists?(record)
+      assert File.exists?(key) == stays?
+      assert log =~ key == stays?
+    end
+  end
+
   # The same key already at the target was placed by an earlier run, not
   # this one: a refused save never removes it, and when that run saved the
   # account with it, the refusal is reconciled as success.

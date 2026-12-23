@@ -1,8 +1,9 @@
 defmodule AtMcp.JoinTest do
   @moduledoc """
   An agent joining by naming its principal (`AtMcp.Join`, `at_mcp-accounts
-  setup NAME --principal HANDLE`, `--resume`, `--cancel`): the signup's body
-  and proof, every named refusal, codes refused, the account saved with
+  setup NAME --principal HANDLE`, `--resume`, `--cancel`), or with a Town
+  invite and no principal (`--code`, `--code-stdin`): the signup's body and
+  proof, every named refusal, the invite never said, the account saved with
   nothing kept about the wait, and `--resume` / `--cancel` asking the PDS
   (getAgentState by keyProof) each time. The helper, the PDS's reads and
   the signup's POST are functions here.
@@ -10,6 +11,7 @@ defmodule AtMcp.JoinTest do
   use ExUnit.Case, async: false
 
   alias AtMcp.Effects.Failure
+  alias AtMcp.Test.ShellWords
   alias AtMcp.Join
 
   @service "https://pds.example"
@@ -185,7 +187,7 @@ defmodule AtMcp.JoinTest do
 
   # --- the signup ---
 
-  test "signup sends the handle, the key and its proof bound to the principal, and the terms signature; never a code" do
+  test "signup sends the handle, the key and its proof bound to the principal, and the terms signature" do
     assert {:ok, joined} = signup(%{}, fakes())
 
     assert joined == %{
@@ -223,12 +225,90 @@ defmodule AtMcp.JoinTest do
              "tosSignature" => "tos-sig"
            }
 
-    # A code given anyway is never sent: the one join has none.
+    # A PDS that serves no terms: signed up without a signature.
     drain()
-    assert {:ok, _} = signup(%{code: "ABCD-1234-WXYZ"}, fakes(terms: false))
+    assert {:ok, _} = signup(%{}, fakes(terms: false))
     assert {:posted, _, body} = Enum.find(drain(), &match?({:posted, _, _}, &1))
     refute Map.has_key?(body, "code")
     refute Map.has_key?(body, "tosSignature")
+  end
+
+  @invite "delve-town-abcde-fghij"
+
+  defp active_answer,
+    do: %{"did" => @agent, "status" => "active", "expiresAt" => "2026-12-22T23:00:00Z"}
+
+  test "signup with an invite sends it with a proof bound to its hash, and names no principal anywhere" do
+    assert {:ok, %{did: @agent, principal: nil, status: "active"}} =
+             signup(%{principal: nil, code: @invite}, fakes(answer: {:ok, active_answer()}))
+
+    msgs = drain()
+    assert {:proved, proof} = Enum.find(msgs, &match?({:proved, _}, &1))
+
+    # The PDS's own hash: upper case, without dashes and spaces.
+    assert proof.codeHash ==
+             Base.url_encode64(:crypto.hash(:sha256, "DELVETOWNABCDEFGHIJ"), padding: false)
+
+    refute Map.has_key?(proof, :principal)
+
+    assert {:posted, _, body} = Enum.find(msgs, &match?({:posted, _, _}, &1))
+
+    assert body == %{
+             "handle" => "scout.example",
+             "loginKey" => @did_key,
+             "loginKeyProof" => "proof-jwt",
+             "code" => @invite,
+             "tosSignature" => "tos-sig"
+           }
+
+    # Both: refused before a key is made or anything is sent.
+    assert {:error, %Failure{detail: :code_and_principal}} = signup(%{code: @invite}, fakes())
+    refute Enum.any?(drain(), &match?({t, _} when t in [:generated, :proved], &1))
+  end
+
+  test "an invite the PDS refuses is said in plain words, and never repeated" do
+    for {error, detail} <- [
+          {"InvalidCode", :invalid_code},
+          {"InviteRequired", :invite_required},
+          {"KeyInUse", :key_in_use}
+        ] do
+      answer =
+        {:error, {:http, 400, %{"error" => error, "message" => "no good: #{@invite}"}}}
+
+      assert {:error, %Failure{kind: :refused, detail: ^detail, message: m}} =
+               signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+
+      assert m =~ "This run made nothing", error
+      refute m =~ @invite, error
+      # The key may be an active account's only way in.
+      refute m =~ "Delete ", error
+    end
+  end
+
+  # An earlier run of the same signup may still be making the account, which
+  # is active at once: a refusal at_mcp doesn't know never says it wasn't.
+  test "with an invite, a refusal at_mcp doesn't know leaves the outcome unknown, and only its name is said" do
+    invites = [@invite, String.upcase(@invite), String.replace(@invite, "-", "")]
+
+    for error <- ["InvalidRequest", "SomethingNew", "bad #{@invite}", nil], spelled <- invites do
+      body = %{"error" => error, "message" => "Signup is already in progress: #{spelled}"}
+      answer = {:error, {:http, 400, body}}
+
+      assert {:error, %Failure{kind: :indeterminate, detail: :signup_unknown, message: m}} =
+               signup(%{principal: nil, code: @invite}, fakes(answer: answer))
+
+      assert m =~ "It isn't known whether the account was made"
+      assert m =~ "Run the same setup command again in a minute"
+      refute m =~ "Nothing was made"
+      refute m =~ spelled
+      if error in ["InvalidRequest", "SomethingNew"], do: assert(m =~ "(#{error})")
+
+      # Naming a principal: the PDS's own words, as before.
+      assert {:error, %Failure{kind: :refused, message: "Nothing was made: " <> said}} =
+               signup(%{}, fakes(answer: answer))
+
+      assert said =~ "Signup is already in progress"
+    end
   end
 
   test "a signup without a principal is refused before anything is made or sent" do
@@ -252,6 +332,7 @@ defmodule AtMcp.JoinTest do
           {400, "PrincipalNotFound", :principal_not_found},
           {400, "HandleNotAvailable", :handle_not_available},
           {400, "InvalidHandle", :invalid_handle},
+          {400, "UnsupportedDomain", :invalid_handle},
           {400, "KeyInUse", :key_in_use},
           {400, "UnsupportedKeyType", :key_refused},
           {400, "InvalidKeyProof", :invalid_key_proof},
@@ -266,9 +347,14 @@ defmodule AtMcp.JoinTest do
         ] do
       body = if error, do: %{"error" => error}, else: %{}
 
-      assert {:error, %Failure{kind: :refused, detail: ^code, message: "Nothing was made: " <> _}} =
+      # A key in use may be an earlier run's own account's.
+      made = if error == "KeyInUse", do: "This run made nothing: ", else: "Nothing was made: "
+
+      assert {:error, %Failure{kind: :refused, detail: ^code, message: said}} =
                signup(%{}, fakes(answer: {:error, {:http, status, body}})),
              "#{status} #{error}"
+
+      assert String.starts_with?(said, made)
     end
 
     for answer <- [
@@ -314,31 +400,215 @@ defmodule AtMcp.JoinTest do
 
   # --- the command ---
 
-  test "setup with --code or --code-stdin is refused: codes are gone; bare setup says --principal",
+  defp invite_args(path, extra),
+    do: ["--file", path, "setup", "scout", "--service", @service] ++ extra
+
+  test "setup with an invite, on the command line or on stdin, saves an agent that is in with no principal, and says so",
        %{path: path} do
-    for extra <- [["--code", "ABCD-EFGH-JKMN"], ["--code-stdin"]] do
-      assert {:error, {:join_code_retired, "scout"} = reason} =
-               AtMcp.AccountSetup.execute(setup_args(path, extra),
-                 pairing: fakes(),
-                 code: fn -> "ABCD-EFGH-JKMN\n" end,
+    for {extra, stdin} <- [
+          {["--code", @invite], fn -> flunk("stdin read") end},
+          {["--code-stdin"], fn -> "  #{@invite}\n" end}
+        ] do
+      assert {:ok, result} =
+               AtMcp.AccountSetup.execute(invite_args(path, extra),
+                 pairing: fakes(answer: {:ok, active_answer()}),
+                 code: stdin,
                  release_root: nil
                )
 
-      assert AtMcp.AccountSetup.said(reason) =~ "setup scout --principal HANDLE"
+      key_file = AtMcp.Spaces.key_path(@agent)
+      assert result.status == "active"
+      assert result.principal == nil
+      assert result.message =~ "@scout.example is in, and may act now. It has no principal"
+      assert result.message =~ "name_principal"
+      assert result.message =~ "keep a copy of #{key_file}"
+      assert result.message =~ "Only a principal hosted on Delvetown can approve a new login key"
+      refute result.message =~ "Waiting"
+      refute result.next =~ "Waiting"
+      refute result.next =~ "--resume"
+      assert is_map(result.mcp)
+
+      # The invite is in no output and no file.
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ @invite
+      refute File.read!(path) =~ @invite
+
+      for f <- Path.wildcard(Path.join(Path.dirname(path), "**/*")),
+          File.regular?(f),
+          do: refute(File.read!(f) =~ @invite, f)
+
+      assert {:posted, _, %{"code" => @invite} = body} =
+               Enum.find(drain(), &match?({:posted, _, _}, &1))
+
+      refute Map.has_key?(body, "principal")
+      assert {:ok, [%{"id" => "scout", "key_file" => ^key_file}]} = AtMcp.AccountConfig.load(path)
+
+      {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+      File.rm(key_file)
     end
+  end
 
-    assert {:error, {:principal_missing, "scout"} = reason} =
-             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--service", @service],
-               pairing: fakes(),
-               release_root: nil
-             )
+  test "setup refuses what no PDS would take, before a key is made or anything is sent", %{
+    path: path
+  } do
+    boss = ["--principal", "boss.example"]
 
-    assert AtMcp.AccountSetup.said(reason) =~ "at_mcp-accounts setup scout --principal HANDLE"
-    refute AtMcp.AccountSetup.said(reason) =~ "--code"
+    for {extra, stdin, reason, words} <- [
+          {[], "", {:principal_missing, "scout"}, "setup scout --principal HANDLE"},
+          {["--code", @invite | boss], "", {:code_and_principal, "scout"}, "not both"},
+          {["--code", @invite, "--code-stdin"], @invite, :code_given_twice, "not both"},
+          {["--code", @invite, "--note", "hi"], "", :note_without_principal, "--note"},
+          {["--code", " "], "", :code_empty, "no invite was given"},
+          {["--code-stdin"], "\n", :code_empty, "no invite was given"},
+          # The old "Create an agent" codes, however they are typed.
+          {["--code", "ABCD-EFGH-JKMN"], "", {:old_agent_code, "scout"}, "no longer work"},
+          {["--code", "abcdefghjkmn" | boss], "", {:old_agent_code, "scout"}, "no longer work"},
+          {["--code-stdin"], "ABCD-EFGH-JKMN for @mira.delve.town\n", {:old_agent_code, "scout"},
+           "Create an agent"}
+        ] do
+      assert {:error, ^reason} =
+               AtMcp.AccountSetup.execute(invite_args(path, extra),
+                 pairing: fakes(),
+                 code: fn -> stdin end,
+                 release_root: nil
+               )
+
+      said = AtMcp.AccountSetup.said(reason)
+      assert said =~ words
+      assert said =~ ~r/Nothing was made/, inspect(reason)
+      refute said =~ @invite
+    end
 
     seen = drain()
     refute Enum.any?(seen, &match?({:posted, _, _}, &1))
     refute Enum.any?(seen, &match?({:generated, _}, &1))
+  end
+
+  test "--resume of an agent in with no principal signs it in; one whose join waits still waits",
+       %{
+         path: path
+       } do
+    assert {:ok, _} =
+             AtMcp.AccountSetup.execute(invite_args(path, ["--code", @invite]),
+               pairing: fakes(answer: {:ok, active_answer()}),
+               release_root: nil
+             )
+
+    # What the PDS answers for both: not counted as an agent, nothing refused.
+    state = %{active_state() | "agent" => false, "principals" => []}
+
+    resume = fn status ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--resume"],
+        pairing: fakes(state: {:ok, state}, join_status: status),
+        key_login: fn _, _ -> {:ok, %{did: @agent, handle: "scout.example"}} end,
+        release_root: nil
+      )
+    end
+
+    assert {:ok, %{status: "active", principals: [], message: m}} =
+             resume.({:ok, %{"status" => "active"}})
+
+    assert m =~ "It has no principal"
+    refute m =~ "endorsed"
+
+    assert {:ok, %{status: "waiting", message: m, next: next}} =
+             resume.({:ok, %{"status" => "pendingApproval"}})
+
+    assert m =~ "waits for its principal's endorsement"
+    assert next =~ "once its principal has endorsed it"
+
+    # Not known: never said to wait for a principal, which it may not have.
+    for status <- [{:error, :timeout}, {:error, {:http, 500}}, {:ok, %{"status" => "new"}}] do
+      assert {:ok, %{status: "unknown", message: m, next: next}} = resume.(status)
+      assert m =~ "couldn't say just now whether it is in, so nothing was started"
+      refute m <> next =~ "principal"
+    end
+
+    assert {:ok, %{status: "lapsed", message: m, next: next}} =
+             resume.({:ok, %{"status" => "lapsed"}})
+
+    assert m =~ "Its wait lapsed" and m =~ "setup scout --cancel"
+    refute m <> next =~ "hosted outside"
+
+    assert {:error, {:join_gone, "scout"}} =
+             resume.({:error, {:http, 400, %{"error" => "AccountNotFound"}}})
+  end
+
+  # The account may be active already, never lapses, and has no principal who
+  # could approve another key: this one is never deleted.
+  test "--cancel after an invite signup whose answer was lost moves its key aside, and putting it back finds the account",
+       %{path: path} do
+    setup = fn answer ->
+      AtMcp.AccountSetup.execute(invite_args(path, ["--code", @invite]),
+        pairing: fakes(answer: answer),
+        release_root: nil
+      )
+    end
+
+    cancel = fn ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"], pairing: fakes())
+    end
+
+    key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+
+    # Asked with an invite, or with a record that can't be read.
+    for record <- [nil, "not json"] do
+      assert {:error, %Failure{kind: :indeterminate}} = setup.({:error, :timeout})
+      File.write!(key, "the only key")
+      if record, do: File.write!(key <> ".for", record)
+      asked = File.read!(key <> ".for")
+
+      assert {:ok, %{status: "set_aside", key_file: kept, message: m}} = cancel.()
+      refute File.exists?(key)
+      refute File.exists?(key <> ".for")
+      assert File.read!(kept) == "the only key"
+      assert File.read!(kept <> ".for") == asked
+      assert m =~ "moved to #{kept}, not deleted"
+      assert m =~ "put both files back"
+
+      if record == nil do
+        File.rename!(kept, key)
+        File.rename!(kept <> ".for", key <> ".for")
+        drain()
+        assert {:ok, %{status: "active", key_file: saved}} = setup.({:ok, active_answer()})
+        refute Enum.any?(drain(), &match?({:generated, _}, &1))
+        assert File.read!(saved) == "the only key"
+        {:ok, _} = AtMcp.AccountConfig.remove(path, "scout")
+        File.rm!(saved)
+      end
+    end
+  end
+
+  test "a signup with an invite whose answer was lost is retried with the same key; another invite may follow a refused one",
+       %{path: path} do
+    setup = fn extra, answer ->
+      AtMcp.AccountSetup.execute(invite_args(path, extra),
+        pairing: fakes(answer: answer),
+        release_root: nil
+      )
+    end
+
+    refused = {:error, {:http, 400, %{"error" => "InvalidCode"}}}
+    assert {:error, %Failure{detail: :invalid_code}} = setup.(["--code", "town-typo-x"], refused)
+    pending_key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    assert File.exists?(pending_key)
+    refute File.read!(pending_key <> ".for") =~ "town-typo-x"
+
+    assert {:error, %Failure{kind: :indeterminate}} =
+             setup.(["--code", @invite], {:error, :timeout})
+
+    # Asked another way with that key: refused, saying how to start over.
+    assert {:error, {:join_retry_differs, "scout", _} = reason} =
+             setup.(["--principal", "boss.example"], {:ok, ok_answer()})
+
+    said = AtMcp.AccountSetup.said(reason)
+    assert said =~ "asked for an invite and no principal"
+    assert said =~ "Run it again as it was first asked: the account may exist already"
+    refute said =~ "discard"
+    drain()
+
+    assert {:ok, %{status: "active"}} = setup.(["--code", @invite], {:ok, active_answer()})
+    refute Enum.any?(drain(), &match?({:generated, _}, &1))
+    refute File.exists?(pending_key)
   end
 
   test "setup --note sends a few words for the principal; a longer one is refused before anything is made",
@@ -393,6 +663,11 @@ defmodule AtMcp.JoinTest do
     assert result.principal == @principal
     assert result.message =~ "Asked boss.example to answer for @scout.example"
     assert result.message =~ "endorse_agent"
+    # An endorsement from outside Delvetown doesn't let a waiting agent in.
+    assert result.message =~ "hosted outside Delvetown"
+    assert result.message =~ "setup OTHER_NAME --code-stdin"
+    assert result.message =~ "they can't approve a new login key for it"
+    assert result.message =~ "name_principal"
     assert result.message =~ "lapses at 2026-12-11T02:00:00Z"
     code = AtMcp.Pairing.join_code(@agent, @did_key)
     assert result.fingerprint == code
@@ -613,6 +888,7 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(resume, pairing: fakes())
 
     assert m =~ "Not yet: its principal hasn't endorsed it"
+    assert m =~ "hosted outside Delvetown"
     refute m =~ "alsoKnownAs"
     assert_received {:agent_state, %{"did" => @agent, "keyProof" => "proof-jwt"}}
 
@@ -651,6 +927,7 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, pending}))
 
     assert m =~ "its join still waits for its principal's endorsement"
+    assert m =~ "hosted outside Delvetown"
 
     # Another refusal is the PDS's own sentence.
     stopped = %{
@@ -661,7 +938,8 @@ defmodule AtMcp.JoinTest do
     assert {:ok,
             %{
               status: "waiting",
-              message: "Not yet: its PDS says it may not act. Stopped by its principal."
+              message: "Not yet: its PDS says it may not act. Stopped by its principal.",
+              next: "Run the same command again once the stop is lifted."
             }} =
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:ok, stopped}))
 
@@ -737,6 +1015,27 @@ defmodule AtMcp.JoinTest do
              )
 
     assert message =~ "In: its principal has endorsed @scout.example"
+
+    # Named, but not endorsed, or not readable now: in, and never said to be
+    # endorsed.
+    for {pair, words} <- [
+          {"noEndorsement", "If they just did, it can take up to a minute to show"},
+          {"unknown", "couldn't be read now"}
+        ] do
+      named = [%{"did" => @principal, "pair" => pair, "standing" => "good"}]
+
+      assert {:ok, %{status: "active", message: unpaired}} =
+               AtMcp.AccountSetup.execute(resume,
+                 pairing: fakes(state: {:ok, %{active_state() | "principals" => named}}),
+                 key_login: fn did, _ -> {:ok, %{did: did}} end,
+                 release_root: nil
+               )
+
+      assert unpaired =~ "In: @scout.example may act"
+      assert unpaired =~ words
+      refute unpaired =~ "In: its principal has endorsed"
+    end
+
     assert_received {:key_login, @agent, key_file}
     assert key_file == AtMcp.Spaces.key_path(@agent)
     refute result.applied
@@ -768,10 +1067,10 @@ defmodule AtMcp.JoinTest do
     end
   end
 
-  test "--cancel forgets a waiting signup: its entry, key and grants", %{path: path} do
+  test "--cancel forgets a waiting signup, its entry and grants, and keeps its key", %{path: path} do
     signed_up(path)
     key_file = AtMcp.Spaces.key_path(@agent)
-    assert File.exists?(key_file)
+    key = File.read!(key_file)
     assert {:ok, [_]} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
     assert File.exists?(Path.join([Path.dirname(path), "connections", "scout.json"]))
 
@@ -780,9 +1079,21 @@ defmodule AtMcp.JoinTest do
                pairing: fakes()
              )
 
-    assert m =~ "lapses"
+    # The PDS says it waits also when its principal has endorsed it and has no
+    # invite to spend: once they have one, this key is its only way in.
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     refute File.exists?(key_file)
+    assert [kept] = Path.wildcard(key_file <> ".kept-*")
+    assert File.read!(kept) == key
+    assert m =~ "Its login key was moved to #{kept}"
+
+    assert m =~
+             "If the principal has endorsed the agent, or still does, this key is its only way in"
+
+    assert m =~
+             "at_mcp-accounts add-agent scout --did #{@agent} --key-file #{kept} saves it here again."
+
+    assert m =~ "lapses"
     assert {:ok, []} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
     assert_received {:join_status, %{"did" => @agent}}
 
@@ -794,6 +1105,75 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(["--file", path, "setup", "nobody", "--cancel"],
                pairing: fakes()
              )
+  end
+
+  # The key folder is under "Application Support" on a Mac.
+  test "a printed command's path is one word to a shell, with a space or a quote in it", %{
+    path: path
+  } do
+    cancel = ["--file", path, "setup", "scout", "--cancel"]
+
+    for folder <- ["Application Support", "scout's keys"] do
+      keys = Path.join([Path.dirname(path), folder, "keys"])
+      Application.put_env(:at_mcp, :keys_dir, keys)
+
+      # A saved account that waits, whose key is moved aside.
+      signed_up(path)
+      assert {:ok, %{message: m}} = AtMcp.AccountSetup.execute(cancel, pairing: fakes())
+      assert [kept] = Path.wildcard(Path.join(keys, "login-*.kept-*"))
+      assert ShellWords.after_flag(m, "--key-file", " saves it here again") == [kept]
+
+      # A signup that never finished.
+      assert {:error, _} =
+               AtMcp.AccountSetup.execute(setup_args(path, []),
+                 pairing: fakes(answer: {:error, :timeout}),
+                 release_root: nil
+               )
+
+      assert {:ok, %{key_file: kept, message: m}} =
+               AtMcp.AccountSetup.execute(cancel, pairing: fakes())
+
+      assert ShellWords.after_flag(m, "--key-file", " (the principal sees") == [kept]
+    end
+  end
+
+  test "--cancel leaves a waiting signup's key where it is when it can't be moved, and says so",
+       %{
+         path: path
+       } do
+    signed_up(path)
+    key_file = AtMcp.Spaces.key_path(@agent)
+    key = File.read!(key_file)
+    keys = Path.dirname(key_file)
+    mode = File.stat!(keys).mode
+    File.chmod!(keys, 0o500)
+    on_exit(fn -> File.chmod(keys, mode) end)
+
+    assert {:ok, %{status: "cancelled", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert File.read!(key_file) == key
+    assert m =~ "Its login key was left at #{key_file}, since it couldn't be moved"
+    assert m =~ "add-agent scout --did #{@agent} --key-file #{key_file} saves it here again."
+    assert {:ok, []} = AtMcp.AccountConfig.load(path)
+  end
+
+  test "--cancel of a waiting signup whose key file is missing says so, not that it was left", %{
+    path: path
+  } do
+    signed_up(path)
+    key_file = AtMcp.Spaces.key_path(@agent)
+    File.rm!(key_file)
+
+    assert {:ok, %{status: "cancelled", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert m =~ "wasn't found at #{key_file}"
+    refute m =~ "left at" or m =~ "moved to" or m =~ "add-agent"
   end
 
   test "--cancel never takes the key of an agent its PDS lets act; it still cancels one gone; unknown takes nothing",
@@ -839,10 +1219,13 @@ defmodule AtMcp.JoinTest do
              )
 
     refute File.exists?(key_file)
+    assert [lapsed] = Path.wildcard(key_file <> ".kept-*")
+    File.rm!(lapsed)
     signed_up(path)
 
-    # Gone at the PDS (lapsed and deleted): cancelled.
-    assert {:ok, %{status: "cancelled"}} =
+    # Gone at the PDS (lapsed and deleted, or taken down, which can be
+    # lifted): cancelled, and the key set aside.
+    assert {:ok, %{status: "cancelled", message: m}} =
              AtMcp.AccountSetup.execute(cancel,
                pairing:
                  fakes(
@@ -853,24 +1236,49 @@ defmodule AtMcp.JoinTest do
 
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
     refute File.exists?(key_file)
+    assert [kept] = Path.wildcard(key_file <> ".kept-*")
+    assert m =~ "Its login key was moved to #{kept}"
+    assert m =~ "A takedown can be lifted"
   end
 
-  test "--cancel of a signup whose outcome wasn't known discards its kept key", %{path: path} do
-    assert {:error, %Failure{kind: :indeterminate}} =
-             AtMcp.AccountSetup.execute(setup_args(path, []),
-               pairing: fakes(answer: {:error, :timeout})
-             )
+  # The answer is lost, the principal endorses the agent, and the retry gets
+  # KeyInUse: at_mcp's own advice then is --cancel, and the key is the active
+  # agent's only way in.
+  test "after a lost answer and KeyInUse, --cancel keeps the key, and says how to save the agent",
+       %{
+         path: path
+       } do
+    setup = fn answer ->
+      AtMcp.AccountSetup.execute(setup_args(path, []),
+        pairing: fakes(answer: answer),
+        release_root: nil
+      )
+    end
 
+    assert {:error, %Failure{kind: :indeterminate}} = setup.({:error, :timeout})
     pending_key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
-    assert File.exists?(pending_key)
+    key = File.read!(pending_key)
+    asked = File.read!(pending_key <> ".for")
 
-    assert {:ok, %{status: "discarded", message: m}} =
+    assert {:error, %Failure{detail: :key_in_use, message: m}} =
+             setup.({:error, {:http, 400, %{"error" => "KeyInUse"}}})
+
+    assert m =~ "Don't delete the key" and m =~ "setup scout --cancel moves it aside"
+    assert m =~ "run setup again with another NAME or --handle"
+
+    assert {:ok, %{status: "set_aside", key_file: kept, message: m}} =
              AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
                pairing: fakes()
              )
 
-    assert is_binary(m)
     refute File.exists?(pending_key)
+    assert File.read!(kept) == key
+    assert File.read!(kept <> ".for") == asked
+    assert m =~ "moved to #{kept}, not deleted"
+    assert m =~ "add-agent scout --did <its DID> --key-file #{kept}"
+    assert m =~ "the principal sees its DID on delve.town/agents"
+    assert m =~ "if no file is there now"
+    refute m =~ "can't act"
 
     # The next setup makes a new key.
     drain()
@@ -879,6 +1287,116 @@ defmodule AtMcp.JoinTest do
              AtMcp.AccountSetup.execute(setup_args(path, []), pairing: fakes(), release_root: nil)
 
     assert {:generated, ^pending_key} = Enum.find(drain(), &match?({:generated, _}, &1))
+  end
+
+  # A key beside a saved account of the same name can be another agent's.
+  test "--cancel of a saved account moves aside the key of another signup too, and says so",
+       %{path: path} do
+    other = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    waits = {:ok, %{"status" => "pendingApproval"}}
+    gone = {:error, {:http, 400, %{"error" => "AccountNotFound"}}}
+
+    cancel = fn status ->
+      AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+        pairing: fakes(join_status: status)
+      )
+    end
+
+    for status <- [waits, gone],
+        record <- [
+          ~s({"invite":true}),
+          "not json",
+          nil,
+          ~s({"principal":"boss.example","handle":"scout.example"})
+        ] do
+      signed_up(path)
+      File.write!(other, "another agent's key")
+      if record, do: File.write!(other <> ".for", record)
+
+      assert {:ok, %{status: "cancelled", message: m}} = cancel.(status)
+      refute File.exists?(other)
+      refute File.exists?(other <> ".for")
+      kept = Path.wildcard(other <> ".kept-*") |> Enum.reject(&String.ends_with?(&1, ".for"))
+
+      assert [kept] = kept
+      assert File.read!(kept) == "another agent's key"
+      assert m =~ "moved to #{kept}, not deleted"
+      if record, do: assert(File.read!(kept <> ".for") == record)
+
+      for f <- Path.wildcard(other <> ".kept-*"), do: File.rm!(f)
+      for f <- Path.wildcard(AtMcp.Spaces.key_path(@agent) <> ".kept-*"), do: File.rm!(f)
+    end
+
+    # None there: nothing is said of one.
+    signed_up(path)
+    assert {:ok, %{message: m}} = cancel.(waits)
+    refute m =~ "kept for a signup"
+    refute m =~ "Another key"
+
+    # A signup under the name runs now: its key is left alone, and that's said.
+    signed_up(path)
+    File.write!(other, "another agent's key")
+    {:ok, held} = AtMcp.NativeLock.flock(other <> ".lock", wait: false, monitor_owner: false)
+
+    try do
+      assert {:ok, %{message: m}} = cancel.(waits)
+      assert m =~ "it stays where it is"
+      assert File.read!(other) == "another agent's key"
+    after
+      AtMcp.NativeLock.unflock(held)
+    end
+  end
+
+  # Put back without its record, or parted from it by a stop: nothing shows
+  # that it named a principal.
+  test "--cancel moves aside a kept key with no record beside it, and names no record", %{
+    path: path
+  } do
+    key = Path.join(AtMcp.Spaces.keys_dir(), "join-scout.json")
+    File.mkdir_p!(Path.dirname(key))
+    File.write!(key, "the only key")
+
+    assert {:ok, %{status: "set_aside", key_file: kept, message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    refute File.exists?(key)
+    assert File.read!(kept) == "the only key"
+    assert m =~ "put it back (as #{key}, if no file is there now)"
+    refute m =~ ".for"
+  end
+
+  test "a key another account holds is never said to be deleted, and --cancel is the way on", %{
+    path: path
+  } do
+    in_use = {:error, {:http, 400, %{"error" => "KeyInUse"}}}
+
+    for args <- [setup_args(path, []), invite_args(path, ["--code", @invite])] do
+      assert {:error, %Failure{detail: :key_in_use, message: m}} =
+               AtMcp.AccountSetup.execute(args, pairing: fakes(answer: in_use))
+
+      assert m =~ "setup scout --cancel"
+      # An earlier run may have made the account.
+      assert m =~ "This run made nothing"
+      refute m =~ "Nothing was made"
+      refute m =~ "Delete"
+
+      assert {:ok, _} =
+               AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+                 pairing: fakes()
+               )
+    end
+
+    # An answer that stays unknown has a way out too.
+    busy = {:error, {:http, 400, %{"error" => "InvalidRequest"}}}
+
+    assert {:error, %Failure{kind: :indeterminate, message: m}} =
+             AtMcp.AccountSetup.execute(invite_args(path, ["--code", @invite]),
+               pairing: fakes(answer: busy)
+             )
+
+    assert m =~ "--cancel" and m =~ "keeps the key and says where"
   end
 
   test "a retry of an unfinished signup asks as it was first asked, or is refused", %{path: path} do
