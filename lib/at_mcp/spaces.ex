@@ -11963,11 +11963,53 @@ defmodule AtMcp.Spaces do
         _ -> nil
       end
 
-    helper = Keyword.get(opts, :helper, &Helper.call/2)
     did = Session.did(session)
 
+    # Off the town's network, nothing is made here, a lock included.
     with {:ok, names} <- own_key_network(),
-         :ok <- no_unknown_key(did),
+         do:
+           one_own_key_at_a_time(did, fn ->
+             enroll_root_key(session, names, did, password, opts)
+           end)
+  end
+
+  # From the check for a kept key until this try's key is in place or gone:
+  # a second run that passed the check meanwhile would find its key file
+  # taken, and remove it, the first run's key, while the PDS enrolls it.
+  defp one_own_key_at_a_time(did, fun) do
+    path = key_path(did)
+
+    with :ok <- AtMcp.PrivateFile.prepare_directory(Path.dirname(path)),
+         {:ok, held} <-
+           AtMcp.NativeLock.flock(path <> ".next.lock", wait: false, monitor_owner: false) do
+      try do
+        fun.()
+      after
+        AtMcp.NativeLock.unflock(held)
+      end
+    else
+      {:error, :eagain} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :own_key_running,
+           message:
+             "Nothing was sent: another own-key for this account is running here. Wait until it has finished and see what it says; run this again only if it made no key."
+         )}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_folder_unusable,
+           message:
+             "Nothing was sent: the key folder (#{Path.dirname(path)}) can't be used. Check that this user owns it and can write there."
+         )}
+    end
+  end
+
+  defp enroll_root_key(session, names, did, password, opts) do
+    helper = Keyword.get(opts, :helper, &Helper.call/2)
+
+    with :ok <- no_unknown_key(did),
          :ok <- password_session(session),
          :ok <- full_session(session),
          {:ok, pds_did} <- pds_did(session),
@@ -11975,7 +12017,7 @@ defmodule AtMcp.Spaces do
       final = key_path(did)
       # One path per account, never removed here before a try: a key left
       # by a try whose outcome wasn't known refuses the next one
-      # (`no_unknown_key/1`), as does a try running at the same time.
+      # (`no_unknown_key/1`). A try running now holds the lock.
       next = final <> ".next"
       method = names.agent <> ".enrollKey"
 
