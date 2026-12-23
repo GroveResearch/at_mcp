@@ -4504,7 +4504,7 @@ defmodule AtMcp.MCP.Server do
   tool "delete_agent",
        write_description(
          :delete_agent,
-         "Retired: removed after 2027-03-22. An agent's operator deletes its account (at_mcp-accounts remove NAME --delete); its principal can stop it with stop_agent. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-22. An agent's operator deletes its account (at_mcp-accounts remove NAME --delete); its principal can stop it with stop_agent, and it can't act while that stop stands; don't end your pair with an agent you want kept stopped. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:delete_agent, %{
@@ -4528,7 +4528,7 @@ defmodule AtMcp.MCP.Server do
   tool "replace_key",
        write_description(
          :replace_key,
-         "Retired: removed after 2027-03-22. For a leaked key: stop_agent, then approve_key with the key code the agent's operator gives you, then start_agent. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-22. For a leaked key: stop_agent, then approve_key with the key code the agent's operator gives you, then start_agent, never before: starting it makes the leaked key work again. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:replace_key, %{
@@ -4550,7 +4550,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Retired: removed after 2027-03-04. End your pair with withdraw_endorsement; the agent then names the new person with name_principal. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. End your pair with withdraw_endorsement; the agent then names the new person with name_principal. Until they endorse it, it can still act and you can't stop it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4883,7 +4883,7 @@ defmodule AtMcp.MCP.Server do
   tool "decline_request",
        write_description(
          :decline_request,
-         "Retired: removed after 2027-03-16. There is nothing to decline: an agent its person doesn't endorse can't act. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-16. There is nothing to decline: a new agent waits until its person endorses it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:decline_request, %{
@@ -4906,7 +4906,7 @@ defmodule AtMcp.MCP.Server do
   tool "hand_on",
        write_description(
          :hand_on,
-         "Retired: removed after 2027-03-22. End your pair with withdraw_endorsement; the agent then names the new person with name_principal, and they endorse it. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-22. End your pair with withdraw_endorsement; the agent then names the new person with name_principal, and they endorse it. Until they do, it can still act and you can't stop it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:hand_on, %{

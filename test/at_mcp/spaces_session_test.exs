@@ -12556,6 +12556,8 @@ defmodule AtMcp.SpacesSessionTest do
                withdraw.([agent, false])
 
       assert m =~ "last principal" and m =~ "nobody can stop it through at_mcp"
+      assert m =~ "It can still act, and nobody"
+      assert m =~ "it stays stopped, and you can't start it unless you endorse it again"
       assert m =~ "confirm: true"
       refute_received {:record_deleted, _}
 
@@ -12563,7 +12565,8 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, r} = withdraw.([agent, true])
       assert r.withdrawn == true and r.pair_ended == true and r.other_principals == []
       assert r.next =~ "no longer counts this account as its principal"
-      assert r.next =~ "it now has no principal"
+      assert r.next =~ "it now has no principal. It can still act"
+      assert r.next =~ "it stays stopped"
 
       assert_received {:record_deleted,
                        %{

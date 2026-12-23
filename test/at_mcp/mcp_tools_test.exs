@@ -1247,6 +1247,35 @@ defmodule AtMcp.MCP.ToolsTest do
   # The server no longer serves Replace key, a principal's delete, or a
   # hand-off: no text an agent or operator reads sends anyone there. (A
   # stop an earlier Replace key placed is still named as one.)
+  # The parts of the advice that keep it safe (security review of
+  # at_mcp#606): followed without them, a leaked key works again, or an agent
+  # runs that nobody can stop.
+  test "the retired tools' advice says what makes it safe" do
+    said = &AtMcp.MCP.Tools.retired(&1).message
+
+    for name <- [:replace_key, :enroll_agent_key] do
+      assert said.(name) =~
+               "Don't start it before the new key is approved: starting it makes the leaked key work again."
+
+      assert said.(name) =~ "Only a principal hosted on the agent's PDS can approve a key."
+      assert said.(name) =~ "leave it stopped"
+      assert said.(name) =~ "there is no safe way to give it a new key yet"
+    end
+
+    for name <- [:hand_on, :offer_agent_handoff] do
+      assert said.(name) =~ "if it is stopped, start it first"
+      assert said.(name) =~ "it can still act, and you can no longer stop it"
+      assert said.(name) =~ "only if you are its only principal"
+    end
+
+    assert said.(:delete_agent) =~ "Don't end your pair with an agent you want kept stopped"
+    refute said.(:delete_agent) =~ "withdraw_endorsement"
+
+    repair = AtMcp.AccountSetup.said({:repair_retired, "scout"})
+    assert repair =~ "starting it makes the leaked key work again"
+    assert repair =~ "Only a principal hosted on the agent's PDS can approve a key."
+  end
+
   test "no tool's description or retired refusal sends anyone to a retired tool" do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
 

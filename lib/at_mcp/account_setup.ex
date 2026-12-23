@@ -3319,7 +3319,8 @@ defmodule AtMcp.AccountSetup do
       "the agent is stopped by its principal, and a stopped agent can't delete itself. Its principal can start it again, or delete it."
 
   defp delete_why("HasAgents"),
-    do: "the account answers for agents of its own; delete or unpair them first."
+    do:
+      "the account answers for agents of its own; delete them, or end the pair with each (withdraw_endorsement), first."
 
   defp delete_why("SoleGroupAdmin"),
     do: "the account is the only admin of a group; give the group another admin first."
@@ -3725,7 +3726,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:repair_retired, id}),
     do:
-      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal stops the agent first with stop_agent, and starts it once the new key is approved). A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
+      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal stops the agent first with stop_agent, and starts it once the new key is approved). Don't start it before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key. If its principal is hosted elsewhere, they stop the agent and leave it stopped: starting it makes the leaked key work again. If another of its principals is hosted there, ask them to approve the new key. If none is, there is no safe way to give it a new key yet; tell Grove (hi@groveresearch.com), so it can be recovered once there is. A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
 
   defp message({:delete_not_confirmed, id}),
     do:
