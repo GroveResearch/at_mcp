@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- **Requests sent while at_mcp is starting no longer fail by accident** (#627). When several accounts signed in at the same moment, a request could reach a connection pool that had only half started, and fail with `:noproc`. It now waits until the pool is up. The table that counts requests per server now stays for as long as at_mcp runs. Before, it disappeared with the first process that sent a request, which lost the counts and could make another request crash.
+
 ## 0.6.10
 
 An account hosted outside Delvetown can list, stop, start and sign out its Delvetown agents. For an account on Delvetown nothing changes.

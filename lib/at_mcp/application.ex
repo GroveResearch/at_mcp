@@ -173,6 +173,8 @@ defmodule AtMcp.Application do
   defp start_runtime do
     children =
       [
+        # Owns the table proto_rune counts requests in: before anything asks.
+        AtMcp.RequestCounts,
         {Registry, keys: :unique, name: AtMcp.Identity.Registry},
         {Registry, keys: :duplicate, name: AtMcp.Listen.Registry},
         # Which account call a server notice reaches (AtMcp.ServerNotices).
