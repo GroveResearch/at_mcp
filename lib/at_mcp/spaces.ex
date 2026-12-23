@@ -9772,10 +9772,14 @@ defmodule AtMcp.Spaces do
     base = AtMcp.ATProto.base_url(session)
 
     with {:ok, pds_did} <- pds_did(session),
+         {:ok, :own} <- agents_server(session, name, pds_did),
          {:ok, minting} <- privileged_session(session, method),
          {:ok, token} <-
            AtMcp.ATProto.ServiceAuth.issue_for(minting, pds_did <> "#atproto_pds", method) do
       http(:get, "#{base}/#{method}", token, params)
+    else
+      {:ok, {:town, town}} -> town_call(session, town, :get, method, params)
+      error -> error
     end
   end
 
@@ -9791,12 +9795,131 @@ defmodule AtMcp.Spaces do
     # or mint that didn't complete) sent nothing to the route: said so, so
     # a write isn't taken as one that may have happened.
     with {:ok, pds_did} <- unsent(pds_did(session)),
+         {:ok, :own} <- unsent(agents_server(session, name, pds_did)),
          {:ok, token} <- unsent(mint(session, pds_did, method)) do
       if body,
         do: http(:post, "#{base}/#{method}", token, body),
         else: http(:get, "#{base}/#{method}", token, %{})
+    else
+      {:ok, {:town, town}} -> town_call(session, town, :post, method, body)
+      error -> error
     end
   end
+
+  # What a principal hosted outside the town may do to its agents, which the
+  # town PDS hosts: list, stop (or sign out) and start them. The town PDS
+  # takes service auth for these from any account up the agent's chain,
+  # wherever it is hosted (at_mcp#623). It refuses such a principal the rest
+  # (approveKey, deleteAgent: PrincipalNotHostedHere), so those aren't sent
+  # to it from here.
+  @town_methods ~w(listAgents revokeSessions startAgent)
+
+  # Where an agent route is called: this account's own PDS (`:own`), or, for
+  # an account hosted outside the town, the town PDS (`{:town, its DID}`).
+  # An own PDS that can't be told apart now is said as that, never guessed.
+  defp agents_server(session, name, pds_did) do
+    town = AtMcp.Network.town_pds_did()
+
+    if name not in @town_methods or town in [nil, pds_did] do
+      {:ok, :own}
+    else
+      case town_server(session) do
+        :town ->
+          {:ok, :own}
+
+        :elsewhere ->
+          {:ok, {:town, town}}
+
+        :unread ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :route_not_called,
+             message:
+               "Nothing was sent: this account's own server didn't say now whether it is a Delvetown one. Trying again is safe."
+           )}
+      end
+    end
+  end
+
+  # A call to the town PDS as an account hosted elsewhere: its own server
+  # issues the service token (this method, that server, 60 seconds, a new one
+  # each call), and the town PDS gets that token alone. The town PDS's
+  # address comes from the settings, never from anything read.
+  #
+  # The session as it is issues it: `transition:generic`, which every
+  # sign-in asks for, and an app password both cover it on the reference
+  # PDS, so nothing more is asked for, and no fresh sign-in is made.
+  defp town_call(session, town, verb, method, payload) do
+    with {:ok, url} <- town_url(town),
+         {:ok, token} <- town_token(session, town, method) do
+      case http(verb, "#{url}/xrpc/#{method}", token, payload) do
+        # The token was refused, not this account's session: a refresh and
+        # another try (`AtMcp.Effects`, on `:auth_refused`) wouldn't help.
+        {:error, %Failure{kind: :auth_refused} = f} ->
+          {:error,
+           Failure.new(:refused,
+             status: f.status,
+             detail: :town_refused_token,
+             message:
+               "Delvetown's server didn't accept the token this account's own server issued for #{method} (#{failure_text(f)}), so nothing changed. #{other_ways()}"
+           )}
+
+        result ->
+          result
+      end
+    end
+  end
+
+  defp town_token(session, town, method) do
+    case AtMcp.ATProto.ServiceAuth.issue_for(session, town <> "#atproto_pds", method) do
+      {:ok, token} ->
+        {:ok, token}
+
+      {:error, reason} ->
+        case to_failure(reason) do
+          %Failure{kind: :refused} = f -> {:error, host_refused(session, method, f)}
+          # A lapsed session is refreshed and the call made again.
+          %Failure{kind: :auth_refused} = f -> {:error, f}
+          f -> unsent({:error, f})
+        end
+    end
+  end
+
+  # This account's own server won't issue the token: final for this sign-in.
+  defp host_refused(session, method, f) do
+    browser =
+      if match?(%ProtoRune.Atproto.OAuth.Session{}, session),
+        do: "",
+        else:
+          " It is signed in with an app password, which its server may allow less: its operator can sign it in with a browser instead (at_mcp-accounts login NAME)."
+
+    Failure.new(:refused,
+      status: f.status,
+      detail: :host_refused_service_auth,
+      message:
+        "Nothing was sent to Delvetown: this account is hosted elsewhere, and its own server refused to issue the token Delvetown needs for #{method} (#{failure_text(f)}). Trying again as it is signed in now won't help.#{browser} #{other_ways()}"
+    )
+  end
+
+  defp other_ways,
+    do:
+      "Other ways: sign in to #{AtMcp.Network.label()} in a browser with this account and use the agent's profile there, or ask another of the agent's principals, or its operator, to do it."
+
+  defp town_url(town) do
+    case AtMcp.Network.town_pds_url() do
+      url when is_binary(url) -> {:ok, url}
+      nil -> no_town_url(town)
+    end
+  end
+
+  defp no_town_url(town),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :town_pds_unknown,
+         message:
+           "Nothing was sent: at_mcp can't tell the address of the town server #{town}. Set AT_MCP_TOWN_PDS_URL to it (docs/settings.md)."
+       )}
 
   # Service auth for an agent route: from the account's session where it
   # holds the route; for a route no session holds by default

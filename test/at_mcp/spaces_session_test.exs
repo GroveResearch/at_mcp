@@ -11999,7 +11999,8 @@ defmodule AtMcp.SpacesSessionTest do
             "enrollKey",
             "deleteAgent",
             "revokeSessions",
-            "listAgents"
+            "listAgents",
+            "replaceKey"
           ],
           withhold_agent_routes: true
         })
@@ -12009,14 +12010,18 @@ defmodule AtMcp.SpacesSessionTest do
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
 
-      # Another PDS than the town's.
+      # Another PDS than the town's, for a route only a principal hosted
+      # there may use (listing, stopping and starting:
+      # outside_principal_test.exs).
       Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
 
       for _ <- 1..2 do
-        assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_asked, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+        assert {:error, %AtMcp.Effects.Failure{detail: :route_not_called, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :replace_key, [
+                   "did:plc:newagentxxxxxxxxxxxxxxxx"
+                 ])
 
-        assert message =~ "didn't ask for town.delve.agent.listAgents"
+        assert message =~ "didn't ask for town.delve.agent.replaceKey"
         assert message =~ "its PDS is did:web:pds.test, not the town PDS did:web:town.example"
         assert message =~ "Nothing was sent"
       end

@@ -1070,6 +1070,12 @@ defmodule AtMcp.MCP.Tools do
     not_your_agent:
       ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names.",
+    # A principal hosted outside the town: its own server won't issue the
+    # token the town PDS needs, or the town PDS didn't take it.
+    host_refused_service_auth:
+      ~L"Trying again will not help while the account is signed in as it is now: use one of the ways the message names.",
+    town_refused_token: ~L"Trying again will not help: use one of the ways the message names.",
+    town_pds_unknown: ~L"Trying again will not help until the setting names the town server.",
     # A principal's actions on an agent (`AtMcp.Spaces` stop_agent,
     # start_agent, delete_agent), each its own code.
     not_up_chain:

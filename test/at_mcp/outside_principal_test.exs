@@ -1,0 +1,262 @@
+defmodule AtMcp.OutsidePrincipalTest do
+  @moduledoc """
+  A principal hosted outside the town lists, stops, starts and signs out its
+  agents (at_mcp#623): its own server issues a service token, and the town PDS
+  gets the call with that token alone. Two servers on localhost stand in for
+  the two.
+  """
+  # Sets the network and the town PDS.
+  use ExUnit.Case, async: false
+
+  alias AtMcp.Effects.Failure
+  alias AtMcp.MCP.Tools
+  alias AtMcp.Spaces
+  alias AtMcp.Test.FakePDS
+
+  @me "did:plc:self"
+  @agent "did:plc:newagentxxxxxxxxxxxxxxxx"
+  @mint "com.atproto.server.getServiceAuth"
+  @describe_server "com.atproto.server.describeServer"
+  @list "town.delve.agent.listAgents"
+  @revoke "town.delve.agent.revokeSessions"
+  @start "town.delve.agent.startAgent"
+
+  setup do
+    keys = [:network, :town_pds_did, :town_pds_url]
+    previous = for key <- keys, do: {key, Application.fetch_env(:at_mcp, key)}
+
+    on_exit(fn ->
+      for {key, value} <- previous do
+        case value do
+          {:ok, value} -> Application.put_env(:at_mcp, key, value)
+          :error -> Application.delete_env(:at_mcp, key)
+        end
+      end
+    end)
+
+    Application.put_env(:at_mcp, :network, :delve)
+    :ok
+  end
+
+  # The account's own server, and the town PDS; `home` and `town` add to
+  # what each answers.
+  defp servers(home \\ %{}, town \\ %{}) do
+    {session, home_pds} =
+      FakePDS.start(
+        answers:
+          Map.merge(
+            %{
+              @describe_server => {200, %{did: "did:web:elsewhere.test"}},
+              @mint => {200, %{token: "aaa.bbb.ccc"}}
+            },
+            home
+          )
+      )
+
+    listed = %{
+      agents: [
+        %{did: @agent, handle: "helper.test", status: "active", principal: @me, depth: 1}
+      ]
+    }
+
+    {town_session, town_pds} =
+      FakePDS.start(answers: Map.merge(%{@list => {200, listed}}, town))
+
+    port = URI.parse(town_session.service_url).port
+    did = "did:web:127.0.0.1%3A#{port}"
+    Application.put_env(:at_mcp, :town_pds_did, did)
+    # A port an earlier test's server had: what it said of itself is kept.
+    base = String.replace_suffix(session.service_url, "/xrpc", "")
+    :persistent_term.erase({Spaces, :service_did, base})
+
+    %{session: session, home: home_pds, town: town_pds, town_did: did}
+  end
+
+  defp agent_calls(pds),
+    do: pds |> FakePDS.methods() |> Enum.filter(&String.starts_with?(&1, "town.delve.agent."))
+
+  defp said(failure) do
+    {:ok, answer, _} = Tools.respond({:error, failure}, %{})
+    answer.structuredContent
+  end
+
+  test "each call goes to the town PDS, with a token its own server issued for that call" do
+    s = servers()
+
+    assert {:ok, %{count: 1, agents: [%{did: @agent, state: "active"}]}} =
+             Spaces.get_my_agents(s.session)
+
+    assert {:ok, %{revoked: true, state: "stopped"}} = Spaces.stop_agent(s.session, @agent)
+    assert {:ok, %{state: "active"}} = Spaces.start_agent(s.session, @agent)
+    assert {:ok, %{revoked: true}} = Spaces.revoke_agent_sessions(s.session, @agent)
+
+    # Nothing to its own server but the request for each token.
+    assert agent_calls(s.home) == []
+    town = Agent.get(s.town, & &1.calls)
+    assert Enum.uniq(Enum.map(town, & &1.method)) |> Enum.sort() == [@list, @revoke, @start]
+    # The town PDS never sees the account's own session.
+    assert Enum.uniq(Enum.map(town, & &1.authorization)) == ["Bearer aaa.bbb.ccc"]
+    assert [%{body: %{"did" => @agent}} | _] = FakePDS.sent(s.town, @revoke)
+    assert [%{body: %{"did" => @agent}}] = FakePDS.sent(s.town, @start)
+
+    # A new token per call, for that method and the town PDS, 60 seconds.
+    minted =
+      for %{query: %{"lxm" => "town.delve.agent." <> _} = q} <- FakePDS.sent(s.home, @mint), do: q
+
+    assert Enum.map(minted, & &1["lxm"]) == Enum.map(town, & &1.method)
+    assert Enum.uniq(Enum.map(minted, & &1["aud"])) == [s.town_did <> "#atproto_pds"]
+    now = System.system_time(:second)
+    assert Enum.all?(minted, &(String.to_integer(&1["exp"]) in (now - 30)..(now + 61)))
+  end
+
+  test "a host that refuses the token: said as that, nothing sent, and a way that works" do
+    refusal = {400, %{error: "InvalidRequest", message: "not allowed for this method"}}
+    s = servers(%{@mint => refusal})
+
+    for call <- [
+          fn -> Spaces.get_my_agents(s.session) end,
+          fn -> Spaces.stop_agent(s.session, @agent) end,
+          fn -> Spaces.start_agent(s.session, @agent) end,
+          fn -> Spaces.revoke_agent_sessions(s.session, @agent) end
+        ] do
+      assert {:error, %Failure{kind: :refused, detail: :host_refused_service_auth} = f} = call.()
+      assert f.message =~ "Nothing was sent to Delvetown"
+      assert f.message =~ "not allowed for this method"
+      # Signed in with an app password: a browser sign-in may hold more.
+      assert f.message =~ "at_mcp-accounts login NAME"
+      assert f.message =~ "in a browser with this account"
+      assert %{code: "host_refused_service_auth", retry: "no"} = said(f)
+    end
+
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "a browser sign-in that is refused isn't told to sign in with a browser" do
+    s = servers(%{@mint => {403, %{error: "ScopeMissingError", message: "Missing scope"}}})
+
+    {_, key} = JOSE.JWK.generate_key({:ec, "P-256"}) |> JOSE.JWK.to_map()
+
+    oauth =
+      AtMcp.Spaces.Login.session(
+        %{
+          "did" => @me,
+          "accessToken" => "tok",
+          "scope" => "atproto transition:generic",
+          "expiresAt" => nil,
+          "serviceUrl" => s.session.service_url,
+          "issuer" => "http://127.0.0.1",
+          "dpopJwk" => key
+        },
+        "self.example"
+      )
+
+    assert {:error, %Failure{detail: :host_refused_service_auth} = f} =
+             Spaces.revoke_agent_sessions(oauth, @agent)
+
+    refute f.message =~ "at_mcp-accounts login"
+    assert f.message =~ "in a browser with this account"
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "a lapsed session is said as one, so it is refreshed and the call made again" do
+    s = servers(%{@mint => {400, %{error: "ExpiredToken", message: "Token has expired"}}})
+    assert {:error, %Failure{kind: :auth_refused}} = Spaces.start_agent(s.session, @agent)
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "a token the town PDS won't take isn't taken for a lapsed session" do
+    s = servers(%{}, %{@start => {401, %{error: "BadJwt", message: "no jti"}}})
+
+    assert {:error, %Failure{kind: :refused, detail: :town_refused_token} = f} =
+             Spaces.start_agent(s.session, @agent)
+
+    assert f.message =~ "no jti"
+    assert %{code: "town_refused_token", retry: "no"} = said(f)
+    assert length(FakePDS.sent(s.town, @start)) == 1
+  end
+
+  test "the town PDS's own refusals keep their meaning" do
+    refused = {403, %{error: "NotPrincipal", message: "not up the chain"}}
+    s = servers(%{}, %{@start => refused, @revoke => refused})
+
+    assert {:error, %Failure{detail: :not_up_chain}} = Spaces.stop_agent(s.session, @agent)
+
+    assert {:error, %Failure{detail: :start_not_principal}} =
+             Spaces.start_agent(s.session, @agent)
+  end
+
+  test "a stop whose answer was lost is unknown, and one whose token wasn't issued sent nothing" do
+    down = {503, %{error: "InternalServerError", message: "down"}}
+    s = servers(%{}, %{@revoke => down})
+    assert {:error, %Failure{kind: :indeterminate} = f} = Spaces.stop_agent(s.session, @agent)
+    refute Failure.unsent?(f)
+
+    s = servers(%{@mint => down})
+    assert {:error, %Failure{kind: :indeterminate} = f} = Spaces.stop_agent(s.session, @agent)
+    assert Failure.unsent?(f)
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "a server that doesn't say now what it is: nothing is sent anywhere" do
+    # Its DID is read once and kept; then it stops answering.
+    s =
+      servers(%{
+        @describe_server => [
+          {200, %{did: "did:web:elsewhere.test"}},
+          {503, %{error: "InternalServerError"}}
+        ]
+      })
+
+    assert {:error, %Failure{kind: :indeterminate} = f} =
+             Spaces.revoke_agent_sessions(s.session, @agent)
+
+    assert Failure.unsent?(f)
+    assert FakePDS.sent(s.home, @mint) == []
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "another town server's account is never sent to this town's" do
+    s =
+      servers(%{
+        @describe_server =>
+          {200, %{:did => "did:web:other-town.test", "town.delve" => %{agentModel: true}}}
+      })
+
+    assert {:error, %Failure{}} = Spaces.revoke_agent_sessions(s.session, @agent)
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "deleting an agent, or replacing or approving its key, isn't sent to the town PDS from outside" do
+    s = servers()
+    assert {:error, %Failure{}} = Spaces.approve_key(s.session, @agent, "ABCD-EFGH-JKMN-PQRS")
+    assert {:error, %Failure{}} = Spaces.replace_key(s.session, @agent)
+    assert {:error, %Failure{}} = Spaces.delete_agent(s.session, @agent, true)
+    refute Enum.any?(agent_calls(s.town), &(&1 not in [@list]))
+  end
+
+  test "a town DID with no host in it: nothing is sent" do
+    s = servers()
+
+    for did <- ["did:plc:townxxxxxxxxxxxxxxxxxxxx", "did:web:a.test:path", "did:web:a.test%2Fx"] do
+      Application.put_env(:at_mcp, :town_pds_did, did)
+
+      assert {:error, %Failure{kind: :refused, detail: :town_pds_unknown}} =
+               Spaces.revoke_agent_sessions(s.session, @agent)
+    end
+
+    assert FakePDS.sent(s.home, @mint) == []
+
+    # The setting gives the address; the token still names the DID.
+    town = "http://" <> URI.decode(String.replace_prefix(s.town_did, "did:web:", ""))
+    Application.put_env(:at_mcp, :town_pds_did, "did:web:localhost")
+    Application.put_env(:at_mcp, :town_pds_url, town)
+    assert {:ok, _} = Spaces.revoke_agent_sessions(s.session, @agent)
+    assert [%{query: %{"aud" => "did:web:localhost#atproto_pds"}}] = FakePDS.sent(s.home, @mint)
+  end
+
+  test "the town's address on Delvetown is its own server's" do
+    Application.delete_env(:at_mcp, :town_pds_did)
+    assert AtMcp.Network.town_pds_url() == "https://pds.delve.town"
+    assert AtMcp.Network.town_pds_url() == AtMcp.Network.default_service()
+  end
+end
