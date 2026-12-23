@@ -185,7 +185,7 @@ defmodule AtMcp.Accounts do
 
   defp stopped_said("key_refused", _stop),
     do:
-      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (then at_mcp-accounts reload), or, after Replace key, until at_mcp-accounts request-key saves an approved new key and its principal starts it."
+      "Its PDS refuses its login key: its principal stopped it or replaced its key. It can't act until its principal starts it again (then at_mcp-accounts reload), or, if its key was replaced, until at_mcp-accounts request-key saves an approved new key, and its principal starts it if it is stopped."
 
   defp stopped_said(detail, nil) when detail in ["AgentStopped", "agent_stopped"],
     do: AtMcp.StopSaid.sentence(nil)

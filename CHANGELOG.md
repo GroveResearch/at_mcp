@@ -7,6 +7,14 @@ itself.
 
 ## Unreleased
 
+- **`replace_key`, `delete_agent` and `hand_on` are retired** (`tool_retired`, removed after 2027-03-22): they refuse, change nothing, and say what to do instead. Delvetown's PDS is removing the routes behind them.
+  - For a leaked key, a principal stops the agent (`stop_agent`), approves the new key its operator presents (`request-key NAME`, then `approve_key`), and starts it (`start_agent`). Approving the new key ends the old one, its app passwords and sessions. Don't start the agent before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key; one hosted elsewhere stops the agent, leaves it stopped, asks another of its principals who is hosted there to approve the new key, and then starts it. If there is none, there is no safe way to give it a new key yet.
+  - An agent's operator deletes its account, with `at_mcp-accounts remove NAME --delete`.
+  - To hand an agent on, its principal ends the pair (`withdraw_endorsement`), the agent names the new person (`name_principal`), and they endorse it. A stopped agent has to be started first; if its key leaked, only once a new key is approved, since starting it makes the leaked key work again. Until the new person endorses it, the agent can still act and nobody can stop it. It works only for an agent with one principal.
+- `withdraw_endorsement` now says, for an agent's last principal, that the agent can still act afterwards, and that a stopped one stays stopped.
+- **Signing in asks for less.** at_mcp no longer asks for `town.delve.agent.replaceKey`, nor signs in once for `town.delve.agent.deleteAgent`: a session signed in from this release on can't revoke an agent's key.
+- `repair`, `setup --cancel`, a refused key's hint and the older retired tools no longer send anyone to Replace key, `delete_agent` or a hand-off.
+
 ## 0.6.10
 
 An account hosted outside Delvetown can list, stop, start and sign out its Delvetown agents. For an account on Delvetown nothing changes.

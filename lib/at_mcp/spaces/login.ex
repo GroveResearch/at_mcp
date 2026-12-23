@@ -220,7 +220,7 @@ defmodule AtMcp.Spaces.Login do
   @doc """
   A one-off session for `did`, signed in with its key for the scope it
   needs now plus `extra` (an agent route its own session doesn't hold,
-  such as deleteAgent): kept only in the helper's memory, never over the
+  such as approveKey): kept only in the helper's memory, never over the
   account's saved session, for one use. Its credentials carry `"handle"`,
   which `end_once/1` revokes it by.
 

@@ -43,7 +43,7 @@ defmodule AtMcp.Grants do
       `unrepost`, `delete_post`), since an agent that may post may take its
       own post back.
     * `:manage` — those, plus every other tool whose `destructiveHint` is
-      true (`block`, `delete_agent`).
+      true (`block`, `stop_agent`).
 
   A tool AtMcp does not declare is permitted by no scope, so a renamed tool fails
   closed instead of inheriting the last classification it had.

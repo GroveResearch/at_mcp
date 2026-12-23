@@ -1368,7 +1368,6 @@ defmodule AtMcp.Effects do
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
     withdraw_endorsement: {:withdraw_check, :withdraw_write},
-    hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join}
   }

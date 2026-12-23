@@ -982,7 +982,7 @@ defmodule AtMcp.MCP.ToolsTest do
 
     refute text =~ "The PDS said"
     refute text =~ "key was replaced"
-    refute Map.get(sc, :operator_hint, "") =~ "with the line the principal's Replace key gave"
+    refute Map.get(sc, :operator_hint, "") =~ "Replace key"
 
     # Nor does a town route's AgentStopped naming a Replace key, in its
     # words or its fields: only the account's own sign-in says so.
@@ -1006,7 +1006,7 @@ defmodule AtMcp.MCP.ToolsTest do
       refute text =~ "key was replaced"
       refute text =~ "did:plc:attacker since"
       # Not the Replace-key hint: at most the general one, naming both ways back.
-      refute Map.get(sc, :operator_hint, "") =~ "with the line the principal's Replace key gave"
+      refute Map.get(sc, :operator_hint, "") =~ "Replace key"
     end
 
     # StopSaid reads the Replace-key sentence only from the key's refusal.
@@ -1110,7 +1110,7 @@ defmodule AtMcp.MCP.ToolsTest do
     assert spoof =~ ~s("ok\\")
   end
 
-  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request)
+  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request replace_key delete_agent hand_on)
 
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
@@ -1135,7 +1135,7 @@ defmodule AtMcp.MCP.ToolsTest do
 
       said = result[:structuredContent] || Jason.decode!(hd(result.content).text, keys: :atoms)
       assert said.code == "tool_retired", name
-      assert said.message =~ ~r/removed after 2027-03-(04|16)/, name
+      assert said.message =~ ~r/removed after 2027-03-(04|16|22)/, name
     end
 
     for {name, arguments} <- @calls, name not in @retired do
@@ -1209,34 +1209,100 @@ defmodule AtMcp.MCP.ToolsTest do
     end
   end
 
-  test "replace_key gives no code, in text or structured content, and names request-key, approve_key and start_agent" do
+  # What to do instead, in the description and the refusal alike: each names
+  # tools or commands that work today.
+  test "the tools the server no longer serves refuse, and say what to do instead" do
     {:ok, effects} =
       AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend, quota_limit: 100)
 
     assert {:ok, _} = AtMcp.Effects.login(effects)
     state = %{effects: effects, tools: "full"}
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+
+    for {name, arguments, instead} <- [
+          {"replace_key", %{"agent" => "did:plc:agent"}, ~w(stop_agent approve_key start_agent)},
+          {"delete_agent", %{"agent" => "did:plc:agent", "confirm" => true},
+           ["at_mcp-accounts remove NAME --delete", "stop_agent"]},
+          {"hand_on", %{"agent" => "did:plc:agent", "to" => "mira.test"},
+           ~w(withdraw_endorsement name_principal)}
+        ] do
+      description = Enum.find(tools, &(&1.name == name)).description
+      assert description =~ "Retired: removed after 2027-03-22", name
+      assert description =~ "This tool refuses and changes nothing", name
+
+      assert {:ok, %{isError: true} = result, ^state} =
+               AtMcp.MCP.Server.handle_call_tool(name, arguments, state)
+
+      said = result.structuredContent
+      assert said.code == "tool_retired"
+      assert said.retry == "no"
+
+      for step <- instead do
+        assert description =~ step, "#{name}: #{step}"
+        assert said.message =~ step, "#{name}: #{step}"
+      end
+    end
+  end
+
+  # The server no longer serves Replace key, a principal's delete, or a
+  # hand-off: no text an agent or operator reads sends anyone there. (A
+  # stop an earlier Replace key placed is still named as one.)
+  # The parts of the advice that keep it safe (security review of
+  # at_mcp#606): followed without them, a leaked key works again, or an agent
+  # runs that nobody can stop.
+  test "the retired tools' advice says what makes it safe" do
+    said = &AtMcp.MCP.Tools.retired(&1).message
+
+    for name <- [:replace_key, :enroll_agent_key] do
+      assert said.(name) =~
+               "Don't start it before the new key is approved: starting it makes the leaked key work again."
+
+      assert said.(name) =~ "Only a principal hosted on the agent's PDS can approve a key."
+      assert said.(name) =~ "leave it stopped"
+      assert said.(name) =~ "ask them to approve the new key, then start it yourself"
+      # Nothing promises a recovery that doesn't exist yet.
+      assert said.(name) =~ "there is no safe way to give it a new key yet."
+      refute said.(name) =~ "Grove"
+    end
+
+    for name <- [:hand_on, :offer_agent_handoff] do
+      assert said.(name) =~
+               "if it is stopped, start it first (if its key leaked, only once a new key is approved: starting it makes the leaked key work again)"
+
+      assert said.(name) =~ "it can still act, and you can no longer stop it"
+      assert said.(name) =~ "only if you are its only principal"
+    end
+
+    assert said.(:delete_agent) =~ "Don't end your pair with an agent you want kept stopped"
+    refute said.(:delete_agent) =~ "withdraw_endorsement"
+    refute said.(:delete_agent) =~ "Grove"
+
+    assert said.(:delete_agent) =~
+             "a stopped agent has to be started first; if its key leaked, only once a new key is approved"
 
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
-    description = Enum.find(tools, &(&1.name == "replace_key")).description
-    assert description =~ "request-key NAME"
-    assert description =~ "approve_key"
-    assert description =~ "start_agent"
-    refute description =~ "--code"
-    refute description =~ "approve_request"
+    start = Enum.find(tools, &(&1.name == "start_agent")).description
+    assert start =~ "if that key leaked, approve a new one first (approve_key)"
 
-    assert {:ok, result, ^state} =
-             AtMcp.MCP.Server.handle_call_tool(
-               "replace_key",
-               %{"agent" => "did:plc:agent"},
-               state
-             )
+    repair = AtMcp.AccountSetup.said({:repair_retired, "scout"})
+    assert repair =~ "starting it makes the leaked key work again"
+    assert repair =~ "Only a principal hosted on the agent's PDS can approve a key."
+    # A peer can't lift another's stop.
+    assert repair =~ "then whoever stopped it can start it"
+    refute repair =~ "Grove"
+  end
 
-    refute result[:isError]
-    sc = Map.new(result.structuredContent, fn {k, v} -> {to_string(k), v} end)
-    refute Map.has_key?(sc, "code")
-    refute Map.has_key?(sc, "code_line")
-    assert sc["replacement_started"] == true
-    assert [_] = Enum.filter(result.content, &(&1.type == "text"))
+  test "no tool's description or retired refusal sends anyone to a retired tool" do
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+
+    texts =
+      for(t <- tools, do: {t.name, t.description}) ++
+        for name <- @retired,
+            do: {name, AtMcp.MCP.Tools.retired(String.to_existing_atom(name)).message}
+
+    for {name, text} <- texts, gone <- ~w(replace_key delete_agent hand_on), gone != name do
+      refute text =~ gone, "#{name} names #{gone}"
+    end
   end
 
   test "approve_key is a manage tool that changes the agent's key, and says so" do

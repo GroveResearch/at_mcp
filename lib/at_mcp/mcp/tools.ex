@@ -32,7 +32,7 @@ defmodule AtMcp.MCP.Tools do
   def retired(:enroll_agent_key),
     do:
       retired_said(
-        "enroll_agent_key is retired (removed after 2027-03-04): no key was enrolled. A principal no longer chooses an agent's key: its operator presents a new key (at_mcp-accounts request-key NAME), and a principal approves it with the key code the operator gives them (approve_key, or the app); replace_key revokes a leaked key first. To stop or start the agent, use stop_agent and start_agent."
+        "enroll_agent_key is retired (removed after 2027-03-04): no key was enrolled. A principal no longer chooses an agent's key: its operator presents a new key (at_mcp-accounts request-key NAME), and a principal approves it with the key code the operator gives them (approve_key, or the app), which ends the old one. For a leaked key, stop_agent stops the agent first, and start_agent starts it once its new key is approved. Don't start it before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key. If yours is hosted elsewhere, stop the agent and leave it stopped: starting it makes the leaked key work again. If another of its principals is hosted there, ask them to approve the new key, then start it yourself. If none is, there is no safe way to give it a new key yet."
       )
 
   def retired(:set_agent_status),
@@ -44,19 +44,19 @@ defmodule AtMcp.MCP.Tools do
   def retired(:offer_agent_handoff),
     do:
       retired_said(
-        "offer_agent_handoff is retired (removed after 2027-03-04): nothing was offered. Hand your own place as one of an agent's principals on with hand_on; its other principals stay."
+        "offer_agent_handoff is retired (removed after 2027-03-04): nothing was offered. To hand an agent on: if it is stopped, start it first (if its key leaked, only once a new key is approved: starting it makes the leaked key work again). End your pair with it (withdraw_endorsement); it then names the new person (name_principal), and they endorse it. Until they do, it can still act, and you can no longer stop it. This works only if you are its only principal: while it has another, it can't name a new one."
       )
 
   def retired(:get_agent_handoff_offers),
     do:
       retired_said(
-        "get_agent_handoff_offers is retired (removed after 2027-03-04): nothing was read. A place handed on to this account is accepted on its Agents page in Delvetown."
+        "get_agent_handoff_offers is retired (removed after 2027-03-04): nothing was read. Agents are no longer handed on with an offer: the agent names its new principal (name_principal), who endorses it (endorse_agent, or in the app)."
       )
 
   def retired(:accept_agent_handoff),
     do:
       retired_said(
-        "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. A place handed on to this account (hand_on) is accepted on its Agents page in Delvetown."
+        "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. Agents are no longer handed on with an offer: the agent names you (name_principal), and you endorse it (endorse_agent, or in the app)."
       )
 
   def retired(:request_principal),
@@ -86,13 +86,31 @@ defmodule AtMcp.MCP.Tools do
   def retired(:approve_request),
     do:
       retired_said(
-        "approve_request is retired (removed after 2027-03-16): nothing changed. An agent that names you is let in by your endorsement (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you; a place handed on to you is accepted on your Agents page in Delvetown."
+        "approve_request is retired (removed after 2027-03-16): nothing changed. An agent that names you is let in by your endorsement (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you."
       )
 
   def retired(:decline_request),
     do:
       retired_said(
-        "decline_request is retired (removed after 2027-03-16): nothing changed. There is nothing to decline: an agent you don't endorse can't act. A key you don't approve lapses after 24 hours."
+        "decline_request is retired (removed after 2027-03-16): nothing changed. There is nothing to decline: a new agent that waits for you can't act until you endorse it, and an existing one that names you gets no principal by it. A key you don't approve lapses after 24 hours."
+      )
+
+  def retired(:replace_key),
+    do:
+      retired_said(
+        "replace_key is retired (removed after 2027-03-22): nothing changed, and the agent's key still works. For a leaked key, stop the agent first (stop_agent). Its operator then presents a new key (at_mcp-accounts request-key NAME) and gives you its key code outside atproto; approve_key with that code installs the new key and ends the old one, its app passwords and sessions, and start_agent starts the agent again. Don't start it before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key. If yours is hosted elsewhere, stop the agent and leave it stopped: starting it makes the leaked key work again. If another of its principals is hosted there, ask them to approve the new key, then start it yourself. If none is, there is no safe way to give it a new key yet. A lost key is replaced the same way, without the stop."
+      )
+
+  def retired(:delete_agent),
+    do:
+      retired_said(
+        "delete_agent is retired (removed after 2027-03-22): nothing was deleted. An agent's account is deleted from where it runs: its operator runs at_mcp-accounts remove NAME --delete (a stopped agent has to be started first; if its key leaked, only once a new key is approved). As its principal you can stop it (stop_agent): it can't act while your stop stands. Don't end your pair with an agent you want kept stopped or may want to start again."
+      )
+
+  def retired(:hand_on),
+    do:
+      retired_said(
+        "hand_on is retired (removed after 2027-03-22): nothing was sent. To hand an agent on: if it is stopped, start it first (if its key leaked, only once a new key is approved: starting it makes the leaked key work again). End your pair with it (withdraw_endorsement); it then names the new person (name_principal), and they endorse it. Until they do, it can still act, and you can no longer stop it. This works only if you are its only principal: while it has another, it can't name a new one."
       )
 
   defp retired_said(message),
@@ -1003,29 +1021,11 @@ defmodule AtMcp.MCP.Tools do
         %{sent: false}
       )
 
-  # The PDS refused to delete an agent that is a group's only admin
-  # (deleteAgent's SoleGroupAdmin): the request reached it, so it is said as
-  # the PDS's answer, never as a refusal before sending.
-  def respond(
-        {:error, %AtMcp.Effects.Failure{detail: :sole_group_admin} = refusal},
-        state
-      ),
-      do:
-        error(
-          state,
-          "sole_group_admin",
-          cat([~L"error: ", own_words(refusal)]),
-          stop(~L"Trying again will not help until the group has another admin."),
-          %{http_status: 400}
-        )
-
   # Joining's refusals (`AtMcp.Spaces.name_principal/2`), and a principal's
   # actions on its agents, each with its own code
   # (docs/delvetown.md) and what would change it. at_mcp's own words come
   # first; the service's status is kept where it answered.
   @join_refusals %{
-    no_agent_inbox:
-      ~L"Trying again will not help until they have opened their Agents page on Delvetown once (or their at_mcp has started with this release).",
     key_code_mismatch:
       ~L"Trying again will not help with this code: check it with the agent's operator by another channel.",
     key_code_required:
@@ -1047,10 +1047,7 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help: that chain of principals is as long as it may be.",
     use_delvetown:
       ~L"Trying again will not help: name the principal in the Delvetown app, or sign this account in with its login key.",
-    not_a_principal:
-      ~L"Trying again will not help: only a principal of the agent, by a live pair, can do this.",
-    # A key replacement and a key's approval (`AtMcp.Spaces` replace_key,
-    # approve_key), each its own code.
+    # A key's approval (`AtMcp.Spaces` approve_key), each its own code.
     key_code_ambiguous:
       ~L"Trying again will not help with this code: the agent's operator presents their key again and gives you its code.",
     key_in_use:
@@ -1060,15 +1057,11 @@ defmodule AtMcp.MCP.Tools do
     approve_key_not_served:
       ~L"Trying again will not help until the agent's PDS has its one agent check on.",
     principal_not_hosted_here:
-      ~L"Trying again will not help: a principal hosted on the agent's PDS replaces its key.",
-    replace_key_not_served:
-      ~L"Trying again will not help until the agent's PDS has its agent model on.",
+      ~L"Trying again will not help: a principal hosted on the agent's PDS approves its key.",
     principal_not_found: ~L"Trying again will not help until the handle is right.",
     agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
     root_credential_required:
       ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
-    not_your_agent:
-      ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names.",
     # A principal hosted outside the town: its own server won't issue the
     # token the town PDS needs, or the town PDS didn't take it.
@@ -1080,15 +1073,10 @@ defmodule AtMcp.MCP.Tools do
       ~L"Trying again will not help: this account's own server doesn't issue the token this needs. Tell the person who runs you.",
     town_pds_unknown: ~L"Trying again will not help until the setting names the town server.",
     # A principal's actions on an agent (`AtMcp.Spaces` stop_agent,
-    # start_agent, delete_agent), each its own code.
+    # start_agent), each its own code.
     not_up_chain:
       ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
     agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
-    has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
-    delete_needs_app:
-      ~L"Trying again will not help: delete it in the app, or sign this account in with a login key.",
-    not_an_agent_account:
-      ~L"Trying again will not help: only Grove deletes an account that isn't an agent by origin.",
     start_not_principal:
       ~L"Trying again will not help: only someone up the agent's chain, or above whoever stopped it, can start it.",
     start_peer_stop:
@@ -2711,7 +2699,7 @@ defmodule AtMcp.MCP.Tools do
         who.name,
         ~L" starts it again (Start on ",
         page,
-        ~L"); if it was only stopped, Start on delve.town brings back the agent's own key, so nothing else is needed. If the principal replaced its key instead, their Replace key gave a code for the agent's operator. Tell the person you're talking to",
+        ~L"); if it was only stopped, Start on delve.town brings back the agent's own key, so nothing else is needed. If its key is being replaced instead, its operator presents a new one (at_mcp-accounts request-key) and a principal approves it. Tell the person you're talking to",
         who.if_that_is.(~L"they can start it again"),
         ~L"."
       ])
@@ -2737,7 +2725,7 @@ defmodule AtMcp.MCP.Tools do
       Map.put(
         fields,
         :operator_hint,
-        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within 10 minutes). After Replace key: at_mcp-accounts request-key NAME, a principal approves it with the key code it prints and starts the agent, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
+        "after Start: at_mcp-accounts reload to sign in now with the agent's own key (otherwise a call tries again within 10 minutes). If its key is being replaced: at_mcp-accounts request-key NAME, a principal approves it with the key code it prints and starts the agent if it is stopped, then at_mcp-accounts request-key NAME --resume and at_mcp-accounts reload"
       )
 
   # The agent's own account deactivated or taken down at its PDS.

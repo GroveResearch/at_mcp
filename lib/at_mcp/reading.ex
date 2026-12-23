@@ -1821,15 +1821,8 @@ defmodule AtMcp.Reading do
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
 
-  # The groups a stopped, deleted or handed-off agent was the only admin
-  # of, and what was done about it.
-  # Deleted under the PDS's own check (the agent's key no longer signs in,
-  # so its groups couldn't be read as it): the PDS refuses a group's only
-  # admin, so it wasn't one.
-  defp last_admin(%{"last_admin" => %{"checked" => false, "checked_by" => "pds"}}),
-    do:
-      ~L" at_mcp couldn't sign in as it here, so its groups couldn't be read as it, and the PDS's own check decided: it wasn't the only admin of any group."
-
+  # The groups a stopped agent was the only admin of, and what was done
+  # about it.
   defp last_admin(%{"last_admin" => %{"checked" => false} = l}),
     do:
       cat([
@@ -1848,7 +1841,7 @@ defmodule AtMcp.Reading do
           named,
           ~L". This account isn't a member of ",
           join(Enum.map(l["invited"], &group_named(%{"group" => &1})), :comma),
-          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (start_agent it first if it's stopped)."
+          ~L", and the group host gives roles only to members, so it was sent an invite as the agent: accept it yourself (accept_group_invite); the admin role follows once you have, with add_group_admin as the agent (if it's stopped, start_agent it first; if its key leaked, only once a new key is approved)."
         ])
 
       l["made_admin"] == true ->
@@ -1870,7 +1863,7 @@ defmodule AtMcp.Reading do
         cat([
           ~L" It was the only admin of ",
           named,
-          ~L", which now has no admin who can act. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
+          ~L", which now has no admin who can act. If its key leaked, don't start it until a new key is approved: starting it makes the leaked key work again. To run it, make yourself an admin while the agent can sign in: start_agent, then add_group_admin with member this account and as_agent the agent, then stop it again. Next time, stop with make_principal_admin true."
         ])
     end
   end
@@ -2245,48 +2238,6 @@ defmodule AtMcp.Reading do
           ])
       )
 
-  defp written_line("delete_agent", %{"deletion_scheduled" => true} = r),
-    do:
-      cat([
-        ~L"Not deleted yet: ",
-        ident(r["did"]),
-        ~L"'s PDS took the deletion and says it takes effect at ",
-        time(r["effective_at"]),
-        ~L". Its PDS may have stopped it and deactivated its account already. The account is still there until then, so its key here and this account's endorsement stay, and at_mcp won't remove them later: once it is deleted, remove the endorsement with delete_record (collection link.ident.endorsement, rkey the agent's DID). at_mcp can't change or cancel the deletion.",
-        last_admin(r)
-      ])
-
-  defp written_line("delete_agent", r),
-    do:
-      cat([
-        ~L"Deleted ",
-        ident(r["did"]),
-        ~L": its account and repository.",
-        case r["endorsement"] do
-          %{"removed" => true} ->
-            ~L" This account's endorsement of it is deleted too, so no reader takes it for an agent."
-
-          %{"removed" => false} = e ->
-            cat([
-              ~L" This account's endorsement of it couldn't be deleted (",
-              literal(e["why"] || ""),
-              ~L"): remove it with delete_record (collection link.ident.endorsement, rkey the agent's DID), or readers keep taking it for this account's agent."
-            ])
-
-          _ ->
-            nil
-        end,
-        last_admin(r)
-      ])
-
-  defp written_line("replace_key", r),
-    do:
-      cat([
-        ~L"Started a key replacement for ",
-        ident(r["did"]),
-        ~L": its old key no longer works, it is stopped until a principal starts it after its new key is approved, and its principals and the agent get a notice."
-      ])
-
   defp written_line("approve_key", r),
     do:
       cat([
@@ -2302,7 +2253,7 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Already stopped: this account's own stop of ",
         ident(r["did"]),
-        ~L" stands. start_agent lifts it.",
+        ~L" stands. start_agent lifts it; if its key leaked, only once a new key is approved.",
         last_admin(r)
       ])
 
@@ -2799,7 +2750,7 @@ defmodule AtMcp.Reading do
   # endorsed yet; said only when there are any.
   defp naming_me_line(%{"naming_me" => [_ | _] = naming}) do
     cat([
-      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; they can't act until then): ",
+      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; you aren't their principal until then): ",
       join(
         for n <- naming do
           if is_binary(n["handle"]),
@@ -2835,7 +2786,7 @@ defmodule AtMcp.Reading do
 
     cond do
       theirs == [] ->
-        ~L"start_agent starts it."
+        ~L"start_agent starts it. If its key leaked, approve a new key first."
 
       Enum.all?(theirs, &(&1["kind"] == "replace_key")) ->
         ~L"waiting on its new key: approve_key with the key code its operator gives you installs it, and start_agent then starts it."
@@ -3770,7 +3721,7 @@ defmodule AtMcp.Reading do
     next =
       if reason == "agent-request",
         do:
-          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in; a place handed on is accepted on the Agents page in Delvetown.",
+          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in.",
         else: ~L"Next: see list_notices; get_principals says who this account's principals are."
 
     join([header | body(item)] ++ [next, ids(item)], :line)
