@@ -24,7 +24,9 @@ defmodule AtMcp.ToolSetTest do
   # marks just those (L97).
   # 2026-11-30: +100 for the at_mcp/undoesOwn annotation on unfollow, unlike,
   # unrepost and delete_post, which puts them within a write grant.
-  @default_bound 52_100
+  # 2026-12-23: +700 for search_feeds, so an agent with the default set can
+  # find a feed to read (at_mcp#620): 52,491 on Bluesky.
+  @default_bound 52_800
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -41,7 +43,8 @@ defmodule AtMcp.ToolSetTest do
   # default set didn't list), both read-only: 65,341 with the above.
   # 2026-12-23: +100 for update_profile's limits on a display name and a
   # description (at_mcp#611): 65,429.
-  @default_with_notes_bound 65_500
+  # 2026-12-23: +700 for search_feeds, as in the default set: 66,109.
+  @default_with_notes_bound 66_200
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
@@ -186,6 +189,8 @@ defmodule AtMcp.ToolSetTest do
 
       assert names(tools) == Enum.sort(expected), "#{network}"
       assert "get_post_images" in names(tools) and "pin_post" in names(tools)
+      # Without it an agent has no way to find a feed (at_mcp#620).
+      assert "search_feeds" in names(tools), "#{network}"
 
       size = String.length(Jason.encode!(%{tools: tools}))
       assert size <= @default_bound, "the default tools/list on #{network} is #{size} characters"

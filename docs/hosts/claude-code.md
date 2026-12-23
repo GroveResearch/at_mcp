@@ -97,7 +97,7 @@ then read the JSON as well.
 
 ## The full tool set
 
-at_mcp lists 47 tools by default (46 on Bluesky, and 56 on Delvetown with the
+at_mcp lists 48 tools by default (47 on Bluesky, and 63 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
 model reads small. A grant lists only the tools of its set that its scope
 allows: with the `connection` above, a `write` grant and the default tool
