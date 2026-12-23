@@ -476,8 +476,14 @@ defmodule AtMcp.Join do
   # `requestAgent`'s refusals, each with what would change it. A refusal
   # made nothing; an unknown outcome keeps the key, and the same command
   # asks again with it.
+  #
+  # With an invite, "nothing was made" is said only of this run, and a
+  # refusal not named here is an unknown outcome: the account is active as
+  # soon as it is made, and an earlier run of the same signup may still be
+  # making it ("Signup is already in progress", a plain InvalidRequest).
   defp signup_refusal({:http, status, %{} = body}, opts) do
     name = body["error"]
+    invite? = is_binary(opts[:code])
     said = said(name, status, opts)
 
     case said do
@@ -486,8 +492,12 @@ defmodule AtMcp.Join do
           status: status,
           detail: code,
           retry_after: body["retryAfter"],
-          message: "Nothing was made: " <> message
+          message:
+            if(invite?, do: "This run made nothing: ", else: "Nothing was made: ") <> message
         )
+
+      nil when invite? and status < 500 and status != 408 ->
+        unknown_with_invite(status, name)
 
       nil when status >= 500 or status == 408 ->
         unknown(status)
@@ -497,7 +507,7 @@ defmodule AtMcp.Join do
           status: status,
           detail: name,
           message:
-            "Nothing was made: the PDS refused the signup (#{name || status}#{if body["message"], do: ": " <> without_code(body["message"], opts), else: ""})."
+            "Nothing was made: the PDS refused the signup (#{name || status}#{if body["message"], do: ": " <> body["message"], else: ""})."
         )
     end
   end
@@ -506,12 +516,18 @@ defmodule AtMcp.Join do
   defp signup_refusal(%Failure{} = f, _opts), do: f
   defp signup_refusal(_reason, _opts), do: unknown(nil)
 
-  # An invite is as good as the account it makes: never said back, even
-  # where the PDS's own words carry it.
-  defp without_code(said, %{code: code}) when is_binary(code) and is_binary(said),
-    do: String.replace(said, code, "[the invite]")
+  # An invite is as good as the account it makes, and the PDS's own words
+  # could carry it, however it is spelled: only the error's name is said.
+  defp unknown_with_invite(status, name) do
+    named = if is_binary(name) and name =~ ~r/\A[A-Za-z]{1,64}\z/, do: name, else: status
 
-  defp without_code(said, _opts), do: said
+    Failure.new(:indeterminate,
+      status: status,
+      detail: :signup_unknown,
+      message:
+        "The PDS didn't finish the signup (#{named}). It isn't known whether the account was made. Run the same setup command again in a minute: it asks with the same key, and the PDS answers the same account if it was."
+    )
+  end
 
   defp unknown(status),
     do:
@@ -545,6 +561,13 @@ defmodule AtMcp.Join do
     do:
       {:invalid_handle,
        "the PDS doesn't give that handle. Choose one under its handle domain, 3 to 18 letters, digits or hyphens before it."}
+
+  # With an invite, the account that has this key may be this signup's own,
+  # active already, and the key its only way in.
+  defp said("KeyInUse", _, %{code: code} = opts) when is_binary(code),
+    do:
+      {:key_in_use,
+       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key: move #{opts.key_file} and #{opts.key_file}.for somewhere safe, then run setup again: a new key is made."}
 
   defp said("KeyInUse", _, opts),
     do:

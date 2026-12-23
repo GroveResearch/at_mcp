@@ -10724,7 +10724,7 @@ defmodule AtMcp.Spaces do
          message:
            if(endorsed,
              do:
-               "Named: #{who} answers for this account, and has endorsed it already. Its PDS may take up to a minute to let it act.",
+               "Named: #{who} answers for this account, and has endorsed it already. It may act as before.",
              else:
                "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then this account has no confirmed principal, and it may act as before#{if answer["lapsesAt"], do: ". The name lapses at #{answer["lapsesAt"]}", else: ""}. withdraw_principal_name takes it back."
            )
