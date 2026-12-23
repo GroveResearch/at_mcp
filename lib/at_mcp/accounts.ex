@@ -458,14 +458,23 @@ defmodule AtMcp.Accounts do
       forget =
         for id <- removed, id in unpaused, Store.accounts()[id].did == nil, do: id
 
+      # Paused under another name: the record of this one names no DID before
+      # its first sign-in, so its DID is read from the file. It is
+      # disconnected as that one is, and only a reconnect starts it.
+      paused = for id <- changed, paused_did?(id, configs[id], []), do: id
+      Enum.each(paused, &Store.account({:register, &1}))
+      unpaused = unpaused -- paused
+
       previously_disconnected =
-        Map.new(changed, &{&1, already_disconnected?(&1) and &1 not in unpaused})
+        Map.new(changed, fn id ->
+          {id, id in paused or (already_disconnected?(id) and id not in unpaused)}
+        end)
 
       # A refused account isn't running: nothing of it is stopped, and it is
       # never marked disconnected, so it is started as a fresh start (and,
       # refused again, still says its own reason, not an operator's
       # disconnect).
-      affected = Enum.uniq(removed ++ (changed -- refused))
+      affected = Enum.uniq(removed ++ (changed -- refused) ++ paused)
 
       stop_ids =
         Enum.flat_map(affected, fn id ->
@@ -783,6 +792,17 @@ defmodule AtMcp.Accounts do
     for {id, record} <- Store.accounts(), not record.disabled or id in replacing, do: id
   end
 
+  # Whether the DID the file gives `id` is disconnected under another name,
+  # `besides` those disconnected only to be replaced with it.
+  defp paused_did?(id, opts, besides) do
+    did = opts[:expected_did]
+
+    is_binary(did) and
+      Enum.any?(Store.accounts(), fn {other, record} ->
+        other != id and record.did == did and record.disabled and other not in besides
+      end)
+  end
+
   # An account that a reconnect or reload disconnected to replace it, and
   # couldn't start, is as it was before: not paused, so a later reload starts
   # it (#661). One whose old runtime couldn't be stopped stays disconnected,
@@ -791,6 +811,7 @@ defmodule AtMcp.Accounts do
   defp restore(state, op) do
     for id <- op.unpaused,
         Map.has_key?(state.configs, id),
+        not paused_did?(id, state.configs[id], op.unpaused),
         match?(%{disabled: true}, Store.accounts()[id]),
         is_nil(AtMcp.Identity.whereis(id)) do
       :ok = Store.account({:unpause, id})

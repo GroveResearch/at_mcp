@@ -488,6 +488,70 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(id)
   end
 
+  # The new name's own record says nothing of the DID before it signs in.
+  test "an account paused under one name isn't started under another, however many reloads; reconnect starts it",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    old = b["id"]
+    id = prefix <> "c"
+    renamed = %{b | "id" => id}
+    assert :ok = Accounts.disconnect(old)
+
+    # "wait" would hold its sign-in while the next reload runs: none is sent.
+    for password <- ["wait", "working", "fixture"] do
+      write(file, [a, %{renamed | "password" => password}])
+      assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+      refute_received {:pds_login, _, _}
+      refute Identity.whereis(id)
+      assert Store.accounts()[old].disabled
+      assert Store.accounts()[id].disabled
+    end
+
+    assert {:ok, %{accounts: [], not_running: [%{id: ^id, status: "disconnected"}]}} =
+             Accounts.reload()
+
+    assert {:ok, _} = Accounts.reconnect(id)
+    assert Store.ready(id) == :ok
+    refute Store.accounts()[old].disabled
+  end
+
+  test "pausing the old name while a reload starts the new one keeps the account paused",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    old = b["id"]
+    id = prefix <> "c"
+    renamed = %{b | "id" => id}
+
+    # Three reloads at once, the pause between the first two.
+    write(file, [a, %{renamed | "password" => "wait"}])
+    first = Task.async(&Accounts.reload/0)
+    assert_receive {:pds_login, pds, _}, 2_000
+    assert :ok = Accounts.disconnect(old)
+
+    write(file, [a, Map.merge(renamed, %{"password" => "wait", "handle" => id})])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    write(file, [a, %{renamed | "password" => "working"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    send(pds, :release_login)
+    Task.await(first)
+
+    refute Identity.whereis(id)
+    assert Store.accounts()[old].disabled
+    assert Store.accounts()[id].disabled
+  end
+
+  test "a refused reconnect of a new name leaves it disconnected while its DID is",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    id = prefix <> "c"
+    # Refused before its record names the DID; the old name, removed, stays
+    # disconnected.
+    write(file, [a, %{b | "id" => id, "password" => "bad"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+    assert Store.accounts()[id] == %{did: nil, disabled: false}
+    assert Store.accounts()[b["id"]].disabled
+
+    assert {:error, {:authentication_failed, _}} = Accounts.reconnect(id)
+    assert Store.accounts()[id].disabled
+  end
+
   test "a reload that takes over from one still running starts the account it was replacing",
        %{config_file: file, rows: [a, b]} do
     id = a["id"]

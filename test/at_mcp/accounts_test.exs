@@ -31,6 +31,10 @@ defmodule AtMcp.AccountsTest do
     def login(_), do: {:error, :fixture_rejected}
   end
 
+  defmodule RefuseLogin do
+    def login(_), do: {:error, AtMcp.Effects.Failure.new(:auth_refused, status: 401)}
+  end
+
   # A write that reports its arrival and waits, which is what a write whose
   # service has not answered looks like from AtMcp's side.
   defmodule SlowWrite do
@@ -181,6 +185,25 @@ defmodule AtMcp.AccountsTest do
     assert :ok = Accounts.disconnect(blank)
     assert Store.accounts()[blank] == %{did: nil, disabled: true}
     assert {:error, {:authentication_failed, :not_connected}} = Accounts.reconnect(blank)
+  end
+
+  # An embedding host can run one DID under two names: a reconnect of one
+  # stops both, and neither was paused.
+  test "after a refused reconnect the account's other name runs again, and neither is paused" do
+    [id, other] = [unique(), unique()]
+    did = "did:plc:#{id}"
+    for name <- [id, other], do: start!(name, did)
+
+    refused = [backend: RefuseLogin, backend_state: nil, expected_did: did]
+    assert {:error, _} = Identities.start_identity(Keyword.merge(opts(id, did), refused))
+
+    assert {:ok, _} =
+             Identities.start_identity(Keyword.put(opts(other, did), :expected_did, did))
+
+    assert {:error, {:authentication_failed, _}} = Accounts.reconnect(id)
+    for name <- [id, other], do: refute(Store.accounts()[name].disabled)
+    assert eventually(fn -> Store.ready(other) == :ok end, 300)
+    refute AtMcp.Identity.whereis(id)
   end
 
   test "a write waiting behind another cannot pass an acknowledged disconnect" do
