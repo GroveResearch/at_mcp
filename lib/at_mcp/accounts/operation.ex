@@ -224,7 +224,7 @@ defmodule AtMcp.Accounts.Operation do
   end
 
   defp bind(ctx, id, did, reconnect?) do
-    previous = Store.accounts()[id].did
+    previous = get_in(Store.accounts(), [id, :did])
 
     if reconnect? and is_binary(previous) and previous != did,
       do: {:error, :account_identity_changed},

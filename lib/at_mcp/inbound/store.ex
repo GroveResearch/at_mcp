@@ -606,12 +606,25 @@ defmodule AtMcp.Inbound.Store do
   end
 
   # Without a record an account can't start, as when disconnected; a new
-  # registration of its name begins anew.
+  # registration of its name begins anew. Looked at again here: an account
+  # that signed in since the reload chose it has run, and stays as it is,
+  # disconnected. It is disabled either way: the reload that removes an
+  # account disconnects it first.
   defp account_action({:forget, id}, state) do
-    state = commit(state, %{state.data | accounts: Map.delete(state.data.accounts, id)})
+    case state.data.accounts[id] do
+      %{did: nil} ->
+        state = commit(state, %{state.data | accounts: Map.delete(state.data.accounts, id)})
 
-    {:ok,
-     %{state | ready: Map.delete(state.ready, id), starting: MapSet.delete(state.starting, id)}}
+        {:ok,
+         %{
+           state
+           | ready: Map.delete(state.ready, id),
+             starting: MapSet.delete(state.starting, id)
+         }}
+
+      _ ->
+        {:ok, state}
+    end
   end
 
   defp account_action({:starting, id, value}, state) do
@@ -652,6 +665,12 @@ defmodule AtMcp.Inbound.Store do
 
     {result, state}
   end
+
+  # A late sign-in of an account forgotten meanwhile: refused, as for one
+  # disconnected.
+  defp account_action({:bind, id, _did}, state)
+       when not is_map_key(state.data.accounts, id),
+       do: {{:error, :account_disconnected}, state}
 
   defp account_action({:bind, id, did}, state) do
     record = Map.fetch!(state.data.accounts, id)

@@ -872,11 +872,16 @@ defmodule AtMcp.Accounts do
   defp command_ids({:account, {:bind, id, did}}), do: aliases(id, did)
 
   defp command_ids({:account, {:enable, ids, _}}),
-    do: Enum.flat_map(ids, &aliases(&1, Store.accounts()[&1].did))
+    do: Enum.flat_map(ids, &aliases(&1, bound_did(&1)))
 
-  defp command_ids({:account, {:disconnect, id}}), do: aliases(id, Store.accounts()[id].did)
+  defp command_ids({:account, {:disconnect, id}}), do: aliases(id, bound_did(id))
+
   defp command_ids({:account, {:starting, id, _}}), do: [id]
   defp command_ids({:account, {:forget, id}}), do: [id]
+
+  # Read before the operation is known to be current, so its account may have
+  # been forgotten.
+  defp bound_did(id), do: get_in(Store.accounts(), [id, :did])
 
   defp aliases(id, did),
     do:
