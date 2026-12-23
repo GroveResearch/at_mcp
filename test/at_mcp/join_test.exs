@@ -509,6 +509,9 @@ defmodule AtMcp.JoinTest do
 
     assert m =~ "It has no principal"
     refute m =~ "endorsed"
+    # Nobody may be able to approve a new key for it (#619).
+    assert m =~ "Keep a copy of its key file, #{AtMcp.Spaces.key_path(@agent)},"
+    assert m =~ "Anyone who has the copy can act as the agent"
 
     assert {:ok, %{status: "waiting", message: m, next: next}} =
              resume.({:ok, %{"status" => "pendingApproval"}})
@@ -1015,6 +1018,7 @@ defmodule AtMcp.JoinTest do
              )
 
     assert message =~ "In: its principal has endorsed @scout.example"
+    refute message =~ "Keep a copy"
 
     # Named, but not endorsed, or not readable now: in, and never said to be
     # endorsed.
@@ -1033,6 +1037,7 @@ defmodule AtMcp.JoinTest do
 
       assert unpaired =~ "In: @scout.example may act"
       assert unpaired =~ words
+      assert unpaired =~ "Keep a copy of its key file, #{AtMcp.Spaces.key_path(@agent)},"
       refute unpaired =~ "In: its principal has endorsed"
     end
 
