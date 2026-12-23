@@ -4628,7 +4628,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. A new agent whose join waits for you is let in only with its key_code. Refused for an agent whose identity names someone else. Deleting the record withdraws it. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. A new agent whose join waits for you is let in only with its key_code. Refused for an agent whose identity names someone else. withdraw_endorsement takes it back. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{

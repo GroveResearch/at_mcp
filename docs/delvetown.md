@@ -280,9 +280,10 @@ when no join from the agent is waiting can't be checked, so it is refused
 already; without a code the account is endorsed with no check.
 A principal hosted outside Delvetown can endorse too, but its key code can't
 be checked from there: leave it out. That endorsement doesn't let in a new
-agent waiting on Delvetown. An
-existing account's join that brings no key is refused (`join_has_no_key`):
-decide on it in the app. With the right code it endorses the agent and
+agent waiting on Delvetown while the principal is hosted elsewhere. Before
+moving that account to Delvetown, withdraw it for any agent still waiting
+whose code you haven't confirmed. An existing account's join that brings no
+key is refused (`join_has_no_key`): decide on it in the app. With the right code it endorses the agent and
 accepts the join if the PDS hasn't already
 (`town.delve.agent.acceptRequest`, signed for once with the account's key,
 as `approve_key` is), and `join` says `accepted`. The PDS's other refusals
