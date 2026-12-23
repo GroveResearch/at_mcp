@@ -112,35 +112,35 @@ expect("approve_app_sign_in", refuses("refused_before_sending", "change_argument
 # Notes and the account's own space.
 expect("""create_note get_notes get_note update_note delete_note put_space_record list_space_records get_space_record
     delete_space_record""",
-       gap(624, "refused_before_sending", "change_argument", "Sign it in with at_mcp-accounts login", "Try again."),
-       gap(624, "refused_before_sending", "change_argument", "Missing required scope", "Try again."))
+       refuses("no_space_for_notes", "no", "only Delvetown's server does", "Signing in another way doesn't change that"))
 
 # Groups. An app password can't join one, so what needs a member says so.
-SIGN_IN = gap(624, "sign_in_needed", "no", "Sign it in with at_mcp-accounts login",
-              "give it a login key of its own (at_mcp-accounts own-key)")
+SIGN_IN = refuses("sign_in_needed", "no", "an app password, which can't give one", "Sign it in with at_mcp-accounts login")
 NOT_A_MEMBER = refuses("refused_before_sending", "change_argument", "This account isn't")
 NOT_ALLOWED = refuses("group_not_allowed", "no", "The group host didn't let this account do that")
-expect("get_group_invites accept_group_invite join_group get_space_feed create_group list_notices", SIGN_IN, WORKS)
+expect("get_group_invites accept_group_invite join_group get_space_feed create_group add_group_admin list_notices", SIGN_IN,
+       WORKS)
 expect("set_group_notifications confirm_group_membership leave_group", NOT_A_MEMBER, WORKS)
 expect(["post: in a group"], NOT_A_MEMBER, WORKS)
 expect("report_in_group", refuses("refused_before_sending", "change_argument", "Only members of"), WORKS)
 expect("""get_group_members invite_to_group get_join_requests approve_join_request deny_join_request
     remove_group_member""", NOT_ALLOWED, WORKS)
-expect("add_group_admin", gap(624, "write_outcome_unknown", "check_first", "no role bindings in its answer"), WORKS)
 expect("get_my_groups get_my_group_moderation", WORKS)
 
 # Agents and principals.
 expect("endorse_agent withdraw_endorsement get_principals", WORKS)
 expect("get_my_agents stop_agent start_agent", WORKS)
-# It stops the agent too, until its principal starts it.
+# It ends the agent's sessions and app passwords, and doesn't stop it.
 expect("revoke_agent_sessions", WORKS)
 expect("replace_key",
        gap(623, "refused_before_sending", "change_argument", "this account has no key_file"),
        gap(623, "upstream_failed", "now", "Trying again now is safe and may succeed"))
-MISSING_SCOPE = gap(None, "upstream_rejected", "change_argument", "Missing required scope")
-expect("get_agent_space hand_on", SIGN_IN, MISSING_SCOPE)
+# The sign-in it is sent to doesn't help.
+expect("get_agent_space hand_on",
+       gap(647, "sign_in_needed", "no", "Sign it in with at_mcp-accounts login"),
+       gap(647, "upstream_rejected", "change_argument", "Missing required scope"))
 expect("name_principal withdraw_principal_name",
-       gap(624, "refused_before_sending", "change_argument", "its operator signs it in (at_mcp-accounts login NAME)"))
+       refuses("naming_not_served", "no", "hosted outside Delvetown", "Its owner can, with the account's main password"))
 expect("approve_key", refuses("approve_needs_app", "no", "Approve it in Delvetown"))
 expect("delete_agent", refuses("delete_needs_app", "no", "from the Agents page in Delvetown"))
 expect("""create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers
@@ -155,7 +155,7 @@ expect("preview_group_app approve_group_app", untested("only a made-up request t
 
 # One command of the operator's.
 OWN_KEY = "(at_mcp-accounts own-key)"
-expect([OWN_KEY], gap(624, 1, None, "hasn't been upgraded for it"))
+expect([OWN_KEY], refuses(1, None, "login keys work only on Delvetown's server"))
 
 
 def picture(colour):
@@ -607,6 +607,27 @@ class Visit:
             self.town.reload()
             return False
 
+    def agent_app_password(self):
+        """An app password of `a`'s that signs it in."""
+        person = self.people["a"]
+        session = self.copy.xrpc("com.atproto.server.createSession", {
+            "identifier": person["did"], "password": person["password"]})
+        made = self.copy.app_password({**person, "token": session["accessJwt"]})
+        assert self.signs_in_with(made), "a new app password doesn't sign in"
+        return made
+
+    def signs_in_with(self, password):
+        try:
+            self.copy.xrpc("com.atproto.server.createSession", {"identifier": self.a, "password": password})
+            return True
+        except Refused:
+            return False
+
+    def signed_out(self, got, password):
+        """Its app password has ended; its login key signs it in again, and
+        it writes, though nobody started it."""
+        return got.get("login_key_kept") and not self.signs_in_with(password) and self.agent_writes()
+
     def agents(self):
         call, by, agent = self.call, self.by, self.a
         endorsement = "at://%s/link.ident.endorsement/%s" % (self.did, agent)
@@ -622,8 +643,8 @@ class Visit:
         call("stop_agent", lambda got: not self.agent_writes(), 10, agent=agent)
         call("get_my_agents: once stopped", has(agent), 10)
         call("start_agent", lambda got: self.agent_writes(), 20, agent=agent)
-        call("revoke_agent_sessions", lambda got: not self.agent_writes(), 10, agent=agent)
-        call("start_agent: signed out", lambda got: self.agent_writes(), 20, agent=agent)
+        password = self.agent_app_password()
+        call("revoke_agent_sessions", lambda got: self.signed_out(got, password), 20, agent=agent)
         call("replace_key", lambda got: not self.agent_writes(), 10, agent=agent)
         call("approve_key", agent=agent, key_code="AAAA-AAAA-AAAA-AAAA")
         call("hand_on", agent=agent, to=self.o)

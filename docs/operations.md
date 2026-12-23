@@ -203,6 +203,7 @@ saves the account under the local name given, `alice` here. What you type
 doesn't show; Backspace and Ctrl-U correct it, and Ctrl-C before Enter stops
 without saving anything. Type it after the prompt appears: anything typed before
 it is thrown away. `update` and `own-key` ask in the same way.
+Over SSH, use `ssh -t`: without it there is no terminal to hide what you type.
 
 After Enter, Ctrl-C may come too late: the command may already have saved the
 account, or, with `own-key`, the server may already have added the key.
