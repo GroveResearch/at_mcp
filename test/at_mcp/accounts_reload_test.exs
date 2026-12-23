@@ -239,6 +239,57 @@ defmodule AtMcp.AccountsReloadTest do
     assert Identity.whereis(a["id"]) == a_pid
   end
 
+  # A cancelled join (setup NAME --cancel) removes an agent that never signed
+  # in; the next agent under its name is another account (#652).
+  test "an account removed before it ever signed in leaves its name free for another",
+       %{config_file: file, rows: [a, b], prefix: prefix, service: service} do
+    :persistent_term.put({__MODULE__, :refuse_later}, true)
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :refuse_later}) end)
+    waiting = row(prefix <> "c", service) |> Map.put("password", "later")
+    id = waiting["id"]
+    write(file, [a, b, waiting])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+
+    write(file, [a, b])
+    assert {:ok, %{removed: [^id]}} = Accounts.reload()
+    refute Map.has_key?(Store.accounts(), id)
+    assert AtMcp.Accounts.Unavailable.get(id) == nil
+
+    other = %{waiting | "handle" => id <> "x", "did" => "did:plc:" <> id <> "x"}
+    write(file, [a, b, %{other | "password" => "fixture"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
+    assert Store.ready(id) == :ok
+    assert Store.accounts()[id] == %{did: other["did"], disabled: false}
+  end
+
+  test "an account its operator paused before it signed in stays paused when saved again",
+       %{config_file: file, rows: [a, b], prefix: prefix, service: service} do
+    :persistent_term.put({__MODULE__, :refuse_later}, true)
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :refuse_later}) end)
+    waiting = row(prefix <> "c", service) |> Map.put("password", "later")
+    id = waiting["id"]
+    write(file, [a, b, waiting])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+    assert :ok = Accounts.disconnect(id)
+
+    write(file, [a, b])
+    assert {:ok, %{removed: [^id]}} = Accounts.reload()
+    assert Store.accounts()[id].disabled
+
+    write(file, [a, b, %{waiting | "password" => "fixture"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    refute Identity.whereis(id)
+  end
+
+  test "a reload names the unchanged accounts that don't run", %{rows: [a, b]} do
+    assert {:ok, %{accounts: [], not_running: []}} = Accounts.reload()
+    assert :ok = Accounts.disconnect(b["id"])
+
+    assert {:ok, %{accounts: [], unchanged: unchanged, not_running: idle}} = Accounts.reload()
+    assert Enum.sort(unchanged) == Enum.sort([a["id"], b["id"]])
+    assert idle == [%{id: b["id"], status: "disconnected"}]
+  end
+
   test "a reload reads the accounts file once", %{config_file: file, rows: [a, b]} do
     write(file, [
       Map.put(a, "rotation_key", "did:key:zQ3shYaZhQnzB1vfSe2N7ww848jpAxCuEspvES9evSqDKiz4j"),

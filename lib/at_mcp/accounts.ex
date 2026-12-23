@@ -444,6 +444,15 @@ defmodule AtMcp.Accounts do
               id in refused,
             do: id
 
+      # Removed before it ever signed in (an agent whose join was cancelled),
+      # and not paused by its operator: forgotten, so another account under
+      # its name starts (#652). One that has run keeps its record, and stays
+      # disconnected if it is saved again.
+      forget =
+        for id <- removed,
+            match?(%{did: nil, disabled: false}, Store.accounts()[id]),
+            do: id
+
       previously_disconnected = Map.new(changed, &{&1, already_disconnected?(&1)})
       # A refused account isn't running: nothing of it is stopped, and it is
       # never marked disconnected, so it is started as a fresh start (and,
@@ -485,6 +494,7 @@ defmodule AtMcp.Accounts do
         configs: configs,
         changed: changed,
         removed: removed,
+        forget: forget,
         stop: stop_ids,
         previously_disconnected: previously_disconnected,
         changed_fields: fields,
@@ -866,6 +876,7 @@ defmodule AtMcp.Accounts do
 
   defp command_ids({:account, {:disconnect, id}}), do: aliases(id, Store.accounts()[id].did)
   defp command_ids({:account, {:starting, id, _}}), do: [id]
+  defp command_ids({:account, {:forget, id}}), do: [id]
 
   defp aliases(id, did),
     do:

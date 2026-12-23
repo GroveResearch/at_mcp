@@ -605,6 +605,15 @@ defmodule AtMcp.Inbound.Store do
     {:ok, commit(state, %{state.data | accounts: accounts})}
   end
 
+  # Without a record an account can't start, as when disconnected; a new
+  # registration of its name begins anew.
+  defp account_action({:forget, id}, state) do
+    state = commit(state, %{state.data | accounts: Map.delete(state.data.accounts, id)})
+
+    {:ok,
+     %{state | ready: Map.delete(state.ready, id), starting: MapSet.delete(state.starting, id)}}
+  end
+
   defp account_action({:starting, id, value}, state) do
     starting =
       if value, do: MapSet.put(state.starting, id), else: MapSet.delete(state.starting, id)

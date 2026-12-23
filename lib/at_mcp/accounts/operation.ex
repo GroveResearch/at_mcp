@@ -73,6 +73,11 @@ defmodule AtMcp.Accounts.Operation do
         if is_nil(AtMcp.Identity.whereis(id)), do: failed, else: MapSet.put(failed, id)
       end)
 
+    for id <- plan.forget, not MapSet.member?(stop_failed, id) do
+      :ok = account(ctx, {:forget, id})
+      AtMcp.Accounts.Unavailable.clear(id)
+    end
+
     results =
       Enum.map(Enum.sort(plan.changed), fn id ->
         result =
@@ -104,8 +109,25 @@ defmodule AtMcp.Accounts.Operation do
        removed: Enum.sort(plan.removed),
        changed_fields: plan.changed_fields,
        unchanged: plan.unchanged,
+       # Nothing to apply for these, and they don't run: unchanged alone
+       # would read as running (#652).
+       not_running: not_running(Map.keys(plan.configs) -- plan.changed),
        dids: Map.get(plan, :dids, %{})
      }}
+  end
+
+  defp not_running(ids) do
+    for id <- Enum.sort(ids), Store.ready(id) != :ok do
+      if disconnected?(id),
+        do: %{id: id, status: "disconnected"},
+        else:
+          Map.merge(
+            %{id: id, status: "unavailable"},
+            # Being started: no reason yet.
+            AtMcp.Accounts.Unavailable.get(id) ||
+              %{reason: "starting", retried: true, message: "It is starting."}
+          )
+    end
   end
 
   defp reconnect_group(ctx, id, opts, configs) do
