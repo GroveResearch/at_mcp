@@ -11082,7 +11082,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :key_code_not_checked,
            message:
-             "This call wrote nothing: the key code you gave for #{agent} can't be checked from this account, whose server isn't Delvetown's, so whether a join from it waits on Delvetown isn't known here. endorse_agent without key_code writes the endorsement, with no check of who holds the account's key. That endorsement doesn't let in a new agent waiting on Delvetown."
+             "This call wrote nothing: the key code you gave for #{agent} can't be checked from this account, whose server isn't Delvetown's, so whether a join from it waits on Delvetown isn't known here. endorse_agent without key_code writes the endorsement, with no check of who holds the account's key. That endorsement doesn't let in a new agent waiting on Delvetown while this account is hosted elsewhere."
          )}
 
       "not_endorsed" ->
@@ -11571,7 +11571,7 @@ defmodule AtMcp.Spaces do
      Map.merge(written, %{
        join: "unknown",
        next:
-         "Endorsed. This account's server isn't Delvetown's, so whether #{written.agent} is a new agent waiting on Delvetown isn't known here; if it is, this endorsement doesn't let it in." <>
+         "Endorsed. This account's server isn't Delvetown's, so whether #{written.agent} is a new agent waiting on Delvetown isn't known here; if it is, this endorsement doesn't let it in while this account is hosted elsewhere." <>
            code
      })}
   end

@@ -12602,7 +12602,10 @@ defmodule AtMcp.SpacesSessionTest do
 
         assert {{:ok, %{join: "unknown", next: next}}, [put]} = endorse.([agent])
         assert put =~ "putRecord"
-        assert next =~ "Endorsed." and next =~ "this endorsement doesn't let it in"
+        assert next =~ "Endorsed."
+
+        assert next =~
+                 "this endorsement doesn't let it in while this account is hosted elsewhere"
 
         # The right code or a wrong one: neither can be told from here.
         for code <- [right, "AAAA-BBBB"] do
@@ -12610,7 +12613,10 @@ defmodule AtMcp.SpacesSessionTest do
                    endorse.([agent, code])
 
           assert f.message =~ "can't be checked from this account"
-          assert f.message =~ "doesn't let in a new agent waiting on Delvetown"
+
+          assert f.message =~
+                   "doesn't let in a new agent waiting on Delvetown while this account is hosted elsewhere"
+
           refute f.message =~ "no join"
           assert %{code: "key_code_not_checked", retry: "no"} = said.(f)
         end
