@@ -605,6 +605,14 @@ defmodule AtMcp.Inbound.Store do
     {:ok, commit(state, %{state.data | accounts: accounts})}
   end
 
+  # Not disconnected, and not ready: it may be started again.
+  defp account_action({:unpause, id}, state) when is_map_key(state.data.accounts, id) do
+    accounts = Map.update!(state.data.accounts, id, &%{&1 | disabled: false})
+    {:ok, commit(state, %{state.data | accounts: accounts})}
+  end
+
+  defp account_action({:unpause, _id}, state), do: {:ok, state}
+
   # Without a record an account can't start, as when disconnected; a new
   # registration of its name begins anew. Looked at again here: an account
   # that signed in since the reload chose it has run, and stays as it is,

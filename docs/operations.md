@@ -956,7 +956,9 @@ at_mcp-accounts reconnect alice
 `disconnect` stops the account's tool calls, notification collection and
 delivery. at_mcp saves the paused state, so the account stays paused across
 restarts. Notifications already collected stay queued. `reconnect` logs in
-again and resumes. If the login fails, the account stays paused.
+again and resumes. If the login fails, a paused account stays paused. One
+that wasn't paused isn't running either, but `reload` starts it once its saved
+login works.
 Notifications arriving during the pause may be missed.
 
 ### Give an account its own write limit

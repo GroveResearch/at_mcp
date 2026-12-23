@@ -281,6 +281,32 @@ defmodule AtMcp.AccountsReloadTest do
     refute Identity.whereis(id)
   end
 
+  # The reload chooses what to forget, then stops the removed accounts, and
+  # forgets last: held here in between, on stopping the running account.
+  test "an account its operator pauses while a reload removes it isn't forgotten",
+       %{config_file: file, rows: [a, b], prefix: prefix, service: service} do
+    :persistent_term.put({__MODULE__, :refuse_later}, true)
+    on_exit(fn -> :persistent_term.erase({__MODULE__, :refuse_later}) end)
+    waiting = row(prefix <> "c", service) |> Map.put("password", "later")
+    id = waiting["id"]
+    write(file, [a, b, waiting])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+
+    :ok = :sys.suspend(AtMcp.Identities)
+    write(file, [b])
+    reload = Task.async(&Accounts.reload/0)
+    assert eventually(fn -> Store.accounts()[id].disabled end)
+    pause = Task.async(fn -> Accounts.disconnect(id) end)
+    assert {:error, :account_runtime_unavailable} = Task.await(reload)
+    :ok = :sys.resume(AtMcp.Identities)
+    assert :ok = Task.await(pause)
+    assert %{disabled: true} = Store.accounts()[id]
+
+    write(file, [b, %{waiting | "password" => "fixture"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    refute Identity.whereis(id)
+  end
+
   test "a reload names the unchanged accounts that don't run", %{rows: [a, b]} do
     assert {:ok, %{accounts: [], not_running: []}} = Accounts.reload()
     assert :ok = Accounts.disconnect(b["id"])
@@ -325,7 +351,9 @@ defmodule AtMcp.AccountsReloadTest do
     assert {:ok, _} = Accounts.reload()
     # An account with a key signs in with it, not its app password, and
     # there's no Spaces helper here to do that: what reload decides is read
-    # from its answer, not from a running owner.
+    # from its answer, not from a running owner. Paused, since a refused
+    # start is tried again at every reload.
+    assert :ok = Accounts.disconnect(a["id"])
     b_pid = Identity.whereis(b["id"])
     assert is_pid(b_pid)
 
@@ -375,6 +403,69 @@ defmodule AtMcp.AccountsReloadTest do
     assert Identity.whereis(b["id"]) == b_pid
     assert {:ok, rows} = Accounts.status()
     assert Enum.find(rows, &(&1.id == a["id"])).configured
+  end
+
+  # #661: a reconnect and a reload disconnect a running account to replace it.
+  test "after a failed reconnect or reload, a working password and a reload start the account",
+       %{config_file: file, rows: [a, b]} do
+    id = a["id"]
+    bad = Map.put(a, "password", "bad")
+
+    # Refused at a reload, and at a reconnect of what that left.
+    write(file, [bad, b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+    refute Store.accounts()[id].disabled
+    assert {:error, {:authentication_failed, _}} = Accounts.reconnect(id)
+    refute Store.accounts()[id].disabled
+    refute Identity.whereis(id)
+    assert {:error, _} = Store.ready(id)
+
+    write(file, [Map.put(a, "password", "working"), b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
+    assert Store.ready(id) == :ok
+  end
+
+  test "an account its operator paused stays paused through a failed reconnect and a reload",
+       %{config_file: file, rows: [a, b]} do
+    id = a["id"]
+    assert :ok = Accounts.disconnect(id)
+    write(file, [Map.put(a, "password", "bad"), b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    assert {:error, {:authentication_failed, _}} = Accounts.reconnect(id)
+    assert Store.accounts()[id].disabled
+
+    write(file, [Map.put(a, "password", "working"), b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    refute Identity.whereis(id)
+  end
+
+  test "an account its operator pauses while a reload replaces it stays paused",
+       %{config_file: file, rows: [a, b]} do
+    id = a["id"]
+    write(file, [Map.put(a, "password", "wait"), b])
+    reload = Task.async(&Accounts.reload/0)
+    assert_receive {:pds_login, pds, _}, 2_000
+    assert :ok = Accounts.disconnect(id)
+    send(pds, :release_login)
+    assert {:error, :account_runtime_unavailable} = Task.await(reload)
+
+    write(file, [Map.put(a, "password", "working"), b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    refute Identity.whereis(id)
+  end
+
+  test "a reload that takes over from one still running starts the account it was replacing",
+       %{config_file: file, rows: [a, b]} do
+    id = a["id"]
+    write(file, [Map.put(a, "password", "wait"), b])
+    first = Task.async(&Accounts.reload/0)
+    assert_receive {:pds_login, pds, _}, 2_000
+
+    write(file, [Map.put(a, "password", "working"), b])
+    assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
+    send(pds, :release_login)
+    assert {:error, :account_runtime_unavailable} = Task.await(first)
+    assert Store.ready(id) == :ok
   end
 
   test "a live owner that cannot be stopped stays disconnected and is never reused", %{
