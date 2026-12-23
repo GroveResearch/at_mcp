@@ -11110,14 +11110,21 @@ defmodule AtMcp.Spaces do
 
   # A join refused here may still be let in by an endorsement this account
   # wrote earlier, which counts at the PDS all the same: looked for, and said
-  # as found, as not known, or not at all where there is none.
+  # as found, as not known, or not at all where there is none. "Not endorsed"
+  # also covers a record that is there and doesn't prove itself, so silence
+  # takes this account's own repository saying that there is no record.
   defp with_earlier_endorsement(f, session, agent) do
+    found =
+      with "not_endorsed" <- endorsement(session, Session.did(session), agent),
+           {:ok, nil} <- own_endorsement_cid(session, agent),
+           do: :none
+
     earlier =
-      case endorsement(session, Session.did(session), agent) do
+      case found do
         "confirmed" ->
           " But this account has endorsed #{agent} already, and that endorsement still counts: it can let the agent in with no key code checked. withdraw_endorsement takes it back; do that unless you are sure of the agent."
 
-        "not_endorsed" ->
+        :none ->
           ""
 
         _unread ->
@@ -11428,13 +11435,24 @@ defmodule AtMcp.Spaces do
   end
 
   # A waiting agent isn't turned away by the withdrawal: its join stays open
-  # until it lapses, and its key code still lets it in.
+  # until it lapses, and its key code still lets it in. It may also wait for
+  # another account, which the status doesn't say. One its PDS let in between
+  # the check and the withdrawal names this account now, and may act.
   defp still_waits(_session, %{named: true}), do: ""
 
   defp still_waits(session, %{agent: agent}) do
     case join_status(session, agent) do
       {:ok, "pendingApproval"} ->
-        " Its join still waits for you: endorse_agent with the right key_code still lets it in. If you do nothing, the join lapses 7 days after it was made."
+        " It is still waiting to join. If it waits for you, endorse_agent with the right key_code still lets it in; a join with no login key is decided on your Agents page in Delvetown. If nobody lets it in, the join lapses after 7 days."
+
+      {:ok, "active"} ->
+        case answering_for(session, agent, Session.did(session)) do
+          {:ok, true, _others} ->
+            " But its PDS let it in meanwhile, on that endorsement: its identity names this account now, and it can act. Without your endorsement you can't stop it. If it shouldn't run, call endorse_agent again, then stop_agent."
+
+          _ ->
+            ""
+        end
 
       _ ->
         ""
@@ -11877,18 +11895,26 @@ defmodule AtMcp.Spaces do
             message: "Endorsed, but not let in: " <> message <> tail
         }
 
-      # at_mcp's own refusal, before acceptRequest was sent (this account has
-      # no login key to sign it with, say). The endorsement was written, so
-      # it has a code of its own, never "refused before sending".
+      # Refused before acceptRequest was sent: no login key to sign it with,
+      # or one its PDS refuses. The endorsement was written, so it has a code
+      # of its own, never "refused before sending", nor a stop's, whose
+      # answer says that nothing was applied.
+      nil when is_nil(f.status) and f.kind in [:refused, :auth_refused] ->
+        %{
+          f
+          | kind: :refused,
+            detail: :endorsed_not_let_in,
+            message:
+              "Endorsed, but not let in: " <>
+                (f.message || "it couldn't be asked of the agent's PDS.") <>
+                " Your endorsement is kept, and the agent's PDS may still let it in on that alone; withdraw_endorsement takes it back." <>
+                tail
+        }
+
       nil ->
         %{
           f
-          | detail:
-              if(is_nil(f.status) and is_atom(f.detail),
-                do: :endorsed_not_let_in,
-                else: f.detail
-              ),
-            message:
+          | message:
               "Endorsed, but not let in: " <>
                 (f.message || "the agent's PDS refused it.") <> kept <> tail
         }

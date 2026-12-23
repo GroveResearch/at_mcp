@@ -387,6 +387,11 @@ defmodule AtMcp.SpacesSessionTest do
                   {:record_deleted, Map.new(body || %{}, fn {k, v} -> {to_string(k), v} end)}
                 )
 
+                # The PDS let the agent in just before, where a test says so.
+                with %{} = named <-
+                       Application.get_env(:at_mcp, :spaces_session_test_agent_of_at_delete),
+                     do: Application.put_env(:at_mcp, :spaces_session_test_agent_of, named)
+
                 %{}
 
               String.contains?(url, "com.atproto.repo.putRecord") ->
@@ -12422,7 +12427,8 @@ defmodule AtMcp.SpacesSessionTest do
               :spaces_session_test_doc_pds,
               :spaces_session_test_agent_of,
               :spaces_session_test_join_status,
-              :spaces_session_test_join_status_after_put
+              :spaces_session_test_join_status_after_put,
+              :spaces_session_test_own_endorsement
             ],
             do: Application.delete_env(:at_mcp, k)
       end)
@@ -12473,6 +12479,17 @@ defmodule AtMcp.SpacesSessionTest do
         write_fixture(ctx, %{verify: %{me => %{found: false}}})
         {%{message: m}, _} = refused.(with_key, args)
         refute m =~ "endorsed" or m =~ "withdraw_endorsement"
+
+        # A record that is there but doesn't prove itself, or can't be read,
+        # is never passed over in silence.
+        for there <- ["bafyunproven", :down] do
+          Application.put_env(:at_mcp, :spaces_session_test_own_endorsement, there)
+          {%{message: m}, _} = refused.(with_key, args)
+          assert m =~ "Whether this account endorsed it earlier couldn't be read now"
+          assert m =~ "withdraw_endorsement takes it back"
+        end
+
+        Application.delete_env(:at_mcp, :spaces_session_test_own_endorsement)
       end
 
       write_fixture(ctx, %{verify: %{me => nil}})
@@ -12690,10 +12707,30 @@ defmodule AtMcp.SpacesSessionTest do
                AtMcp.Spaces.endorse_agent(session, agent, code)
 
       assert f.message =~ "Endorsed, but not let in" and f.message =~ "login key"
-      assert f.message =~ "Your endorsement is kept"
+      # Kept, so its PDS may let it in with nothing more asked: said.
+      assert f.message =~ "Your endorsement is kept, and the agent's PDS may still let it in"
+      assert f.message =~ "withdraw_endorsement takes it back"
       {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
       assert said.structuredContent.code == "endorsed_not_let_in"
-      refute hd(said.content).text =~ "before sending"
+      text = hd(said.content).text
+      refute text =~ "before sending"
+      assert text =~ "This account can't accept the join from here"
+      assert text =~ "in the Delvetown app, with a Town invite to spend"
+      refute_received {:agent_route, :accept, _}
+
+      # A login key its PDS refuses, after the endorsement was written: the
+      # same, not a stop's answer, which says that nothing was applied.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
+      write_fixture(ctx, %{no_session_dids: [], refused_dids: [me]})
+
+      assert {:error, %AtMcp.Effects.Failure{} = f} =
+               AtMcp.Spaces.endorse_agent(session, agent, code)
+
+      assert %{kind: :refused, detail: :endorsed_not_let_in} = f
+      assert f.message =~ "refused this account's login key"
+      {:ok, said, _} = AtMcp.MCP.Tools.respond({:error, f}, %{})
+      assert said.structuredContent.code == "endorsed_not_let_in"
+      refute hd(said.content).text =~ "Nothing was applied"
       refute_received {:agent_route, :accept, _}
     end
 
@@ -12952,6 +12989,7 @@ defmodule AtMcp.SpacesSessionTest do
               :spaces_session_test_doc_pds,
               :spaces_session_test_agent_of,
               :spaces_session_test_own_endorsement,
+              :spaces_session_test_agent_of_at_delete,
               :spaces_session_test_delete_swap_fails
             ],
             do: Application.delete_env(:at_mcp, k)
@@ -13021,7 +13059,24 @@ defmodule AtMcp.SpacesSessionTest do
       # One whose join waits isn't turned away by it: said so.
       Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
       assert {:ok, %{withdrawn: true, next: next}} = withdraw.([agent, false])
-      assert next =~ "Its join still waits for you" and next =~ "right key_code still lets it in"
+      # Maybe for another account, and maybe with no key: not said as more.
+      assert next =~ "It is still waiting to join. If it waits for you,"
+      assert next =~ "right key_code still lets it in"
+      assert next =~ "a join with no login key is decided on your Agents page"
+
+      # Let in between the check and the withdrawal: said, and what to do.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "active")
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of_at_delete, %{agent => [me]})
+      assert {:ok, %{withdrawn: true, next: next}} = withdraw.([agent, false])
+      assert next =~ "its PDS let it in meanwhile" and next =~ "it can act"
+      assert next =~ "endorse_agent again, then stop_agent"
+
+      # Active, and naming nobody: it wasn't let in on this account's word.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of_at_delete, %{agent => []})
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+      assert {:ok, %{withdrawn: true, next: next}} = withdraw.([agent, false])
+      refute next =~ "let it in"
+      Application.delete_env(:at_mcp, :spaces_session_test_agent_of_at_delete)
       Application.delete_env(:at_mcp, :spaces_session_test_join_status)
 
       # Changed since it was read: not deleted, and said so.
