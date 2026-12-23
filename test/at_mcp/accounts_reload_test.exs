@@ -47,17 +47,27 @@ defmodule AtMcp.AccountsReloadTest do
         conn.body_params["password"] == "later" and
           :persistent_term.get({AtMcp.AccountsReloadTest, :refuse_later}, false)
 
-      if conn.body_params["password"] == "bad" or refused_now? do
-        send_resp(conn, 401, ~s({"error":"AuthenticationRequired"}))
-      else
-        body = %{
-          did: "did:plc:" <> handle,
-          handle: handle,
-          accessJwt: "fixture",
-          refreshJwt: "fixture"
-        }
+      # Every sign-in of these two, for a test that counts them; one may come
+      # after its test has ended.
+      if conn.body_params["password"] in ["bad", "down"] do
+        if test = Process.whereis(AtMcp.AccountsReloadTest), do: send(test, {:signed_in, handle})
+      end
 
-        conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(body))
+      if conn.body_params["password"] == "down" do
+        send_resp(conn, 503, ~s({"error":"UpstreamFailure"}))
+      else
+        if conn.body_params["password"] == "bad" or refused_now? do
+          send_resp(conn, 401, ~s({"error":"AuthenticationRequired"}))
+        else
+          body = %{
+            did: "did:plc:" <> handle,
+            handle: handle,
+            accessJwt: "fixture",
+            refreshJwt: "fixture"
+          }
+
+          conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(body))
+        end
       end
     end
   end
@@ -423,6 +433,30 @@ defmodule AtMcp.AccountsReloadTest do
     write(file, [Map.put(a, "password", "working"), b])
     assert {:ok, %{accounts: [%{id: ^id, status: "ready"}]}} = Accounts.reload()
     assert Store.ready(id) == :ok
+  end
+
+  test "after a reload or reconnect, only a failure that may pass is tried again by itself",
+       %{config_file: file, rows: [a, b]} do
+    id = a["id"]
+    write(file, [Map.put(a, "password", "bad"), b])
+    assert {:ok, %{accounts: [%{id: ^id, retried: false}]}} = Accounts.reload()
+    assert_received {:signed_in, ^id}
+    # The first try again would come after a second.
+    refute_receive {:signed_in, _}, 1_500
+
+    # The same for one refused before, which a reload starts anew.
+    assert {:ok, %{accounts: [%{id: ^id, retried: false}]}} = Accounts.reload()
+    assert_received {:signed_in, ^id}
+    refute_receive {:signed_in, _}, 1_500
+
+    assert {:error, _} = Accounts.reconnect(id)
+    assert_received {:signed_in, ^id}
+    refute_receive {:signed_in, _}, 1_500
+
+    write(file, [Map.put(a, "password", "down"), b])
+    assert {:ok, %{accounts: [%{id: ^id, retried: true}]}} = Accounts.reload()
+    assert_received {:signed_in, ^id}
+    assert_receive {:signed_in, ^id}, 5_000
   end
 
   test "an account its operator paused stays paused through a failed reconnect and a reload",

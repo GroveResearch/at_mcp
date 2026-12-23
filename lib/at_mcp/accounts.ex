@@ -720,9 +720,7 @@ defmodule AtMcp.Accounts do
           Store.ready(id) == :ok ->
             MapSet.delete(pending, id)
 
-          # One nothing refused, stopped with another account of its DID,
-          # starts again too.
-          (retry? or (id in restored and AtMcp.Accounts.Unavailable.get(id) == nil)) and
+          again?(op.command, id, id in restored, retry?) and
               (Map.has_key?(state.configs, id) or is_pid(AtMcp.Identity.whereis(id))) ->
             MapSet.put(pending, id)
 
@@ -760,6 +758,21 @@ defmodule AtMcp.Accounts do
       %{state | boot_waiters: []}
     else
       state
+    end
+  end
+
+  # Whether an account that isn't ready is started again by itself: by its own
+  # failure where the operation is about several accounts (a reload), or was
+  # stopped with another account of its DID. A refused sign-in never is, as
+  # its answer says; one nothing refused is.
+  defp again?({:reload, _}, id, _restored?, _retry?), do: retried?(id)
+  defp again?(_command, id, true, _retry?), do: retried?(id)
+  defp again?(_command, _id, false, retry?), do: retry?
+
+  defp retried?(id) do
+    case AtMcp.Accounts.Unavailable.get(id) do
+      %{retried: retried?} -> retried?
+      nil -> true
     end
   end
 
