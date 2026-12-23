@@ -210,7 +210,8 @@ account, or, with `own-key`, the server may already have added the key.
 If the command is killed with `kill -9`, nothing can put the terminal back, and a
 half-typed password can reach your shell. Press Ctrl-U before you press Enter:
 that clears it. Otherwise the shell runs it as a command. If your typing stays
-invisible, run `stty sane`.
+invisible, run `stty sane`. Then close that terminal window: parts of the
+command may still be waiting in it.
 
 **In 0.6.8 and earlier, the prompt doesn't work.** These three commands print
 "App password (hidden):" and stop at once, without reading anything. Don't type
