@@ -113,7 +113,7 @@ alone, and point your terminal at it:
 test -e ~/at_mcp/at_mcp.env || {
   install -m 600 /dev/null ~/at_mcp/at_mcp.env &&
     echo "RELEASE_COOKIE=$(openssl rand -hex 32)" >> ~/at_mcp/at_mcp.env &&
-    echo "AT_MCP_ACCOUNTS_FILE=$HOME/at_mcp/accounts.json" >> ~/at_mcp/at_mcp.env
+    echo "AT_MCP_ACCOUNTS_FILE=\"$HOME/at_mcp/accounts.json\"" >> ~/at_mcp/at_mcp.env
 }
 export AT_MCP_ENV_FILE="$HOME/at_mcp/at_mcp.env"
 ```
