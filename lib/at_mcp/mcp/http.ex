@@ -201,17 +201,37 @@ defmodule AtMcp.MCP.HTTP do
         case AtMcp.Grants.request(token) do
           {:ok, grant} -> {:ok, grant}
           {:error, :grants_unreadable} -> {:error, 503, %{error: "grants_unreadable"}}
-          {:error, :expired_grant} -> failed(conn, %{error: "grant_expired"})
-          {:error, _} -> failed(conn, %{error: "unknown_grant"})
+          {:error, :expired_grant} -> failed(conn, grant_expired())
+          {:error, _} -> failed(conn, unknown_grant())
         end
 
       [] ->
-        {:error, 401, %{error: "grant_required"}}
+        {:error, 401, no_authorization()}
 
       _ ->
         failed(conn, %{error: "invalid_credential"})
     end
   end
+
+  @new_grant "On the machine at_mcp runs on, at_mcp-accounts connection NAME issues a new one: give the client the whole MCP entry in the file it prints as mcp_file."
+
+  # Anyone can send a made-up token, so these two say nothing of any grant or
+  # account here: each is the same words for every token.
+  defp unknown_grant,
+    do: %{
+      error: "unknown_grant",
+      message:
+        "This service has no such grant: it was revoked, or issued for another accounts file than the one this service reads. #{@new_grant}"
+    }
+
+  defp grant_expired,
+    do: %{error: "grant_expired", message: "This grant has expired. #{@new_grant}"}
+
+  defp no_authorization,
+    do: %{
+      error: "grant_required",
+      message: "This request has no Authorization header, so it names no grant. #{@new_grant}"
+    }
 
   defp grant_not_given,
     do: %{

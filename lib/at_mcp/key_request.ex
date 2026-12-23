@@ -165,19 +165,7 @@ defmodule AtMcp.KeyRequest do
     end
   end
 
-  defp pds_did(service, deps) do
-    case deps.get_json.(base(service) <> "/xrpc/com.atproto.server.describeServer") do
-      {:ok, %{"did" => "did:" <> _ = did}} ->
-        {:ok, did}
-
-      _ ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :unreadable_server,
-           message: "The PDS didn't say its DID; nothing was sent."
-         )}
-    end
-  end
+  defp pds_did(service, deps), do: AtMcp.Join.pds_did(base(service), deps)
 
   defp names do
     case AtMcp.Network.spaces() do

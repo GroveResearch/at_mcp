@@ -100,6 +100,16 @@ defmodule AtMcp.KeyRequestTest do
   defp refusing(status, body),
     do: deps(%{post_json: fn _, _ -> {:error, {:http, status, body}} end})
 
+  test "a server that can't be reached is named, and nothing is sent", ctx do
+    down = fn _ -> {:error, %Req.TransportError{reason: :econnrefused}} end
+
+    assert {:error, %Failure{kind: :indeterminate, detail: :unreadable_server, message: text}} =
+             present(ctx, deps(%{get_json: down}))
+
+    assert text == "#{@service} couldn't be reached (connection refused). Nothing was sent."
+    refute_received {:posted, _, _}
+  end
+
   defp present(ctx, deps), do: KeyRequest.present(@service, @agent, ctx.pending, deps)
 
   # A new key kept here.

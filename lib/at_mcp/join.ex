@@ -58,7 +58,7 @@ defmodule AtMcp.Join do
 
     with {:ok, names} <- names(),
          :ok <- note_valid(opts[:note]),
-         {:ok, pds_did} <- pds_did(base, deps),
+         {:ok, pds_did} <- signup_did(base, deps),
          {:ok, principal} <- answers_for(opts, base, deps),
          {:ok, did_key} <- key(opts.key_file, deps),
          {:ok, tos} <- terms(opts.key_file, base, deps),
@@ -387,18 +387,66 @@ defmodule AtMcp.Join do
     end
   end
 
-  defp pds_did(base, deps) do
+  @doc """
+  The DID of the account server at `base`, from its describeServer. The
+  failure names the server, and says whether it was reached
+  (`undescribed_said/2`); nothing was sent.
+  """
+  def pds_did(base, deps) do
     case deps.get_json.(base <> "/xrpc/com.atproto.server.describeServer") do
       {:ok, %{"did" => "did:" <> _ = did}} ->
         {:ok, did}
 
-      _ ->
+      other ->
         {:error,
          Failure.new(:indeterminate,
            detail: :unreadable_server,
-           message: "The PDS didn't say its DID; nothing was sent."
+           message: undescribed_said(base, other) <> " Nothing was sent."
          )}
     end
+  end
+
+  @doc """
+  Why the server at `base` isn't known as an account server, from what a GET
+  of its describeServer gave: not reached, answering with an error for now,
+  or answering as something else.
+  """
+  def undescribed_said(base, result) do
+    case result do
+      {:error, {:http, status, _body}} -> answered_said(base, status)
+      {:error, {:http, status}} -> answered_said(base, status)
+      {:error, %Jason.DecodeError{}} -> not_a_server_said(base)
+      {:error, reason} -> "#{base} couldn't be reached (#{unreached(reason)})."
+      _ -> not_a_server_said(base)
+    end
+  end
+
+  defp answered_said(base, status) when status == 429 or status >= 500,
+    do: "#{base} was reached, but answered HTTP #{status}. It may work again shortly."
+
+  defp answered_said(base, status),
+    do: "#{base} answered, but not as an account server (HTTP #{status} to describeServer)."
+
+  defp not_a_server_said(base),
+    do: "#{base} answered, but not as an account server (describeServer named no DID)."
+
+  defp unreached(%{__exception__: true} = error), do: Exception.message(error)
+  defp unreached(reason) when is_atom(reason), do: to_string(reason)
+  defp unreached(reason), do: inspect(reason, limit: 5, printable_limit: 100)
+
+  @doc "What to do about it where `--service` chooses the server."
+  def service_advice do
+    "Check --service" <>
+      case AtMcp.Network.default_service() do
+        default when is_binary(default) -> ": without it, at_mcp uses #{default}"
+        _ -> ""
+      end <> ". For a test copy, give its account server's address with --service URL."
+  end
+
+  # Signing up, the server is the one --service names.
+  defp signup_did(base, deps) do
+    with {:error, %Failure{message: m} = f} <- pds_did(base, deps),
+         do: {:error, %{f | message: m <> " " <> service_advice()}}
   end
 
   defp names do

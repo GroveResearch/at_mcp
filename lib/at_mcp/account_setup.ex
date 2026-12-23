@@ -3886,8 +3886,7 @@ defmodule AtMcp.AccountSetup do
   defp message(:principal_not_found),
     do: "That principal's handle does not resolve. Check it, or give its DID."
 
-  defp message(:unreadable_server),
-    do: "The PDS did not say its DID (describeServer). Check --service."
+  defp message({:unreadable_server, said}), do: said <> " " <> AtMcp.Join.service_advice()
 
   defp message({:handle_refused, said}),
     do:
