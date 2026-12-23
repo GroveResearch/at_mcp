@@ -590,6 +590,10 @@ jobs:
 
       - run: python3 scripts/foreground_boot_check.py "$RUNNER_TEMP/at_mcp-release"
 
+      # A password typed at a prompt, in a pseudo-terminal: also through sudo,
+      # as docs/operations.md runs these commands on a server.
+      - run: python3 scripts/hidden_prompt_check.py "$RUNNER_TEMP/at_mcp-release" --sudo root
+
       # As root, because it installs the example unit in /etc/systemd/system,
       # makes the `at_mcp` user and writes /opt/at_mcp, /etc/at_mcp and
       # /var/lib/at_mcp, as docs/operations.md does on a server.
@@ -743,6 +747,8 @@ jobs:
       - run: plutil -lint rel/examples/li.example.at_mcp.plist
 
       - run: python3 scripts/foreground_boot_check.py "$RUNNER_TEMP/at_mcp-release"
+
+      - run: python3 scripts/hidden_prompt_check.py "$RUNNER_TEMP/at_mcp-release"
 
       - name: Upgrade from the newest published release and roll back, under the example launchd plist
         run: |

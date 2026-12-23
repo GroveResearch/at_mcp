@@ -1,11 +1,158 @@
 #!/bin/sh
 set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# A crash dump holds what the runtime had in memory, a password or a login
+# key among it, so these commands write none.
+ERL_CRASH_DUMP_BYTES=0
+export ERL_CRASH_DUMP_BYTES
+
+setup() {
+  exec "$script_dir/at_mcp" eval 'AtMcp.AccountSetup.main(System.argv())' "$@"
+}
+
+# The command, past the options these three commands take with a value.
+command_of() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --file | --handle | --service) [ "$#" -lt 2 ] || shift ;;
+      -*) ;;
+      *)
+        echo "$1"
+        return
+        ;;
+    esac
+    shift
+  done
+}
+
+# Whether this command has the terminal: one in the background (`&`, or under
+# `timeout` without --foreground) can't read from it, and must not change it
+# under the shell that has it. Where that can't be told, it is taken to.
+foreground() {
+  ids=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) || return 0
+  # shellcheck disable=SC2086
+  set -- $ids
+  [ "$#" -ne 2 ] || [ "$1" = "$2" ]
+}
+
+# A password typed at the terminal is read here, never by the Erlang runtime,
+# which can't hide input where a release command runs it (`:io.get_password/0`
+# answers `enotsup`), and opens its own menu on Ctrl-C. The runtime doesn't
+# get the terminal at all:
+#
+# 1. Echo goes off, before the runtime's second or so of starting.
+# 2. The command runs up to where it needs a password, and says so by its
+#    status ($needs_password): one that can't go ahead never asks.
+# 3. What was typed so far is thrown away, the prompt is printed, and the
+#    line typed goes to the command run again with --password-stdin.
+#
+# However it ends, short of `kill -9`, what is typed and unread is thrown away
+# and the terminal is put back. The password is in no argument, environment
+# variable or file: only in this script's memory and a pipe.
+needs_password=75
+
+ask() {
+  prompt=$1
+  shift
+  runtime=
+  reader=
+  dir=
+  exec 3<&0
+  saved=$(stty -g <&3) || setup "$@" </dev/null
+
+  # Putting the terminal back just after losing it must not stop this script.
+  trap '' TTOU
+  trap 'stopped 130' INT
+  trap 'stopped 131' QUIT
+  trap 'stopped 143' TERM
+  trap 'stopped 129' HUP
+
+  # Ctrl-Z would leave the shell without echo, so it is off meanwhile.
+  stty -echo -echonl icanon susp undef <&3 2>/dev/null || :
+  hidden=$(stty -g <&3) || hidden=$saved
+  case " $(stty -a <&3 | tr ';\n' '  ') " in
+    *" -echo "*) ;;
+    *)
+      # Not hidden: nothing is asked for, and the command says why.
+      stty "$saved" <&3 || :
+      trap - INT QUIT TERM HUP TTOU
+      setup "$@" </dev/null
+      ;;
+  esac
+
+  # Each part runs beside this script, which waits: a shell acts on a signal
+  # at once while it waits, and only afterwards while it runs a command.
+  "$script_dir/at_mcp" eval 'AtMcp.AccountSetup.main(System.argv(), :terminal)' "$@" </dev/null 3<&- &
+  runtime=$!
+  status=0
+  wait "$runtime" || status=$?
+  runtime=
+  [ "$status" = "$needs_password" ] || finish "$status"
+
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/at_mcp-accounts.XXXXXX") && mkfifo -m 600 "$dir/pipe" || finish 1
+  "$script_dir/at_mcp" eval 'AtMcp.AccountSetup.main(System.argv())' "$@" --password-stdin <"$dir/pipe" 3<&- &
+  runtime=$!
+  drop_typed
+  stty "$hidden" <&3
+  printf '%s' "$prompt" >&2
+  (
+    password=
+    IFS= read -r password <&3 || :
+    echo >&2
+    printf '%s\n' "$password"
+  ) >"$dir/pipe" &
+  reader=$!
+  status=0
+  wait "$runtime" || status=$?
+  runtime=
+  finish "$status"
+}
+
+# What is typed and not yet read, half a line included, without waiting.
+drop_typed() {
+  stty -icanon min 0 time 0 <&3 2>/dev/null && cat <&3 >/dev/null 2>&1 || :
+}
+
+finish() {
+  trap '' INT QUIT TERM HUP
+  for part in $runtime $reader; do
+    kill -KILL "$part" 2>/dev/null || :
+    wait "$part" 2>/dev/null || :
+  done
+  [ -z "$dir" ] || rm -rf "$dir"
+  drop_typed
+  stty "$saved" <&3 2>/dev/null || :
+  exit "$1"
+}
+
+# shellcheck disable=SC2329
+stopped() {
+  echo >&2 || :
+  finish "$1"
+}
+
 case "${1:-}" in
   status|reload|disconnect|reconnect)
     exec "$script_dir/at_mcp" eval 'AtMcp.AccountControl.main(System.argv())' "$@"
     ;;
-  *)
-    exec "$script_dir/at_mcp" eval 'AtMcp.AccountSetup.main(System.argv())' "$@"
-    ;;
 esac
+
+prompt=
+case "$(command_of "$@")" in
+  add | update) prompt="App password (hidden): " ;;
+  own-key) prompt="The account's own password, not an app password (hidden; it isn't stored): " ;;
+esac
+for arg in "$@"; do
+  case "$arg" in
+    --password-stdin | --password-stdin=* | --no-password-stdin) prompt= ;;
+  esac
+done
+
+# Without a terminal here, a command that needs a password says so, asks for
+# nothing, and names --password-stdin.
+if [ -n "$prompt" ]; then
+  if [ -t 0 ] && foreground; then ask "$prompt" "$@"; fi
+  exec </dev/null
+fi
+setup "$@"

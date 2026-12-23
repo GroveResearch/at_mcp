@@ -50,13 +50,26 @@ defmodule AtMcp.AccountSetup do
     IO.puts(message(:usage))
   end
 
-  def main(args) do
+  def main(args), do: main(args, :no_terminal)
+
+  # The status that tells `bin/at_mcp-accounts` that the command got as far as
+  # its password, which the script then asks for at the terminal.
+  @needs_password 75
+
+  @doc false
+  # `:terminal` when `bin/at_mcp-accounts` can ask for a password: a command
+  # that needs one ends with `@needs_password`, having changed nothing, and the
+  # script runs it again with the password on standard input.
+  def main(args, asks) do
     # Backend diagnostics can contain credentials or response bodies. This
     # command reports bounded errors and never starts AtMcp's service tree.
     Logger.configure(level: :none)
     {:ok, _} = Application.ensure_all_started(:proto_rune)
 
     case execute(args) do
+      {:error, :no_hidden_prompt} when asks == :terminal ->
+        System.halt(@needs_password)
+
       {:ok, result} ->
         IO.puts(Jason.encode!(result, pretty: true))
 
@@ -427,7 +440,6 @@ defmodule AtMcp.AccountSetup do
            password(
              opts,
              dependencies,
-             "The account's own password, not an app password (hidden; it isn't stored): ",
              # A real password may begin or end with spaces: only the
              # line's end goes.
              &String.trim_trailing(&1, "\n")
@@ -2698,17 +2710,15 @@ defmodule AtMcp.AccountSetup do
 
   defp handle_of(_did), do: nil
 
-  defp password(opts, dependencies, prompt \\ "App password (hidden): ", trim \\ &String.trim/1) do
+  # From standard input alone: a password typed at a terminal is asked for by
+  # `bin/at_mcp-accounts`, with echo off (`main/2`). This runtime can't hide
+  # what is typed where a release command runs it.
+  defp password(opts, dependencies, trim \\ &String.trim/1) do
     read =
       Keyword.get(dependencies, :password, fn ->
-        if opts[:password_stdin] do
-          IO.read(:stdio, :line)
-        else
-          IO.write(:stderr, prompt)
-          value = :io.get_password()
-          IO.write(:stderr, "\n")
-          value
-        end
+        if opts[:password_stdin],
+          do: IO.read(:stdio, :line),
+          else: {:error, :no_hidden_prompt}
       end)
 
     case read.() do
@@ -2717,6 +2727,9 @@ defmodule AtMcp.AccountSetup do
           "" -> {:error, :password_required}
           password -> {:ok, password}
         end
+
+      {:error, :no_hidden_prompt} = refused ->
+        refused
 
       _ ->
         {:error, :password_required}
@@ -3610,6 +3623,10 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:password_required),
     do: "An app password is required; enter it privately or use --password-stdin."
+
+  defp message(:no_hidden_prompt),
+    do:
+      "Nothing was asked for and nothing changed: this command needs a password, and typing can't be hidden here (it has no terminal, runs in the background, or can't turn the terminal's echo off). Don't type the password now: it would show. Give it on standard input with --password-stdin, for example from a file only you can read: at_mcp-accounts ... --password-stdin < FILE."
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."
