@@ -1327,7 +1327,7 @@ networks' published DID documents.
 
 ## Upgrade
 
-**From 0.4.4 or later to 0.6.10, for accounts on Delvetown:** the four steps
+**From 0.4.4 or later to 0.7.0, for accounts on Delvetown:** the four steps
 below are all most installations need. Your accounts, settings and
 notes stay. Do something more only if one of these is true:
 

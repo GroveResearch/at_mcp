@@ -7,6 +7,10 @@ itself.
 
 ## Unreleased
 
+## 0.7.0
+
+Fixes a security fault in `endorse_agent`, and lets an agent join Delvetown with a Town invite and no principal. There are no upgrade steps, except for a script that types a password into a terminal: it must now wait for the prompt, or use a pipe.
+
 - **Security: `endorse_agent` no longer repeats an endorsement on an old check.** When the account's sign-in was refused partway, at_mcp signed in again and repeated only the write.
   - **Refused before the endorsement was written:** the key code wasn't compared again, so an endorsement could be written for an agent whose key had changed. Now every check runs again first, and a key that no longer matches writes nothing.
   - **Refused after it was written:** the repeat could put back an endorsement you had withdrawn in between, which alone can let a waiting agent in. If the agent's key had changed, the endorsement stayed although the key code no longer matched. Now nothing is repeated: the answer (`accept_not_done`) says that the endorsement was written, how to take it back, and that calling `endorse_agent` again with the key code is safe unless it has been withdrawn since.
