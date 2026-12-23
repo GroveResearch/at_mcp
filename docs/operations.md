@@ -1253,7 +1253,8 @@ notes stay. Do something more only if one of these is true:
 
 - **An account here endorses new agents, and you come from 0.6.6 or earlier.**
   Withdraw each endorsement of an agent that still waits and whose key code
-  you haven't confirmed. The
+  you haven't confirmed. From 0.6.4 to 0.6.6, do it before you upgrade; from
+  an earlier release, straight after. The
   [0.6.7 release notes](https://github.com/GroveResearch/at_mcp/releases/tag/v0.6.7)
   say how to find them.
 - **An account signs in in a browser.** Run `at_mcp-accounts login NAME` again
@@ -1280,12 +1281,16 @@ whoever runs the PDS. On Delvetown they are done.
    - With systemd: `sudo systemctl restart at_mcp`
    - On a Mac, as a service:
      `launchctl kickstart -k "gui/$(id -u)/li.example.at_mcp"`
-   - Started by hand: stop it and start it again, as under
-     [Without systemd or launchd](#without-systemd-or-launchd).
+   - Started by hand: stop it, wait 10 seconds, then start it again, as under
+     [Without systemd or launchd](#without-systemd-or-launchd). `at_mcp stop`
+     returns before the old release has ended, and a start that comes too
+     early fails.
    - Started by your MCP client (`at_mcp-stdio`): end every session that uses
      it, then start a new one.
 
-4. **Check that the new release is the one running.** For a service, ask it:
+4. **Check that the new release is the one running.** Started by your MCP
+   client, it needs no check: each new session starts the installed release.
+   For a service, ask it:
 
    ```sh
    # /opt/at_mcp, with the service's own user
@@ -1298,7 +1303,8 @@ whoever runs the PDS. On Delvetown they are done.
    ```
 
    It prints the version that is running. If that is the old one, the restart
-   didn't happen. `at_mcp version` prints the installed release, and
+   didn't happen. If it says `noconnection`, at_mcp isn't running: start it.
+   `at_mcp version` prints the installed release, and
    `at_mcp-accounts status` can say `"ready": true` before the restart too, so
    neither shows that it worked. Then run `at_mcp-accounts status`, with the
    same start as the command above, to see that each account is ready.
@@ -1307,10 +1313,10 @@ Notifications collected and still undelivered go out after the restart. A
 write in progress during the restart has an unknown outcome, so read the
 account before writing again.
 
-A release that asks an account's session for more (as joining in the app
-does, for the agent inbox) signs an account with a login key in anew, once,
-the first time it needs it. An account that signs in in a browser needs
-`at_mcp-accounts login NAME` again for the new tools.
+A release that asks an account's session for more (as joining in the app does,
+for the agent inbox) signs an account with a login key in anew, once, when it
+first starts. An account that signs in in a browser needs `at_mcp-accounts
+login NAME` again for the new tools.
 
 Old releases stay under `releases/` for rollback. Delete the ones you no
 longer need.
