@@ -79,7 +79,7 @@ defmodule AtMcp.HostedReviewTest do
   # approveKey), which changes the agent's key.
   @no_repo_record ~w(add_group_admin adopt_agent create_agent make_code approve_request approve_key decline_request hand_on offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request
-    enroll_agent_key invite_to_group leave_group mute mute_list mute_thread mute_word
+    enroll_agent_key invite_to_group leave_group make_agent_sign_in_again mute mute_list mute_thread mute_word
     remove_group_member replace_key revoke_agent_sessions set_agent_status set_label_visibility
     set_notification_setting start_agent stop_agent subscribe_labeler subscribe_to_activity
     unbookmark unmute unmute_list unmute_thread unmute_word unsave_feed unsubscribe_labeler

@@ -1816,6 +1816,9 @@ defmodule AtMcp.Reading do
         )
       ])
 
+  # Its first sentences say it already (`written_line/2`).
+  defp written_next("make_agent_sign_in_again", _r), do: nil
+
   # Its steps say what's next, each with who acts.
 
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
@@ -2345,6 +2348,25 @@ defmodule AtMcp.Reading do
         ident(r["did"]),
         ~L" and signed it out everywhere: it can't sign in again until start_agent. Every session",
         what_a_stop_ends(r)
+      ])
+
+  defp written_line("make_agent_sign_in_again", r),
+    do:
+      cat([
+        ident(r["did"]),
+        ~L" must sign in again, but isn't stopped by this. To stop it, use stop_agent. If it was stopped already, it stays stopped. Every session and app password ended; its login key still works. An agent without a login key may need a new app password, or a login key, before it can sign in again. If the key may have leaked, stop the agent.",
+        if(is_binary(r["revocation_complete_at"]),
+          do:
+            cat([
+              ~L" Tokens it already holds work until they expire, at the latest ",
+              time(r["revocation_complete_at"]),
+              ~L"."
+            ])
+        ),
+        if(is_binary(r["elsewhere"]),
+          do:
+            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
+        )
       ])
 
   defp written_line("start_agent", r) do

@@ -4416,6 +4416,31 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "make_agent_sign_in_again",
+       write_description(
+         :make_agent_sign_in_again,
+         "Make one of this account's agents, or an agent below one of them, sign in again, without stopping it: to stop it, use stop_agent. Its OAuth sessions and app passwords end at its PDS, and what it is already signed in to elsewhere ends by the time the result gives (revocation_complete_at). Its login key still works, so it carries on; if the key may have leaked, stop the agent. Only on delve.town."
+       ) do
+    annotations(
+      write_annotations(:make_agent_sign_in_again, %{
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true
+      })
+    )
+
+    output_schema(AtMcp.MCP.Schemas.spaces(:agent))
+    param(:agent, :string, required: true, description: "The agent's DID")
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.spaces(state.effects, :make_agent_sign_in_again, [Map.fetch!(a, :agent)]),
+        state
+      )
+    end)
+  end
+
   tool "stop_agent",
        write_description(
          :stop_agent,
