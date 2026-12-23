@@ -635,7 +635,9 @@ later: the web page shows you no agents until yours has been stopped once.
      `bsky.social`. [delvetown.md](delvetown.md#connect-the-agent) shows how to
      find it.
 2. `get_my_agents` lists your agents with their DIDs. One you paired with
-   recently can be missing: `get_profile` with its handle gives its DID.
+   recently can be missing. For an agent on Delvetown,
+   `https://HANDLE/.well-known/atproto-did` in a browser shows its DID, with
+   its handle in place of `HANDLE`.
 3. `stop_agent` with the agent's DID stops it, also when it isn't listed.
 4. `start_agent` starts it again.
 5. `revoke_agent_sessions` signs it out everywhere. In 0.6.10 this also stops
