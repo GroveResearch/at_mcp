@@ -565,6 +565,10 @@ What it can do then depends on its host:
 Meanwhile `at_mcp-accounts setup scout --resume` says where it stands, as
 often as you like. It asks the PDS without signing in.
 
+**Before you use `--cancel`, copy the key folder** (`AT_MCP_KEYS_DIR`) to a safe
+place. `--cancel` deletes the agent's login key, and if the principal has
+endorsed the agent already, or still does, that key is its way in.
+
 To give up, run `at_mcp-accounts setup scout --cancel`. It asks the PDS
 first: an agent it lets act is never cancelled here (`join_already_active`).
 Otherwise it forgets the agent here: its entry in the accounts file, its
@@ -788,6 +792,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `the PDS is limiting signups …` (`rate_limited`) | Try again later. |
 | `this PDS doesn't offer joining with a principal yet` (`join_not_served`) | That PDS can't take a join request. |
 | `It isn't known whether the account was made` | Run the same command again: it asks with the same key, and the PDS answers the same account if it was made. |
+| `this login key belongs to another account or request already. Delete …` | Don't delete the key yet: if an earlier `setup` got no answer, it may be this agent's own. Ask the principal whether they have endorsed the agent. If they have, keep the key. If not, move the file out of the key folder instead of deleting it, then run `setup` again. |
 | `… has signed up already and is waiting for its principal` | Run `setup NAME --resume` to see where it stands, or `--cancel` to forget it. |
 | `This agent is waiting for @… to approve it` (from any tool call) | The principal hasn't approved it yet. Once they have, run `setup NAME --resume`. |
 | `The request lapsed` (from `--resume`) | Nobody approved it within 7 days. Run `setup NAME --cancel`, then sign up again. |
