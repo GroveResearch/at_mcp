@@ -66,7 +66,7 @@ defmodule AtMcp.KeyRequest do
           {:error, other_code()}
 
         {:error, reason} ->
-          {:error, refusal(reason, key_file)}
+          {:error, refusal(reason, key_file, deps[:name] || "NAME")}
       end
     end
   end
@@ -204,11 +204,11 @@ defmodule AtMcp.KeyRequest do
   # its 24 hours end, so the message doesn't say nothing is held.
   @unchanged "This run changed nothing at the PDS (a key presented earlier stays held until its 24 hours end): "
 
-  defp refusal(reason, key_file) do
+  defp refusal(reason, key_file, account) do
     f = to_failure(reason)
     name = if f.detail, do: f.detail |> to_string() |> Macro.camelize()
 
-    case said(name, f.status, key_file) do
+    case said(name, f.status, {key_file, account}) do
       nil when f.kind == :indeterminate ->
         %{
           f
@@ -244,10 +244,10 @@ defmodule AtMcp.KeyRequest do
       {:invalid_key_proof,
        "the PDS didn't accept the new key's proof. Run the same command again (a new proof is made); if it fails again, check this machine's clock."}
 
-  defp said("KeyInUse", _, key_file),
+  defp said("KeyInUse", _, {key_file, account}),
     do:
       {:key_in_use,
-       "the new key is enrolled on, held for or presented for another account. Don't delete it (#{key_file}): it may be that account's way in. Run request-key NAME --cancel, which moves it aside, then the same command again: a new one is made."}
+       "the new key is enrolled on, held for or presented for another account. Don't delete it (#{key_file}): it may be that account's way in. Run at_mcp-accounts request-key #{account} --cancel, which moves it aside, then the same command again: a new one is made."}
 
   defp said("NotAnAgent", _, _),
     do:

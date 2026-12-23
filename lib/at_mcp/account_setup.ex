@@ -1527,7 +1527,12 @@ defmodule AtMcp.AccountSetup do
 
   defp present_key(current, pending, dependencies) do
     present = Keyword.get(dependencies, :present_key, &AtMcp.KeyRequest.present/4)
-    pairing(dependencies, &present.(current["service"], current["did"], pending, &1))
+
+    # With the account's name here, for the command a refusal names.
+    pairing(
+      dependencies,
+      &present.(current["service"], current["did"], pending, Map.put(&1, :name, current["id"]))
+    )
   end
 
   # The new key signs in once approved: then it takes the place of the

@@ -212,6 +212,15 @@ defmodule AtMcp.KeyRequestTest do
 
   # --- at_mcp-accounts request-key ---
 
+  test "request-key names the account in the command a key in use calls for", ctx do
+    in_use = %{post_json: fn _, _ -> {:error, {:http, 400, %{"error" => "KeyInUse"}}} end}
+
+    assert {:error, %Failure{detail: :key_in_use, message: text}} =
+             cli(ctx, ["request-key", "scout"], in_use)
+
+    assert text =~ "Run at_mcp-accounts request-key scout --cancel"
+  end
+
   test "request-key NAME presents the key and prints its key code, keeping only the key file",
        ctx do
     assert {:ok, result} = cli(ctx, ["request-key", "scout"])
