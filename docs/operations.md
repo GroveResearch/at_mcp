@@ -204,8 +204,10 @@ doesn't show; Backspace and Ctrl-U correct it, and Ctrl-C stops without saving
 anything. Type it after the prompt appears: anything typed before it is thrown
 away. `update` and `own-key` ask in the same way.
 
-If the command is killed with `kill -9`, nothing can put the terminal back. If
-your typing stays invisible afterwards, run `stty sane`.
+If the command is killed with `kill -9`, nothing can put the terminal back, and a
+half-typed password can reach your shell. Press Ctrl-U before you press Enter:
+that clears it. Otherwise the shell runs it as a command. If your typing stays
+invisible, run `stty sane`.
 
 **In 0.6.8 and earlier, the prompt doesn't work.** These three commands print
 "App password (hidden):" and stop at once, without reading anything. Don't type
