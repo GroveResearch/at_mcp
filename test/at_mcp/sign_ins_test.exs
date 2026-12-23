@@ -219,7 +219,16 @@ defmodule AtMcp.SignInsTest do
 
   # Not a refresh error deep in a pass: what it needs, and the command.
   test "an app-password account with no OAuth session is told what Spaces need, and how" do
-    session = %ProtoRune.Atproto.Session{did: "did:plc:remote", handle: "remote.example"}
+    # On the town's server; its DID is read once and kept.
+    base = "https://pds.test"
+    :persistent_term.put({AtMcp.Spaces, :service_did, base}, "did:web:pds.test")
+    on_exit(fn -> :persistent_term.erase({AtMcp.Spaces, :service_did, base}) end)
+
+    session = %ProtoRune.Atproto.Session{
+      did: "did:plc:remote",
+      handle: "remote.example",
+      service_url: base <> "/xrpc"
+    }
 
     helper_said =
       AtMcp.Effects.Failure.new(:auth_refused,

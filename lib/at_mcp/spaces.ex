@@ -5410,14 +5410,7 @@ defmodule AtMcp.Spaces do
 
           {:ok, %{"held" => false}} ->
             # An account with a login key here signs in again by itself.
-            if AtMcp.Spaces.Login.key?(did),
-              do: :ok,
-              else:
-                {:error,
-                 sign_in_needed(
-                   session,
-                   Failure.new(:auth_refused, detail: "no_session", message: "no OAuth session")
-                 )}
+            spaces_session(session)
 
           # The helper can't say: the join's own calls will.
           _ ->
@@ -8716,16 +8709,86 @@ defmodule AtMcp.Spaces do
   admin there.
   """
   def add_group_admin(session, group, member, as_agent \\ nil) do
+    with {:ok, checked} <- group_admin_check(session, group, member, as_agent),
+         do: write_group_admin(session, checked)
+  end
+
+  @doc """
+  What `add_group_admin/4` reads before it writes: who acts, the group's
+  roles and the member's own. Nothing is written, so a failure here is never
+  an unknown outcome (`AtMcp.Effects`).
+  """
+  def group_admin_check(session, group, member, as_agent \\ nil) do
     with {:ok, group} <- group_arg(session, group),
          {:ok, member} <- account_arg(session, member),
          {:ok, actor} <-
-           if(is_nil(as_agent), do: {:ok, session}, else: own_agent_login(session, as_agent)) do
-      viewer = if member == Session.did(session), do: session
+           if(is_nil(as_agent), do: {:ok, session}, else: own_agent_login(session, as_agent)),
+         :ok <- spaces_session(actor),
+         {:ok, bindings} <- bindings_to_give(actor, group),
+         {:ok, existing} <- membership_of(actor, group, member, members_space(group)),
+         do:
+           {:ok,
+            %{actor: actor, group: group, member: member, bindings: bindings, existing: existing}}
+  end
 
-      case add_admin(actor, group, member, viewer) do
-        {:ok, added} -> {:ok, Map.put(added, :as, Session.did(actor))}
-        error -> error
-      end
+  # The group's roles. A host that leaves them out says in the same answer
+  # what this account may do there, and one that can't configure the group
+  # can't give a role.
+  defp bindings_to_give(actor, group) do
+    case group_bindings(actor, group) do
+      {:error, %Failure{detail: :roles_unknown}} = unknown ->
+        case internal_get(actor, group, "org.atgrp.internal.getGroup", %{"group" => group}) do
+          {:ok, %{"group" => %{} = view}} ->
+            if may_configure?(view["viewer"]), do: unknown, else: not_group_admin(group)
+
+          _ ->
+            unknown
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp may_configure?(%{"actions" => actions}) when is_list(actions),
+    do: "group.configure" in actions
+
+  defp may_configure?(_viewer), do: false
+
+  defp not_group_admin(group),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :not_group_admin,
+         message:
+           "Nothing was changed: only an admin of #{group} can make someone an admin, and the group host doesn't say that this account is one. Ask one of its admins to do it (get_group_members lists the members and their roles)."
+       )}
+
+  @doc "The write `add_group_admin/4` makes, once checked."
+  def write_group_admin(session, %{actor: actor, group: group, member: member} = checked) do
+    viewer = if member == Session.did(session), do: session
+    members = members_space(group)
+
+    with {:ok, added} <-
+           add_admin(actor, group, member, members, checked.existing, checked.bindings, viewer),
+         do: {:ok, Map.put(added, :as, Session.did(actor))}
+  end
+
+  # Whether this account has the OAuth session a group's spaces need, or a
+  # login key to make one; the refusal says what gives it one.
+  defp spaces_session(session) do
+    did = Session.did(session)
+
+    with {:ok, %{"held" => false}} <- Helper.call("oauth.status", %{did: did}),
+         false <- AtMcp.Spaces.Login.key?(did) do
+      {:error,
+       sign_in_needed(
+         session,
+         Failure.new(:auth_refused, detail: "no_session", message: "no OAuth session")
+       )}
+    else
+      # Held, or the helper can't say: the calls themselves will.
+      _ -> :ok
     end
   end
 
@@ -9537,6 +9600,23 @@ defmodule AtMcp.Spaces do
   defp hosted_outside_town?(session) do
     town = AtMcp.Network.town_pds_did()
     match?({:ok, own} when is_binary(town) and own != town, pds_did(session))
+  end
+
+  @doc false
+  # Whether this account's own server is another than the town's and doesn't
+  # speak of the town's agent model: agents' own spaces, login keys and naming
+  # a principal aren't there, whatever the sign-in. A server that can't be
+  # read now isn't taken for one.
+  def without_town_model?(session),
+    do: hosted_outside_town?(session) and town_features_for_agent_space(session) == {:ok, nil}
+
+  # The name of this account's own server, for what says that it lacks something.
+  @doc false
+  def own_server_name(session) do
+    case URI.parse(AtMcp.ATProto.base_url(session)) do
+      %URI{host: host} when is_binary(host) and host != "" -> host
+      _ -> "another server"
+    end
   end
 
   @doc false
@@ -10686,8 +10766,9 @@ defmodule AtMcp.Spaces do
     did = Session.did(session)
 
     with {:ok, pds} <- pds_did(session),
+         :ok <- naming_served(session),
          key_file when is_binary(key_file) <-
-           AtMcp.Spaces.Login.key_file(did) || no_key_to_relogin(method),
+           AtMcp.Spaces.Login.key_file(did) || naming_needs_key(),
          {:ok, %{"proof" => proof}} when is_binary(proof) <-
            Helper.call("key.prove", %{
              keyFile: key_file,
@@ -10721,7 +10802,7 @@ defmodule AtMcp.Spaces do
           end
 
         {:error, %Failure{detail: :no_login_key}} ->
-          no_key_to_relogin(method)
+          naming_needs_key()
 
         {:error, reason} ->
           fresh_login_failed(method, reason)
@@ -10737,6 +10818,31 @@ defmodule AtMcp.Spaces do
          )}
     end
   end
+
+  # Its server changes the account's identity only for its owner, in a flow
+  # at_mcp has no part in.
+  defp naming_served(session) do
+    if without_town_model?(session),
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :naming_not_served,
+           message:
+             "Nothing was sent: this account is hosted outside Delvetown, at #{own_server_name(session)}, and at_mcp can't change who its identity names there, however it is signed in. Its owner can, with the account's main password: they add or remove https://ident.link/agent-of/<the principal's DID> in its identity (docs/bring-your-agent.md, \"The agent's identity names its principal\"). Once it is added, the principal endorses the account."
+         )},
+      else: :ok
+  end
+
+  # A browser sign-in or an app password is no login key, so signing in
+  # again that way changes nothing.
+  defp naming_needs_key,
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :use_delvetown,
+         message:
+           "Nothing was sent: only this account's login key can sign this, and it has none here. A browser sign-in or an app password isn't enough. Do it in the Delvetown app, or have its operator give the account a login key with its main password (at_mcp-accounts own-key NAME)."
+       )}
 
   defp own_route_refusal(%Failure{kind: kind} = f, method)
        when kind in [:refused, :auth_refused] do
@@ -11794,7 +11900,8 @@ defmodule AtMcp.Spaces do
          :ok <- no_unknown_key(did),
          :ok <- password_session(session),
          :ok <- full_session(session),
-         {:ok, pds_did} <- pds_did(session) do
+         {:ok, pds_did} <- pds_did(session),
+         :ok <- login_keys_served(session) do
       final = key_path(did)
       # One path per account, never removed here before a try: a key left
       # by a try whose outcome wasn't known refuses the next one
@@ -11925,6 +12032,20 @@ defmodule AtMcp.Spaces do
              "Nothing was sent: an account enrolls its own key with delve.town's own PDS route (enrollKey), and at_mcp is on #{AtMcp.Network.label()}, which has none."
          )}
     end
+  end
+
+  # Asked before a key is made: another server than the town's has no route
+  # for one, and none is on its way there.
+  defp login_keys_served(session) do
+    if without_town_model?(session),
+      do:
+        {:error,
+         Failure.new(:refused,
+           detail: :own_key_not_served,
+           message:
+             "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser: at_mcp-accounts login NAME."
+         )},
+      else: :ok
   end
 
   defp password_session(%ProtoRune.Atproto.Session{}), do: :ok
@@ -12651,6 +12772,12 @@ defmodule AtMcp.Spaces do
     did = Session.did(session)
     who = "@" <> (Session.handle(session) || did)
 
+    # Notes and login keys are only on the town's server.
+    outside? = is_map(AtMcp.Network.spaces()) and hosted_outside_town?(session)
+
+    needing =
+      if outside?, do: "Groups and the invite inbox", else: "Groups, notes and the invite inbox"
+
     cond do
       # No sign-in helps on a host that holds no spaces: said first.
       AtMcp.Spaces.Host.none?(did) ->
@@ -12669,21 +12796,28 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
         )
 
       lost = lost_sign_in(status, did) ->
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+        )
+
+      outside? ->
+        Failure.new(:refused,
+          detail: :sign_in_needed,
+          message:
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation."
         )
 
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
         )
     end
   end

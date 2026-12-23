@@ -1694,6 +1694,49 @@ defmodule AtMcp.SpacesSessionTest do
       assert created_in(ctx) == []
     end
 
+    # at_mcp#624: an account on another server, which says nothing of the town.
+    test "an account hosted elsewhere is told its server has no space for notes, whatever its sign-in",
+         ctx do
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      for fixture <- [%{}, %{no_session_dids: ["did:plc:oauthagentxxxxxxxxxxxxxx"]}],
+          {op, args} <- [
+            create_note: [%{text: "remember"}],
+            list_notes: [10, nil],
+            put_space_record: ["com.example.thing", %{"a" => 1}, nil, nil],
+            list_space_records: ["com.example.thing", 10, nil]
+          ] do
+        write_fixture(ctx, fixture)
+
+        assert {:error, %AtMcp.Effects.Failure{detail: :no_space_for_notes} = f} =
+                 AtMcp.Effects.spaces(ctx.effects, op, args)
+
+        assert f.message =~ "has no space for notes"
+        refute f.message =~ "ry again" or f.message =~ "at_mcp-accounts"
+
+        assert {:ok, %{structuredContent: %{code: "no_space_for_notes", retry: "no"}}, _} =
+                 AtMcp.MCP.Tools.respond({:error, f}, %{})
+      end
+
+      assert created_in(ctx) == []
+      refute Enum.any?(calls(ctx.log), &(&1["method"] in ["space.create", "space.get"]))
+    end
+
+    test "a server that can't be read now says to try again, once, and with no other advice",
+         ctx do
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+      result = AtMcp.Effects.spaces(ctx.effects, :create_note, [%{text: "remember"}])
+
+      assert {:ok,
+              %{structuredContent: %{code: "agent_space_switch_unread", retry: "now"}} = said, _} =
+               AtMcp.MCP.Tools.respond(result, %{})
+
+      refute hd(said.content).text =~ "refused again"
+    end
+
     test "carry_agent_state on managedSpace false copies nothing into its own space", ctx do
       town(false)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
@@ -13642,6 +13685,34 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert roles_now.() == ["member"]
+    end
+
+    # at_mcp#624: read before anything is written, so never an unknown outcome.
+    test "add_group_admin by an account that isn't an admin, or has no OAuth session, says so plainly",
+         ctx do
+      %{me: me} = promotion(ctx, :promote_not_admin_host)
+      args = ["did:plc:groupxxxxxxxxxxxxxxxxxxx", "did:plc:newagentxxxxxxxxxxxxxxxx", nil]
+      add = fn -> AtMcp.Effects.spaces(ctx.effects, :add_group_admin, args) end
+      said = fn r -> elem(AtMcp.MCP.Tools.respond(r, %{}), 1).structuredContent end
+      Application.put_env(:at_mcp, :spaces_session_test_bindings, :missing)
+
+      Application.put_env(:at_mcp, :spaces_session_test_viewer_actions, [])
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :not_group_admin}} = add.()
+      assert %{code: "not_group_admin", retry: "no"} = said.(add.())
+
+      # An admin whose host gives no roles: not known now, and nothing written.
+      Application.put_env(:at_mcp, :spaces_session_test_viewer_actions, ["group.configure"])
+      assert {:error, %AtMcp.Effects.Failure{detail: :roles_unknown}} = add.()
+      refute said.(add.()).code == "write_outcome_unknown"
+
+      # An app password: no OAuth session, and no login key to make one.
+      previous = Application.get_env(:at_mcp, :accounts_file)
+      Application.put_env(:at_mcp, :accounts_file, ctx.log <> ".no-accounts")
+      on_exit(fn -> Application.put_env(:at_mcp, :accounts_file, previous) end)
+      refute AtMcp.Spaces.Login.key?(me)
+      write_fixture(ctx, %{unheld: true})
+      assert {:error, %AtMcp.Effects.Failure{detail: :sign_in_needed}} = add.()
+      assert %{code: "sign_in_needed", retry: "no"} = said.(add.())
     end
 
     test "a promotion is confirmed against the bindings read after the write", ctx do

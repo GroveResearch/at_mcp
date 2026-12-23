@@ -18,6 +18,13 @@ An account hosted outside Delvetown can list, stop, start and sign out its Delve
   - An agent paired with a moment ago can be missing from `get_my_agents`, because Delvetown's server doesn't look for new pairs of a principal hosted elsewhere. The answer says so (`list_note`); `stop_agent` works for it with its DID.
   - Approving an agent's key still needs a principal hosted on Delvetown.
 - **A service token is checked before at_mcp sends it on:** issued by this account, for the service and method asked for, and over within minutes. Anything else its server answers with is refused (`service_token_not_as_asked`) and sent nowhere. This also covers direct reads from the AppView, and group hosts.
+- **Refusals say what is really wrong, and advise only what can help** (#624). Several answers sent an account hosted outside Delvetown to a sign-in that changes nothing, or said to try again:
+  - Notes and an agent's own records: its server has no space for them (`no_space_for_notes`), whatever the sign-in.
+  - Groups, with an app password: the answer names the browser sign-in only, and no longer `own-key`, which its server doesn't take.
+  - `name_principal` and `withdraw_principal_name`: its owner changes its identity, with the main password (`naming_not_served`). An account on Delvetown with no login key is told that it needs one, or to do it in the app (`use_delvetown`), not to sign in again.
+  - `at_mcp-accounts own-key`: login keys work only on Delvetown's server, and no key is made.
+- **`add_group_admin` no longer says that the write may have happened when nothing was written.** It reads who runs the group first. An account with an app password is told to sign in (`sign_in_needed`), and one that isn't an admin is told that (`not_group_admin`).
+- When at_mcp can't read whether an account's server has a space for its notes, the answer says to try again (`agent_space_switch_unread`, `retry: now`), and no longer also that the same request will be refused again.
 
 ## 0.6.9
 

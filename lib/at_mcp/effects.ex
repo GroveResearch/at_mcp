@@ -1370,7 +1370,8 @@ defmodule AtMcp.Effects do
     withdraw_endorsement: {:withdraw_check, :withdraw_write},
     hand_on: {:hand_on_check, :hand_on_write},
     set_group_notifications: {:group_level_check, :write_group_level},
-    join_group: {:join_check, :write_join}
+    join_group: {:join_check, :write_join},
+    add_group_admin: {:group_admin_check, :write_group_admin}
   }
 
   defp spaces_call(effects, op, args, verb) do
