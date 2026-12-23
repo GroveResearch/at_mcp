@@ -12283,7 +12283,7 @@ defmodule AtMcp.SpacesSessionTest do
             Map.put(waiting, :loginKey, "zJoinKey"),
             %{status: "pendingApproval"},
             :down,
-            {401, "AuthMissing"},
+            {429, "RateLimitExceeded"},
             %{},
             %{status: "waiting"}
           ],
@@ -12292,6 +12292,14 @@ defmodule AtMcp.SpacesSessionTest do
                  refused.(join, args)
 
         assert m =~ "trying again is safe"
+      end
+
+      # The town's PDS answers this with no sign-in: a refusal from it is
+      # never taken for no join, and asking again won't change it.
+      for error <- [{401, "AuthMissing"}, {501, "MethodNotImplemented"}, {404, "NotFound"}],
+          args <- [[agent, code], [agent, "AAAA-BBBB"], [agent]] do
+        assert {%{kind: :refused, detail: :join_not_answered}, "join_not_answered"} =
+                 refused.(error, args)
       end
 
       # An existing account's join, or a relayed one, with no key: it never
@@ -12309,7 +12317,7 @@ defmodule AtMcp.SpacesSessionTest do
       # ignored, unless this account's endorsement is proved to be there.
       me = "did:plc:oauthagentxxxxxxxxxxxxxx"
 
-      for join <- [nil, "active", "lapsed", "accepted", {501, "MethodNotImplemented"}] do
+      for join <- [nil, "active", "lapsed", "accepted"] do
         write_fixture(ctx, %{verify: %{me => %{found: false}}})
 
         assert {%{kind: :refused, detail: :key_code_not_checked, message: m},
@@ -12325,6 +12333,100 @@ defmodule AtMcp.SpacesSessionTest do
           assert {%{kind: :indeterminate, detail: :endorsement_unavailable}, _} =
                    refused.(join, [agent, code])
         end
+      end
+    end
+
+    # A principal hosted outside the town: its PDS doesn't have
+    # getJoinStatus, and the reference PDS answers 401 to a method it doesn't
+    # have. It can hold no join, so its endorsement is written; a key code
+    # can't be checked from there, and is never ignored.
+    test "endorse_agent from an account hosted outside the town endorses, and checks no code",
+         ctx do
+      ctx.write_accounts.(nil)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status,
+              :spaces_session_test_describe_fails,
+              :spaces_session_test_town_delve
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      Application.delete_env(:at_mcp, :spaces_session_test_town_delve)
+      right = AtMcp.Pairing.join_code(agent, "did:key:zJoinKey")
+
+      # The answer, its error code and retry, and what was written.
+      endorse = fn args ->
+        receive_all()
+        result = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, args)
+        writes = for {:request, :post, url, _, _} <- receive_all(), do: url
+        {result, writes}
+      end
+
+      said = fn failure ->
+        {:ok, answer, _} = AtMcp.MCP.Tools.respond({:error, failure}, %{})
+        answer.structuredContent
+      end
+
+      for error <- [{401, "AuthMissing"}, {501, "MethodNotImplemented"}, {404, "NotFound"}] do
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, error)
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+
+        assert {{:ok, %{join: "unknown", next: next}}, [put]} = endorse.([agent])
+        assert put =~ "putRecord"
+        assert next =~ "Endorsed." and next =~ "this endorsement doesn't let it in"
+
+        # The right code or a wrong one: neither can be told from here.
+        for code <- [right, "AAAA-BBBB"] do
+          assert {{:error, %{kind: :refused, detail: :key_code_not_checked} = f}, []} =
+                   endorse.([agent, code])
+
+          assert f.message =~ "can't be checked from this account"
+          assert f.message =~ "doesn't let in a new agent waiting on Delvetown"
+          refute f.message =~ "no join"
+          assert %{code: "key_code_not_checked", retry: "no"} = said.(f)
+        end
+
+        # Endorsed already: a retry with a code still works, and says so.
+        write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
+        assert {{:ok, %{join: "unknown", next: next}}, [_]} = endorse.([agent, right])
+        assert next =~ "The key code you gave wasn't checked"
+      end
+
+      # A server that is down isn't one without the method.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, :down)
+
+      assert {{:error, %{kind: :indeterminate, detail: :join_unavailable}}, []} =
+               endorse.([agent])
+
+      # Nor is a 401 taken for one where the server can't be told apart now,
+      # or is a town one under another DID.
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, {401, "AuthMissing"})
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+
+      assert {{:error, %{kind: :indeterminate, detail: :join_unavailable}}, []} =
+               endorse.([agent])
+
+      Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
+
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{agentModel: true})
+
+      for args <- [[agent], [agent, right], [agent, "AAAA-BBBB"]] do
+        assert {{:error, %{kind: :refused, detail: :join_not_answered} = f}, []} = endorse.(args)
+        assert %{code: "join_not_answered", retry: "no"} = said.(f)
       end
     end
 

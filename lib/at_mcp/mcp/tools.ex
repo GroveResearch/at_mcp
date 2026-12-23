@@ -1031,7 +1031,9 @@ defmodule AtMcp.MCP.Tools do
     key_code_required:
       ~L"Trying again will not help without key_code: the agent's operator gives it to you by another channel.",
     key_code_not_checked:
-      ~L"Trying again with this code will not help while no join from the agent is waiting here.",
+      ~L"Trying again with this code will not help while at_mcp sees no join from the agent to check it by.",
+    join_not_answered:
+      ~L"Trying again will not help until the account's PDS answers this: tell the person who runs you.",
     join_has_no_key:
       ~L"Trying again will not help: the join brings no key. Decide on it in the Delvetown app.",
     agent_declined: ~L"Trying again will not help until they lift the decline, in the app.",

@@ -10702,6 +10702,16 @@ defmodule AtMcp.Spaces do
       {:ok, %{status: status}} ->
         with :ok <- uncompared_code(session, agent, status, key_code), do: {:ok, status}
 
+      # The town's PDS answered, but not with where the join stands: asking
+      # again gets the same answer.
+      {:error, %Failure{kind: kind} = f} when kind in [:refused, :auth_refused] ->
+        {:error,
+         Failure.new(:refused,
+           detail: :join_not_answered,
+           message:
+             "This call wrote nothing: this account's PDS didn't say whether #{agent} is a new agent whose join waits for you (#{failure_text(f)})."
+         )}
+
       {:error, %Failure{} = f} ->
         {:error,
          Failure.new(:indeterminate,
@@ -10724,6 +10734,14 @@ defmodule AtMcp.Spaces do
       "confirmed" ->
         :ok
 
+      "not_endorsed" when status == "elsewhere" ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_code_not_checked,
+           message:
+             "This call wrote nothing: the key code you gave for #{agent} can't be checked from this account, whose server isn't Delvetown's, so whether a join from it waits on Delvetown isn't known here. endorse_agent without key_code writes the endorsement, with no check of who holds the account's key. That endorsement doesn't let in a new agent waiting on Delvetown."
+         )}
+
       "not_endorsed" ->
         why =
           if status == "lapsed",
@@ -10742,7 +10760,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:indeterminate,
            detail: :endorsement_unavailable,
            message:
-             "No join from #{agent} is waiting here, so the key code you gave can't be checked, and whether this account has endorsed it already couldn't be read now: nothing was written, and trying again is safe."
+             "The key code you gave for #{agent} can't be checked here, and whether this account has endorsed it already couldn't be read now: nothing was written, and trying again is safe."
          )}
     end
   end
@@ -11174,6 +11192,19 @@ defmodule AtMcp.Spaces do
   @accept_wait_ms 1_000
   @accept_busy_ms 3_000
 
+  # This account's PDS isn't a town one, so it holds no join to accept.
+  defp let_in(_session, written, key_code, _before, "elsewhere") do
+    code = if key_code, do: " The key code you gave wasn't checked.", else: ""
+
+    {:ok,
+     Map.merge(written, %{
+       join: "unknown",
+       next:
+         "Endorsed. This account's server isn't Delvetown's, so whether #{written.agent} is a new agent waiting on Delvetown isn't known here; if it is, this endorsement doesn't let it in." <>
+           code
+     })}
+  end
+
   defp let_in(session, written, key_code, before, join_before) do
     agent = written.agent
 
@@ -11236,8 +11267,14 @@ defmodule AtMcp.Spaces do
   # (`blocked`) isn't read here: the PDS shows it only to a session holding
   # getJoinStatus by name, which at_mcp doesn't ask for; acceptRequest's
   # NoInviteAvailable says it instead.
-  # `login_key` and `origin` come with a join that waits. A network or a PDS
-  # without this route takes no joins. A status not known here isn't a no.
+  # `login_key` and `origin` come with a join that waits. A network without
+  # this route takes no joins. A status not known here isn't a no.
+  #
+  # A PDS that isn't a town one doesn't have the route, and says so in its own
+  # way: the reference PDS answers 401 (AuthMissing) to every method it
+  # doesn't have. It holds no join, so its refusal is `"elsewhere"`. A town
+  # PDS answers this route with no sign-in, so there no refusal but
+  # AccountNotFound is a no, and none is where the PDS can't be told apart.
   @join_statuses ~w(pendingApproval lapsed active accepted)
 
   defp pending_join(session, agent) do
@@ -11254,14 +11291,39 @@ defmodule AtMcp.Spaces do
         {:ok, _} ->
           {:error, Failure.new(:indeterminate, message: "its answer had no status at_mcp knows")}
 
-        {:error, %Failure{detail: d}} when d in ["AccountNotFound", "MethodNotImplemented"] ->
+        {:error, %Failure{detail: "AccountNotFound"}} ->
           none
 
+        {:error, %Failure{kind: kind, status: status} = f}
+        when kind in [:refused, :auth_refused] and status != 429 ->
+          case town_server(session) do
+            :elsewhere -> {:ok, %{status: "elsewhere", login_key: nil, origin: nil}}
+            :town -> {:error, f}
+            :unread -> {:error, %{f | kind: :indeterminate}}
+          end
+
         {:error, f} ->
-          {:error, to_failure(f)}
+          {:error, %{to_failure(f) | kind: :indeterminate}}
       end
     else
       nil -> none
+    end
+  end
+
+  # Whether this account's PDS is a town one, as its describeServer says:
+  # the network's own town PDS by its DID, or any that has the town's block.
+  defp town_server(session) do
+    base = session |> AtMcp.ATProto.base_url() |> String.trim_trailing("/")
+
+    case http(:get, base <> "/com.atproto.server.describeServer", nil, %{}) do
+      {:ok, %{"town.delve" => _}} ->
+        :town
+
+      {:ok, %{"did" => "did:" <> _ = did}} ->
+        if did == AtMcp.Network.town_pds_did(), do: :town, else: :elsewhere
+
+      _ ->
+        :unread
     end
   end
 
