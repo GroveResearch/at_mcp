@@ -131,6 +131,81 @@ defmodule AtMcp.AccountEditTest do
     assert {:ok, []} = AccountConfig.load(path)
   end
 
+  test "no grant is issued for an account being removed at that moment", %{
+    path: path,
+    account: account
+  } do
+    grants = AtMcp.Grants.path_for(path)
+    # As `connection` does it, with the entry it read before.
+    issue = fn -> AtMcp.Grants.issue("owner", path: grants, for: {path, account}) end
+    assert {:ok, _} = issue.()
+
+    # Between the grants and the entry, the grants file is locked.
+    between = fn count ->
+      assert {:error, :config_busy} = issue.()
+      {count, AccountConfig.remove(path, "owner")}
+    end
+
+    assert {:ok, {1, {:ok, _}}} =
+             AtMcp.Grants.revoke_account("owner", path: grants, then: between)
+
+    # After it, the entry read before is gone, or is another account's.
+    assert {:error, :not_found} = issue.()
+    {:ok, _} = AccountConfig.add(path, %{account | "did" => "did:plc:another"})
+    assert {:error, :account_replaced} = issue.()
+    assert {:ok, []} = AtMcp.Grants.list(path: grants)
+  end
+
+  # The two commands take part in that: nothing else can show it, since no
+  # test can stop a command between its steps.
+  test "connection names the entry it read, and remove takes the entry under the grants' lock",
+       %{path: path} do
+    for call <- [{AtMcp.Grants, :issue, 2}, {AtMcp.Grants, :revoke_account, 2}],
+        do: :erlang.trace_pattern(call, true, [])
+
+    on_exit(fn -> :erlang.trace_pattern({AtMcp.Grants, :_, :_}, false, []) end)
+
+    run = fn args ->
+      task =
+        Task.async(fn ->
+          receive do
+            :go -> AccountSetup.execute(["--file", path | args])
+          end
+        end)
+
+      :erlang.trace(task.pid, true, [:call])
+      send(task.pid, :go)
+      Task.await(task)
+    end
+
+    assert {:ok, _} = run.(["connection", "owner"])
+    assert_receive {:trace, _, :call, {_, :issue, ["owner", opts]}}
+    assert {^path, %{"id" => "owner", "did" => "did:plc:" <> _}} = opts[:for]
+
+    assert {:ok, %{grants_revoked: 1}} = run.(["remove", "owner"])
+    assert_receive {:trace, _, :call, {_, :revoke_account, ["owner", opts]}}
+    assert is_function(opts[:then], 1)
+  end
+
+  test "remove with the accounts file busy keeps the account, and the command can be run again",
+       %{path: path} do
+    grants = AtMcp.Grants.path_for(path)
+    {:ok, _} = AtMcp.Grants.issue("owner", path: grants)
+
+    # The accounts file is busy: the grants are revoked, the entry stays.
+    {:ok, held} = AtMcp.NativeLock.flock(path <> ".lock", wait: false, monitor_owner: false)
+
+    assert {:error, {:entry_not_removed, "owner", :config_busy, false} = why} =
+             AccountSetup.execute(["--file", path, "remove", "owner"])
+
+    assert AccountSetup.said(why) =~ "owner's grants are revoked, but its entry couldn't be"
+    AtMcp.NativeLock.unflock(held)
+    assert {:ok, [_]} = AccountConfig.load(path)
+    assert {:ok, []} = AtMcp.Grants.list(path: grants)
+
+    assert {:ok, %{grants_revoked: 0}} = AccountSetup.execute(["--file", path, "remove", "owner"])
+  end
+
   # `--file` names a configuration that is not the running installation's, so
   # the grant it issues must not land in the running installation's file.
   test "a grant follows the accounts file it was issued against", %{path: path} do

@@ -103,6 +103,11 @@ defmodule AtMcp.Grants do
   The account need not be configured yet: whether it exists and is running is
   answered when a request arrives, not here, so an operator can issue a grant
   and add the account in either order.
+
+  With `for: {accounts_file, entry}`, as `at_mcp-accounts connection` issues
+  one, the entry must still be in that file, for the same DID: read while the
+  grants file is locked, so an account being removed at that moment gets no
+  grant that outlives it (`revoke_account/2`).
   """
   @spec issue(binary(), keyword()) :: {:ok, %{required(atom()) => term()}} | {:error, term()}
   def issue(account, opts \\ []) when is_binary(account) do
@@ -149,7 +154,11 @@ defmodule AtMcp.Grants do
       row = if format, do: Map.put(row, "format", format), else: row
       row = if tools, do: Map.put(row, "tools", tools), else: row
 
-      case write(file, fn grants -> {:ok, grants ++ [row], row} end) do
+      issued = fn grants ->
+        with :ok <- still_saved(opts[:for]), do: {:ok, grants ++ [row], row}
+      end
+
+      case write(file, issued) do
         {:ok, saved} -> {:ok, saved |> public() |> Map.put(:token, token)}
         error -> error
       end
@@ -296,13 +305,23 @@ defmodule AtMcp.Grants do
     end
   end
 
-  @doc "Remove every grant naming one account, for an account being removed."
-  @spec revoke_account(binary(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  @doc """
+  Remove every grant naming one account, for an account being removed.
+
+  `then:` removes the account's entry: called with the count once the grants
+  are gone, while the grants file is still locked, so none is issued in
+  between. Its answer is the result.
+  """
+  @spec revoke_account(binary(), keyword()) :: {:ok, term()} | {:error, term()}
   def revoke_account(account, opts \\ []) when is_binary(account) do
-    write(Keyword.get(opts, :path) || path(), fn grants ->
-      {keep, drop} = Enum.split_with(grants, &(&1["account"] != account))
-      {:ok, keep, length(drop)}
-    end)
+    write(
+      Keyword.get(opts, :path) || path(),
+      fn grants ->
+        {keep, drop} = Enum.split_with(grants, &(&1["account"] != account))
+        {:ok, keep, length(drop)}
+      end,
+      Keyword.get(opts, :then, & &1)
+    )
   end
 
   # --- internals ---
@@ -364,12 +383,31 @@ defmodule AtMcp.Grants do
 
   defp row?(_), do: false
 
-  defp write(file, change) do
-    AtMcp.PrivateFile.mutate(file, fn
-      :missing -> apply_change(change, [])
-      contents -> with {:ok, grants} <- decode(contents), do: apply_change(change, grants)
-    end)
+  defp write(file, change, written \\ & &1) do
+    AtMcp.PrivateFile.mutate(
+      file,
+      fn
+        :missing -> apply_change(change, [])
+        contents -> with {:ok, grants} <- decode(contents), do: apply_change(change, grants)
+      end,
+      written
+    )
   end
+
+  defp still_saved(nil), do: :ok
+
+  defp still_saved({file, %{"id" => id} = entry}) do
+    with {:ok, accounts} <- AtMcp.AccountConfig.load(file) do
+      case Enum.find(accounts, &(&1["id"] == id)) do
+        nil -> {:error, :not_found}
+        saved -> if same_did?(saved, entry), do: :ok, else: {:error, :account_replaced}
+      end
+    end
+  end
+
+  # An entry read before its DID was known is still the same entry.
+  defp same_did?(%{"did" => a}, %{"did" => b}) when is_binary(a) and is_binary(b), do: a == b
+  defp same_did?(_saved, _entry), do: true
 
   defp apply_change(change, grants) do
     with {:ok, next, result} <- change.(grants) do

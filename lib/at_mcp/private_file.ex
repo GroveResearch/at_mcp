@@ -71,10 +71,18 @@ defmodule AtMcp.PrivateFile do
   `:config_busy` means another process holds the lock. This never waits: the
   callers are a CLI command and an HTTP request, and both would rather fail than
   hang.
+
+  `written`, once the new bytes are in place, gets the result while the lock is
+  still held, and its answer is the result: for what must happen before another
+  process can change the file again.
   """
-  @spec mutate(binary(), (binary() | :missing -> {:ok, binary(), term()} | {:error, term()})) ::
-          {:ok, term()} | {:error, term()}
-  def mutate(path, change) when is_binary(path) and is_function(change, 1) do
+  @spec mutate(
+          binary(),
+          (binary() | :missing -> {:ok, binary(), term()} | {:error, term()}),
+          (term() -> term())
+        ) :: {:ok, term()} | {:error, term()}
+  def mutate(path, change, written \\ & &1)
+      when is_binary(path) and is_function(change, 1) and is_function(written, 1) do
     lock = path <> ".lock"
 
     with :ok <- prepare_directory(Path.dirname(path)),
@@ -86,7 +94,7 @@ defmodule AtMcp.PrivateFile do
                  {:ok, current} <- current(path),
                  {:ok, next, result} <- change.(current),
                  :ok <- write(path, next) do
-              {:ok, result}
+              {:ok, written.(result)}
             end
           after
             AtMcp.NativeLock.unflock(held)

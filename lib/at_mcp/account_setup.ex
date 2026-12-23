@@ -1263,8 +1263,7 @@ defmodule AtMcp.AccountSetup do
          true <- is_binary(current["key_file"]) || {:error, {:not_joining, id}},
          # An agent its PDS lets act runs on this key: never taken.
          {:ok, stands} <- not_approved(id, current, dependencies),
-         {:ok, _} <- revoke_grants(id, opts, false),
-         {:ok, _} <- AccountConfig.remove(path(opts), id) do
+         {:ok, _, _} <- take_out(id, opts, false) do
       {key, at} =
         if File.exists?(current["key_file"]) do
           case set_aside(current["key_file"]) do
@@ -1833,6 +1832,7 @@ defmodule AtMcp.AccountSetup do
              scope: scope,
              format: format,
              tools: tools,
+             for: {path(opts), account},
              path: grants_path(opts),
              expires_in_days: lifetime(opts)
            ),
@@ -3403,13 +3403,18 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
-  # Before the account's entry goes: a grant names an account, so one left
-  # behind is a credential that works again the moment the name is reused.
-  # When they can't be revoked, the entry and the key stay, and the command
-  # can be run again.
-  defp revoke_grants(id, opts, deleted?) do
-    case AtMcp.Grants.revoke_account(id, path: grants_path(opts)) do
-      {:ok, count} -> {:ok, count}
+  # The account's grants revoked, then its entry removed: a grant names an
+  # account, so one left behind is a credential that works again the moment
+  # the name is reused. The entry goes while the grants file is still locked,
+  # and `connection` issues only for an entry it reads under that lock, so no
+  # grant is issued in between. When the grants can't be revoked, the entry
+  # and the key stay, and the command can be run again.
+  defp take_out(id, opts, deleted?) do
+    remove = fn count -> {count, AccountConfig.remove(path(opts), id)} end
+
+    case AtMcp.Grants.revoke_account(id, path: grants_path(opts), then: remove) do
+      {:ok, {count, {:ok, removed}}} -> {:ok, removed, count}
+      {:ok, {_count, {:error, reason}}} -> {:error, {:entry_not_removed, id, reason, deleted?}}
       {:error, reason} -> {:error, {:grants_not_revoked, id, grants_path(opts), reason, deleted?}}
     end
   end
@@ -3419,8 +3424,7 @@ defmodule AtMcp.AccountSetup do
   defp remove_saved(id, opts, dependencies, deleted) do
     with {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, _} <- find(accounts, id),
-         {:ok, revoked} <- revoke_grants(id, opts, deleted[:deleted] == true),
-         {:ok, removed} <- AccountConfig.remove(path(opts), id) do
+         {:ok, removed, revoked} <- take_out(id, opts, deleted[:deleted] == true) do
       # Its OAuth session ends too, at its server where it answers: said as
       # it happened, never assumed.
       session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
@@ -4143,6 +4147,15 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:unknown_grant),
     do: "No grant has that id. Use grants to list the ones this installation holds."
+
+  defp message(:account_replaced),
+    do:
+      "The account saved under this name was replaced while this command ran, so no grant was issued. Run it again for the account saved now."
+
+  defp message({:entry_not_removed, id, reason, deleted?}) do
+    if(deleted?, do: "#{id} is deleted at its PDS, but not yet removed here. ", else: "") <>
+      "#{id}'s grants are revoked, but its entry couldn't be removed, so the account is still saved: #{message(reason)} Then run the same command again."
+  end
 
   defp message({:grants_not_revoked, id, file, reason, deleted?}) do
     why =
