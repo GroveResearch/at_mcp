@@ -8759,7 +8759,8 @@ defmodule AtMcp.Spaces do
           {:error,
            Failure.new(:refused,
              detail: :not_own_agent,
-             message: "#{field} must be one of this account's direct agents"
+             message:
+               "#{field} must be one of this account's direct agents, and #{agent} isn't on its list.#{list_may_be_short(session)}"
            )}
       end
     end
@@ -9527,15 +9528,25 @@ defmodule AtMcp.Spaces do
   # town, 2026-12-23: a new pair was missing until its first stop), so a
   # list from there may be short, and that is said.
   defp list_note(session) do
-    town = AtMcp.Network.town_pds_did()
-
-    case pds_did(session) do
-      {:ok, own} when is_binary(town) and own != town ->
+    if hosted_outside_town?(session),
+      do:
         "This account is hosted outside Delvetown, so an agent it paired with recently can be missing from this list, and asking again may not show it. stop_agent works for it all the same, with its DID."
+  end
 
-      _ ->
-        nil
-    end
+  # Whether what listAgents answers for this account may be short.
+  defp hosted_outside_town?(session) do
+    town = AtMcp.Network.town_pds_did()
+    match?({:ok, own} when is_binary(town) and own != town, pds_did(session))
+  end
+
+  @doc false
+  # For what says that an agent isn't listed: why that may not mean it isn't
+  # this account's. Empty for an account on the town PDS.
+  def list_may_be_short(session) do
+    if hosted_outside_town?(session),
+      do:
+        " This account is hosted outside Delvetown, and an agent it paired with recently can be missing from its list of agents.",
+      else: ""
   end
 
   # The accounts whose identity names this account as their principal and
@@ -9865,9 +9876,10 @@ defmodule AtMcp.Spaces do
   #
   # The session as it is issues it: `transition:generic`, which every
   # sign-in asks for, and an app password both cover it on the reference
-  # PDS, so nothing more is asked for, and no fresh sign-in is made. A host
-  # that refuses an app password this is asked once more with the account's
-  # browser sign-in, where it has one.
+  # PDS, so no wider sign-in is asked for. A host that refuses an app
+  # password this is asked once more with the account's browser sign-in,
+  # where it has one: the helper refreshes that session when it has to, and
+  # signs in again with the account's login key where it has one.
   defp town_call(session, town, verb, method, payload) do
     with {:ok, url} <- town_url(town),
          {:ok, token} <- town_token(session, town, method) do
@@ -9896,6 +9908,11 @@ defmodule AtMcp.Spaces do
 
       {:error, reason} ->
         case to_failure(reason) do
+          # What it answered isn't the token asked for: another sign-in there
+          # is no answer to that.
+          %Failure{detail: :service_token_not_as_asked} = f -> {:error, f}
+          # It takes no more requests for now, whoever signs in.
+          %Failure{status: 429} -> {:error, host_limits(method)}
           %Failure{kind: :refused} = f -> browser_token(session, town, method, f)
           # A lapsed session is refreshed and the call made again.
           %Failure{kind: :auth_refused} = f -> {:error, f}
@@ -9909,11 +9926,55 @@ defmodule AtMcp.Spaces do
 
   defp browser_token(session, town, method, refused) do
     case oauth_session(session) do
-      {:ok, oauth} -> town_token(oauth, town, method)
-      # None saved, or none that can be used now.
-      _ -> {:error, host_refused(session, method, refused)}
+      {:ok, oauth} ->
+        with {:error, %Failure{kind: :auth_refused}} <- town_token(oauth, town, method),
+             do: browser_token_again(oauth, town, method)
+
+      # None saved.
+      {:error, %Failure{detail: :no_login_key}} ->
+        {:error, host_refused(session, method, refused)}
+
+      # One may be there, and can't be read now.
+      {:error, reason} ->
+        {:error, browser_unread(method, to_failure(reason))}
     end
   end
+
+  # The browser session is refused: refreshed here, once. Said as
+  # `:auth_refused` it would have the app password's session refreshed
+  # instead (`AtMcp.Effects`), which isn't the one refused.
+  defp browser_token_again(oauth, town, method) do
+    case AtMcp.Spaces.Login.refresh(oauth) do
+      {:ok, fresh} ->
+        with {:error, %Failure{kind: :auth_refused} = f} <- town_token(fresh, town, method),
+             do: {:error, host_refused(oauth, method, f)}
+
+      {:error, reason} ->
+        case to_failure(reason) do
+          %Failure{kind: kind} = f when kind in [:refused, :auth_refused] ->
+            {:error, host_refused(oauth, method, f)}
+
+          f ->
+            {:error, browser_unread(method, f)}
+        end
+    end
+  end
+
+  defp browser_unread(method, f),
+    do:
+      Failure.new(:indeterminate,
+        detail: :route_not_called,
+        message:
+          "Nothing was sent to Delvetown: this account's own server refused its app password the token needed for #{method}, and the account's browser sign-in, which may be allowed it, couldn't be used just now (#{failure_text(f)}). Trying again is safe."
+      )
+
+  defp host_limits(method),
+    do:
+      Failure.new(:refused,
+        detail: :host_rate_limited,
+        message:
+          "Nothing was sent to Delvetown: this account is hosted elsewhere, and its own server is limiting its requests, so it issued no token for #{method}."
+      )
 
   # This account's own server won't issue the token: final for this sign-in.
   defp host_refused(session, method, f) do
@@ -9932,8 +9993,7 @@ defmodule AtMcp.Spaces do
   end
 
   defp other_ways,
-    do:
-      "Other ways: sign in to #{AtMcp.Network.label()} in a browser with this account and use the agent's profile there, or ask another of the agent's principals, or its operator, to do it."
+    do: "Another way: ask another of the agent's principals, or its operator, to do it."
 
   defp town_url(town) do
     case AtMcp.Network.town_pds_url() do
@@ -10728,6 +10788,14 @@ defmodule AtMcp.Spaces do
       {:ok,
        %{
          notices_unchecked: unchecked,
+         notices_note:
+           if(unchecked > 0 and hosted_outside_town?(session),
+             do:
+               String.trim_leading(
+                 list_may_be_short(session) <>
+                   " A notice about an agent that isn't on it is left out, since anyone could have written it."
+               )
+           ),
          notices:
            for n <- notices do
              n
@@ -10751,7 +10819,11 @@ defmodule AtMcp.Spaces do
       case get_my_agents(session) do
         {:ok, %{agents: agents}} ->
           dids = MapSet.new(flatten_agents(agents), & &1.did)
-          {mine ++ Enum.filter(others, &(&1.agent in dids)), 0}
+          {known, unknown} = Enum.split_with(others, &(&1.agent in dids))
+
+          # Where the list may be short, an agent not on it may be this
+          # account's all the same: counted, not dropped without a word.
+          {mine ++ known, if(hosted_outside_town?(session), do: length(unknown), else: 0)}
 
         _ ->
           {mine, length(others)}

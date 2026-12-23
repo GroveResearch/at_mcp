@@ -46,8 +46,7 @@ defmodule AtMcp.OutsidePrincipalTest do
         answers:
           Map.merge(
             %{
-              @describe_server => {200, %{did: "did:web:elsewhere.test"}},
-              @mint => {200, %{token: "aaa.bbb.ccc"}}
+              @describe_server => {200, %{did: "did:web:elsewhere.test"}}
             },
             home
           )
@@ -100,8 +99,17 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert agent_calls(s.home) == []
     town = Agent.get(s.town, & &1.calls)
     assert Enum.uniq(Enum.map(town, & &1.method)) |> Enum.sort() == [@list, @revoke, @start]
-    # The town PDS never sees the account's own session.
-    assert Enum.uniq(Enum.map(town, & &1.authorization)) == ["Bearer aaa.bbb.ccc"]
+    # The town PDS never sees the account's own session: each call has the
+    # token issued for it.
+    for call <- town do
+      assert "Bearer " <> token = call.authorization
+
+      assert %{"iss" => @me, "lxm" => lxm, "aud" => aud} =
+               AtMcp.Test.ServiceToken.claims(token)
+
+      assert lxm == call.method and aud == s.town_did <> "#atproto_pds"
+    end
+
     assert [%{body: %{"did" => @agent}} | _] = FakePDS.sent(s.town, @revoke)
     assert [%{body: %{"did" => @agent}}] = FakePDS.sent(s.town, @start)
 
@@ -130,7 +138,9 @@ defmodule AtMcp.OutsidePrincipalTest do
       assert f.message =~ "not allowed for this method"
       # Signed in with an app password: a browser sign-in may hold more.
       assert f.message =~ "at_mcp-accounts login NAME"
-      assert f.message =~ "in a browser with this account"
+      assert f.message =~ "ask another of the agent's principals, or its operator"
+      # Whether the web app takes such an account isn't known: not promised.
+      refute f.message =~ "agent's profile"
       assert %{code: "host_refused_service_auth", retry: "no"} = said(f)
     end
 
@@ -160,8 +170,92 @@ defmodule AtMcp.OutsidePrincipalTest do
              Spaces.revoke_agent_sessions(oauth, @agent)
 
     refute f.message =~ "at_mcp-accounts login"
-    assert f.message =~ "in a browser with this account"
     assert FakePDS.methods(s.town) == []
+  end
+
+  # A server that answers with one of the account's own credentials, or a
+  # token for something else: the town PDS never gets it.
+  test "what isn't the token asked for is never sent on" do
+    now = System.system_time(:second)
+    issue = &AtMcp.Test.ServiceToken.issue(@me, &1, &2)
+
+    wrong = %{
+      "a refresh token" => %{
+        "iss" => nil,
+        "lxm" => nil,
+        "sub" => @me,
+        "scope" => "com.atproto.refresh",
+        "aud" => "did:web:elsewhere.test",
+        "exp" => now + 7_776_000
+      },
+      "a browser sign-in's access token" => %{
+        "iss" => "https://elsewhere.test",
+        "lxm" => nil,
+        "sub" => @me,
+        "scope" => "atproto transition:generic",
+        "aud" => "did:web:elsewhere.test"
+      },
+      "another issuer" => %{"iss" => "did:plc:someoneelse"},
+      "no issuer" => %{"iss" => nil},
+      "another service" => %{"aud" => "did:web:elsewhere.test#atproto_pds"},
+      "the server without its service" => %{"aud" => "did:web:elsewhere.test"},
+      "several services" => %{"aud" => ["did:web:elsewhere.test#atproto_pds"]},
+      "another method" => %{"lxm" => "com.atproto.repo.deleteRecord"},
+      "any method" => %{"lxm" => "*"},
+      "no method" => %{"lxm" => nil},
+      "an hour" => %{"exp" => now + 3600},
+      "no end" => %{"exp" => nil},
+      "an end that is no number" => %{"exp" => "soon"}
+    }
+
+    for {what, claims} <- wrong do
+      s = servers(%{@mint => fn call -> {200, %{token: issue.(call.query, claims)}} end})
+
+      assert {:error, %Failure{kind: :refused, detail: :service_token_not_as_asked} = f} =
+               Spaces.start_agent(s.session, @agent),
+             what
+
+      assert f.message =~ "Nothing was sent", what
+      assert %{code: "service_token_not_as_asked", retry: "no"} = said(f)
+      assert FakePDS.methods(s.town) == [], what
+      # Not asked again: nor does the answer say what it was.
+      assert length(FakePDS.sent(s.home, @mint)) == 1, what
+      refute inspect(f) =~ "elsewhere.test", what
+    end
+
+    for answer <- ["access", "aaa.bbb.ccc", "a.b", "", 7, nil, "a\nb.c.d"] do
+      s = servers(%{@mint => {200, %{token: answer}}})
+
+      assert {:error, %Failure{detail: :service_token_not_as_asked}} =
+               Spaces.start_agent(s.session, @agent)
+
+      assert FakePDS.methods(s.town) == [], inspect(answer)
+    end
+  end
+
+  test "a host that limits its requests: said to wait, and no other sign-in is tried" do
+    s = servers(%{@mint => {429, %{error: "RateLimitExceeded", message: "Too many"}}})
+
+    assert {:error, %Failure{detail: :host_rate_limited} = f} =
+             Spaces.start_agent(s.session, @agent)
+
+    assert f.message =~ "Nothing was sent to Delvetown"
+    refute f.message =~ "won't help"
+    assert %{code: "host_rate_limited", retry: "after"} = said(f)
+    assert length(FakePDS.sent(s.home, @mint)) == 1
+    assert FakePDS.methods(s.town) == []
+  end
+
+  test "an agent that isn't on the list may still be this account's: said" do
+    s = servers()
+    new = "did:plc:justpairedxxxxxxxxxxxxxx"
+    space = AtMcp.Spaces.list_may_be_short(s.session)
+    assert space =~ "hosted outside Delvetown" and space =~ "missing from its list"
+    assert {:ok, nil} = Spaces.listed_agent_for_agent_space(s.session, new)
+
+    # The town's own accounts have the whole list.
+    Application.put_env(:at_mcp, :town_pds_did, "did:web:elsewhere.test")
+    assert AtMcp.Spaces.list_may_be_short(s.session) == ""
   end
 
   test "a lapsed session is said as one, so it is refreshed and the call made again" do

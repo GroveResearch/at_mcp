@@ -43,6 +43,13 @@ defmodule AtMcp.ATProto.ServiceAuth do
   A service token from the account's own PDS (`com.atproto.server.getServiceAuth`),
   for `aud` and bound to the method `lxm`, good for 60 seconds. Not kept or
   reused.
+
+  Its claims are checked before anyone gets it: this account's (`iss`), for
+  `aud` and `lxm` as asked, and over within #{5} minutes. A server that
+  answers with something else, the account's own refresh token or its browser
+  sign-in's access token among them, has it refused here
+  (`:service_token_not_as_asked`), so it is never sent on. The signature is
+  the receiving service's to check.
   """
   def issue_for(session, aud, lxm) do
     url = Path.join(AtMcp.ATProto.base_url(session), "com.atproto.server.getServiceAuth")
@@ -52,21 +59,54 @@ defmodule AtMcp.ATProto.ServiceAuth do
          {:ok, body} <- home_get(session, url, params, headers) do
       case body do
         %{"token" => token} when is_binary(token) ->
-          home_credential =
-            Enum.any?(headers, fn {key, value} ->
-              String.downcase(to_string(key)) == "authorization" and value == "Bearer " <> token
-            end)
+          case wrong_claim(token, Session.did(session), aud, lxm) do
+            nil ->
+              {:ok, token}
 
-          if not home_credential and byte_size(token) <= 16_384 and
-               Regex.match?(~r/\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/, token) do
-            {:ok, token}
-          else
-            refused("Home PDS returned an invalid service token; no AppView request was sent.")
+            wrong ->
+              not_as_asked(
+                "Nothing was sent to the service it was for: this account's own server answered with something that isn't the token asked for (#{wrong})."
+              )
           end
 
         _ ->
-          refused("Home PDS did not return a service token; no AppView request was sent.")
+          not_as_asked(
+            "Nothing was sent to the service it was for: this account's own server answered without a service token."
+          )
       end
+    end
+  end
+
+  # How far off a token's end may be: it was asked for 60 seconds, and the two
+  # clocks can differ.
+  @longest_s 300
+
+  # What isn't as asked for, never with a value of the token's; nil when all is.
+  defp wrong_claim(token, did, aud, lxm) do
+    with true <- byte_size(token) <= 16_384,
+         true <- Regex.match?(~r/\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z/, token),
+         [_, payload, _] <- String.split(token, "."),
+         {:ok, json} <- Base.url_decode64(payload, padding: false),
+         {:ok, %{} = claims} <- Jason.decode(json) do
+      cond do
+        not is_binary(did) or claims["iss"] != did ->
+          "it isn't issued by this account"
+
+        claims["aud"] != aud ->
+          "it is for another service"
+
+        claims["lxm"] != lxm ->
+          "it isn't bound to this method"
+
+        not is_integer(claims["exp"]) or
+            claims["exp"] > System.system_time(:second) + @longest_s ->
+          "it doesn't end within minutes"
+
+        true ->
+          nil
+      end
+    else
+      _ -> "it can't be read as one"
     end
   end
 
@@ -177,6 +217,9 @@ defmodule AtMcp.ATProto.ServiceAuth do
   end
 
   defp safe_text(_, _, _), do: nil
+
+  defp not_as_asked(message),
+    do: {:error, Failure.new(:refused, detail: :service_token_not_as_asked, message: message)}
 
   defp refused(message), do: {:error, Failure.new(:refused, message: message)}
 end

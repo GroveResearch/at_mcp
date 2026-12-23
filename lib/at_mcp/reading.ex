@@ -1614,6 +1614,10 @@ defmodule AtMcp.Reading do
 
     lines =
       case r["notices_unchecked"] do
+        n when is_integer(n) and n > 0 and is_binary(:erlang.map_get("notices_note", r)) ->
+          lines ++
+            [cat([int(n), ~L" about other agents left out. ", literal(r["notices_note"])])]
+
         n when is_integer(n) and n > 0 ->
           lines ++
             [

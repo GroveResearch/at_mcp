@@ -2646,8 +2646,12 @@ defmodule AtMcp.MCP.Schemas do
         "notices_unchecked" => %{
           "type" => ["integer", "null"],
           "description" =>
-            "Notices about other agents left out because this account's agents couldn't be read to check them"
-        }
+            "Notices about other agents left out because this account's agents couldn't be read to check them, or may be missing from its list (notices_note)"
+        },
+        "notices_note" =>
+          nullable_string(
+            "For an account hosted outside Delvetown: why notices about other agents may be left out"
+          )
       })
 
   defp spaces_schema(:agent_code),

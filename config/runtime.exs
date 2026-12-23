@@ -124,6 +124,13 @@ if config_env() != :test do
     end
   end
 
+  # Where tokens go: an origin, and no user info or backslash, which would
+  # make it read as another host than the one it names.
+  town_origin = fn name, value ->
+    trusted_url.(name, value)
+    origin.(name, value)
+  end
+
   text = fn _name, value -> value end
 
   # A did:web DID, with its service id or #bsky_appview (AtMcp.Network.AppView).
@@ -208,7 +215,7 @@ if config_env() != :test do
     {"AT_MCP_TOWN_PDS_DID", text, nil},
     # Its address, for a test town whose DID doesn't give it
     # (AtMcp.Network.town_pds_url/0).
-    {"AT_MCP_TOWN_PDS_URL", trusted_url, nil},
+    {"AT_MCP_TOWN_PDS_URL", town_origin, nil},
     # A PEM bundle of certificate authorities to trust in place of the
     # system's, for a test network's own TLS (AtMcp.UserAgent.ca_options/0).
     {"AT_MCP_CA_FILE", text, nil},
@@ -296,6 +303,14 @@ if config_env() != :test do
     end
 
   value = Map.new(resolved, fn {name, value, _source} -> {name, value} end)
+
+  # The tokens sent there name the DID: with Delvetown's own left in place,
+  # the other server would get tokens that work on Delvetown's.
+  if value["AT_MCP_TOWN_PDS_URL"] && !value["AT_MCP_TOWN_PDS_DID"] do
+    raise ArgumentError,
+          "AT_MCP_TOWN_PDS_URL needs AT_MCP_TOWN_PDS_DID as well: the DID of the server at that address. " <>
+            "docs/settings.md says what each is for."
+  end
 
   account = fn suffix ->
     for {key, name} <- [

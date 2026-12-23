@@ -2408,7 +2408,8 @@ Arguments:
 Structured content:
 
 - `notices` (array) Fields: `about_self`, `action`, `actor`, `actor_handle`, `actor_is_you`, `agent`, `agent_handle`, `created_at`, `subject`, `subject_handle`, `uri`.
-- `notices_unchecked` (integer): Notices about other agents left out because this account's agents couldn't be read to check them
+- `notices_note` (string): For an account hosted outside Delvetown: why notices about other agents may be left out
+- `notices_unchecked` (integer): Notices about other agents left out because this account's agents couldn't be read to check them, or may be missing from its list (notices_note)
 
 ## `list_requests`
 

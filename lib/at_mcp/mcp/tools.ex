@@ -1075,6 +1075,9 @@ defmodule AtMcp.MCP.Tools do
     host_refused_service_auth:
       ~L"Trying again will not help while the account is signed in as it is now: use one of the ways the message names.",
     town_refused_token: ~L"Trying again will not help: use one of the ways the message names.",
+    # Whatever it was for (the town, the AppView, a group host).
+    service_token_not_as_asked:
+      ~L"Trying again will not help: this account's own server doesn't issue the token this needs. Tell the person who runs you.",
     town_pds_unknown: ~L"Trying again will not help until the setting names the town server.",
     # A principal's actions on an agent (`AtMcp.Spaces` stop_agent,
     # start_agent, delete_agent), each its own code.
@@ -1155,6 +1158,21 @@ defmodule AtMcp.MCP.Tools do
       cat([~L"error: ", own_words(refusal)]),
       wait(30),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
+    )
+  end
+
+  # The account's own server limits its requests, so it issued no token for
+  # another service: nothing was sent there.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :host_rate_limited} = refusal},
+        state
+      ) do
+    error(
+      state,
+      "host_rate_limited",
+      cat([~L"error: ", own_words(refusal)]),
+      wait(60),
+      %{http_status: 429}
     )
   end
 
