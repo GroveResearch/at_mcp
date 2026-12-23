@@ -343,11 +343,9 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert FakePDS.methods(s.town) == []
   end
 
-  test "deleting an agent, or replacing or approving its key, isn't sent to the town PDS from outside" do
+  test "approving an agent's key isn't sent to the town PDS from outside" do
     s = servers()
     assert {:error, %Failure{}} = Spaces.approve_key(s.session, @agent, "ABCD-EFGH-JKMN-PQRS")
-    assert {:error, %Failure{}} = Spaces.replace_key(s.session, @agent)
-    assert {:error, %Failure{}} = Spaces.delete_agent(s.session, @agent, true)
     refute Enum.any?(agent_calls(s.town), &(&1 not in [@list]))
   end
 

@@ -7,11 +7,6 @@ itself.
 
 ## Unreleased
 
-- **A principal hosted outside Delvetown can stop its agents from at_mcp.** `get_my_agents`, `stop_agent`, `start_agent` and `revoke_agent_sessions` failed for an account hosted elsewhere: at_mcp called the account's own server, which doesn't have these methods, or said it hadn't asked for the permission. Now its own server issues a token for each call, and the call goes to Delvetown's server. It works with an app password or a browser sign-in on Bluesky's reference server (0.7.3), and an account already signed in needs no new sign-in.
-  - If the account's server refuses to issue the token, the answer is `host_refused_service_auth`: nothing was sent, trying again won't help, and it names another way to stop the agent. If the server limits requests, it is `host_rate_limited`, and says to wait.
-  - An agent paired with a moment ago can be missing from `get_my_agents`, because Delvetown's server doesn't look for new pairs of a principal hosted elsewhere. The answer says so (`list_note`); `stop_agent` works for it with its DID.
-  - Approving an agent's key still needs a principal hosted on Delvetown.
-- **A service token is checked before at_mcp sends it on:** issued by this account, for the service and method asked for, and over within minutes. Anything else its server answers with is refused (`service_token_not_as_asked`) and sent nowhere. This also covers direct reads from the AppView, and group hosts.
 - **`replace_key`, `delete_agent` and `hand_on` are retired** (`tool_retired`, removed after 2027-03-22): they refuse, change nothing, and say what to do instead. Delvetown's PDS is removing the routes behind them.
   - For a leaked key, a principal stops the agent (`stop_agent`), approves the new key its operator presents (`request-key NAME`, then `approve_key`), and starts it (`start_agent`). Approving the new key ends the old one, its app passwords and sessions. Don't start the agent before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key; one hosted elsewhere stops the agent, leaves it stopped, asks another of its principals who is hosted there to approve the new key, and then starts it. If there is none, there is no safe way to give it a new key yet.
   - An agent's operator deletes its account, with `at_mcp-accounts remove NAME --delete`.
@@ -19,6 +14,16 @@ itself.
 - `withdraw_endorsement` now says, for an agent's last principal, that the agent can still act afterwards, and that a stopped one stays stopped.
 - **Signing in asks for less.** at_mcp no longer asks for `town.delve.agent.replaceKey`, nor signs in once for `town.delve.agent.deleteAgent`: a session signed in from this release on can't revoke an agent's key.
 - `repair`, `setup --cancel`, a refused key's hint and the older retired tools no longer send anyone to Replace key, `delete_agent` or a hand-off.
+
+## 0.6.10
+
+An account hosted outside Delvetown can list, stop, start and sign out its Delvetown agents. For an account on Delvetown nothing changes.
+
+- **A principal hosted outside Delvetown can stop its agents from at_mcp.** `get_my_agents`, `stop_agent`, `start_agent` and `revoke_agent_sessions` failed for an account hosted elsewhere: at_mcp called the account's own server, which doesn't have these methods, or said it hadn't asked for the permission. Now its own server issues a token for each call, and the call goes to Delvetown's server. It works with an app password or a browser sign-in on Bluesky's reference server (0.7.3), and an account already signed in needs no new sign-in.
+  - If the account's server refuses to issue the token, the answer is `host_refused_service_auth`: nothing was sent, trying again won't help, and it names another way to stop the agent. If the server limits requests, it is `host_rate_limited`, and says to wait.
+  - An agent paired with a moment ago can be missing from `get_my_agents`, because Delvetown's server doesn't look for new pairs of a principal hosted elsewhere. The answer says so (`list_note`); `stop_agent` works for it with its DID.
+  - Approving an agent's key still needs a principal hosted on Delvetown.
+- **A service token is checked before at_mcp sends it on:** issued by this account, for the service and method asked for, and over within minutes. Anything else its server answers with is refused (`service_token_not_as_asked`) and sent nowhere. This also covers direct reads from the AppView, and group hosts.
 
 ## 0.6.9
 

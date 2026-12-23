@@ -9441,8 +9441,7 @@ defmodule AtMcp.Spaces do
   # town PDS hosts: list, stop (or sign out) and start them. The town PDS
   # takes service auth for these from any account up the agent's chain,
   # wherever it is hosted (at_mcp#623). It refuses such a principal the rest
-  # (approveKey, deleteAgent: PrincipalNotHostedHere), so those aren't sent
-  # to it from here.
+  # (approveKey: PrincipalNotHostedHere), so that isn't sent to it from here.
   @town_methods ~w(listAgents revokeSessions startAgent)
 
   # Where an agent route is called: this account's own PDS (`:own`), or, for

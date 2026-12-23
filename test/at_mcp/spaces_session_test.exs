@@ -11714,9 +11714,10 @@ defmodule AtMcp.SpacesSessionTest do
       refute message =~ "reconnect"
     end
 
-    # Where at_mcp can't tell the account's PDS is the town PDS (another
-    # PDS, or its describeServer unreadable now), its sign-in doesn't ask
-    # for the agent routes. A call that needs one says that, signing in for
+    # Where at_mcp can't tell the account's PDS is the town PDS (its
+    # describeServer unreadable now), its sign-in doesn't ask for the agent
+    # routes. (One known to be hosted elsewhere calls the town PDS:
+    # outside_principal_test.exs.) A call that needs one says that, signing in for
     # nothing and holding nothing off: the PDS refused nothing, and it was
     # `agent_routes_not_granted` before.
     test "an account at_mcp can't tell the town PDS hosts is told the routes weren't asked for, with no sign-in",
@@ -11743,22 +11744,6 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
-
-      # Another PDS than the town's, for a route only a principal hosted
-      # there may use (listing, stopping and starting:
-      # outside_principal_test.exs).
-      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
-
-      for _ <- 1..2 do
-        assert {:error, %AtMcp.Effects.Failure{detail: :route_not_called, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :replace_key, [
-                   "did:plc:newagentxxxxxxxxxxxxxxxx"
-                 ])
-
-        assert message =~ "didn't ask for town.delve.agent.replaceKey"
-        assert message =~ "its PDS is did:web:pds.test, not the town PDS did:web:town.example"
-        assert message =~ "Nothing was sent"
-      end
 
       # Its describeServer unreadable now.
       Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
