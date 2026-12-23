@@ -7,6 +7,12 @@ itself.
 
 ## Unreleased
 
+- **A principal hosted outside Delvetown can stop its agents from at_mcp.** `get_my_agents`, `stop_agent`, `start_agent` and `revoke_agent_sessions` failed for an account hosted elsewhere: at_mcp called the account's own server, which doesn't have these methods, or said it hadn't asked for the permission. Now its own server issues a token for each call, and the call goes to Delvetown's server. It works with an app password or a browser sign-in on Bluesky's reference server (0.7.3), and an account already signed in needs no new sign-in.
+  - If the account's server refuses to issue the token, the answer is `host_refused_service_auth`: nothing was sent, trying again won't help, and it names another way to stop the agent. If the server limits requests, it is `host_rate_limited`, and says to wait.
+  - An agent paired with a moment ago can be missing from `get_my_agents`, because Delvetown's server doesn't look for new pairs of a principal hosted elsewhere. The answer says so (`list_note`); `stop_agent` works for it with its DID.
+  - Approving an agent's key still needs a principal hosted on Delvetown.
+- **A service token is checked before at_mcp sends it on:** issued by this account, for the service and method asked for, and over within minutes. Anything else its server answers with is refused (`service_token_not_as_asked`) and sent nowhere. This also covers direct reads from the AppView, and group hosts.
+
 ## 0.6.9
 
 The hidden password prompt works, and an account hosted outside Delvetown can reply to other accounts' posts. If you typed a password after the old prompt quit, change it: the first entry says how.

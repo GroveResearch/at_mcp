@@ -43,9 +43,7 @@ defmodule AtMcp.ToolHeaderTest do
   # (`:tool_header_origins`), and a third server that is neither.
   defp town do
     {session, pds} =
-      FakePDS.start(
-        answers: %{"com.atproto.server.getServiceAuth" => {200, %{"token" => "aaa.bbb.ccc"}}}
-      )
+      FakePDS.start()
 
     {appview_session, appview} = FakePDS.start()
     {other_session, other} = FakePDS.start()

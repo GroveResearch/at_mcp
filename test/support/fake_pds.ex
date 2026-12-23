@@ -29,7 +29,9 @@ defmodule AtMcp.Test.FakePDS do
   `putActivitySubscription` keeps subscriptions (`subscriptions/1`). A `putRecord` whose
   `swapRecord` is not the record's CID, or is null where a record exists,
   answers 400 `InvalidSwap`. An answer given as a list is taken one per call, the
-  last staying; `:default` in it stands for the PDS's own answer.
+  last staying; `:default` in it stands for the PDS's own answer. An answer
+  may be a function of the call, as `sent/2` gives it. `getServiceAuth`
+  answers a token for what was asked, issued by the account (`did`).
   """
   import Plug.Conn
 
@@ -45,6 +47,7 @@ defmodule AtMcp.Test.FakePDS do
              handles:
                Map.merge(%{"self.example" => "did:plc:self"}, Keyword.get(opts, :handles, %{})),
              answers: Keyword.get(opts, :answers, %{}),
+             did: Keyword.get(opts, :did, "did:plc:self"),
              drafts: Keyword.get(opts, :drafts, []),
              preferences: Keyword.get(opts, :preferences, []),
              notification_preferences: Keyword.get(opts, :notification_preferences, %{}),
@@ -148,6 +151,8 @@ defmodule AtMcp.Test.FakePDS do
         :error ->
           Agent.get_and_update(state, &answer(method, call, &1))
       end
+
+    answered = if is_function(answered), do: answered.(call), else: answered
 
     # `{status, body, headers}` adds response headers (a server's notice).
     {status, answer, headers} =
@@ -268,6 +273,9 @@ defmodule AtMcp.Test.FakePDS do
 
     {{200, %{blob: blob}}, state}
   end
+
+  defp answer("com.atproto.server.getServiceAuth", %{query: q}, state),
+    do: {{200, %{token: AtMcp.Test.ServiceToken.issue(state.did, q)}}, state}
 
   defp answer("com.atproto.identity.resolveHandle", %{query: %{"handle" => handle}}, state) do
     case Map.fetch(state.handles, handle) do

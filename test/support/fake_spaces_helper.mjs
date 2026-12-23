@@ -48,7 +48,8 @@ const recordReads = new Map()
 // with its own key, say).
 const creds = (as) => ({
   did: as ?? did,
-  accessToken: `tok-${n}`,
+  // Another account's says whose it is, so a stand-in PDS can tell.
+  accessToken: as && as !== did ? `tok-${n}@${as}` : `tok-${n}`,
   dpopJwk,
   serviceUrl: process.env.FAKE_SERVICE ?? 'https://pds.invalid',
   issuer: 'https://pds.invalid',

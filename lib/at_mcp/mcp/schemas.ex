@@ -2496,6 +2496,10 @@ defmodule AtMcp.MCP.Schemas do
           }
         },
         "naming_me_note" => nullable_string(),
+        "list_note" =>
+          nullable_string(
+            "Present for an account hosted outside Delvetown: an agent it paired with recently can be missing from the list, and can be stopped all the same"
+          ),
         "count" => %{
           "type" => ["integer", "null"],
           "description" => "Agents listed, at every depth"
@@ -2642,8 +2646,12 @@ defmodule AtMcp.MCP.Schemas do
         "notices_unchecked" => %{
           "type" => ["integer", "null"],
           "description" =>
-            "Notices about other agents left out because this account's agents couldn't be read to check them"
-        }
+            "Notices about other agents left out because this account's agents couldn't be read to check them, or may be missing from its list (notices_note)"
+        },
+        "notices_note" =>
+          nullable_string(
+            "For an account hosted outside Delvetown: why notices about other agents may be left out"
+          )
       })
 
   defp spaces_schema(:agent_code),

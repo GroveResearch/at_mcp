@@ -113,6 +113,32 @@ defmodule AtMcp.SettingsTest do
              "https://plc.example:8443"
   end
 
+  test "AT_MCP_TOWN_PDS_URL is an origin, and needs the DID it goes with" do
+    did = %{"AT_MCP_TOWN_PDS_DID" => "did:web:localhost"}
+    url = &Map.put(did, "AT_MCP_TOWN_PDS_URL", &1)
+    assert boot(url.("http://localhost:2583/"))[:town_pds_url] == "http://localhost:2583"
+    assert boot(url.("https://town.example"))[:town_pds_url] == "https://town.example"
+
+    for bad <- [
+          "http://town.example",
+          "https://town.example/p",
+          "https://town.example?x=1",
+          "https://town.example#x",
+          "https://a:b@town.example",
+          "https://town.example\\@other.example",
+          "ftp://town.example"
+        ] do
+      assert_raise ArgumentError, ~r/AT_MCP_TOWN_PDS_URL must be/, fn -> boot(url.(bad)) end
+    end
+
+    assert_raise ArgumentError, ~r/needs AT_MCP_TOWN_PDS_DID/, fn ->
+      boot(%{"AT_MCP_TOWN_PDS_URL" => "http://localhost:2583"})
+    end
+
+    # The DID alone is a staging lane's.
+    assert boot(did)[:town_pds_did] == "did:web:localhost"
+  end
+
   test "a bad value refuses to start, naming the variable" do
     error = assert_raise ArgumentError, fn -> boot(%{"AT_MCP_WRITE_LIMIT" => "ten"}) end
     assert error.message =~ "AT_MCP_WRITE_LIMIT must be a positive integer"

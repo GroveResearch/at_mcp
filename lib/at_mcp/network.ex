@@ -698,6 +698,31 @@ defmodule AtMcp.Network do
   end
 
   @doc """
+  The town PDS's address, or nil where its DID gives none: `AT_MCP_TOWN_PDS_URL`
+  where set (a test town), else `https://<host>` for its `did:web:<host>`
+  (`http` for a server on this machine, which has no TLS).
+  """
+  @spec town_pds_url() :: String.t() | nil
+  def town_pds_url do
+    case Application.get_env(:at_mcp, :town_pds_url) do
+      url when is_binary(url) -> String.trim_trailing(url, "/")
+      nil -> did_web_url(town_pds_did())
+    end
+  end
+
+  defp did_web_url("did:web:" <> host) do
+    host = URI.decode(host)
+
+    cond do
+      host =~ ~r/\A(localhost|127\.0\.0\.1)(:\d+)?\z/ -> "http://" <> host
+      host =~ ~r/\A[A-Za-z0-9.-]+(:\d+)?\z/ -> "https://" <> host
+      true -> nil
+    end
+  end
+
+  defp did_web_url(_did), do: nil
+
+  @doc """
   The service a newly configured account defaults to.
 
   An account carries its own `service`; this is only what `at_mcp account add` and

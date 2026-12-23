@@ -776,7 +776,7 @@ defmodule AtMcp.Spaces.AgentSpace do
         Map.put(
           base,
           :why,
-          "This account's PDS doesn't list #{agent} among the agents it answers for."
+          "#{agent} isn't on the list of the agents this account answers for.#{Spaces.list_may_be_short(session)}"
         )
 
       {:error, reason} ->

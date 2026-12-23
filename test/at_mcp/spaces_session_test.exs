@@ -34,6 +34,10 @@ defmodule AtMcp.SpacesSessionTest do
           case Application.get_env(:at_mcp, :spaces_session_test_service_auth_refused) do
             true -> true
             lxm when is_binary(lxm) -> String.contains?(url, "lxm=" <> lxm)
+            # A browser session refused as one (401): the one with this
+            # token (`tok-<n>`), or any.
+            {:session, :any} -> true
+            {:session, token} -> headers["authorization"] == "DPoP " <> token
             _ -> false
           end
 
@@ -266,9 +270,11 @@ defmodule AtMcp.SpacesSessionTest do
 
         # This account's own host refusing it service auth, where a test says so.
         _ when service_auth_refused? ->
+          setting = Application.get_env(:at_mcp, :spaces_session_test_service_auth_refused)
+
           {:ok,
            %{
-             status: 400,
+             status: if(match?({:session, _}, setting), do: 401, else: 400),
              headers: [],
              body: Jason.encode!(%{error: "InvalidToken", message: "Bad token scope"})
            }}
@@ -294,7 +300,21 @@ defmodule AtMcp.SpacesSessionTest do
                 end
 
               String.contains?(url, "com.atproto.server.getServiceAuth") ->
-                %{token: "aaa.bbb.ccc"}
+                query = URI.decode_query(URI.parse(url).query || "")
+
+                %{
+                  token:
+                    AtMcp.Test.ServiceToken.issue(
+                      case String.split(headers["authorization"] || "", "@") do
+                        [_, did] -> did
+                        _ -> "did:plc:oauthagentxxxxxxxxxxxxxx"
+                      end,
+                      Map.merge(
+                        Map.new(opts[:params] || [], fn {k, v} -> {to_string(k), to_string(v)} end),
+                        query
+                      )
+                    )
+                }
 
               # The account's stored level per group (L40), as a test gives them.
               String.contains?(url, ".notification.getGroupNotificationPrefs") and
@@ -11999,7 +12019,8 @@ defmodule AtMcp.SpacesSessionTest do
             "enrollKey",
             "deleteAgent",
             "revokeSessions",
-            "listAgents"
+            "listAgents",
+            "replaceKey"
           ],
           withhold_agent_routes: true
         })
@@ -12009,14 +12030,18 @@ defmodule AtMcp.SpacesSessionTest do
       logins = fn -> Enum.count(calls(ctx.log), &(&1["method"] == "oauth.login")) end
       before = logins.()
 
-      # Another PDS than the town's.
+      # Another PDS than the town's, for a route only a principal hosted
+      # there may use (listing, stopping and starting:
+      # outside_principal_test.exs).
       Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
 
       for _ <- 1..2 do
-        assert {:error, %AtMcp.Effects.Failure{detail: :agent_routes_not_asked, message: message}} =
-                 AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+        assert {:error, %AtMcp.Effects.Failure{detail: :route_not_called, message: message}} =
+                 AtMcp.Effects.spaces(ctx.effects, :replace_key, [
+                   "did:plc:newagentxxxxxxxxxxxxxxxx"
+                 ])
 
-        assert message =~ "didn't ask for town.delve.agent.listAgents"
+        assert message =~ "didn't ask for town.delve.agent.replaceKey"
         assert message =~ "its PDS is did:web:pds.test, not the town PDS did:web:town.example"
         assert message =~ "Nothing was sent"
       end
@@ -12041,6 +12066,131 @@ defmodule AtMcp.SpacesSessionTest do
       assert message =~ "describeServer couldn't be read just now"
       assert logins.() == before
       assert AtMcp.Spaces.RouteHold.check(did, "town.delve.agent.listAgents") == :ok
+    end
+
+    # An app password its own server won't issue the token to: the account's
+    # browser sign-in, which the helper holds, is asked before giving up.
+    test "a principal hosted elsewhere whose app password is refused uses its browser sign-in",
+         ctx do
+      alias AtMcp.Test.FakePDS
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+
+      {home, home_pds} =
+        FakePDS.start(
+          answers: %{
+            "com.atproto.server.describeServer" => {200, %{did: "did:web:elsewhere.test"}},
+            "com.atproto.server.getServiceAuth" =>
+              {400, %{error: "InvalidRequest", message: "no"}}
+          }
+        )
+
+      base = String.replace_suffix(home.service_url, "/xrpc", "")
+      :persistent_term.erase({AtMcp.Spaces, :service_did, base})
+      {town, town_pds} = FakePDS.start()
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+
+      Application.put_env(
+        :at_mcp,
+        :town_pds_url,
+        String.replace_suffix(town.service_url, "/xrpc", "")
+      )
+
+      on_exit(fn ->
+        Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test")
+        Application.delete_env(:at_mcp, :town_pds_url)
+      end)
+
+      _ = receive_requests_with_auth()
+      agent = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      sign_out = fn -> AtMcp.Spaces.revoke_agent_sessions(%{home | did: me}, agent) end
+      assert {:ok, %{revoked: true}} = sign_out.()
+
+      assert [_] = FakePDS.sent(home_pds, "com.atproto.server.getServiceAuth")
+
+      assert ["DPoP " <> _] =
+               for(
+                 {:request, _, url, auth, _} <- receive_requests_with_auth(),
+                 url =~ "getServiceAuth",
+                 do: auth
+               )
+
+      assert [%{authorization: "Bearer " <> token}] =
+               FakePDS.sent(town_pds, "town.delve.agent.revokeSessions")
+
+      assert %{"iss" => ^me, "aud" => "did:web:town.example#atproto_pds"} =
+               AtMcp.Test.ServiceToken.claims(token)
+
+      reached = fn -> length(FakePDS.sent(town_pds, "town.delve.agent.revokeSessions")) end
+      refreshes = fn -> Enum.count(calls(ctx.log), &(&1["params"]["refresh"] == true)) end
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+      end)
+
+      # The browser session refused: that one is refreshed, once, and used.
+      {:ok, %{"accessToken" => now}} = AtMcp.Spaces.Login.credentials(me)
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, {:session, now})
+      before = refreshes.()
+      assert {:ok, %{revoked: true}} = sign_out.()
+      assert refreshes.() == before + 1
+      assert reached.() == 2
+
+      # Refused after the refresh too: final, and never `:auth_refused`,
+      # which would have the app password's session refreshed instead.
+      Application.put_env(:at_mcp, :spaces_session_test_service_auth_refused, {:session, :any})
+      before = refreshes.()
+
+      assert {:error, %AtMcp.Effects.Failure{kind: :refused} = f} = sign_out.()
+      assert f.detail == :host_refused_service_auth
+      # It has a browser sign-in: adding one is no advice.
+      refute f.message =~ "at_mcp-accounts login"
+      assert refreshes.() == before + 1
+      Application.delete_env(:at_mcp, :spaces_session_test_service_auth_refused)
+
+      # One that can't be read now: unclear, and nothing sent.
+      write_fixture(ctx, %{credentials_unknown: true})
+      assert {:error, %AtMcp.Effects.Failure{} = f} = sign_out.()
+      assert AtMcp.Effects.Failure.unsent?(f)
+      assert f.message =~ "couldn't be used just now"
+      refute f.message =~ "at_mcp-accounts login"
+
+      # None: its operator can add one.
+      write_fixture(ctx, %{credentials_unknown: false, no_session_dids: [me]})
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :host_refused_service_auth} = f} =
+               sign_out.()
+
+      assert f.message =~ "at_mcp-accounts login NAME"
+
+      # The account's login key refused: final, about its own server's
+      # refusal, and never `:auth_refused`, which is answered as a stop.
+      final = fn ->
+        assert {:error, %AtMcp.Effects.Failure{kind: :refused} = f} = sign_out.()
+        assert f.detail == :host_refused_service_auth
+        assert f.message =~ "won't help"
+        refute f.message =~ "Trying again is safe"
+
+        assert {:ok, %{structuredContent: %{code: "host_refused_service_auth", retry: "no"}}, _} =
+                 AtMcp.MCP.Tools.respond({:error, f}, %{})
+      end
+
+      write_fixture(ctx, %{no_session_dids: [], refused_dids: [me]})
+      final.()
+
+      # No Spaces helper runs here: the same.
+      helper = Process.whereis(AtMcp.Spaces.Helper)
+      Process.unregister(AtMcp.Spaces.Helper)
+
+      try do
+        assert {:error, :not_started} = AtMcp.Spaces.Helper.available()
+        final.()
+      after
+        Process.register(helper, AtMcp.Spaces.Helper)
+      end
+
+      assert reached.() == 2
     end
 
     # Two calls at once, right after the account became a principal: one
@@ -13726,6 +13876,7 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert message =~ "as_agent must be one of this account's direct agents"
+      refute message =~ "can be missing from its list"
 
       # Not this account's agent at all: its own detail, which
       # delete_agent's check matches on, not its words.
@@ -14034,6 +14185,20 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute text =~ "cancel"
       refute text =~ "2026-12-10T02:00:00.000Z"
+
+      # Hosted outside the town, its list of agents may be short: the notice
+      # left out is counted, and why is said.
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:town.example")
+      on_exit(fn -> Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.test") end)
+
+      assert {:ok, %{notices: [_, _], notices_unchecked: 1, notices_note: note} = short} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
+
+      assert note =~ "can be missing from its list of agents"
+      text = AtMcp.Reading.agent_notices(Jason.decode!(Jason.encode!(short)))
+      assert text =~ "1 about other agents left out."
+      assert text =~ "can be missing from its list of agents"
+      refute text =~ "list_notices again"
     end
   end
 
