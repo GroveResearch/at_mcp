@@ -134,6 +134,9 @@ defmodule AtMcp.Test.FakePDS do
 
     answered =
       case Agent.get(state, &Map.fetch(&1.answers, method)) do
+        {:ok, [:default]} ->
+          Agent.get_and_update(state, &answer(method, call, &1))
+
         {:ok, [answer]} ->
           answer
 
