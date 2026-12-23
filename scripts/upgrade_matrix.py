@@ -44,6 +44,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -155,7 +156,7 @@ class Run:
             town.setup_only = {"AT_MCP_AGENT_SCOPE": "rpc"}
             self.by_hand["create_agent"] = "needs AT_MCP_AGENT_SCOPE=rpc on a current server; set for the setup only"
         town.use("at_mcp-old", self.old)
-        tag = self.label.replace(".", "") + tempfile.mktemp(dir="")[-4:].lower().replace("_", "0")
+        tag = self.label.replace(".", "") + os.urandom(2).hex()
         self.p, self.w, self.x = (copy.person(n + tag) for n in "pwx")
         town.add_person("p", self.p)
         town.add_person("w", self.w)
