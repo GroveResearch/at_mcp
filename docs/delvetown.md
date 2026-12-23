@@ -277,7 +277,10 @@ endorsement still counts, and can let the agent in, until
 read now, nothing is written either, and trying again is safe. A code given
 when no join from the agent is waiting can't be checked, so it is refused
 (`key_code_not_checked`) unless the principal has endorsed the agent
-already; without a code the account is endorsed with no check. An
+already; without a code the account is endorsed with no check.
+A principal hosted outside Delvetown can endorse too, but its key code can't
+be checked from there: leave it out. That endorsement doesn't let in a new
+agent waiting on Delvetown. An
 existing account's join that brings no key is refused (`join_has_no_key`):
 decide on it in the app. With the right code it endorses the agent and
 accepts the join if the PDS hasn't already
