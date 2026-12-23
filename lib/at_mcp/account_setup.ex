@@ -1247,10 +1247,19 @@ defmodule AtMcp.AccountSetup do
          # An agent its PDS lets act runs on this key: never taken.
          {:ok, stands} <- not_approved(id, current, dependencies),
          {:ok, _} <- AccountConfig.remove(path(opts), id) do
-      key =
-        case set_aside(current["key_file"]) do
-          {:ok, kept, _record} -> "moved to #{kept}"
-          _ -> "left at #{current["key_file"]}, since it couldn't be moved"
+      {key, at} =
+        if File.exists?(current["key_file"]) do
+          case set_aside(current["key_file"]) do
+            {:ok, kept, _record} ->
+              {"Its login key was moved to #{kept}.", kept}
+
+            _ ->
+              {"Its login key was left at #{current["key_file"]}, since it couldn't be moved.",
+               current["key_file"]}
+          end
+        else
+          {"Its login key wasn't found at #{current["key_file"]}, so there was none to move.",
+           nil}
         end
 
       AtMcp.Grants.revoke_account(id, path: grants_path(opts))
@@ -1269,13 +1278,8 @@ defmodule AtMcp.AccountSetup do
          account: public(current),
          status: "cancelled",
          message:
-           "Forgotten here: the account entry, its grants and its saved MCP entry. Its login key was #{key}. " <>
-             if(stands == :gone,
-               do:
-                 "Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then this key may be its only way in. Delete it only if you're sure the account is gone for good.",
-               else:
-                 "If the principal has endorsed the agent, or still does, this key is its only way in. Otherwise the PDS deletes the account when its wait lapses (7 days after it was made). Delete the key only once you're sure the account is gone."
-             ) <> other,
+           "Forgotten here: the account entry, its grants and its saved MCP entry. #{key} " <>
+             cancelled_key_said(stands, current, at) <> other,
          next: reload_message()
        }}
     else
@@ -1289,6 +1293,28 @@ defmodule AtMcp.AccountSetup do
         {:error, :usage}
     end
   end
+
+  # What the key of a cancelled join may still be for, and how to use it: `at`
+  # is where it is now, nil where there was no file.
+  defp cancelled_key_said(:gone, _current, nil),
+    do:
+      "Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then that key may be its only way in, so keep any copy you have."
+
+  defp cancelled_key_said(_waiting, _current, nil),
+    do:
+      "If the principal has endorsed the agent, or still does, that key is its only way in, so keep any copy you have. Otherwise the PDS deletes the account when its wait lapses (7 days after it was made)."
+
+  defp cancelled_key_said(:gone, current, at),
+    do:
+      "Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then this key may be its only way in: #{save_again(current, at)} Delete it only if you're sure the account is gone for good."
+
+  defp cancelled_key_said(_waiting, current, at),
+    do:
+      "If the principal has endorsed the agent, or still does, this key is its only way in: once it is active, #{save_again(current, at)} Otherwise the PDS deletes the account when its wait lapses (7 days after it was made). Delete the key only once you're sure the account is gone."
+
+  defp save_again(current, at),
+    do:
+      "save it here again with at_mcp-accounts add-agent #{current["id"]} --did #{current["did"]} --key-file #{at}."
 
   # A signup whose outcome wasn't known leaves only its kept key
   # (`join-NAME.json`) and no account: --cancel moves that key aside, so the
@@ -3970,10 +3996,11 @@ defmodule AtMcp.AccountSetup do
       if record?,
         do:
           {" (what it was asked for is beside it, in #{kept}.for)",
-           "put both files back (as #{join_key_file(id)} and #{join_meta_file(id)})", "them"},
-        else: {"", "put it back (as #{join_key_file(id)})", "it"}
+           "put both files back (as #{join_key_file(id)} and #{join_meta_file(id)}, if no file is there now)",
+           "them"},
+        else: {"", "put it back (as #{join_key_file(id)}, if no file is there now)", "it"}
 
-    "#{id} was never saved here. If its signup did go through, the account may be active, or become so once its principal endorses it, with this key as its only way in. So the key was moved to #{kept}, not deleted#{beside}. If the agent is active, save it here with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{kept}. If you don't know whether it was made, #{back} and run the same setup command again. Delete #{them} only once you're sure no account was made, or that it is gone."
+    "#{id} was never saved here. If its signup did go through, the account may be active, or become so once its principal endorses it, with this key as its only way in. So the key was moved to #{kept}, not deleted#{beside}. If the agent is active, save it here with at_mcp-accounts add-agent #{id} --did <its DID> --key-file #{kept} (the principal sees its DID on delve.town/agents). If you don't know whether it was made, #{back} and run the same setup command again. Delete #{them} only once you're sure no account was made, or that it is gone."
   end
 
   defp message({:key_not_set_aside, key_file}),

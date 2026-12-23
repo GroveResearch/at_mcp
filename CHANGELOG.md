@@ -13,6 +13,7 @@ itself.
 - **`setup NAME --cancel` never deletes a login key.** It moves the key aside and says where. The key may be the agent's only way in: when a signup's answer was lost and the principal has endorsed the agent since, when the principal endorses it later, or when the account was taken down and that is lifted. It does the same for a key a different signup left under the name of a saved account.
 - **`request-key NAME --cancel` moves the new key aside instead of deleting it:** a principal may have approved it already, and then the old key no longer works. Likewise, a pairing left by an earlier release is still forgotten after 7 days, but its key file stays if a link was ever printed.
 - **Two `own-key` runs for one account at the same time can't lose its key.** The second is refused (`own_key_running`). Before, it could delete the key the first was enrolling.
+- **When `own-key` can't tell whether its new key was enrolled, it no longer says to delete that key if it doesn't sign in.** The PDS may only be unreachable, and after `--retire-password` that key can be the only way in. It says to try again later, or to move the key aside and make another.
 - **`setup NAME --resume` says what it knows.** When the PDS can't say whether the agent is in, or its wait lapsed, or the account is gone, it says so, and no longer that the agent waits for its principal. For a stopped agent it says to run it again once the stop is lifted.
 
 ## 0.6.9

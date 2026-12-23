@@ -191,6 +191,17 @@ defmodule AtMcp.OwnKeyTest do
       assert again =~ next
       assert [] = sent()
 
+      # A check that fails may mean only that the PDS is down, and the key may
+      # be the only way in: never told to delete it.
+      for said <- [message, again] do
+        assert said =~ "try again later" and said =~ "Don't delete the key"
+        refute said =~ "they delete it"
+      end
+
+      # Moved aside, as the message says, it no longer stops a new one.
+      File.rename!(next, next <> ".aside")
+      assert {:error, %Failure{kind: :indeterminate}} = enroll(ctx)
+      assert [_] = sent()
       File.rm!(next)
     end
   end

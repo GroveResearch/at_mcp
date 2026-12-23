@@ -1084,6 +1084,8 @@ defmodule AtMcp.JoinTest do
     assert m =~
              "If the principal has endorsed the agent, or still does, this key is its only way in"
 
+    assert m =~ "at_mcp-accounts add-agent scout --did #{@agent} --key-file #{kept}."
+
     assert m =~ "lapses"
     assert {:ok, []} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
     assert_received {:join_status, %{"did" => @agent}}
@@ -1117,7 +1119,24 @@ defmodule AtMcp.JoinTest do
 
     assert File.read!(key_file) == key
     assert m =~ "Its login key was left at #{key_file}, since it couldn't be moved"
+    assert m =~ "add-agent scout --did #{@agent} --key-file #{key_file}."
     assert {:ok, []} = AtMcp.AccountConfig.load(path)
+  end
+
+  test "--cancel of a waiting signup whose key file is missing says so, not that it was left", %{
+    path: path
+  } do
+    signed_up(path)
+    key_file = AtMcp.Spaces.key_path(@agent)
+    File.rm!(key_file)
+
+    assert {:ok, %{status: "cancelled", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert m =~ "wasn't found at #{key_file}"
+    refute m =~ "left at" or m =~ "moved to" or m =~ "add-agent"
   end
 
   test "--cancel never takes the key of an agent its PDS lets act; it still cancels one gone; unknown takes nothing",
@@ -1208,6 +1227,7 @@ defmodule AtMcp.JoinTest do
              setup.({:error, {:http, 400, %{"error" => "KeyInUse"}}})
 
     assert m =~ "Don't delete the key" and m =~ "setup NAME --cancel moves it aside"
+    assert m =~ "run setup again with another NAME or --handle"
 
     assert {:ok, %{status: "set_aside", key_file: kept, message: m}} =
              AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
@@ -1219,6 +1239,8 @@ defmodule AtMcp.JoinTest do
     assert File.read!(kept <> ".for") == asked
     assert m =~ "moved to #{kept}, not deleted"
     assert m =~ "add-agent scout --did <its DID> --key-file #{kept}"
+    assert m =~ "the principal sees its DID on delve.town/agents"
+    assert m =~ "if no file is there now"
     refute m =~ "can't act"
 
     # The next setup makes a new key.
@@ -1304,7 +1326,7 @@ defmodule AtMcp.JoinTest do
 
     refute File.exists?(key)
     assert File.read!(kept) == "the only key"
-    assert m =~ "put it back (as #{key})"
+    assert m =~ "put it back (as #{key}, if no file is there now)"
     refute m =~ ".for"
   end
 

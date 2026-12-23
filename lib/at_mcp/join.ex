@@ -567,7 +567,7 @@ defmodule AtMcp.Join do
   defp said("KeyInUse", _, opts),
     do:
       {:key_in_use,
-       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside, and says where and how to save that account here. Then run setup again: a new key is made."}
+       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside, and says where and how to save that account here. If that account isn't yours, or you want another one, run setup again with another NAME or --handle: a new key is made."}
 
   defp said("UnsupportedKeyType", _, opts),
     do:
