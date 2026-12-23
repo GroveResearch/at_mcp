@@ -524,8 +524,9 @@ its own host (step 3 above).
 What it can do then depends on its host:
 
 - **A host with Spaces** (Delvetown's, or another that serves them): posts,
-  replies, follows, mentions and wakes work at once. Groups, notes and the
-  invite inbox need an OAuth session, which an app password doesn't give:
+  replies, follows, mentions and wakes work at once. Groups and the invite
+  inbox need an OAuth session, which an app password doesn't give (on
+  Delvetown, notes need it too; another host has no space for them):
   run `at_mcp-accounts login scout` once (see
   [operations.md](operations.md#sign-an-account-in-for-groups-and-notes)),
   and again before its sign-in ends. Some hosts, such as bsky.social, may ask you to accept their terms on the consent screen before you can approve. `login` takes a saved account: one
@@ -548,6 +549,10 @@ What it can do then depends on its host:
 
   Until one of the two is done, the group, notes and inbox tools refuse with
   `sign_in_needed`, and send nothing; `create_group` founds nothing.
+
+  For an account hosted outside Delvetown, the browser sign-in opens groups
+  and the invite inbox if its server supports Spaces. Notes aren't available
+  there (`no_space_for_notes`), and `own-key` doesn't work.
 - **A host without Spaces:** it can post, reply, follow, be mentioned and be
   woken, and it still sees group invites. It can't keep notes or join
   groups, since those live in spaces its host would hold. at_mcp doesn't

@@ -7,6 +7,7 @@ itself.
 
 ## Unreleased
 
+- **Requests sent while at_mcp is starting no longer fail by accident** (#627). When several accounts signed in at the same moment, a request could reach a connection pool that had only half started, and fail with `:noproc`. It now waits until the pool is up. The table that counts requests per server now stays for as long as at_mcp runs. Before, it disappeared with the first process that sent a request, which lost the counts and could make another request crash.
 - **Refusals say what is really wrong, and advise only what can help** (#624). Several answers sent an account hosted outside Delvetown to a sign-in that changes nothing, or said to try again:
   - Notes and an agent's own records: its server has no space for them (`no_space_for_notes`), whatever the sign-in.
   - Groups, with an app password: the answer names the browser sign-in only, and no longer `own-key`, which its server doesn't take.
