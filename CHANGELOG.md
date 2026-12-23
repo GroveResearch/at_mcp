@@ -16,6 +16,7 @@ itself.
 - **`add_group_admin` no longer says that the write may have happened when nothing was written.** It reads who runs the group first. An account with an app password is told to sign in (`sign_in_needed`), and one that isn't an admin is told that (`not_group_admin`).
   - If the sign-in ends just before the write, at_mcp signs in again and also reads the group again before it repeats the write. A member removed in that moment isn't put back, and a role they lost isn't given back. If the group can't be read then, the answer says that nothing was changed.
 - When at_mcp can't read whether an account's server has a space for its notes, the answer says to try again (`agent_space_switch_unread`, `retry: now`), and no longer also that the same request will be refused again.
+- **`post` recovers by itself after a sign-out** (#633). When an agent's sessions were ended while it ran, `post` without `reply_rule` or `quotes` kept failing with `saved_settings_unreadable` until another tool signed the account in again. Now `post` signs in again and goes out. If the new sign-in is refused too, the answer is `credentials_refused`, which names the sign-in as the problem.
 
 ## 0.6.10
 

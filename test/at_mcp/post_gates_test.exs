@@ -511,6 +511,90 @@ defmodule AtMcp.PostGatesTest do
                AtMcp.Effects.post(effects, "three")
     end
 
+    # An agent's principal can end its sessions while it runs (#633).
+    test "a refused sign-in while the saved settings are read: signs in again, and the post goes out" do
+      forget_post_defaults()
+      on_exit(&forget_post_defaults/0)
+
+      renewed =
+        {200,
+         %{
+           accessJwt: "access-2",
+           refreshJwt: "refresh-2",
+           did: "did:plc:self",
+           handle: "self.example"
+         }}
+
+      ended = {401, %{error: "InvalidToken", message: "Invalid token"}}
+
+      # Settings read before don't stand in for a sign-in at_mcp can renew.
+      for read_before? <- [false, true] do
+        forget_post_defaults()
+
+        answers = %{
+          "app.bsky.actor.getPreferences" =>
+            if(read_before?, do: [:default, ended, :default], else: [ended, :default]),
+          "com.atproto.server.refreshSession" => renewed
+        }
+
+        %{effects: effects, pds: pds, session: session, state: state} =
+          pds(%{}, answers, @saved)
+
+        if read_before? do
+          assert {:ok, _} = AtMcp.Effects.post(effects, "before")
+          key = {session.did, session.service_url}
+          stale = System.monotonic_time(:millisecond) - AtMcp.PostDefaults.ttl_ms() - 1
+          true = :ets.update_element(AtMcp.PostDefaults, key, {3, stale})
+        end
+
+        used = AtMcp.Effects.quota_status(effects).used
+        result = call(state, "post", %{"text" => "after"})
+        refute result[:isError], hd(result.content).text
+        assert result.structuredContent["from_saved_settings"] == ["reply_rule", "quotes"]
+        refute Map.has_key?(result.structuredContent, "warning")
+
+        assert [_] = FakePDS.sent(pds, "com.atproto.server.refreshSession")
+        write = pds |> FakePDS.sent("com.atproto.repo.applyWrites") |> List.last()
+        assert write.authorization == "Bearer access-2"
+        assert AtMcp.Effects.quota_status(effects).used == used + 1
+      end
+    end
+
+    test "a sign-in still refused after signing in again: the answer says so, and nothing is posted" do
+      forget_post_defaults()
+      on_exit(&forget_post_defaults/0)
+
+      ended = {401, %{error: "InvalidToken", message: "Invalid token"}}
+
+      renewed =
+        {200,
+         %{
+           accessJwt: "access-2",
+           refreshJwt: "refresh-2",
+           did: "did:plc:self",
+           handle: "self.example"
+         }}
+
+      for refresh <- [renewed, ended] do
+        answers = %{
+          "app.bsky.actor.getPreferences" => ended,
+          "com.atproto.server.refreshSession" => refresh,
+          "com.atproto.server.createSession" => ended
+        }
+
+        %{effects: effects, pds: pds, state: state} = pds(%{}, answers, @saved)
+        result = call(state, "post", %{"text" => "x"})
+
+        assert result[:isError]
+        assert result.structuredContent.code == "credentials_refused"
+        assert hd(result.content).text =~ "refused its credentials"
+        refute hd(result.content).text =~ "wait a short while"
+        assert FakePDS.sent(pds, "com.atproto.repo.createRecord") == []
+        assert FakePDS.sent(pds, "com.atproto.repo.applyWrites") == []
+        assert AtMcp.Effects.quota_status(effects).used == 0
+      end
+    end
+
     test "saved settings never read and unreadable now, or a saved rule at_mcp can't read: the post is refused" do
       forget_post_defaults()
       on_exit(&forget_post_defaults/0)

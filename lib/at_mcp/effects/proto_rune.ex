@@ -4829,7 +4829,9 @@ defmodule AtMcp.Effects.ProtoRune do
   # preferences at all (404, 501, MethodNotImplemented) has none saved, so the
   # post is written open, as before saved settings were read, and says so. A
   # read that should have worked and failed keeps the service's own answer, for
-  # `AtMcp.MCP.Tools` to quote as the service's.
+  # `AtMcp.MCP.Tools` to quote as the service's. A refused sign-in says nothing
+  # about the settings: it is passed on as it is, so `AtMcp.Effects` signs in
+  # again and prepares the post anew (#633).
   defp saved_settings(session) do
     case AtMcp.PostDefaults.known(session) do
       {:ok, saved} ->
@@ -4848,6 +4850,9 @@ defmodule AtMcp.Effects.ProtoRune do
               %{detail: detail} = failure
               when detail in [:method_not_implemented, "method_not_implemented"] ->
                 {:ok, {:unserved, failure.status}}
+
+              %{kind: :auth_refused} = failure ->
+                {:error, failure}
 
               failure ->
                 {:error, {:saved_interactions_unreadable, failure}}
