@@ -314,6 +314,17 @@ class Checks:
             assert not self.saved(t)
             self.clean(t)
 
+    def ctrl_y(self):
+        """Nor does Ctrl-Y, which suspends on macOS and the BSDs (dsusp) when the line is read."""
+        t = Terminal(self.root, "ctrl-y", "dash")
+        t.run(self.command(t))
+        t.see(PROMPT)
+        t.type("\x19" + WRONG + "\n")
+        assert t.ended() == 1, t.text()
+        assert "Login failed" in t.text(), t.text()
+        self.echo_back(t)
+        self.clean(t, (WRONG,))
+
     def interrupted_often(self):
         """Whether the runtime answers Ctrl-C itself depends on timing, so many times over."""
         t = Terminal(self.root, "interrupt-often", "dash")
@@ -410,6 +421,24 @@ class Checks:
         assert done.returncode == 0, done
         assert SECRET not in done.stdout + done.stderr
 
+    def stdin_at_a_terminal(self):
+        """--password-stdin with nothing piped in asks as the prompt does."""
+        t = Terminal(self.root, "stdin-terminal", "dash")
+        t.run(self.command(t, after=" --password-stdin"))
+        t.see(PROMPT)
+        assert not t.echo(), "echo is on while the password is read"
+        t.type(SECRET + "\n")
+        assert t.ended() == 0, t.text()
+        assert self.saved(t), t.text()
+        self.echo_back(t)
+        # What was advised for 0.6.8 and earlier, with echo turned off by hand.
+        t.run(self.command(t, "update", before="stty -echo; ", after=" --password-stdin; was=$?; stty echo; (exit $was)"))
+        t.see(PROMPT, 2)
+        t.type(SECRET + "\n")
+        assert t.ended() == 0, t.text()
+        self.echo_back(t)
+        self.clean(t)
+
     def own_key(self):
         t = Terminal(self.root, "own-key", "dash")
         self.stdin(t)
@@ -477,8 +506,8 @@ def main():
     c = Checks(release, root, server.server_port)
     cases = [c.right_password, c.echo_as_it_was, c.wrong_password, c.typed_before_the_prompt, c.corrected,
              c.not_asked_in_vain, c.echo_that_stays_on, c.nowhere_to_ask, c.interrupted,
-             c.interrupted_often, c.interrupted_early, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
-             c.in_the_background, c.no_terminal, c.own_key]
+             c.interrupted_often, c.interrupted_early, c.ctrl_y, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
+             c.in_the_background, c.no_terminal, c.stdin_at_a_terminal, c.own_key]
     named = [(f.__name__, f) for f in cases]
     if "--sudo" in args:
         user = args[args.index("--sudo") + 1]
