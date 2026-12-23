@@ -21,6 +21,7 @@ itself.
 - **`endorsed_not_let_in` is a new error code**, for an endorsement that was written when this account then couldn't accept the join (it has no login key, or its key was refused). It was `refused_before_sending` or `agent_stopped`, as if nothing had happened. The answer says that the endorsement is kept, that it may still let the agent in, and how to take it back.
 - **`withdraw_endorsement` on an agent whose join still waits** says that it still waits and what can still let it in. If the agent was let in just before the withdrawal, it says that, and how to stop it.
 - `endorse_agent` no longer points to `delete_record` for removing an endorsement: `withdraw_endorsement` does that.
+- **at_mcp says when a newer version is out,** if the account's server names one. `get_account_context` lists it under the server notices, and at_mcp logs it once. It is only a notice: older versions keep working. Delvetown's server doesn't name a version yet.
 
 ## 0.6.10
 

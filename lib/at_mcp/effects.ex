@@ -198,6 +198,9 @@ defmodule AtMcp.Effects do
       # The server notices heard this session, in memory only
       # (AtMcp.ServerNotices).
       server_notices: %AtMcp.ServerNotices{},
+      # When the PDS was last asked whether a newer at_mcp is out, in
+      # monotonic ms (AtMcp.UpgradeNotice).
+      upgrade_read_at: nil,
       # The PDS's last answer that this agent may act, and when it came
       # (`{answer, monotonic ms}`), held for `AtMcp.AgentState.ttl_ms/0` in
       # memory only. nil when there is none or it was dropped.
@@ -4490,6 +4493,17 @@ defmodule AtMcp.Effects do
   def init(state), do: {:ok, state}
 
   @impl true
+  def handle_cast({:upgrade_notice, notice}, state) do
+    if notice && not AtMcp.ServerNotices.known?(state.server_notices, notice),
+      do:
+        Logger.warning(
+          "#{AtMcp.UpgradeNotice.log_line(notice)} (account #{did_of(state.backend_state)})"
+        )
+
+    {:noreply,
+     %{state | server_notices: AtMcp.ServerNotices.said(state.server_notices, :upgrade, notice)}}
+  end
+
   def handle_cast({:key_enrolled, did}, state) do
     bound = state.expected_did || did_of(state.backend_state)
 
@@ -5259,9 +5273,29 @@ defmodule AtMcp.Effects do
           login_count: if(new_login?, do: state.login_count + 1, else: state.login_count)
       }
 
-      {state, {:ok, if(new_login?, do: :connected, else: :refreshed)}}
+      {look_for_upgrade(state), {:ok, if(new_login?, do: :connected, else: :refreshed)}}
     else
       {reject_identity(state), {:error, :account_identity_changed}}
+    end
+  end
+
+  # In the background, so no sign-in waits for it or fails by it.
+  defp look_for_upgrade(state) do
+    now = System.monotonic_time(:millisecond)
+
+    if AtMcp.UpgradeNotice.due?(state.upgrade_read_at, now) and
+         is_pid(Process.whereis(AtMcp.Accounts.TaskSupervisor)) do
+      owner = self()
+      session = state.backend_state
+
+      Task.Supervisor.start_child(AtMcp.Accounts.TaskSupervisor, fn ->
+        with {:ok, notice} <- AtMcp.UpgradeNotice.read(session),
+             do: GenServer.cast(owner, {:upgrade_notice, notice})
+      end)
+
+      %{state | upgrade_read_at: now}
+    else
+      state
     end
   end
 
