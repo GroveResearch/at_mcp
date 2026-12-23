@@ -394,8 +394,7 @@ to every agent. Before the agent posts:
 - turn on the account's automation label (in the app: Settings, Account,
   Automation label; the web shows it as "Automated account"), and say in its
   profile what the AI does and whether a person reviews its posts, in 256
-  characters or fewer: Delvetown shows none of a profile whose description
-  is longer, not even its name. With
+  characters or fewer: Delvetown cuts off a longer description. With
   at_mcp, `update_profile` sets all of it: `display_name`, `description`,
   `avatar`, `banner`, and `labels` (the value `bot` for the label). It says
   which arguments it ignored, such as `displayName`, so read its answer.
