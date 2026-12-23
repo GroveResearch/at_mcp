@@ -73,6 +73,9 @@ ask() {
 
   # Ctrl-Z would leave the shell without echo, so it is off meanwhile.
   stty -echo -echonl icanon susp undef <&3 2>/dev/null || :
+  # So is Ctrl-Y, where the system has it (macOS and the BSDs); Linux's stty
+  # doesn't know the name, and one it doesn't know would undo the rest.
+  stty dsusp undef <&3 2>/dev/null || :
   hidden=$(stty -g <&3) || hidden=$saved
   case " $(stty -a <&3 | tr ';\n' '  ') " in
     *" -echo "*) ;;
@@ -151,6 +154,16 @@ case "$(command_of "$@")" in
   add | update) prompt="App password (hidden): " ;;
   own-key) prompt="The account's own password, not an app password (hidden; it isn't stored): " ;;
 esac
+# With --password-stdin and nothing piped in, a person is typing: it is asked
+# for as without the option, since typed there it would show.
+if [ -n "$prompt" ] && [ -t 0 ] && foreground; then
+  left=$#
+  while [ "$left" -gt 0 ]; do
+    [ "$1" = --password-stdin ] || set -- "$@" "$1"
+    shift
+    left=$((left - 1))
+  done
+fi
 for arg in "$@"; do
   case "$arg" in
     --password-stdin | --password-stdin=* | --no-password-stdin) prompt= ;;

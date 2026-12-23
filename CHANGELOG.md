@@ -16,6 +16,8 @@ itself.
 - **`add_group_admin` no longer says that the write may have happened when nothing was written.** It reads who runs the group first. An account with an app password is told to sign in (`sign_in_needed`), and one that isn't an admin is told that (`not_group_admin`).
   - If the sign-in ends just before the write, at_mcp signs in again and also reads the group again before it repeats the write. A member removed in that moment isn't put back, and a role they lost isn't given back. If the group can't be read then, the answer says that nothing was changed.
 - When at_mcp can't read whether an account's server has a space for its notes, the answer says to try again (`agent_space_switch_unread`, `retry: now`), and no longer also that the same request will be refused again.
+- **A password typed with `--password-stdin` at a terminal no longer shows** (#630). `at_mcp-accounts add`, `update` and `own-key` read it with the terminal's echo on. With nothing piped in, they now ask for it as they do without the option. A pipe or a file works as before.
+- **On macOS, Ctrl-Y at the hidden password prompt no longer suspends the command** (#631). If you pressed it there, the command stopped once you pressed Enter, and your shell took the line you had typed as a command and showed it. If that has happened to you, change that password. Ctrl-Z was already off at the prompt.
 
 ## 0.6.10
 
