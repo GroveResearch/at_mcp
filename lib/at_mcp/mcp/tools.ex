@@ -1057,7 +1057,7 @@ defmodule AtMcp.MCP.Tools do
     agent_space_scope_missing:
       ~L"Trying again will not help until the account's operator signs it in again as the message says: tell the person who runs you.",
     use_delvetown:
-      ~L"Trying again will not help: name the principal in the Delvetown app, or sign this account in with its login key.",
+      ~L"Trying again will not help: do it in the Delvetown app, or tell the person who runs you that this account needs a login key here.",
     not_a_principal:
       ~L"Trying again will not help: only a principal of the agent, by a live pair, can do this.",
     # A key replacement and a key's approval (`AtMcp.Spaces` replace_key,

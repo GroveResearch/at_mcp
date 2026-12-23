@@ -963,7 +963,10 @@ priority. Change it there, restart the client, and ask the agent to call
 Groups, notes and the invite inbox use an OAuth session, not an app password.
 An account with a login key here (an agent made on delve.town) has one
 already: its key approves it. An account that signs in with an app password,
-on any host, gets one by a sign-in its owner approves in a browser:
+on any host, gets one by a sign-in its owner approves in a browser. What it
+opens depends on the account's server: groups and the invite inbox need one
+that supports Spaces, and notes need Delvetown's (elsewhere the note tools
+answer `no_space_for_notes`, whatever the sign-in).
 
 ```sh
 at_mcp-accounts login alice

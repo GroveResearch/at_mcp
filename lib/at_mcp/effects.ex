@@ -1374,6 +1374,11 @@ defmodule AtMcp.Effects do
     add_group_admin: {:group_admin_check, :write_group_admin}
   }
 
+  # Of those, the ones whose write replaces what the check read: refused for
+  # its sign-in and sent again, it is checked again first. In between, the
+  # member may have left or lost a role, which the old reads would put back.
+  @spaces_checked_again [:add_group_admin]
+
   defp spaces_call(effects, op, args, verb) do
     cond do
       op in @spaces_reads ->
@@ -1386,7 +1391,8 @@ defmodule AtMcp.Effects do
           effects,
           verb || op,
           fn backend, session -> backend.spaces(session, check, args) end,
-          fn checked -> fn backend, session -> backend.spaces(session, write, [checked]) end end
+          fn checked -> fn backend, session -> backend.spaces(session, write, [checked]) end end,
+          op in @spaces_checked_again
         )
 
       true ->
@@ -3978,8 +3984,9 @@ defmodule AtMcp.Effects do
 
   # `prepare` runs on the session before any slot is reserved, and what it
   # returns builds the write. A write with nothing to read first passes no
-  # prepare. Only a publishing verb reserves a slot.
-  defp take_and_write(effects, verb, prepare, build) do
+  # prepare. Only a publishing verb reserves a slot. With `prepare_again?`,
+  # a write refused for its sign-in is prepared anew before it is repeated.
+  defp take_and_write(effects, verb, prepare, build, prepare_again? \\ false) do
     counted = if counts_against_quota?(verb), do: :counted, else: :uncounted
 
     run(effects, :write, fn ->
@@ -3994,11 +4001,62 @@ defmodule AtMcp.Effects do
           prepared ->
             # A failed/ambiguous write still consumes its slot. Retrying unknown
             # remote outcomes must not bypass the write quota.
+            write = build.(prepared)
+            again = if prepare_again?, do: prepared_again(prepare, build), else: write
+
             with {:ok, backend, session} <- reserve(counted, backend, session),
-                 do: invoke_write(backend, session, build.(prepared), counted)
+                 do: invoke_write(backend, session, write, again, counted)
         end
       end
     end)
+  end
+
+  # The repeat of a write whose first try was refused: whatever fails before
+  # it is sent has written nothing.
+  defp prepared_again(prepare, build) do
+    fn backend, session ->
+      with {:ok, prepared} <- prepare_unsent(prepare, backend, session) do
+        case prepared do
+          {:unchanged, summary} -> {:ok, summary}
+          prepared -> build.(prepared).(backend, session)
+        end
+      end
+    end
+  end
+
+  defp prepare_unsent(prepare, backend, session) do
+    with {:ok, prepared} <- prepare.(backend, session),
+         :ok <- before_deadline() do
+      {:ok, prepared}
+    else
+      {:error, reason} -> {:error, not_written(reason)}
+    end
+  rescue
+    error -> {:error, not_written(error)}
+  catch
+    kind, reason -> {:error, not_written({kind, reason})}
+  end
+
+  # Still what the service said, and marked as nothing written
+  # (`Failure.unsent?/1`): the answer then says that trying again is safe.
+  defp not_written(reason) do
+    cond do
+      write_refused?(reason) ->
+        reason
+
+      is_struct(reason, AtMcp.Effects.Failure) ->
+        %{reason | kind: :indeterminate, detail: :check_failed_unwritten}
+
+      true ->
+        AtMcp.Effects.Failure.new(:indeterminate,
+          detail: :check_failed_unwritten,
+          message:
+            if(reason == :call_deadline_exceeded,
+              do: "time ran out before the change was sent",
+              else: "what the change depends on couldn't be read again"
+            )
+        )
+    end
   end
 
   defp reserve(:counted, _backend, _session), do: reserve_write()
@@ -4113,14 +4171,16 @@ defmodule AtMcp.Effects do
 
   # Once a write reaches a backend, a missing result is not evidence of refusal.
   # No uncertain write retries.
-  defp invoke_write(backend, session, fun, counted) do
+  # `again` is what is run, on the new session, if the first try is refused
+  # for its sign-in: the same write, or one prepared anew.
+  defp invoke_write(backend, session, fun, again, counted) do
     with :ok <- mark_dispatched() do
-      attempt_write(backend, session, fun, counted)
+      attempt_write(backend, session, fun, again, counted)
     end
   end
 
-  defp attempt_write(backend, session, fun, counted) do
-    case write_once(backend, session, fun, counted) do
+  defp attempt_write(backend, session, fun, again, counted) do
+    case write_once(backend, session, fun, again, counted) do
       {:error, reason} = error ->
         # Refused for one of the one check's reasons: the held answer may be
         # out of date, so the next write asks again.
@@ -4141,11 +4201,11 @@ defmodule AtMcp.Effects do
   # A credential the service refused means the request was not applied, so one
   # retry after recovery is safe. A counted write reserves again for that second
   # dispatch; if the quota is exhausted it is reported as refused, which it is.
-  defp write_once(backend, session, fun, counted) do
+  defp write_once(backend, session, fun, again, counted) do
     case fun.(backend, session) do
       {:error, reason} = err ->
         if auth_refused?(reason) and not paused?(reason),
-          do: retry_after_recovery(session, fun, counted, err),
+          do: retry_after_recovery(session, again, counted, err),
           else: err
 
       other ->

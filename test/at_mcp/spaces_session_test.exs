@@ -26,6 +26,13 @@ defmodule AtMcp.SpacesSessionTest do
       owner = Application.fetch_env!(:at_mcp, :spaces_session_test_owner)
       send(owner, {:request, method, url, headers["authorization"], headers["dpop"]})
 
+      # What a test has happen just as an account signs in as its group to
+      # write there, after everything the write depends on was read.
+      with true <- String.contains?(url, "lxm=org.atgrp.internal.getGroupAuth"),
+           fun when is_function(fun) <-
+             Application.get_env(:at_mcp, :spaces_session_test_before_group_write),
+           do: fun.(String.replace_prefix(headers["authorization"], "DPoP ", ""))
+
       refused = Application.get_env(:at_mcp, :spaces_session_test_refuse)
 
       # Every mint refused, or only the one for the method a test names.
@@ -13713,6 +13720,140 @@ defmodule AtMcp.SpacesSessionTest do
       write_fixture(ctx, %{unheld: true})
       assert {:error, %AtMcp.Effects.Failure{detail: :sign_in_needed}} = add.()
       assert %{code: "sign_in_needed", retry: "no"} = said.(add.())
+    end
+
+    # The write is refused for its sign-in, which ended after the check: what
+    # changed in between counts, not what the check read (at_mcp#624).
+    # `meanwhile` runs once, just before the refusal.
+    defp ended_before_write(meanwhile) do
+      test = self()
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :spaces_session_test_before_group_write)
+        Application.delete_env(:at_mcp, :spaces_session_test_refuse)
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_before_group_write, fn token ->
+        send(test, {:group_write_as, token})
+
+        if is_nil(Application.get_env(:at_mcp, :spaces_session_test_refuse)) do
+          # This token has ended: everything asked with it is refused.
+          Application.put_env(:at_mcp, :spaces_session_test_refuse, token)
+          meanwhile.()
+        end
+      end)
+    end
+
+    defp put_member_record(member, roles) do
+      {:ok, _} =
+        AtMcp.Spaces.Helper.call("space.records.put", %{
+          did: "did:plc:groupxxxxxxxxxxxxxxxxxxx",
+          space: "at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/org.atgrp.members/self",
+          collection: "org.atgrp.membership",
+          rkey: member,
+          record: %{"$type" => "org.atgrp.membership", "roles" => roles}
+        })
+    end
+
+    @group "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+    @friend "did:plc:friendxxxxxxxxxxxxxxxxxx"
+
+    defp writes_to_group(ctx),
+      do: for(%{"method" => "group.act", "params" => p} <- calls(ctx.log), do: p["calls"])
+
+    defp friend_roles(members_space) do
+      case AtMcp.Spaces.Helper.call("space.records.get", %{
+             space: members_space,
+             collection: "org.atgrp.membership",
+             rkey: @friend,
+             repo: @group
+           }) do
+        {:ok, %{"value" => v}} -> v["roles"]
+        {:error, _} -> :not_a_member
+      end
+    end
+
+    for as_agent <- [false, true] do
+      @as_agent if as_agent, do: "did:plc:newagentxxxxxxxxxxxxxxxx"
+      @named if as_agent, do: " (as_agent)", else: ""
+
+      @tag as: @as_agent
+      test "add_group_admin repeated after its sign-in ended uses the new one#{@named}", ctx do
+        %{me: me, members_space: space} = promotion(ctx, :promote_ended_host)
+        if ctx.as, do: File.write!(AtMcp.Spaces.key_path(ctx.as), "{}")
+        as = ctx.as || me
+        put_member_record(@friend, ["member"])
+        ended_before_write(fn -> :ok end)
+
+        assert {:ok, %{admin: true, as: ^as}} =
+                 AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [@group, @friend, ctx.as])
+
+        assert "admin" in friend_roles(space)
+        assert_received {:group_write_as, first}
+        assert_received {:group_write_as, second}
+        assert first != second
+        if ctx.as, do: assert(second =~ "@#{ctx.as}")
+      end
+
+      @tag as: @as_agent
+      test "add_group_admin never puts back a member removed before its repeat#{@named}", ctx do
+        %{members_space: space} = promotion(ctx, :promote_removed_host)
+        if ctx.as, do: File.write!(AtMcp.Spaces.key_path(ctx.as), "{}")
+        put_member_record(@friend, ["member", "greeter"])
+
+        ended_before_write(fn ->
+          {:ok, _} =
+            AtMcp.Spaces.Helper.call("space.records.delete", %{
+              space: space,
+              collection: "org.atgrp.membership",
+              rkey: @friend
+            })
+        end)
+
+        # Someone who isn't a member is invited, as when asked afresh.
+        assert {:ok, %{admin: false, invited: true}} =
+                 AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [@group, @friend, ctx.as])
+
+        assert friend_roles(space) == :not_a_member
+      end
+
+      @tag as: @as_agent
+      test "add_group_admin never gives back a role lost before its repeat#{@named}", ctx do
+        %{members_space: space} = promotion(ctx, :promote_lost_role_host)
+        if ctx.as, do: File.write!(AtMcp.Spaces.key_path(ctx.as), "{}")
+        put_member_record(@friend, ["member", "greeter"])
+        ended_before_write(fn -> put_member_record(@friend, ["member"]) end)
+
+        assert {:ok, %{admin: true}} =
+                 AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [@group, @friend, ctx.as])
+
+        assert Enum.sort(friend_roles(space)) == ["admin", "member"]
+      end
+
+      # No answer at all, and one with a status, which says when to try again.
+      for {down, code, retry, words} <- [
+            {%{unreachable: ["at:space/did:plc:groupxxxxxxxxxxxxxxxxxxx/org.atgrp.members/self"]},
+             "upstream_failed", "now", "so nothing was changed"},
+            {%{record_reads_down: true}, "upstream_unavailable", "after",
+             "The request was not applied"}
+          ] do
+        @tag as: @as_agent, down: down, said: {code, retry, words}
+        test "add_group_admin whose repeat can't be checked says nothing was written: #{code}#{@named}",
+             ctx do
+          promotion(ctx, :promote_unread_host)
+          if ctx.as, do: File.write!(AtMcp.Spaces.key_path(ctx.as), "{}")
+          put_member_record(@friend, ["member"])
+          ended_before_write(fn -> write_fixture(ctx, ctx.down) end)
+
+          result = AtMcp.Effects.spaces(ctx.effects, :add_group_admin, [@group, @friend, ctx.as])
+          assert {:error, %AtMcp.Effects.Failure{detail: :check_failed_unwritten}} = result
+          said = elem(AtMcp.MCP.Tools.respond(result, %{}), 1).structuredContent
+          {code, retry, words} = ctx.said
+          assert %{code: ^code, retry: ^retry} = said
+          assert said.message =~ words
+          assert writes_to_group(ctx) == []
+        end
+      end
     end
 
     test "a promotion is confirmed against the bindings read after the write", ctx do

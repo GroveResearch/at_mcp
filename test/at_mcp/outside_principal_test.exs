@@ -402,7 +402,11 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert f.message =~ "in the Delvetown app"
     assert f.message =~ "at_mcp-accounts own-key NAME"
     refute f.message =~ "at_mcp-accounts login"
-    assert %{code: "use_delvetown", retry: "no"} = said(f)
+    # What giving it a key does to one it has elsewhere.
+    assert f.message =~ "replaces any login key the account already has"
+    assert %{code: "use_delvetown", retry: "no", message: answer} = said(f)
+    assert answer =~ "needs a login key here"
+    refute answer =~ "sign this account in with its login key"
     assert agent_calls(s.home) == []
   end
 
@@ -433,6 +437,7 @@ defmodule AtMcp.OutsidePrincipalTest do
     assert {:error, %Failure{detail: :own_key_not_served} = f} =
              Spaces.enroll_root_key(session, helper: helper)
 
+    assert f.message =~ "only if its server supports Spaces"
     assert f.message =~ "Nothing changed" and f.message =~ "hosted outside Delvetown"
     refute f.message =~ "Try again" or f.message =~ "upgraded"
     assert agent_calls(s.home) == []

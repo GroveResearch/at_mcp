@@ -10841,7 +10841,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :use_delvetown,
          message:
-           "Nothing was sent: only this account's login key can sign this, and it has none here. A browser sign-in or an app password isn't enough. Do it in the Delvetown app, or have its operator give the account a login key with its main password (at_mcp-accounts own-key NAME)."
+           "Nothing was sent: only this account's login key can sign this, and it has none here. A browser sign-in or an app password isn't enough. Do it in the Delvetown app, or have its operator give the account a login key with its main password (at_mcp-accounts own-key NAME). That replaces any login key the account already has, also one on another machine, which then can't sign in with it."
        )}
 
   defp own_route_refusal(%Failure{kind: kind} = f, method)
@@ -12043,7 +12043,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :own_key_not_served,
            message:
-             "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser: at_mcp-accounts login NAME."
+             "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser (at_mcp-accounts login NAME); that gives them only if its server supports Spaces."
          )},
       else: :ok
   end
