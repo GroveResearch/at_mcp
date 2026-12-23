@@ -12,8 +12,6 @@ COPY.json holds and what keeps it off production):
           refused), listed, deleted; not readable by a stranger
   stop    refused every write and the principal sees it stopped; the notes stay
   start   writes again with the same key, notes as they were
-  signout its principal signs it out: it isn't stopped, and its key signs it in
-          again by itself; signed out while stopped, it stays stopped
   unpair  the principal withdraws; both sides say so; the agent's notes and
           account stay its own; it names its principal again, who endorses it
   delete  refused without confirm; then the account is gone from its server,
@@ -159,30 +157,6 @@ class Life:
         assert self.copy.posts(self.did) == ["back"], self.copy.posts(self.did)
         return "its own key signs it in again; notes as they were; it posts"
 
-    def signout(self):
-        principal, posted = self.principal, len(self.copy.posts(self.did))
-        got = principal.call("revoke_agent_sessions", agent=self.did)
-        assert got.get("login_key_kept"), got
-        assert "stopped" not in str(self.mine()["state"]), self.mine()
-        # Nobody starts it, and nothing is reloaded.
-        poll(lambda: self.writes("after signing out"), tries=30, pause=1)
-        assert len(self.copy.posts(self.did)) == posted + 1, self.copy.posts(self.did)
-        principal.call("stop_agent", agent=self.did)
-        principal.call("revoke_agent_sessions", agent=self.did)
-        assert "stopped" in str(self.mine()["state"]), self.mine()
-        code = refused(lambda: self.agent.call("post", text="stopped and signed out"))
-        principal.call("start_agent", agent=self.did)
-        self.town.reload()
-        poll(lambda: self.town.states()["a"] == "ready")
-        self.agent.session = None
-        return "it posts again by itself; signed out while stopped, it stays stopped (%s) until it is started" % code
-
-    def writes(self, text):
-        try:
-            return self.agent.call("post", text=text)
-        except Refused:
-            return None
-
     def unpair(self):
         refused(lambda: self.principal.call("withdraw_endorsement", agent=self.did))
         self.principal.call("withdraw_endorsement", agent=self.did, confirm=True)
@@ -240,7 +214,7 @@ def main():
     life = Life(Copy(args.copy), args.release.resolve(), root)
     failed, begun = [], time.monotonic()
     try:
-        for step in ("set_up", "join", "pair", "notes", "stop", "start", "signout", "unpair", "delete", "outside"):
+        for step in ("set_up", "join", "pair", "notes", "stop", "start", "unpair", "delete", "outside"):
             at = time.monotonic()
             try:
                 said, result = getattr(life, step)(), "pass"

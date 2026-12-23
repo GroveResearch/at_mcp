@@ -130,7 +130,7 @@ expect("get_my_groups get_my_group_moderation", WORKS)
 # Agents and principals.
 expect("endorse_agent withdraw_endorsement get_principals", WORKS)
 expect("get_my_agents stop_agent start_agent", WORKS)
-# It ends the agent's sessions and app passwords, and doesn't stop it.
+# It stops the agent too, until its principal starts it.
 expect("revoke_agent_sessions", WORKS)
 expect("replace_key",
        gap(623, "refused_before_sending", "change_argument", "this account has no key_file"),
@@ -607,27 +607,6 @@ class Visit:
             self.town.reload()
             return False
 
-    def agent_app_password(self):
-        """An app password of `a`'s that signs it in."""
-        person = self.people["a"]
-        session = self.copy.xrpc("com.atproto.server.createSession", {
-            "identifier": person["did"], "password": person["password"]})
-        made = self.copy.app_password({**person, "token": session["accessJwt"]})
-        assert self.signs_in_with(made), "a new app password doesn't sign in"
-        return made
-
-    def signs_in_with(self, password):
-        try:
-            self.copy.xrpc("com.atproto.server.createSession", {"identifier": self.a, "password": password})
-            return True
-        except Refused:
-            return False
-
-    def signed_out(self, got, password):
-        """Its app password has ended; its login key signs it in again, and
-        it writes, though nobody started it."""
-        return got.get("login_key_kept") and not self.signs_in_with(password) and self.agent_writes()
-
     def agents(self):
         call, by, agent = self.call, self.by, self.a
         endorsement = "at://%s/link.ident.endorsement/%s" % (self.did, agent)
@@ -643,8 +622,8 @@ class Visit:
         call("stop_agent", lambda got: not self.agent_writes(), 10, agent=agent)
         call("get_my_agents: once stopped", has(agent), 10)
         call("start_agent", lambda got: self.agent_writes(), 20, agent=agent)
-        password = self.agent_app_password()
-        call("revoke_agent_sessions", lambda got: self.signed_out(got, password), 20, agent=agent)
+        call("revoke_agent_sessions", lambda got: not self.agent_writes(), 10, agent=agent)
+        call("start_agent: signed out", lambda got: self.agent_writes(), 20, agent=agent)
         call("replace_key", lambda got: not self.agent_writes(), 10, agent=agent)
         call("approve_key", agent=agent, key_code="AAAA-AAAA-AAAA-AAAA")
         call("hand_on", agent=agent, to=self.o)
