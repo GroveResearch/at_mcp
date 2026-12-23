@@ -183,7 +183,7 @@ file given in `AT_MCP_ENV_FILE`. On a Mac:
 
 ```sh
 export AT_MCP_ENV_FILE=~/at_mcp/at_mcp.env
-~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example
+stty -echo; ~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example --password-stdin; stty echo
 ~/at_mcp/current/bin/at_mcp-accounts reload
 ~/at_mcp/current/bin/at_mcp-accounts status
 ```
@@ -198,9 +198,21 @@ cd / && sudo -u at_mcp env AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/cu
 The rest of this page writes `at_mcp-accounts` for short. Put the same prefix
 in front of each command.
 
-`add` asks for the app password in a hidden prompt, logs in to check it, and
-saves the account under the local name given, `alice` here. In a script,
-`--password-stdin` reads the password from standard input. For an account
+`add` reads the app password, logs in to check it, and saves the account under
+the local name given, `alice` here.
+
+**Use `--password-stdin` between `stty -echo` and `stty echo`, as above, for
+`add`, `update` and `own-key`.** No prompt appears: type or paste the password
+and press Enter. `stty -echo` keeps it off the screen. If you stop the command
+early, run `stty echo` to see what you type again.
+
+In 0.6.8 and earlier, these three commands without `--password-stdin` print
+"App password (hidden):" and stop at once, without reading anything. Don't type
+the password after that: it would go to your shell, which shows it and may save
+it in its history. If that has happened, revoke that app password and make a
+new one, or change it if it was the account's own password.
+
+For an account
 hosted outside the network's own server, add `--service URL`. The accounts
 file holds app passwords, so at_mcp writes it with mode 600.
 
@@ -252,12 +264,12 @@ existing agents) gets its own root key in one step, run by whoever holds
 that password:
 
 ```sh
-at_mcp-accounts own-key grovebot
+stty -echo; at_mcp-accounts own-key grovebot --password-stdin; stty echo
 at_mcp-accounts reload
 ```
 
-It asks for the account's own password (not an app password; or
-`--password-stdin`), signs in with it once, makes the agent's key on this
+It reads the account's own password (not an app password; see
+[Add accounts](#add-accounts) for how to type it safely), signs in with it once, makes the agent's key on this
 machine, enrolls it at the PDS (`town.delve.agent.enrollKey` on the account
 itself, from that full sign-in; delvetown-atproto#451), saves it as the
 account's `key_file`, and checks it signs in. The password isn't stored.
@@ -825,7 +837,8 @@ session.
 ## Change accounts
 
 ```sh
-at_mcp-accounts update alice        # new password, or --handle, --service
+# a new password; also takes --handle and --service
+stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
 at_mcp-accounts remove reader
 at_mcp-accounts reload
 ```
@@ -904,7 +917,7 @@ keep working through the change.
 2. Save and apply the new password:
 
    ```sh
-   at_mcp-accounts update alice
+   stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
    at_mcp-accounts reload
    ```
 
@@ -939,8 +952,8 @@ Some hosts, such as bsky.social, may ask you to accept their terms on the consen
 
 `login` takes an account the accounts file names. One that isn't in it yet,
 such as an account `at_mcp-stdio` runs from its environment, is added first
-with its handle and app password (`at_mcp-accounts add alice --handle
-alice.example`), then signed in with `login alice`. The account's own hint
+with its handle and app password (`at_mcp-accounts add`, as under
+[Add accounts](#add-accounts)), then signed in with `login alice`. The account's own hint
 (`identity_status`, `get_account_context`, and a Spaces tool's refusal) gives
 these commands with its handle filled in.
 
