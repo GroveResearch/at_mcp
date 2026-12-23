@@ -10752,6 +10752,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       text = AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed)))
       assert text =~ "Naming this account as their principal, not endorsed yet"
+      assert text =~ "you aren't their principal until then"
       assert text =~ "@waiting.test (#{waiting})"
       refute text =~ "appview.test"
 
@@ -11466,6 +11467,29 @@ defmodule AtMcp.SpacesSessionTest do
       assert [%{stopper: ^me, kind: "you"}, %{stopper: ^peer, kind: "principal"}] = a.stopped_by
       assert a.waiting_on == peer
       assert a.next =~ "start_agent lifts yours"
+
+      # Only this account's stop, or (as before the agent model) none named:
+      # it can start the agent, and is told when not to.
+      for extra <- [
+            %{stoppedBy: [%{stopper: me, at: "2026-12-07T05:00:00.000Z"}]},
+            %{
+              stoppedBy: nil,
+              loginKeys: [%{didKey: "did:key:zOld", suspendedAt: "2026-12-07T05:00:00.000Z"}]
+            }
+          ] do
+        Application.put_env(:at_mcp, :spaces_session_test_agent_extra, extra)
+
+        assert {:ok, %{agents: [mine]} = listed} =
+                 AtMcp.Effects.spaces(ctx.effects, :get_my_agents, [])
+
+        assert mine.state == "stopped"
+        assert mine.next =~ "start_agent starts it"
+        assert mine.next =~ "If its key leaked, approve a new key first."
+
+        assert AtMcp.Reading.my_agents(Jason.decode!(Jason.encode!(listed))) =~
+                 "If its key leaked, approve a new key first."
+      end
+
       # Its own agent, at depth 2, nested under it.
       assert [%{depth: 2, via: []}] = a.agents
 

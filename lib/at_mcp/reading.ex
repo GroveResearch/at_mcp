@@ -2750,7 +2750,7 @@ defmodule AtMcp.Reading do
   # endorsed yet; said only when there are any.
   defp naming_me_line(%{"naming_me" => [_ | _] = naming}) do
     cat([
-      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; they can't act until then): ",
+      ~L"Naming this account as their principal, not endorsed yet (endorse_agent completes the pair; you aren't their principal until then): ",
       join(
         for n <- naming do
           if is_binary(n["handle"]),
@@ -2786,7 +2786,7 @@ defmodule AtMcp.Reading do
 
     cond do
       theirs == [] ->
-        ~L"start_agent starts it."
+        ~L"start_agent starts it. If its key leaked, approve a new key first."
 
       Enum.all?(theirs, &(&1["kind"] == "replace_key")) ->
         ~L"waiting on its new key: approve_key with the key code its operator gives you installs it, and start_agent then starts it."

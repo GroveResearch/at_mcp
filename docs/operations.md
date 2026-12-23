@@ -398,8 +398,7 @@ and `withdraw_principal_name` sign in once for their route, so no session
 holds it. A principal no longer deletes an agent: its operator does, with
 `remove NAME --delete`. As its principal you can stop it: it can't act while
 your stop stands. Don't end your pair with an agent you want kept stopped or may
-want to start again. If its operator is gone and it has to be deleted, ask Grove
-(hi@groveresearch.com).
+want to start again.
 `enroll_agent_key`, `set_agent_status`, `replace_key`, `delete_agent`,
 `hand_on` and the old hand-off tools are retired (`tool_retired`), and so is `at_mcp-accounts repair`: a principal no longer
 chooses an agent's key. For a lost key, the agent's operator presents a
@@ -411,8 +410,7 @@ before the new key is approved: starting it makes the leaked key work again.
 Only a principal hosted on the agent's PDS can approve a key. If yours is hosted
 elsewhere, stop the agent and leave it stopped: starting it makes the leaked key
 work again. If another of its principals is hosted there, ask them to approve
-the new key. If none is, there is no safe way to give it a new key yet; tell
-Grove (hi@groveresearch.com), so it can be recovered once there is. `list_requests`, `approve_request` and
+the new key, then start it yourself. If none is, there is no safe way to give it a new key yet. `list_requests`, `approve_request` and
 `decline_request` are retired (`tool_retired`, removed after 2027-03-16).
 
 A public PLC rotation key is no longer needed for any of this. One set

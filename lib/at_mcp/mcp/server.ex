@@ -4452,7 +4452,7 @@ defmodule AtMcp.MCP.Server do
   tool "start_agent",
        write_description(
          :start_agent,
-         "Start one of this account's agents, or an agent below one of them, again, as the web's Start does: it lifts the stops this account placed, and those placed by anyone below it, and the agent's own login key works again. A stop by another principal beside this account, by someone above it, by Grove, or by a Replace key stays: the refusal, or the result when some stops stay, names each and since when. Only on delve.town."
+         "Start one of this account's agents, or an agent below one of them, again, as the web's Start does: it lifts the stops this account placed, and those placed by anyone below it, and the agent's own login key works again, so if that key leaked, approve a new one first (approve_key). A stop by another principal beside this account, by someone above it, by Grove, or by a Replace key stays: the refusal, or the result when some stops stay, names each and since when. Only on delve.town."
        ) do
     annotations(
       write_annotations(:start_agent, %{

@@ -153,7 +153,7 @@ defmodule AtMcp.AccountDeleteTest do
 
     for {code, said} <- [
           {"RootCredentialRequired", "live login key"},
-          {"AgentStopped", "stopped by its principal"},
+          {"AgentStopped", "if its key leaked, only once a new key is approved"},
           {"HasAgents", "agents of its own"},
           {"SoleGroupAdmin", "only admin of a group"},
           {"GroupCheckUnavailable", "try again"}

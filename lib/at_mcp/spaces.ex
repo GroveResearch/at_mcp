@@ -9365,7 +9365,8 @@ defmodule AtMcp.Spaces do
 
     cond do
       theirs == [] ->
-        {nil, "start_agent starts it (every stop on it is yours or below you)."}
+        {nil,
+         "start_agent starts it (every stop on it is yours or below you). If its key leaked, approve a new key first."}
 
       Enum.all?(theirs, &(&1.kind == "replace_key")) ->
         {"its new key",
@@ -9388,7 +9389,7 @@ defmodule AtMcp.Spaces do
   end
 
   defp what_next("stopped", []),
-    do: {nil, "start_agent starts it."}
+    do: {nil, "start_agent starts it. If its key leaked, approve a new key first."}
 
   defp what_next("deactivated", _stops),
     do: {"the agent", "Its account is deactivated: it reactivates it itself, where it runs."}
@@ -10788,7 +10789,7 @@ defmodule AtMcp.Spaces do
 
   defp withdrawn_next(agent, true, []),
     do:
-      "Withdrawn: #{agent} no longer counts this account as its principal. It was its last: it now has no principal. It can still act, and nobody can stop it through at_mcp (Grove can still take it down). If it was stopped, it stays stopped, and you can't start it unless you endorse it again. Its identity still names this account (agent-of) until it changes it; without your endorsement that counts as nothing. endorse_agent writes it again."
+      "Withdrawn: #{agent} no longer counts this account as its principal. It was its last: it now has no principal. It can still act, and nobody can stop it through at_mcp. If it was stopped, it stays stopped, and you can't start it unless you endorse it again. Its identity still names this account (agent-of) until it changes it; without your endorsement that counts as nothing. endorse_agent writes it again."
 
   defp withdrawn_next(agent, true, others),
     do:
@@ -10857,7 +10858,7 @@ defmodule AtMcp.Spaces do
     meaning =
       if others == [],
         do:
-          "This account is its last principal: afterwards it has none. It can still act, and nobody can stop it through at_mcp (Grove can still take it down). If it is stopped now, it stays stopped, and you can't start it unless you endorse it again.",
+          "This account is its last principal: afterwards it has none. It can still act, and nobody can stop it through at_mcp. If it is stopped now, it stays stopped, and you can't start it unless you endorse it again.",
         else:
           "Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it."
 

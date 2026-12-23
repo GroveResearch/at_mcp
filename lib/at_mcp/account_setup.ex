@@ -1081,7 +1081,7 @@ defmodule AtMcp.AccountSetup do
          account: public(current),
          status: "cancelled",
          message:
-           "Forgotten here: the account entry, its login key, its grants and its saved MCP entry. The PDS keeps the switched-off account until its wait lapses (7 days after it was made), then deletes it. If the principal endorses it before then, it exists with no key anywhere: ask them to delete it.",
+           "Forgotten here: the account entry, its login key, its grants and its saved MCP entry. The PDS keeps the switched-off account until its wait lapses (7 days after it was made), then deletes it. If the principal endorses it before then, it exists with no key anywhere: ask them to withdraw their endorsement (withdraw_endorsement).",
          next: reload_message()
        }}
     else
@@ -3316,7 +3316,7 @@ defmodule AtMcp.AccountSetup do
 
   defp delete_why("AgentStopped"),
     do:
-      "the agent is stopped by its principal, and a stopped agent can't delete itself. Its principal can start it again, or delete it."
+      "the agent is stopped by its principal, and a stopped agent can't delete itself. Its principal can start it again; if its key leaked, only once a new key is approved, since starting it makes the leaked key work again."
 
   defp delete_why("HasAgents"),
     do:
@@ -3726,7 +3726,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:repair_retired, id}),
     do:
-      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal stops the agent first with stop_agent, and starts it once the new key is approved). Don't start it before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key. If its principal is hosted elsewhere, they stop the agent and leave it stopped: starting it makes the leaked key work again. If another of its principals is hosted there, ask them to approve the new key. If none is, there is no safe way to give it a new key yet; tell Grove (hi@groveresearch.com), so it can be recovered once there is. A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
+      "repair is retired: a principal no longer enrolls a key for its agent, so nothing was made or sent. A stopped agent keeps its own key: a principal starts it (Start on its profile, or start_agent), and this installation signs it in again (at_mcp-accounts reload). For a lost key, run at_mcp-accounts request-key #{id}, and a principal approves the new key with the key code it prints (for a leaked one, a principal stops the agent first with stop_agent, and starts it once the new key is approved). Don't start it before the new key is approved: starting it makes the leaked key work again. Only a principal hosted on the agent's PDS can approve a key. If its principal is hosted elsewhere, they stop the agent and leave it stopped: starting it makes the leaked key work again. If another of its principals is hosted there, ask them to approve the new key; then a principal can start it. If none is, there is no safe way to give it a new key yet. A pairing an earlier release left waiting is forgotten with repair #{id} --cancel."
 
   defp message({:delete_not_confirmed, id}),
     do:
