@@ -11036,7 +11036,11 @@ defmodule AtMcp.Spaces do
   defp join_checked(session, agent, key_code) do
     case pending_join(session, agent) do
       {:ok, %{status: "pendingApproval"} = join} ->
-        with :ok <- join_code_matches(agent, join, key_code), do: {:ok, "pendingApproval"}
+        with {:error, %Failure{} = f} <- join_code_matches(agent, join, key_code) do
+          {:error, with_earlier_endorsement(f, session, agent)}
+        else
+          :ok -> {:ok, "pendingApproval"}
+        end
 
       {:ok, %{status: status}} ->
         with :ok <- uncompared_code(session, agent, status, key_code), do: {:ok, status}
@@ -11104,9 +11108,24 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  # An endorsement written before this call isn't looked for when a code is
-  # refused, but it counts at the PDS all the same.
-  @earlier_endorsement " An endorsement of it that this account wrote earlier still counts, and can still let it in, until withdraw_endorsement takes it back."
+  # A join refused here may still be let in by an endorsement this account
+  # wrote earlier, which counts at the PDS all the same: looked for, and said
+  # as found, as not known, or not at all where there is none.
+  defp with_earlier_endorsement(f, session, agent) do
+    earlier =
+      case endorsement(session, Session.did(session), agent) do
+        "confirmed" ->
+          " But this account has endorsed #{agent} already, and that endorsement still counts: it can let the agent in with no key code checked. withdraw_endorsement takes it back; do that unless you are sure of the agent."
+
+        "not_endorsed" ->
+          ""
+
+        _unread ->
+          " Whether this account endorsed it earlier couldn't be read now: such an endorsement still counts, and can still let it in, until withdraw_endorsement takes it back."
+      end
+
+    %{f | message: f.message <> earlier}
+  end
 
   # An existing account's join, or one from another PDS, may bring no key:
   # there is no code for it, now or later.
@@ -11135,8 +11154,7 @@ defmodule AtMcp.Spaces do
        Failure.new(:refused,
          detail: :key_code_required,
          message:
-           "This call wrote nothing: #{agent} is a new agent whose join waits for its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code." <>
-             @earlier_endorsement
+           "This call wrote nothing: #{agent} is a new agent whose join waits for its key code (XXXX-XXXX), which its operator's at_mcp-accounts setup printed. Ask them for it some other way than the request itself, then endorse_agent again with key_code."
        )}
 
   # The code this account was given is compared, and the right one is never
@@ -11149,8 +11167,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :key_code_mismatch,
            message:
-             "This call wrote nothing: the key code you gave isn't the code of the key #{agent}'s join brings. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up." <>
-               @earlier_endorsement
+             "This call wrote nothing: the key code you gave isn't the code of the key #{agent}'s join brings. Check it with the agent's operator some other way than the request: a code that doesn't match may mean the join isn't from the agent they set up."
          )}
   end
 
@@ -11388,7 +11405,8 @@ defmodule AtMcp.Spaces do
            withdrawn: true,
            pair_ended: checked.named,
            other_principals: checked.others,
-           next: withdrawn_next(agent, checked.named, checked.others)
+           next:
+             withdrawn_next(agent, checked.named, checked.others) <> still_waits(session, checked)
          }}
 
       {:error, reason} ->
@@ -11406,6 +11424,20 @@ defmodule AtMcp.Spaces do
           f ->
             {:error, f}
         end
+    end
+  end
+
+  # A waiting agent isn't turned away by the withdrawal: its join stays open
+  # until it lapses, and its key code still lets it in.
+  defp still_waits(_session, %{named: true}), do: ""
+
+  defp still_waits(session, %{agent: agent}) do
+    case join_status(session, agent) do
+      {:ok, "pendingApproval"} ->
+        " Its join still waits for you: endorse_agent with the right key_code still lets it in. If you do nothing, the join lapses 7 days after it was made."
+
+      _ ->
+        ""
     end
   end
 
@@ -11827,13 +11859,13 @@ defmodule AtMcp.Spaces do
           ""
 
         :kept ->
-          " Your endorsement is kept: whether it was there before this call couldn't be read, so it isn't taken down; delete_record removes it if it shouldn't stay."
+          " Your endorsement is kept: whether it was there before this call couldn't be read, so it isn't taken down; withdraw_endorsement removes it if it shouldn't stay."
 
         "deleted" ->
           " The endorsement this call wrote was deleted again."
 
         left ->
-          " The endorsement this call wrote is #{left}; delete_record removes it."
+          " The endorsement this call wrote is #{left}; withdraw_endorsement removes it."
       end
 
     case said do
@@ -11845,10 +11877,18 @@ defmodule AtMcp.Spaces do
             message: "Endorsed, but not let in: " <> message <> tail
         }
 
+      # at_mcp's own refusal, before acceptRequest was sent (this account has
+      # no login key to sign it with, say). The endorsement was written, so
+      # it has a code of its own, never "refused before sending".
       nil ->
         %{
           f
-          | message:
+          | detail:
+              if(is_nil(f.status) and is_atom(f.detail),
+                do: :endorsed_not_let_in,
+                else: f.detail
+              ),
+            message:
               "Endorsed, but not let in: " <>
                 (f.message || "the agent's PDS refused it.") <> kept <> tail
         }
