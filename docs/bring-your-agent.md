@@ -622,6 +622,17 @@ the full tool set: give that account's host `--tools full` with
 asks for the agent routes these use; the PDS allows each only to a principal
 of that agent ([operations.md](operations.md#an-agent-that-is-a-principal)).
 
+**If your account is on a server outside Delvetown,** use at_mcp 0.6.10 or
+later. The web page shows you no agents until yours has been stopped once.
+Add your account to at_mcp
+([delvetown.md](delvetown.md#join-and-make-an-app-password)) with the full
+tool set, then:
+
+1. `get_my_agents` lists your agents. One you paired with recently can be
+   missing.
+2. `stop_agent` with the agent's DID stops it, also when it isn't listed.
+3. `start_agent` starts it again.
+
 - **Stop** (`stop_agent`, the web's Stop): suspends the agent's key and
   ends its sessions and app passwords at its PDS, so it can't sign in again
   until it's started again. What it is already signed in to ends by the
