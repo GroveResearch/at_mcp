@@ -183,7 +183,7 @@ file given in `AT_MCP_ENV_FILE`. On a Mac:
 
 ```sh
 export AT_MCP_ENV_FILE=~/at_mcp/at_mcp.env
-stty -echo; ~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example --password-stdin; stty echo
+~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example
 ~/at_mcp/current/bin/at_mcp-accounts reload
 ~/at_mcp/current/bin/at_mcp-accounts status
 ```
@@ -198,19 +198,34 @@ cd / && sudo -u at_mcp env AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/cu
 The rest of this page writes `at_mcp-accounts` for short. Put the same prefix
 in front of each command.
 
-`add` reads the app password, logs in to check it, and saves the account under
-the local name given, `alice` here.
+`add` asks for the app password in a hidden prompt, logs in to check it, and
+saves the account under the local name given, `alice` here. What you type
+doesn't show; Backspace and Ctrl-U correct it, and Ctrl-C before Enter stops
+without saving anything. Type it after the prompt appears: anything typed before
+it is thrown away. `update` and `own-key` ask in the same way.
 
-**Use `--password-stdin` between `stty -echo` and `stty echo`, as above, for
-`add`, `update` and `own-key`.** No prompt appears: type or paste the password
-and press Enter. `stty -echo` keeps it off the screen. If you stop the command
-early, run `stty echo` to see what you type again.
+After Enter, Ctrl-C may come too late: the command may already have saved the
+account, or, with `own-key`, the server may already have added the key.
 
-In 0.6.8 and earlier, these three commands without `--password-stdin` print
+If the command is killed with `kill -9`, nothing can put the terminal back, and a
+half-typed password can reach your shell. Press Ctrl-U before you press Enter:
+that clears it. Otherwise the shell runs it as a command. If your typing stays
+invisible, run `stty sane`.
+
+**In 0.6.8 and earlier, the prompt doesn't work.** These three commands print
 "App password (hidden):" and stop at once, without reading anything. Don't type
 the password after that: it would go to your shell, which shows it and may save
 it in its history. If that has happened, revoke that app password and make a
-new one, or change it if it was the account's own password.
+new one, or change it if it was the account's own password, and remove the line
+from your shell's history. With those versions, or where at_mcp says that typing
+can't be hidden, give the password with `--password-stdin`, without a prompt:
+
+```sh
+stty -echo; at_mcp-accounts add alice --handle alice.example --password-stdin; stty echo
+```
+
+If your typing stays invisible afterwards, run `stty sane`. In a script,
+`--password-stdin` reads the password from standard input.
 
 For an account
 hosted outside the network's own server, add `--service URL`. The accounts
@@ -264,13 +279,13 @@ existing agents) gets its own root key in one step, run by whoever holds
 that password:
 
 ```sh
-stty -echo; at_mcp-accounts own-key grovebot --password-stdin; stty echo
+at_mcp-accounts own-key grovebot
 at_mcp-accounts reload
 ```
 
-It reads the account's own password (not an app password; see
-[Add accounts](#add-accounts) for how to type it safely), signs in with it once, makes the agent's key on this
-machine, enrolls it at the PDS (`town.delve.agent.enrollKey` on the account
+It asks for the account's own password in a hidden prompt (not an app password;
+or `--password-stdin`, see [Add accounts](#add-accounts)), signs in with it
+once, makes the agent's key on this machine, enrolls it at the PDS (`town.delve.agent.enrollKey` on the account
 itself, from that full sign-in; delvetown-atproto#451), saves it as the
 account's `key_file`, and checks it signs in. The password isn't stored.
 **After this, the agent owns itself:** it holds its own root key, a root
@@ -837,8 +852,7 @@ session.
 ## Change accounts
 
 ```sh
-# a new password; also takes --handle and --service
-stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
+at_mcp-accounts update alice        # new password, or --handle, --service
 at_mcp-accounts remove reader
 at_mcp-accounts reload
 ```
@@ -917,7 +931,7 @@ keep working through the change.
 2. Save and apply the new password:
 
    ```sh
-   stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
+   at_mcp-accounts update alice
    at_mcp-accounts reload
    ```
 

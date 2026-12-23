@@ -7,6 +7,38 @@ defmodule AtMcp.AccountSetupTest do
     %{path: Path.join(dir, "accounts.json")}
   end
 
+  # The prompt itself is bin/at_mcp-accounts's (scripts/hidden_prompt_check.py).
+  test "without --password-stdin a password is never read here, and nothing is saved", %{
+    path: path
+  } do
+    add = [
+      "--file",
+      path,
+      "add",
+      "grug",
+      "--handle",
+      "grug.test",
+      "--service",
+      "https://pds.test"
+    ]
+
+    login = fn _, _, _ -> flunk("signed in without a password") end
+
+    out =
+      ExUnit.CaptureIO.capture_io("typed-secret\n", fn ->
+        assert {:error, :no_hidden_prompt} = AtMcp.AccountSetup.execute(add, login: login)
+        # Not read: still there for whoever reads next.
+        assert IO.read(:stdio, :line) == "typed-secret\n"
+      end)
+
+    assert out == ""
+    refute File.exists?(path)
+
+    # A command that can't go ahead says that first.
+    assert {:error, reason} = AtMcp.AccountSetup.execute(["--file", path, "update", "nobody"])
+    assert reason != :no_hidden_prompt
+  end
+
   test "three named accounts survive reload and produce credential-free attachments", %{
     path: path
   } do

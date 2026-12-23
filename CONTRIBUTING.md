@@ -112,18 +112,20 @@ give it the same number and the variables above:
 MIX_TEST_PARTITION=2 mix test --partitions 4
 ```
 
-Two scripts install a built release under a scratch folder and run it against
-a local server:
+Three scripts run a built release against a local server:
 
 ```sh
 python3 scripts/foreground_boot_check.py "$PWD/_build/prod/rel/at_mcp"
 python3 scripts/upgrade_rollback_check.py OLD_RELEASE_DIR "$PWD/_build/prod/rel/at_mcp"
+python3 scripts/hidden_prompt_check.py "$PWD/_build/prod/rel/at_mcp"
 ```
 
 The first starts the release as the example launchd file does and runs every
 operator command against it. The second upgrades from an older release and
 rolls back. With `--systemd` or `--launchd`, the second installs the example
-service for real. Those modes run only on CI machines.
+service for real. Those modes run only on CI machines. The third types
+passwords at `at_mcp-accounts` in a pseudo-terminal and checks that none shows or
+reaches the shell; `--sudo USER` and `--ssh` run it through those too.
 
 ### End-to-end tests
 
