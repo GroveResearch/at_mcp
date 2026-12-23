@@ -2658,6 +2658,16 @@ defmodule AtMcp.Effects.ProtoRune do
     end
   end
 
+  # The read came back snakelized; the write goes out camelCase. Naming the two
+  # profile fields once here is what keeps `displayName` from being written as
+  # `display_name` and silently becoming a field the lexicon does not define.
+  @profile_fields %{
+    display_name: "displayName",
+    description: "description",
+    pronouns: "pronouns",
+    website: "website"
+  }
+
   @impl true
   def update_profile(session, updates) when is_list(updates) do
     if AtMcp.Network.name() == :delve,
@@ -2673,6 +2683,7 @@ defmodule AtMcp.Effects.ProtoRune do
        )}
     else
       with {:ok, snapshot} <- town_profile_snapshot(session),
+           :ok <- saved_text_fits(town_presentation(snapshot.value, updates)),
            {:ok, blobs} <- upload_profile_images(session, updates) do
         safe = Keyword.take(updates, [:display_name, :description, :pronouns, :website])
         labels = Keyword.fetch(updates, :labels)
@@ -2736,6 +2747,35 @@ defmodule AtMcp.Effects.ProtoRune do
       else
         {:error, reason} -> {:error, failure(reason)}
       end
+    end
+  end
+
+  # What the Town record would say, or nothing where only labels change: they
+  # go on the shared profile, and the Town record isn't written.
+  defp town_presentation(saved, updates) do
+    if Keyword.keys(updates) -- [:labels] == [],
+      do: %{},
+      else: merge_profile_fields(saved, updates)
+  end
+
+  # A text given is checked before this (`AtMcp.Effects.update_profile/2`), so
+  # one over its limit here was saved earlier. Writing it again would keep the
+  # whole profile hidden, so the call says which field to shorten.
+  defp saved_text_fits(record) do
+    texts =
+      for key <- [:display_name, :description, :pronouns],
+          do: {key, record[Map.fetch!(@profile_fields, key)]}
+
+    case AtMcp.Effects.profile_text_over_limit(texts) do
+      nil ->
+        :ok
+
+      {field, said} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:refused,
+           message:
+             "The #{field} already saved in this profile is too long: it #{said}. While it is, the app shows none of the profile. Give a shorter #{field} in the same call, or \"\" to remove it. Nothing was written."
+         )}
     end
   end
 
@@ -2868,6 +2908,7 @@ defmodule AtMcp.Effects.ProtoRune do
     safe = Keyword.take(updates, [:display_name, :description, :pronouns, :website])
 
     with {:ok, current, swap} <- current_profile(session),
+         :ok <- saved_text_fits(merge_profile(current, safe)),
          {:ok, plan} <- links_plan(session, current, Keyword.fetch(updates, :links)),
          {:ok, blobs} <- upload_profile_images(session, updates),
          {:ok, links} <- create_links(session, plan),
@@ -5876,16 +5917,6 @@ defmodule AtMcp.Effects.ProtoRune do
         {:error, reason}
     end
   end
-
-  # The read came back snakelized; the write goes out camelCase. Naming the two
-  # profile fields once here is what keeps `displayName` from being written as
-  # `display_name` and silently becoming a field the lexicon does not define.
-  @profile_fields %{
-    display_name: "displayName",
-    description: "description",
-    pronouns: "pronouns",
-    website: "website"
-  }
 
   @profile_wire_fields Map.new(@profile_fields, fn {key, wire} -> {Atom.to_string(key), wire} end)
 

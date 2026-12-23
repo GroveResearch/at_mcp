@@ -157,6 +157,58 @@ defmodule AtMcp.SharedIdentityTest do
     assert FakePDS.sent(pds, "town.delve.actor.getProfile") == []
   end
 
+  # Saved by an app that didn't check it, or by at_mcp before 0.7: the AppView
+  # shows none of such a profile, so a change elsewhere in it is not "Done".
+  test "a saved text over its limit is named, and nothing is written, until the call shortens it" do
+    long = String.duplicate("é", 492)
+    avatar = %{data: "png", mime_type: "image/png"}
+    bluesky = %{"$type" => "app.bsky.actor.profile"}
+    town = %{"$type" => "town.delve.actor.profile", "presentation" => true}
+
+    for {network, uri, base} <- [{:delve, @local, town}, {:bluesky, @shared, bluesky}],
+        {key, wire, limit} <- [
+          {:display_name, "displayName", 64},
+          {:description, "description", 256},
+          {:pronouns, "pronouns", 20}
+        ] do
+      Application.put_env(:at_mcp, :network, network)
+      saved = Map.put(base, wire, long)
+      {session, pds} = FakePDS.start(records: %{uri => saved})
+
+      assert {:error, %{kind: :refused, message: message}} =
+               Backend.update_profile(session, avatar: avatar)
+
+      assert message =~ "The #{key} already saved in this profile is too long"
+      assert message =~ "at most #{limit} characters; this is 492"
+      assert message =~ "Give a shorter #{key} in the same call"
+      assert FakePDS.record(pds, uri) == saved
+
+      for write <- ~w(uploadBlob applyWrites putRecord createRecord),
+          do: assert(FakePDS.sent(pds, "com.atproto.repo." <> write) == [])
+
+      # Shortened or removed in the same call, both changes are saved.
+      assert {:ok, _} = Backend.update_profile(session, [{key, "short"}, {:avatar, avatar}])
+      assert %{^wire => "short", "avatar" => _} = FakePDS.record(pds, uri)
+
+      {session, pds} = FakePDS.start(records: %{uri => saved})
+      assert {:ok, _} = Backend.update_profile(session, [{key, ""}, {:avatar, avatar}])
+      refute Map.has_key?(FakePDS.record(pds, uri), wire)
+    end
+  end
+
+  # On Town, labels are on the shared profile: the Town record isn't written.
+  test "labels alone are saved on Town whatever the Town text's length" do
+    saved =
+      Map.merge(@records[@local], %{
+        "presentation" => true,
+        "description" => String.duplicate("a", 492)
+      })
+
+    {session, pds} = FakePDS.start(records: %{@records | @local => saved})
+    assert {:ok, _} = Backend.update_profile(session, labels: ["bot"])
+    assert FakePDS.record(pds, @local) == saved
+  end
+
   test "the selected raw avatar and old Town presentation survive a partial edit" do
     avatar = %{
       "$type" => "blob",

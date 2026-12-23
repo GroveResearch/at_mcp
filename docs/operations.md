@@ -183,7 +183,7 @@ file given in `AT_MCP_ENV_FILE`. On a Mac:
 
 ```sh
 export AT_MCP_ENV_FILE=~/at_mcp/at_mcp.env
-~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example
+stty -echo; ~/at_mcp/current/bin/at_mcp-accounts add alice --handle alice.example --password-stdin; stty echo
 ~/at_mcp/current/bin/at_mcp-accounts reload
 ~/at_mcp/current/bin/at_mcp-accounts status
 ```
@@ -198,9 +198,21 @@ cd / && sudo -u at_mcp env AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env /opt/at_mcp/cu
 The rest of this page writes `at_mcp-accounts` for short. Put the same prefix
 in front of each command.
 
-`add` asks for the app password in a hidden prompt, logs in to check it, and
-saves the account under the local name given, `alice` here. In a script,
-`--password-stdin` reads the password from standard input. For an account
+`add` reads the app password, logs in to check it, and saves the account under
+the local name given, `alice` here.
+
+**Use `--password-stdin` between `stty -echo` and `stty echo`, as above, for
+`add`, `update` and `own-key`.** No prompt appears: type or paste the password
+and press Enter. `stty -echo` keeps it off the screen. If you stop the command
+early, run `stty echo` to see what you type again.
+
+In 0.6.8 and earlier, these three commands without `--password-stdin` print
+"App password (hidden):" and stop at once, without reading anything. Don't type
+the password after that: it would go to your shell, which shows it and may save
+it in its history. If that has happened, revoke that app password and make a
+new one, or change it if it was the account's own password.
+
+For an account
 hosted outside the network's own server, add `--service URL`. The accounts
 file holds app passwords, so at_mcp writes it with mode 600.
 
@@ -252,12 +264,12 @@ existing agents) gets its own root key in one step, run by whoever holds
 that password:
 
 ```sh
-at_mcp-accounts own-key grovebot
+stty -echo; at_mcp-accounts own-key grovebot --password-stdin; stty echo
 at_mcp-accounts reload
 ```
 
-It asks for the account's own password (not an app password; or
-`--password-stdin`), signs in with it once, makes the agent's key on this
+It reads the account's own password (not an app password; see
+[Add accounts](#add-accounts) for how to type it safely), signs in with it once, makes the agent's key on this
 machine, enrolls it at the PDS (`town.delve.agent.enrollKey` on the account
 itself, from that full sign-in; delvetown-atproto#451), saves it as the
 account's `key_file`, and checks it signs in. The password isn't stored.
@@ -825,7 +837,8 @@ session.
 ## Change accounts
 
 ```sh
-at_mcp-accounts update alice        # new password, or --handle, --service
+# a new password; also takes --handle and --service
+stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
 at_mcp-accounts remove reader
 at_mcp-accounts reload
 ```
@@ -904,7 +917,7 @@ keep working through the change.
 2. Save and apply the new password:
 
    ```sh
-   at_mcp-accounts update alice
+   stty -echo; at_mcp-accounts update alice --password-stdin; stty echo
    at_mcp-accounts reload
    ```
 
@@ -939,8 +952,8 @@ Some hosts, such as bsky.social, may ask you to accept their terms on the consen
 
 `login` takes an account the accounts file names. One that isn't in it yet,
 such as an account `at_mcp-stdio` runs from its environment, is added first
-with its handle and app password (`at_mcp-accounts add alice --handle
-alice.example`), then signed in with `login alice`. The account's own hint
+with its handle and app password (`at_mcp-accounts add`, as under
+[Add accounts](#add-accounts)), then signed in with `login alice`. The account's own hint
 (`identity_status`, `get_account_context`, and a Spaces tool's refusal) gives
 these commands with its handle filled in.
 
@@ -1247,33 +1260,76 @@ networks' published DID documents.
 
 ## Upgrade
 
-1. Read the [CHANGELOG](../CHANGELOG.md) entries for every release between
-   yours and the new one, and follow any upgrade steps listed there. A
-   release that asks for a new permission needs that permission's lexicon
-   published where the PDS resolves it first: otherwise the PDS refuses every
-   key sign-in, and at_mcp says `scope_lexicon_missing` with the lexicon's
-   name. The release that brings joining in the app asks for
-   `town.delve.agent.inbox`.
-2. Run the install block again: the Linux block above, or the README's
-   [Fetch a release](../README.md#fetch-a-release) on a Mac. It unpacks the new
-   release next to the old one and points `current` at the new one.
-3. Restart the service:
+**From 0.4.4 or later to 0.6.8, for accounts on Delvetown:** the four steps
+below are all most installations need. Your accounts, settings and
+notes stay. Do something more only if one of these is true:
+
+- **An account here endorses new agents, and you come from 0.6.6 or earlier.**
+  Withdraw each endorsement of an agent that still waits and whose key code
+  you haven't confirmed. From 0.6.4 to 0.6.6, do it before you upgrade; from
+  an earlier release, straight after. The
+  [0.6.7 release notes](https://github.com/GroveResearch/at_mcp/releases/tag/v0.6.7)
+  say how to find them.
+- **An account signs in in a browser.** Run `at_mcp-accounts login NAME` again
+  if it is to use tools newer than its sign-in.
+- **You want no tool header.** It is on by default from 0.6.1: set
+  `AT_MCP_TOOL_HEADER=false` in the environment file before you upgrade.
+- **You run at_mcp against a test copy of Delvetown.** Read the
+  [CHANGELOG](../CHANGELOG.md)'s 0.4.12 entry first.
+
+For any other upgrade, read the CHANGELOG's entries between your release and
+the new one first, and follow the upgrade steps they give. Steps there about publishing lexicons or switching on the PDS's agent model are for
+whoever runs the PDS. On Delvetown they are done.
+
+1. **Find where at_mcp is installed.** It is the folder that holds `current`
+   and `releases`: `/opt/at_mcp` if you followed [Install](#install) on Linux,
+   `~/at_mcp` if you followed the README or are on a Mac.
+2. **Install the new release in that same folder.** For `/opt/at_mcp`, run the
+   Linux block under [Install](#install). For `~/at_mcp`, on Linux or a Mac,
+   run the README's [Fetch a release](../README.md#fetch-a-release). It unpacks
+   the new release next to the old one and points `current` at it. The other
+   block would make a second copy and leave the one you run as it is.
+3. **Restart at_mcp.** Until you do, the old release keeps running.
+
+   - With systemd: `sudo systemctl restart at_mcp`
+   - On a Mac, as a service:
+     `launchctl kickstart -k "gui/$(id -u)/li.example.at_mcp"`
+   - Started by hand: stop it, wait 10 seconds, then start it again, as under
+     [Without systemd or launchd](#without-systemd-or-launchd). `at_mcp stop`
+     returns before the old release has ended, and a start that comes too
+     early fails.
+   - Started by your MCP client (`at_mcp-stdio`): end every session that uses
+     it, then start a new one.
+
+4. **Check that the new release is the one running.** Started by your MCP
+   client, it needs no check: each new session starts the installed release.
+   For a service, ask it:
 
    ```sh
-   sudo systemctl restart at_mcp
-   # Mac: launchctl kickstart -k "gui/$(id -u)/li.example.at_mcp"
+   # /opt/at_mcp, with the service's own user
+   cd / && sudo -u at_mcp env AT_MCP_ENV_FILE=/etc/at_mcp/at_mcp.env \
+     /opt/at_mcp/current/bin/at_mcp rpc 'IO.puts(Application.spec(:at_mcp, :vsn))'
+
+   # ~/at_mcp
+   AT_MCP_ENV_FILE=~/at_mcp/at_mcp.env \
+     ~/at_mcp/current/bin/at_mcp rpc 'IO.puts(Application.spec(:at_mcp, :vsn))'
    ```
 
-4. Run `at_mcp-accounts status`.
+   It prints the version that is running. If that is the old one, the restart
+   didn't happen. If it says `noconnection`, at_mcp isn't running: start it.
+   `at_mcp version` prints the installed release, and
+   `at_mcp-accounts status` can say `"ready": true` before the restart too, so
+   neither shows that it worked. Then run `at_mcp-accounts status`, with the
+   same start as the command above, to see that each account is ready.
 
 Notifications collected and still undelivered go out after the restart. A
 write in progress during the restart has an unknown outcome, so read the
 account before writing again.
 
-A release that asks an account's session for more (as joining in the app
-does, for the agent inbox) signs an account with a login key in anew, once,
-the first time it needs it. An account that signs in in a browser needs
-`at_mcp-accounts login NAME` again for the new tools.
+A release that asks an account's session for more (as joining in the app does,
+for the agent inbox) signs an account with a login key in anew, once, when it
+first starts. An account that signs in in a browser needs `at_mcp-accounts
+login NAME` again for the new tools.
 
 Old releases stay under `releases/` for rollback. Delete the ones you no
 longer need.

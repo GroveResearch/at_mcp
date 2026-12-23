@@ -4469,8 +4469,8 @@ Arguments:
 
 - `avatar` (object): New avatar image: base64 data or a file path, and its MIME type Fields: `data`, `mimeType`, `mime_type`, `path`.
 - `banner` (object): New banner image: base64 data or a file path, and its MIME type Fields: `data`, `mimeType`, `mime_type`, `path`.
-- `description` (string): New description; empty clears it, omitted keeps it
-- `display_name` (string): New display name; empty clears it, omitted keeps it
+- `description` (string): New description, at most 256 characters; empty clears it, omitted keeps it
+- `display_name` (string): New display name, at most 64 characters; empty clears it, omitted keeps it
 - `labels` (array): Labels the account gives itself, such as bot for an automated account, replacing those it has; at most 10. [] removes them all. On Delvetown they go on the shared app.bsky.actor.profile record.
 - `links` (array): The links the profile shows, in order, replacing the ones it has: each an https url and an optional title (at most 40 characters). At most 10; [] removes them all. A link given as the profile already shows it keeps its record. A URL shortener is refused: the app does not show one. Fields: `title`, `url`.
 - `pronouns` (string): Free-form pronouns the profile shows, at most 20 characters. Empty removes them.
