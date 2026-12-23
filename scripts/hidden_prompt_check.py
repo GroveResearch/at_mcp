@@ -192,6 +192,9 @@ class Checks:
             assert secret not in screen, f"{secret} shows on the screen:\n{screen}"
             assert secret not in history, f"{secret} is in the shell's history:\n{history}"
             assert secret not in t.text(), f"{secret} was left for the shell:\n{t.text()}"
+        # Ctrl-C reaches the runtime too, whose own menu would take the next line typed.
+        for menu in ("BREAK:", "(a)bort"):
+            assert menu not in t.text(), f"the Erlang runtime's menu shows:\n{t.text()}"
 
     def saved(self, t):
         return os.path.exists(t.file) and SECRET in open(t.file).read()
@@ -311,6 +314,21 @@ class Checks:
             assert not self.saved(t)
             self.clean(t)
 
+    def interrupted_often(self):
+        """Whether the runtime answers Ctrl-C itself depends on timing, so many times over."""
+        t = Terminal(self.root, "interrupt-often", "dash")
+        self.stdin(t)
+        for turn in range(18):
+            verb, name = (("add", "bob"), ("update", "alice"), ("own-key", "alice"))[turn % 3]
+            t.run(self.command(t, verb, name))
+            t.see("(hidden", turn + 1)
+            time.sleep(turn % 6 * 0.15)
+            t.type(SECRET + "\x03")
+            self.next_prompt(t, turn + 2)
+            self.echo_back(t)
+        assert "bob" not in open(t.file).read()
+        self.clean(t)
+
     def interrupted_early(self):
         t = Terminal(self.root, "interrupt-early", "dash")
         t.run(self.command(t))
@@ -321,7 +339,7 @@ class Checks:
         self.clean(t)
 
     def next_prompt(self, t, count):
-        t.until(lambda: t.text().count("READY> ") >= count or "ENDED=1" in t.text(), "the shell's prompt")
+        t.until(lambda: t.text().count("READY> ") >= count or "ENDED=1" in t.screen[t.at:].decode("utf-8", "replace"), "the shell's prompt")
 
     def killed(self, name, what, sig):
         t = Terminal(self.root, "killed-" + name, "dash")
@@ -459,7 +477,7 @@ def main():
     c = Checks(release, root, server.server_port)
     cases = [c.right_password, c.echo_as_it_was, c.wrong_password, c.typed_before_the_prompt, c.corrected,
              c.not_asked_in_vain, c.echo_that_stays_on, c.nowhere_to_ask, c.interrupted,
-             c.interrupted_early, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
+             c.interrupted_often, c.interrupted_early, c.script_terminated, c.script_hung_up, c.runtime_killed, c.timed_out,
              c.in_the_background, c.no_terminal, c.own_key]
     named = [(f.__name__, f) for f in cases]
     if "--sudo" in args:

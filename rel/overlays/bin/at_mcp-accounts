@@ -84,6 +84,10 @@ ask() {
       ;;
   esac
 
+  # The terminal sends Ctrl-C to the runtime as well, which would show its own
+  # menu and take the next line typed. It leaves Ctrl-C to this script.
+  export ERL_ZFLAGS="${ERL_ZFLAGS:-} +Bi"
+
   # Each part runs beside this script, which waits: a shell acts on a signal
   # at once while it waits, and only afterwards while it runs a command.
   "$script_dir/at_mcp" eval 'AtMcp.AccountSetup.main(System.argv(), :terminal)' "$@" </dev/null 3<&- &
