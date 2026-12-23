@@ -158,8 +158,12 @@ defmodule AtMcp.HTTPPool do
     name = Req.Finch.pool_name(pool_options)
 
     # Started once; after that only looked up, as Req's static pool was,
-    # not a call to the one supervisor per request.
-    if is_nil(Process.whereis(Module.concat(name, "Supervisor"))) do
+    # not a call to the one supervisor per request. Looked up by the last of
+    # its processes to be registered: Finch registers its top supervisor
+    # before it starts the rest, and a request in between would call a
+    # process that isn't there yet (#627). Until then, start_child waits: it
+    # answers `already_started` only once the pool has started whole.
+    if is_nil(Process.whereis(Finch.Pool.Manager.supervisor_name(name))) do
       case DynamicSupervisor.start_child(
              Req.FinchSupervisor,
              {Finch, name: name, pools: %{default: pool_options}}

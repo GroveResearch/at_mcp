@@ -168,6 +168,36 @@ defmodule AtMcp.HTTPPoolTest do
              get(url, AtMcp.HTTPPool, finch: [name: AtMcp.HTTPPoolTest.NoSuchPool])
   end
 
+  # #627: Finch registers a pool's top supervisor before the processes a
+  # request calls, so a request in between met one that wasn't there.
+  test "requests that arrive while their pool is starting wait for it" do
+    url = server(:silent, 1_000)
+
+    for round <- 1..15 do
+      # A connect timeout nobody else uses: a pool nobody started.
+      options = [connect_options: [timeout: 40_000 + round]]
+      gate = make_ref()
+
+      tasks =
+        for _ <- 1..24 do
+          Task.async(fn ->
+            receive do: (^gate -> :ok)
+
+            try do
+              get(url, AtMcp.HTTPPool, options)
+            catch
+              :exit, reason -> {:exit, reason}
+            end
+          end)
+        end
+
+      for task <- tasks, do: send(task.pid, gate)
+
+      for answer <- Task.await_many(tasks, 10_000),
+          do: assert({:ok, %{status: 200}} = answer)
+    end
+  end
+
   test "a POST is never sent twice" do
     url = server(:close)
     post = fn -> Req.post(url, adapter: AtMcp.HTTPPool, retry: false, json: %{}) end
