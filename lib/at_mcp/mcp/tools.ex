@@ -1134,7 +1134,9 @@ defmodule AtMcp.MCP.Tools do
     )
   end
 
-  # An approval the agent's PDS didn't settle: approving again is safe.
+  # An approval the agent's PDS didn't settle. The endorsement is written, and
+  # approving again would write back one withdrawn since: so not simply "try
+  # again".
   def respond(
         {:error, %AtMcp.Effects.Failure{kind: :refused, detail: :accept_not_done} = refusal},
         state
@@ -1143,7 +1145,9 @@ defmodule AtMcp.MCP.Tools do
       state,
       "accept_not_done",
       cat([~L"error: ", own_words(refusal)]),
-      wait(30),
+      check_first(
+        ~L"Wait about half a minute, then call endorse_agent again only if the person still wants to endorse this agent."
+      ),
       if(refusal.status, do: %{http_status: refusal.status}, else: %{})
     )
   end

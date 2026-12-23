@@ -1377,10 +1377,12 @@ defmodule AtMcp.Effects do
     add_group_admin: {:group_admin_check, :write_group_admin}
   }
 
-  # Of those, the ones whose write replaces what the check read: refused for
+  # Of those, the ones whose write stands on what the check read: refused for
   # its sign-in and sent again, it is checked again first. In between, the
-  # member may have left or lost a role, which the old reads would put back.
-  @spaces_checked_again [:add_group_admin]
+  # member may have left or lost a role, which the old reads would put back;
+  # or a waiting agent's join may bring another key than the one its key code
+  # was compared with, and the endorsement alone may let it in.
+  @spaces_checked_again [:add_group_admin, :endorse_agent]
 
   defp spaces_call(effects, op, args, verb) do
     cond do

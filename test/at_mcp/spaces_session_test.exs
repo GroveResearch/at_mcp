@@ -33,6 +33,12 @@ defmodule AtMcp.SpacesSessionTest do
              Application.get_env(:at_mcp, :spaces_session_test_before_group_write),
            do: fun.(String.replace_prefix(headers["authorization"], "DPoP ", ""))
 
+      # What happens as a record is about to be written, where a test says so.
+      with true <- String.contains?(url, "com.atproto.repo.putRecord"),
+           fun when is_function(fun) <-
+             Application.get_env(:at_mcp, :spaces_session_test_before_put),
+           do: fun.(String.replace_prefix(headers["authorization"], "DPoP ", ""))
+
       refused = Application.get_env(:at_mcp, :spaces_session_test_refuse)
 
       # Every mint refused, or only the one for the method a test names.
@@ -12911,6 +12917,147 @@ defmodule AtMcp.SpacesSessionTest do
 
       refute Enum.any?(receive_all(), &match?({:join_status_read, _, [_ | _]}, &1))
       Application.put_env(:at_mcp, :spaces_session_test_accept, [%{status: "accepted"}])
+    end
+
+    # A sign-in refused after the endorsement is written repeats nothing:
+    # the repeat put back an endorsement withdrawn in between, and took its
+    # own for an earlier one (security review of 0.6.10). Refused before it
+    # is written, it is checked again first, the key code included.
+    test "endorse_agent writes one endorsement, whatever its sign-in does, and never on an old check",
+         ctx do
+      ctx.write_accounts.(nil)
+      agent = "did:plc:minexxxxxxxxxxxxxxxxxxxx"
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+      Application.put_env(:at_mcp, :spaces_session_test_doc_pds, ctx.fake_service)
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
+
+      on_exit(fn ->
+        for k <- [
+              :plc_url,
+              :spaces_session_test_doc_pds,
+              :spaces_session_test_agent_of,
+              :spaces_session_test_join_status,
+              :spaces_session_test_join_status_after_put,
+              :spaces_session_test_accept,
+              :spaces_session_test_before_put,
+              :spaces_session_test_refuse
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      code = AtMcp.Pairing.join_code(agent, "did:key:zJoinKey")
+
+      waits = fn ->
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
+      end
+
+      endorse = fn given ->
+        receive_all()
+        result = AtMcp.Effects.spaces(ctx.effects, :endorse_agent, [agent, given])
+        got = receive_all()
+
+        {result,
+         %{
+           puts:
+             Enum.count(
+               got,
+               &(match?({:request, :post, _, _, _}, &1) and elem(&1, 2) =~ "putRecord")
+             ),
+           accepts: Enum.count(got, &match?({:agent_route, :accept, _}, &1))
+         }}
+      end
+
+      # 1. A 401 and then FingerprintMismatch, had it been asked again; and
+      # 2. a 401 with the endorsement withdrawn in between. The record is
+      # there once written, as the repeat would have read it.
+      for {second, there_after?} <- [
+            {{400, "FingerprintMismatch"}, true},
+            {%{status: "accepted"}, false}
+          ] do
+        waits.()
+        write_fixture(ctx, %{verify: %{me => %{found: false}}})
+        Application.put_env(:at_mcp, :spaces_session_test_accept, [{401, "InvalidToken"}, second])
+
+        Application.put_env(:at_mcp, :spaces_session_test_before_put, fn _ ->
+          if there_after?,
+            do: write_fixture(ctx, %{verify: %{me => %{found: true, record: %{agent: agent}}}})
+        end)
+
+        assert {{:error, %AtMcp.Effects.Failure{kind: :refused} = f}, %{puts: 1, accepts: 1}} =
+                 endorse.(code)
+
+        assert f.detail == :accept_not_done
+        assert f.message =~ "Endorsed, but not let in yet"
+        assert f.message =~ "refused this account's sign-in"
+        assert f.message =~ "Your endorsement was written"
+        assert f.message =~ "withdraw_endorsement takes it back"
+        assert f.message =~ "Unless it has been withdrawn since, endorse_agent again"
+        refute f.message =~ "couldn't be read"
+        refute f.message =~ code
+
+        # Repeating it would write back an endorsement withdrawn since, so
+        # the whole answer never simply says to try again.
+        answer =
+          inspect(AtMcp.MCP.Tools.respond({:error, f}, :state),
+            limit: :infinity,
+            printable_limit: :infinity
+          )
+
+        assert answer =~ "only if the person still wants to endorse this agent"
+        assert answer =~ "check_first"
+        refute answer =~ "then try again"
+      end
+
+      # 3. The write itself refused, and the join's key replaced meanwhile:
+      # the code is compared again, and nothing is written, though this PDS
+      # lets the agent in on the endorsement alone.
+      Application.put_env(:at_mcp, :spaces_session_test_accept, [%{status: "accepted"}])
+      write_fixture(ctx, %{verify: %{me => %{found: false}}})
+
+      refused_once = fn meanwhile ->
+        waits.()
+        Application.delete_env(:at_mcp, :spaces_session_test_refuse)
+
+        Application.put_env(:at_mcp, :spaces_session_test_before_put, fn token ->
+          if is_nil(Application.get_env(:at_mcp, :spaces_session_test_refuse)) do
+            Application.put_env(:at_mcp, :spaces_session_test_refuse, token)
+            meanwhile.()
+          end
+        end)
+      end
+
+      refused_once.(fn ->
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, %{
+          status: "pendingApproval",
+          origin: "existing",
+          loginKey: "did:key:zOtherKey"
+        })
+
+        Application.put_env(:at_mcp, :spaces_session_test_join_status_after_put, "active")
+      end)
+
+      assert {{:error, %AtMcp.Effects.Failure{detail: :key_code_mismatch} = f},
+              %{puts: 1, accepts: 0}} = endorse.(code)
+
+      refute f.message =~ "Endorsed"
+      refute f.message =~ code
+
+      # 4. No code, and no join waiting at the check; one waits by the repeat.
+      refused_once.(fn ->
+        Application.put_env(:at_mcp, :spaces_session_test_join_status, "pendingApproval")
+      end)
+
+      Application.put_env(:at_mcp, :spaces_session_test_join_status, "active")
+
+      assert {{:error, %AtMcp.Effects.Failure{detail: :key_code_required}},
+              %{puts: 1, accepts: 0}} = endorse.(nil)
+
+      # Nothing changed meanwhile: at_mcp signs in again, and it goes through.
+      Application.delete_env(:at_mcp, :spaces_session_test_join_status_after_put)
+      refused_once.(fn -> :ok end)
+      assert {{:ok, %{join: "accepted"}}, %{puts: 2, accepts: 1}} = endorse.(code)
     end
 
     # The code matched before the write, and the PDS says it doesn't: the
