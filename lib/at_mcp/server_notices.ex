@@ -16,7 +16,9 @@ defmodule AtMcp.ServerNotices do
   registers itself with the processes that asked for it (`in_call/3`); a
   notice is handed to the account by the first process registered among the
   one that heard it and its `$callers`. A request nobody registered for (a
-  sign-in, a background poll) reaches no account.
+  sign-in, a background poll) reaches no account. What at_mcp asks for on its
+  own account, whether a newer version is out (`AtMcp.UpgradeNotice`), is
+  handed over with `said/3` and only listed: no tool call shows it.
 
   This module's struct is the account's record: `note/3`, `show/2` and
   `in_force/2` are pure, and `AtMcp.Effects` calls them in its own process.
@@ -205,6 +207,21 @@ defmodule AtMcp.ServerNotices do
       note_kept(%{s | notices: Map.put_new(notices, key, notice)}, listeners, key)
     end
   end
+
+  @doc """
+  Records what a server says of `subject` now, read on at_mcp's own account
+  and not in answer to a tool call: `notice`, whose key is `{subject, _}`, or
+  nil when it says nothing. It takes the place of what was said of `subject`
+  before. It is listed (`in_force/2`) and never shown after a tool call.
+  There is one per subject, so the limit on notices doesn't hold it back.
+  """
+  def said(%__MODULE__{} = s, subject, notice) do
+    others = Map.reject(s.notices, fn {key, _} -> match?({^subject, _}, key) end)
+    %{s | notices: if(notice, do: Map.put(others, notice.key, notice), else: others)}
+  end
+
+  @doc "Whether the account holds `notice` already."
+  def known?(%__MODULE__{} = s, %ServerNotice{key: key}), do: Map.has_key?(s.notices, key)
 
   defp note_kept(s, listeners, key) do
     # Calls whose processes are all gone will never take theirs.
