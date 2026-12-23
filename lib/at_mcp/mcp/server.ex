@@ -2048,13 +2048,9 @@ defmodule AtMcp.MCP.Server do
 
     output_schema(AtMcp.MCP.Schemas.action_result())
 
-    param(:display_name, :string,
-      description: "New display name; empty clears it, omitted keeps it"
-    )
+    param(:display_name, :string, AtMcp.MCP.Schemas.profile_text(:display_name))
 
-    param(:description, :string,
-      description: "New description; empty clears it, omitted keeps it"
-    )
+    param(:description, :string, AtMcp.MCP.Schemas.profile_text(:description))
 
     param(
       :avatar,

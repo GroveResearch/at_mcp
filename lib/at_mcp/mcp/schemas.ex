@@ -116,6 +116,17 @@ defmodule AtMcp.MCP.Schemas do
     )
   end
 
+  @doc "The `display_name` or `description` parameter of `update_profile`, from `AtMcp.Effects.profile_limits/0`."
+  defmacro profile_text(field) when field in [:display_name, :description] do
+    %{graphemes: graphemes} = Map.fetch!(AtMcp.Effects.profile_limits(), field)
+    name = field |> Atom.to_string() |> String.replace("_", " ")
+
+    Macro.escape(
+      description:
+        "New #{name}, at most #{graphemes} characters; empty clears it, omitted keeps it"
+    )
+  end
+
   @doc "The `pronouns` parameter of `update_profile`, from `AtMcp.Effects.profile_limits/0`."
   defmacro pronouns do
     %{graphemes: graphemes} = AtMcp.Effects.profile_limits().pronouns

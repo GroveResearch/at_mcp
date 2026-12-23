@@ -148,6 +148,33 @@ defmodule AtMcp.FeedProfileWritesTest do
                call(state, "update_profile", %{"pronouns" => " ", "links" => []}).structuredContent
     end
 
+    test "update_profile refuses a display name or description over its limit, with the limit and the length" do
+      state = mock()
+
+      for {field, limit} <- [{"display_name", 64}, {"description", 256}] do
+        text =
+          refused(call(state, "update_profile", %{field => String.duplicate("é", 492)}), field)
+
+        assert text =~ "at most #{limit} characters; this is 492"
+
+        # Few characters, but too many bytes.
+        family = "👨‍👩‍👧‍👦"
+
+        text =
+          refused(
+            call(state, "update_profile", %{field => String.duplicate(family, limit)}),
+            field
+          )
+
+        assert text =~ "at most #{limit * 10} bytes; this is #{limit * byte_size(family)}"
+
+        # The most it takes, counted as a person counts. A quota of one write:
+        # nothing refused before spent it.
+        state = mock()
+        refute call(state, "update_profile", %{field => String.duplicate("é", limit)})[:isError]
+      end
+    end
+
     test "update_profile takes labels alone, and refuses ones a record cannot carry" do
       state = mock()
 
@@ -221,11 +248,16 @@ defmodule AtMcp.FeedProfileWritesTest do
     link = record.("app.bsky.actor.link")
     limits = AtMcp.Effects.profile_limits()
 
-    assert limits.pronouns ==
-             %{
-               graphemes: profile["pronouns"]["maxGraphemes"],
-               bytes: profile["pronouns"]["maxLength"]
-             }
+    # Both networks' profiles, as each has its own lexicon.
+    for lexicon <- [profile, record.("town.delve.actor.profile")],
+        {key, field} <- [
+          display_name: "displayName",
+          description: "description",
+          pronouns: "pronouns"
+        ] do
+      assert limits[key] ==
+               %{graphemes: lexicon[field]["maxGraphemes"], bytes: lexicon[field]["maxLength"]}
+    end
 
     assert limits.link_title ==
              %{graphemes: link["title"]["maxGraphemes"], bytes: link["title"]["maxLength"]}

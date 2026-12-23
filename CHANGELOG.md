@@ -7,6 +7,9 @@ itself.
 
 ## Unreleased
 
+- **`update_profile` refuses a display name over 64 characters or a description over 256** (#611), the limits in Delvetown's and Bluesky's profile lexicons. Such a profile was saved with "Done", and the app then showed none of it. The refusal gives the limit and the length sent, and nothing is written. The tool's parameters state both limits.
+  - If the text already saved is too long and the call changes something else, such as the avatar, the call is refused too, naming the field to shorten.
+
 ## 0.6.8
 
 `endorse_agent` works again for an account hosted outside Delvetown. Upgrade if such an account endorses agents here; otherwise there is nothing to do.
