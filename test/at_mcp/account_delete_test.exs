@@ -123,6 +123,37 @@ defmodule AtMcp.AccountDeleteTest do
     assert File.exists?(key_file)
   end
 
+  test "deleted at its PDS while its grants can't be revoked: said, and the same command finishes it here",
+       %{path: path} do
+    grants = AtMcp.Grants.path_for(path)
+    {:ok, _} = AtMcp.Grants.issue("scout", scope: :manage, path: grants)
+    before = File.read!(path)
+
+    remove = fn deps ->
+      AccountSetup.execute(["--file", path, "remove", "scout", "--delete", "--yes"], deps)
+    end
+
+    {:ok, held} = AtMcp.NativeLock.flock(grants <> ".lock", wait: false, monitor_owner: false)
+
+    assert {:error, {:grants_not_revoked, "scout", _, :config_busy, true} = why} =
+             remove.(deps(signed_in(), []))
+
+    assert AccountSetup.said(why) =~ "scout is deleted at its PDS, but not yet removed here."
+    assert File.read!(path) == before
+    AtMcp.NativeLock.unflock(held)
+
+    # Its repository is gone, so nothing more is sent.
+    gone =
+      deps(signed_in(),
+        repo_state: fn _, _ -> "deleted" end,
+        doc_repo_state: fn _ -> "deleted" end
+      )
+
+    assert {:ok, %{already_deleted: true, grants_revoked: 1}} = remove.(gone)
+    assert {:ok, []} = AccountConfig.load(path)
+    assert {:ok, []} = AtMcp.Grants.list(path: grants)
+  end
+
   test "--yes asks nothing", %{path: path} do
     assert {:ok, %{deleted: true}} =
              AccountSetup.execute(

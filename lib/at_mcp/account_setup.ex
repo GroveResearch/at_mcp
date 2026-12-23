@@ -1263,6 +1263,7 @@ defmodule AtMcp.AccountSetup do
          true <- is_binary(current["key_file"]) || {:error, {:not_joining, id}},
          # An agent its PDS lets act runs on this key: never taken.
          {:ok, stands} <- not_approved(id, current, dependencies),
+         {:ok, _} <- revoke_grants(id, opts, false),
          {:ok, _} <- AccountConfig.remove(path(opts), id) do
       {key, at} =
         if File.exists?(current["key_file"]) do
@@ -1278,8 +1279,6 @@ defmodule AtMcp.AccountSetup do
           {"Its login key wasn't found at #{current["key_file"]}, so there was none to move.",
            nil}
         end
-
-      AtMcp.Grants.revoke_account(id, path: grants_path(opts))
 
       # A key kept for a signup under this NAME that never finished: maybe
       # another agent's than the one saved as NAME.
@@ -3404,19 +3403,24 @@ defmodule AtMcp.AccountSetup do
     end
   end
 
+  # Before the account's entry goes: a grant names an account, so one left
+  # behind is a credential that works again the moment the name is reused.
+  # When they can't be revoked, the entry and the key stay, and the command
+  # can be run again.
+  defp revoke_grants(id, opts, deleted?) do
+    case AtMcp.Grants.revoke_account(id, path: grants_path(opts)) do
+      {:ok, count} -> {:ok, count}
+      {:error, reason} -> {:error, {:grants_not_revoked, id, grants_path(opts), reason, deleted?}}
+    end
+  end
+
   # The account taken out of this installation: its entry, its grants and
   # its sign-in session. Its key file stays where it is.
   defp remove_saved(id, opts, dependencies, deleted) do
-    with {:ok, removed} <- AccountConfig.remove(path(opts), id) do
-      # A grant names an account. Leaving one behind for an account that no
-      # longer exists leaves a credential that would start working again the
-      # moment the name is reused.
-      revoked =
-        case AtMcp.Grants.revoke_account(id, path: grants_path(opts)) do
-          {:ok, count} -> count
-          _ -> 0
-        end
-
+    with {:ok, accounts} <- AccountConfig.load(path(opts)),
+         {:ok, _} <- find(accounts, id),
+         {:ok, revoked} <- revoke_grants(id, opts, deleted[:deleted] == true),
+         {:ok, removed} <- AccountConfig.remove(path(opts), id) do
       # Its OAuth session ends too, at its server where it answers: said as
       # it happened, never assumed.
       session_revoked = is_binary(removed["did"]) and logout(removed["did"], dependencies)
@@ -4139,6 +4143,23 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:unknown_grant),
     do: "No grant has that id. Use grants to list the ones this installation holds."
+
+  defp message({:grants_not_revoked, id, file, reason, deleted?}) do
+    why =
+      case reason do
+        :config_busy -> "another at_mcp command is using #{file}"
+        :config_corrupt -> "#{file} can't be read as a grants file"
+        :config_insecure -> "#{file} must have private permissions (0600)"
+        _ -> "#{file} couldn't be read or written"
+      end
+
+    if(deleted?, do: "#{id} is deleted at its PDS, but not yet removed here. ", else: "") <>
+      "#{id}'s grants couldn't be revoked: #{why}. A client that holds one could use the next account saved as #{id}, so nothing was removed here: its entry, its grants and its key are as they were. " <>
+      if(reason == :config_busy,
+        do: "Run the same command again.",
+        else: "Fix that file, then run the same command again."
+      )
+  end
 
   defp message(:config_busy),
     do: "Another account setup command is saving this file. Retry after it finishes."

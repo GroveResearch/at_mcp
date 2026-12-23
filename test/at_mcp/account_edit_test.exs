@@ -98,6 +98,39 @@ defmodule AtMcp.AccountEditTest do
     assert Enum.map(remaining, & &1.id) == [kept.id]
   end
 
+  # The grants go first: when they can't be revoked, the account stays, so
+  # the command can be run again and no grant outlives its account.
+  test "remove takes nothing away while its grants can't be revoked", %{path: path} do
+    grants = AtMcp.Grants.path_for(path)
+    {:ok, issued} = AtMcp.Grants.issue("owner", scope: :manage, path: grants)
+    before = File.read!(path)
+    remove = fn -> AccountSetup.execute(["--file", path, "remove", "owner"]) end
+
+    {:ok, held} = AtMcp.NativeLock.flock(grants <> ".lock", wait: false, monitor_owner: false)
+
+    assert {:error, {:grants_not_revoked, "owner", ^grants, :config_busy, false} = why} =
+             remove.()
+
+    assert AccountSetup.said(why) =~ "nothing was removed here"
+    assert AccountSetup.said(why) =~ "Run the same command again."
+    assert File.read!(path) == before
+    assert {:ok, [%{id: id}]} = AtMcp.Grants.list(path: grants)
+    assert id == issued.id
+    AtMcp.NativeLock.unflock(held)
+
+    # A grants file that can't be read isn't one without grants.
+    kept = File.read!(grants)
+    File.write!(grants, "damaged")
+    assert {:error, {:grants_not_revoked, _, _, :config_corrupt, _} = why} = remove.()
+    assert AccountSetup.said(why) =~ "Fix that file"
+    assert File.read!(path) == before
+    File.write!(grants, kept)
+
+    assert {:ok, %{grants_revoked: 1}} = remove.()
+    assert {:ok, []} = AtMcp.Grants.list(path: grants)
+    assert {:ok, []} = AccountConfig.load(path)
+  end
+
   # `--file` names a configuration that is not the running installation's, so
   # the grant it issues must not land in the running installation's file.
   test "a grant follows the accounts file it was issued against", %{path: path} do

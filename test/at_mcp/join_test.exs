@@ -1118,8 +1118,27 @@ defmodule AtMcp.JoinTest do
     signed_up(path)
     key_file = AtMcp.Spaces.key_path(@agent)
     key = File.read!(key_file)
-    assert {:ok, [_]} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
-    assert File.exists?(Path.join([Path.dirname(path), "connections", "scout.json"]))
+    grants = AtMcp.Grants.path_for(path)
+    assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
+    connection = Path.join([Path.dirname(path), "connections", "scout.json"])
+    assert File.exists?(connection)
+
+    # While its grants can't be revoked nothing is taken, so none outlives
+    # the account, and the same command works later.
+    entry = File.read!(path)
+    {:ok, held} = AtMcp.NativeLock.flock(grants <> ".lock", wait: false, monitor_owner: false)
+
+    assert {:error, {:grants_not_revoked, "scout", ^grants, :config_busy, false}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    AtMcp.NativeLock.unflock(held)
+    assert File.read!(path) == entry
+    assert File.read!(key_file) == key
+    assert Path.wildcard(key_file <> ".kept-*") == []
+    assert File.exists?(connection)
+    assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
 
     assert {:ok, %{status: "cancelled", message: m}} =
              AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
