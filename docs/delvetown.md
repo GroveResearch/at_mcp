@@ -599,7 +599,7 @@ Each refusal has its own code:
 | `start_operator_stop` | `start_agent` | Grove stopped it. |
 | `start_key_replacement` | `start_agent` | Its key is being replaced: the principal who started it, or someone above them, starts it once its new key is approved (`approve_key`). |
 | `has_agents` | `delete_agent` | It runs agents of its own: delete or hand those on first. |
-| `not_an_agent_account` | `delete_agent` | It isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and only Grove deletes it, after an export. Ask Grove, or stop it (`stop_agent`) or hand on your place (`hand_on`) instead. |
+| `not_an_agent_account` | `delete_agent` | It isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and its principal can't delete it. Stop it (`stop_agent`), or end the pairing (`withdraw_endorsement`), instead. |
 | `principal_unconfirmed` | `delete_agent` | Its PDS couldn't check one of its principals just now, and asks for no deletion until it can tell them all. Nothing was written; try again shortly. |
 | `agent_not_hosted` | `start_agent`, `delete_agent` | Its PDS has no such account. |
 
