@@ -401,11 +401,19 @@ be lifted, so for an account the PDS no longer has, `--cancel` moves the key
 aside (`<key file>.kept-<time>`) instead of deleting it. Run `reload` after it.
 The PDS keeps the switched-off account until its wait lapses.
 
-A signup whose answer was lost leaves a key and no saved account. With
-`--principal`, `--cancel` deletes that key. With an invite the account may exist
-already, active, with that key as its only way in, so `--cancel` moves the key
-and its `.for` file aside (`join-NAME.json.kept-<time>`) and says where. To
-check, put both back and run the same setup command again.
+A signup whose answer was lost leaves a key and no saved account
+(`join-NAME.json`). With `--principal`, `--cancel` deletes that key. With an
+invite the account may exist already, active, with that key as its only way in,
+so `--cancel` moves the key and its `.for` file aside
+(`join-NAME.json.kept-<time>`) and says where. It does the same for a key whose
+`.for` file is missing or can't be read, since nothing shows how it was asked
+for. To check, put back what was moved and run the same setup command again.
+Where an account is saved as NAME as well, `--cancel` treats both keys, each by
+its own rule: they can belong to different agents.
+
+`request-key NAME --cancel` moves the new key aside too
+(`request-key-NAME.json.kept-<time>`): a principal may have approved it already,
+and then it is the agent's login key.
 
 **If it stops partway,** run the same command again: until the account is
 saved, its key is kept as `join-NAME.json` in the key folder, and the PDS

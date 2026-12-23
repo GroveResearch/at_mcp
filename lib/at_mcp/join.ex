@@ -525,7 +525,7 @@ defmodule AtMcp.Join do
       status: status,
       detail: :signup_unknown,
       message:
-        "The PDS didn't finish the signup (#{named}). It isn't known whether the account was made. Run the same setup command again in a minute: it asks with the same key, and the PDS answers the same account if it was."
+        "The PDS didn't finish the signup (#{named}). It isn't known whether the account was made. Run the same setup command again in a minute: it asks with the same key, and the PDS answers the same account if it was. If it keeps answering this, stop: the same command with --cancel instead (at_mcp-accounts setup NAME --cancel) keeps the key and says where, and the PDS's operator can say whether the account exists."
     )
   end
 
@@ -557,7 +557,7 @@ defmodule AtMcp.Join do
     do:
       {:handle_not_available, "the handle is taken. Choose another (--handle, or another NAME)."}
 
-  defp said("InvalidHandle", _, _),
+  defp said(name, _, _) when name in ["InvalidHandle", "UnsupportedDomain"],
     do:
       {:invalid_handle,
        "the PDS doesn't give that handle. Choose one under its handle domain, 3 to 18 letters, digits or hyphens before it."}
@@ -567,12 +567,12 @@ defmodule AtMcp.Join do
   defp said("KeyInUse", _, %{code: code} = opts) when is_binary(code),
     do:
       {:key_in_use,
-       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key: move #{opts.key_file} and #{opts.key_file}.for somewhere safe, then run setup again: a new key is made."}
+       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside and says where. Then run setup again: a new key is made."}
 
   defp said("KeyInUse", _, opts),
     do:
       {:key_in_use,
-       "this login key belongs to another account or request already. Delete #{opts.key_file} and run setup again: a new key is made."}
+       "this login key (#{opts.key_file}) belongs to another account or request already. Run at_mcp-accounts setup NAME --cancel, then setup again: a new key is made."}
 
   defp said("UnsupportedKeyType", _, opts),
     do:

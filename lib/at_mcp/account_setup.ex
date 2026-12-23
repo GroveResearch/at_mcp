@@ -1099,7 +1099,11 @@ defmodule AtMcp.AccountSetup do
          if(blocked,
            do:
              "Nothing to do here: run the same command again later, and it starts once its PDS has let it in.",
-           else: "Run the same command again once its principal has endorsed it."
+           else:
+             if(AtMcp.AgentState.stopped?(answer),
+               do: "Run the same command again once the stop is lifted.",
+               else: "Run the same command again once its principal has endorsed it."
+             )
          )
      }}
   end
@@ -1247,7 +1251,7 @@ defmodule AtMcp.AccountSetup do
       kept =
         if stands == :gone do
           case set_aside(current["key_file"]) do
-            {:ok, kept} -> kept
+            {:ok, kept, _record} -> kept
             _ -> current["key_file"]
           end
         else
@@ -1257,8 +1261,10 @@ defmodule AtMcp.AccountSetup do
 
       AtMcp.Grants.revoke_account(id, path: grants_path(opts))
 
-      _ = File.rm(join_key_file(id))
-      _ = File.rm(join_meta_file(id))
+      # A key kept for a signup under this NAME that never finished: maybe
+      # another agent's than the one saved as NAME, so it is judged by its own
+      # record, as where no account is saved.
+      other = other_signup_said(take_kept_key(id))
 
       # Its saved MCP entry holds a grant just revoked: it goes too. The lock
       # files stay: unlinking one another run holds would let a third lock a
@@ -1274,15 +1280,15 @@ defmodule AtMcp.AccountSetup do
              do:
                "Forgotten here: the account entry, its grants and its saved MCP entry. Its PDS has no such account now: its wait lapsed, or it was deleted or taken down. A takedown can be lifted, and then this key may be its only way in, so the key was kept, at #{kept}. Delete it only if you're sure the account is gone for good.",
              else:
-               "Forgotten here: the account entry, its login key, its grants and its saved MCP entry. The PDS keeps the switched-off account until its wait lapses (7 days after it was made), then deletes it. If the principal endorses it before then, it exists with no key anywhere: ask them to delete it."
-           ),
+               "Forgotten here: the account entry, its login key, its grants and its saved MCP entry. The PDS keeps the switched-off account until its wait lapses (7 days after it was made), then deletes it. If the principal endorses it before then, it exists with no key anywhere: ask them to withdraw their endorsement (withdraw_endorsement)."
+           ) <> other,
          next: reload_message()
        }}
     else
       {:error, {:join_key_discarded, _} = discarded} ->
         {:ok, %{status: "discarded", message: message(discarded)}}
 
-      {:error, {:join_key_kept, _, kept} = said} ->
+      {:error, {:join_key_kept, _, kept, _} = said} ->
         {:ok, %{status: "set_aside", key_file: kept, message: message(said)}}
 
       {:error, reason} ->
@@ -1303,25 +1309,58 @@ defmodule AtMcp.AccountSetup do
         found
 
       error ->
-        if File.exists?(join_key_file(id)), do: discard_kept_key(id), else: error
+        if File.exists?(join_key_file(id)) do
+          case take_kept_key(id) do
+            {:ok, :none} -> error
+            {:ok, :discarded} -> {:error, {:join_key_discarded, id}}
+            {:ok, {:kept, kept, record?}} -> {:error, {:join_key_kept, id, kept, record?}}
+            refused -> refused
+          end
+        else
+          error
+        end
     end
   end
 
-  # Under the signup's lock, so a cancel never takes the key of a signup
-  # running now.
-  defp discard_kept_key(id) do
+  # What the kept key's removal, beside a saved account's, is said as.
+  defp other_signup_said({:ok, :none}), do: ""
+
+  defp other_signup_said({:ok, :discarded}),
+    do:
+      " A key kept for a signup under this name that named a principal is deleted too: if it made an account, that account can't act, and lapses after 7 days unless the principal endorses it."
+
+  defp other_signup_said({:ok, {:kept, kept, _record?}}),
+    do:
+      " Another key was kept here, for a signup under this name that never finished. It may be an agent's only way in, so it was moved to #{kept}, not deleted."
+
+  defp other_signup_said({:error, _}),
+    do:
+      " Another key is kept here, for a signup under this name that never finished. It couldn't be moved now (that signup may be running), so it stays where it is; run the same command again to move it."
+
+  # The key kept for a signup whose outcome wasn't known: deleted only where
+  # its record shows a signup that named a principal, else set aside
+  # (`maybe_with_invite?/1`). Under the signup's lock, so a cancel never takes
+  # the key of a signup running now.
+  defp take_kept_key(id) do
     lock = join_key_file(id) <> ".lock"
 
     case AtMcp.NativeLock.flock(lock, wait: false, monitor_owner: false) do
       {:ok, held} ->
         try do
-          if maybe_with_invite?(id) do
-            with {:ok, kept} <- set_aside(join_key_file(id)),
-                 do: {:error, {:join_key_kept, id, kept}}
-          else
-            File.rm(join_key_file(id))
-            File.rm(join_meta_file(id))
-            {:error, {:join_key_discarded, id}}
+          cond do
+            not File.exists?(join_key_file(id)) ->
+              # A record alone: the run stopped before its key was made.
+              _ = File.rm(join_meta_file(id))
+              {:ok, :none}
+
+            maybe_with_invite?(id) ->
+              with {:ok, kept, record?} <- set_aside(join_key_file(id)),
+                   do: {:ok, {:kept, kept, record?}}
+
+            true ->
+              File.rm(join_key_file(id))
+              File.rm(join_meta_file(id))
+              {:ok, :discarded}
           end
         after
           AtMcp.NativeLock.unflock(held)
@@ -1337,8 +1376,9 @@ defmodule AtMcp.AccountSetup do
 
   # A signup with an invite may have made its account although its answer was
   # lost: active at once, never lapsing, and with this key as its only way
-  # in. A record that can't be read may be one. None at all is an earlier
-  # release's, which took no invite.
+  # in. A record that can't be read may be one, and so may a key with none
+  # beside it (put back without it, or left so by a stop while both were
+  # being moved).
   defp maybe_with_invite?(id) do
     case File.read(join_meta_file(id)) do
       {:ok, body} ->
@@ -1347,9 +1387,6 @@ defmodule AtMcp.AccountSetup do
           _ -> true
         end
 
-      {:error, :enoent} ->
-        false
-
       {:error, _} ->
         true
     end
@@ -1357,7 +1394,7 @@ defmodule AtMcp.AccountSetup do
 
   # Moves a key, and the record beside it if there is one, to a name nothing
   # else uses: `<file>.kept-<time>` and `<file>.kept-<time>.for`. Both or
-  # neither.
+  # neither. Answers whether there was a record.
   defp set_aside(key_file) do
     stamp = DateTime.utc_now() |> DateTime.to_iso8601(:basic) |> String.replace(".", "-")
     kept = "#{key_file}.kept-#{stamp}"
@@ -1365,8 +1402,11 @@ defmodule AtMcp.AccountSetup do
     with false <- File.exists?(kept),
          :ok <- File.rename(key_file, kept) do
       case File.rename(key_file <> ".for", kept <> ".for") do
-        result when result in [:ok, {:error, :enoent}] ->
-          {:ok, kept}
+        :ok ->
+          {:ok, kept, true}
+
+        {:error, :enoent} ->
+          {:ok, kept, false}
 
         _ ->
           _ = File.rename(kept, key_file)
@@ -1678,19 +1718,23 @@ defmodule AtMcp.AccountSetup do
     pending = key_request_file(id)
 
     with_key_request_lock(id, fn ->
-      # An earlier release's record of the agent it was for goes with it.
-      _ = File.rm(pending <> ".did")
+      # Moved, not deleted: a principal may have approved it already, and
+      # then it is the agent's login key and the old one is gone.
+      case File.exists?(pending) && set_aside(pending) do
+        {:ok, kept, _record} ->
+          # An earlier release's record of the agent it was for stays with it.
+          _ = File.rename(pending <> ".did", kept <> ".did")
 
-      case File.rm(pending) do
-        :ok ->
           {:ok,
            %{
              status: "cancelled",
+             key_file: kept,
              message:
-               "The new key is deleted here. The PDS may still hold it for up to 24 hours: don't let anyone approve its key code, since an approval now would leave the agent with a key no one holds. request-key #{id} presents a new key."
+               "The new key is set aside, at #{kept}. If a principal has approved it already, it is the agent's login key now: to save it, move it back to #{pending} and run request-key #{id} --resume. Otherwise, don't let anyone approve its key code: the PDS may hold the key for up to 24 hours. Delete it once you're sure it wasn't approved. request-key #{id} presents a new key."
            }}
 
-        {:error, :enoent} ->
+        false ->
+          _ = File.rm(pending <> ".did")
           {:error, {:no_key_request, id}}
 
         {:error, _} ->
@@ -2491,7 +2535,7 @@ defmodule AtMcp.AccountSetup do
       next:
         "Cancelled. " <>
           links <>
-          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the key goes, and an agent made with it needs repair to get a key."
+          " Its key is kept until #{day_clock(until)}: its PDS refuses the key alike when no agent has it and when an agent made with it was stopped, so at_mcp can't tell here that none was made. Running the same command again before then takes the pairing up and finds such an agent; after that the pairing is forgotten, and its key file stays in the key folder, since it may be an agent's only key."
     }
   end
 
@@ -3712,7 +3756,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_unsettled),
     do:
-      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (once it printed a link, the key is kept for the pairing's 7 days, then discarded)."
+      "No account signed in with this key yet. The key is kept, since the principal may still act or may have acted already: run the same command again to keep waiting (it first checks whether the account exists), or add --cancel to give up (once it printed a link, the key is kept: for the pairing's 7 days the same command takes it up again, and after that its file stays in the key folder)."
 
   defp message({:key_target_exists, target, pending_key}),
     do:
@@ -3744,7 +3788,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message(:pairing_pending),
     do:
-      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (once it printed a link, its key is kept for the pairing's 7 days, then discarded)."
+      "A pairing for this name is pending with other details (principal, handle, service or DID). Finish it with the same command, or cancel it with --cancel (once it printed a link, its key is kept: for the pairing's 7 days the same command takes it up again, and after that its file stays in the key folder)."
 
   defp message(:agent_unknown),
     do:
@@ -3965,11 +4009,18 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:join_key_discarded, id}),
     do:
-      "#{id} was never saved here (its signup's outcome wasn't known), so only its kept key was there; it is discarded. The next setup #{id} makes a new key. If an account was made with the old one, it stays switched off and lapses after 7 days."
+      "#{id} was never saved here (its signup's outcome wasn't known), so only its kept key was there; it is discarded. The next setup #{id} makes a new key. If an account was made with the old one, it can't act, and it lapses after 7 days unless the principal it named endorses it."
 
-  defp message({:join_key_kept, id, kept}),
-    do:
-      "#{id} was never saved here. If its signup did go through, the account is active and this key is its only way in, so the key was moved to #{kept}, not deleted (what it was asked for is beside it, in #{kept}.for). To check, put both files back (as #{join_key_file(id)} and #{join_meta_file(id)}) and run the same setup command again. Delete them only if you're sure no account was made."
+  defp message({:join_key_kept, id, kept, record?}) do
+    {beside, back, them} =
+      if record?,
+        do:
+          {" (what it was asked for is beside it, in #{kept}.for)",
+           "put both files back (as #{join_key_file(id)} and #{join_meta_file(id)})", "them"},
+        else: {"", "put it back (as #{join_key_file(id)})", "it"}
+
+    "#{id} was never saved here. If its signup did go through, the account may be active with this key as its only way in, so the key was moved to #{kept}, not deleted#{beside}. To check, #{back} and run the same setup command again. Delete #{them} only if you're sure no account was made."
+  end
 
   defp message({:key_not_set_aside, key_file}),
     do:

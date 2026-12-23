@@ -247,7 +247,7 @@ defmodule AtMcp.KeyRequest do
   defp said("KeyInUse", _, key_file),
     do:
       {:key_in_use,
-       "the new key is enrolled on, held for or presented for another account. Delete the new key (#{key_file}) and run the same command again: a new one is made."}
+       "the new key is enrolled on, held for or presented for another account. Don't delete it (#{key_file}): it may be that account's way in. Run request-key NAME --cancel, which moves it aside, then the same command again: a new one is made."}
 
   defp said("NotAnAgent", _, _),
     do:
