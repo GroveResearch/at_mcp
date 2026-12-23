@@ -393,23 +393,25 @@ gone (`join_gone`).
 **`--cancel`** forgets a new agent whose join still waits or has lapsed, as
 the PDS's `town.delve.agent.getJoinStatus` says (`pendingApproval`,
 `lapsed`), or whose account the PDS no longer has: the account's entry, its
-login key, its grants and its saved MCP entry. An account the PDS says no
-join waits for (an agent let in, a stopped one, or a person's account given
-a key) keeps its key, and so does one whose state can't be read now. The
-PDS answers `AccountNotFound` for an account taken down too, and a takedown can
-be lifted, so for an account the PDS no longer has, `--cancel` moves the key
-aside (`<key file>.kept-<time>`) instead of deleting it. Run `reload` after it.
-The PDS keeps the switched-off account until its wait lapses.
+grants and its saved MCP entry. Its login key is never deleted: `--cancel` moves
+it aside (`<key file>.kept-<time>`) and says where, because it may turn out to be
+the agent's only way in. The principal may endorse the agent later, or has
+already and has no invite to spend, which the PDS also answers as
+`pendingApproval`. An account the PDS no longer has may be taken down, and a
+takedown can be lifted. Delete the key only once you're sure the account is gone.
+An account the PDS says no join waits for (an agent let in, a stopped one, or a
+person's account given a key) stays saved, and so does one whose state can't be
+read now. Run `reload` after it. The PDS keeps the switched-off account until its
+wait lapses.
 
 A signup whose answer was lost leaves a key and no saved account
-(`join-NAME.json`). With `--principal`, `--cancel` deletes that key. With an
-invite the account may exist already, active, with that key as its only way in,
-so `--cancel` moves the key and its `.for` file aside
-(`join-NAME.json.kept-<time>`) and says where. It does the same for a key whose
-`.for` file is missing or can't be read, since nothing shows how it was asked
-for. To check, put back what was moved and run the same setup command again.
-Where an account is saved as NAME as well, `--cancel` treats both keys, each by
-its own rule: they can belong to different agents.
+(`join-NAME.json`). The account may exist: active, if it had an invite or its
+principal has endorsed it. `--cancel` moves the key and its `.for` file aside
+(`join-NAME.json.kept-<time>`) and says where. If the agent is active, save it
+with `add-agent NAME --did DID --key-file` and that file. If you don't know
+whether it was made, put back what was moved and run the same setup command
+again. Where an account is saved as NAME as well, `--cancel` moves both keys:
+they can belong to different agents.
 
 `request-key NAME --cancel` moves the new key aside too
 (`request-key-NAME.json.kept-<time>`): a principal may have approved it already,
@@ -419,11 +421,10 @@ and then it is the agent's login key.
 saved, its key is kept as `join-NAME.json` in the key folder, and the PDS
 answers the same account for the same key and handle. The principal and
 handle it was asked for are kept beside it (`join-NAME.json.for`): a run
-that asks differently is refused until `setup NAME --cancel` discards the
-key, or moves it aside where the signup had an invite. If a step after the
-save doesn't take effect (no service running yet, say), the account stays
-saved, `applied` is `false`, and `left` lists the commands still to run, in
-order, with the account's name in them.
+that asks differently is refused until `setup NAME --cancel` moves the key
+aside. If a step after the save doesn't take effect (no service running yet,
+say), the account stays saved, `applied` is `false`, and `left` lists the
+commands still to run, in order, with the account's name in them.
 
 ### An agent that is a principal
 

@@ -97,7 +97,7 @@ defmodule AtMcp.Join do
            Failure.new(:refused,
              detail: :join_lapsed,
              message:
-               "Nothing was made: this key's earlier signup lapsed (its principal didn't endorse it within 7 days), and the PDS is deleting that account. Delete #{opts.key_file} and run setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
+               "Nothing was made: this key's earlier signup lapsed (its principal didn't endorse it within 7 days), and the PDS is deleting that account. Run at_mcp-accounts setup NAME --cancel, which moves its key (#{opts.key_file}) aside, then setup again: a new key is made. The handle may stay taken until the old account is gone; choose another meanwhile."
            )}
 
         {:ok, %{"did" => "did:" <> _ = did} = answer} ->
@@ -564,20 +564,15 @@ defmodule AtMcp.Join do
 
   # With an invite, the account that has this key may be this signup's own,
   # active already, and the key its only way in.
-  defp said("KeyInUse", _, %{code: code} = opts) when is_binary(code),
-    do:
-      {:key_in_use,
-       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside and says where. Then run setup again: a new key is made."}
-
   defp said("KeyInUse", _, opts),
     do:
       {:key_in_use,
-       "this login key (#{opts.key_file}) belongs to another account or request already. Run at_mcp-accounts setup NAME --cancel, then setup again: a new key is made."}
+       "this login key belongs to another account or request already, maybe one an earlier run of this signup made. Don't delete the key (#{opts.key_file}): at_mcp-accounts setup NAME --cancel moves it aside, and says where and how to save that account here. Then run setup again: a new key is made."}
 
   defp said("UnsupportedKeyType", _, opts),
     do:
       {:key_refused,
-       "the PDS didn't take this key. Delete #{opts.key_file} and run setup again: a new key is made."}
+       "the PDS didn't take this key (#{opts.key_file}). Run at_mcp-accounts setup NAME --cancel, which moves it aside, then setup again: a new key is made."}
 
   defp said("InvalidKeyProof", _, _),
     do:
