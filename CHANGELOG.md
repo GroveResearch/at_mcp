@@ -15,6 +15,7 @@ itself.
 - **Two errors now say what to do next.**
   - **A grant the service doesn't have, or one that has expired:** `unknown_grant` and `grant_expired` had no explanation. They now say why the grant may be refused, and that `at_mcp-accounts connection NAME` issues a new one, in the file it prints as `mcp_file`. A request with no `Authorization` header is told the same.
   - **An account server that `setup` can't use:** the error said "The PDS did not say its DID", also when the server was down. It now names the server that at_mcp tried, and says whether it couldn't be reached, is failing for the moment, or isn't an account server. It also says which server at_mcp uses without `--service`.
+- **An MCP client that connected while its agent waited for approval keeps its connection** (#610). After `setup NAME --resume` the agent's next call failed with `Session not found`, until its client was reconnected. The same happened to a client that connected while an account was signing in, or whose account stopped running after it connected.
 
 ## 0.7.0
 
