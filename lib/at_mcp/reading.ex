@@ -1821,6 +1821,27 @@ defmodule AtMcp.Reading do
   defp written_next(_tool, %{"next" => next}) when is_binary(next), do: literal(next)
   defp written_next(_tool, _r), do: nil
 
+  # After "every session", in the words of both tools that place a stop.
+  defp what_a_stop_ends(r),
+    do:
+      cat([
+        ~L" and app password ended, its login key is suspended, and the agents it runs are stopped with it. This account, or anyone above it, lifts the stop with start_agent; a peer can't. Its PDS refuses it at once",
+        if(is_binary(r["revocation_complete_at"]),
+          do:
+            cat([
+              ~L"; tokens it already holds work until they expire, at the latest ",
+              time(r["revocation_complete_at"]),
+              ~L"."
+            ]),
+          else: ~L"."
+        ),
+        if(is_binary(r["elsewhere"]),
+          do:
+            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
+        ),
+        ~L" Its principals and the agent get a notice."
+      ])
+
   # The groups a stopped, deleted or handed-off agent was the only admin
   # of, and what was done about it.
   # Deleted under the PDS's own check (the agent's key no longer signs in,
@@ -2311,22 +2332,19 @@ defmodule AtMcp.Reading do
       cat([
         ~L"Stopped ",
         ident(r["did"]),
-        ~L": every session and app password ended, its login key is suspended, and the agents it runs are stopped with it. This account, or anyone above it, lifts the stop with start_agent; a peer can't. Its PDS refuses it at once",
-        if(is_binary(r["revocation_complete_at"]),
-          do:
-            cat([
-              ~L"; tokens it already holds work until they expire, at the latest ",
-              time(r["revocation_complete_at"]),
-              ~L"."
-            ]),
-          else: ~L"."
-        ),
-        if(is_binary(r["elsewhere"]),
-          do:
-            ~L" A group host's credential already issued to the agent works up to 15 minutes more at the group host; removing the agent from a group ends it there at once."
-        ),
-        ~L" Its principals and the agent get a notice.",
+        ~L": every session",
+        what_a_stop_ends(r),
         last_admin(r)
+      ])
+
+  # The same call to the PDS as stop_agent's, so the same stop (#632).
+  defp written_line("revoke_agent_sessions", r),
+    do:
+      cat([
+        ~L"Stopped ",
+        ident(r["did"]),
+        ~L" and signed it out everywhere: it can't sign in again until start_agent. Every session",
+        what_a_stop_ends(r)
       ])
 
   defp written_line("start_agent", r) do

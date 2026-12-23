@@ -139,7 +139,9 @@ defmodule AtMcp.ToolSetTest do
   # in (acceptRequest) where its join waits; full set only: 151,534.
   # 2026-12-19: +530 for withdraw_endorsement, a principal taking its
   # endorsement back (at_mcp#477); full set only: 152,129.
-  @full_bound 152_200
+  # 2026-12-23: +158 for revoke_agent_sessions saying that it stops the
+  # agent (at_mcp#632).
+  @full_bound 152_350
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

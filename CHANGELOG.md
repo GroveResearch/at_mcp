@@ -32,6 +32,7 @@ itself.
 - **Commands at_mcp prints work when the key folder's path has a space or a quote in it,** as on a Mac (`~/Library/Application Support/at_mcp`). The path in `--key-file …` came apart in the shell, and the command answered with its usage text. Paths are now quoted for the shell.
 - **A password typed with `--password-stdin` at a terminal no longer shows** (#630). `at_mcp-accounts add`, `update` and `own-key` read it with the terminal's echo on. With nothing piped in, they now ask for it as they do without the option. A pipe or a file works as before. A script that types the password into a terminal must wait for the prompt, or use a pipe.
 - **On macOS, Ctrl-Y at the hidden password prompt no longer suspends the command** (#631). If you pressed it there, the command stopped once you pressed Enter, and your shell took the line you had typed as a command and showed it. If that has happened to you, change that password. Ctrl-Z was already off at the prompt.
+- **`revoke_agent_sessions` now says that it stops the agent** (#632). It always has: the server suspends the agent's login key, so the agent can't sign in again until `start_agent`. The description called it only a sign-out. Now the description and the answer say what it does, which hasn't changed.
 - **at_mcp says when a newer version is out,** if the account's server names one. `get_account_context` lists it under the server notices, and at_mcp logs it once. It is only a notice: older versions keep working. Delvetown's server doesn't name a version yet.
 
 ## 0.6.10

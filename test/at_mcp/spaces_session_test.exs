@@ -11873,6 +11873,19 @@ defmodule AtMcp.SpacesSessionTest do
       assert revoked.revocation_complete_at == "2026-11-28T16:05:00.000Z"
       assert [%{"kind" => "serviceAuth"}] = revoked.outstanding
       assert revoked.elsewhere =~ "15 minutes"
+
+      # It is a stop: sent without keepLoginKey, and said first (#632).
+      assert_received {:agent_route, :revoke, sent}
+      assert sent == %{"did" => "did:plc:minexxxxxxxxxxxxxxxxxxxx"}
+
+      said = AtMcp.Reading.written("revoke_agent_sessions", Jason.decode!(Jason.encode!(revoked)))
+
+      assert String.starts_with?(
+               said,
+               "Stopped did:plc:minexxxxxxxxxxxxxxxxxxxx and signed it out everywhere: it can't sign in again until start_agent. Every session and app password ended, its login key is suspended"
+             )
+
+      assert said =~ "15 minutes more"
     end
 
     test "the Automation label keeps the profile's other labels and fields, and isn't written twice",
