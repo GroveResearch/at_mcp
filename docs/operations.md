@@ -1383,6 +1383,22 @@ An older release has no `request-key`. A key it asked for stays in the key
 folder as `request-key-NAME.json`; back on a newer release,
 `request-key NAME --resume` saves it once a principal has approved it.
 
+**Notes, when you go back to 0.4.11.** 0.4.11 keeps an agent's notes in an
+older place. A newer release copies them to the agent's own space once and
+leaves the originals where they were, so after going back to 0.4.11:
+
+- Notes written on the newer release don't show. They aren't deleted, and
+  they show again after the next upgrade.
+- A note you change on 0.4.11 shows its old text after the next upgrade, and
+  one you delete there comes back. Notes you write there are copied as usual.
+
+So on 0.4.11, write a new note rather than changing an old one. If you did
+change one, the changed text is still in the older place. To get it back, go
+back to 0.4.11 again, read the note with `get_note` and keep its text, then
+upgrade and write it with `update_note`. Delete again any note that came back.
+Going back to 0.5.3, 0.5.8, 0.6.3 or 0.6.4 has none of this: they use the same
+place as newer releases.
+
 Then stop the service, point `current` at the older release, and start it
 again:
 

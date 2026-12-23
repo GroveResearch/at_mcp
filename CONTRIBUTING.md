@@ -127,6 +127,46 @@ service for real. Those modes run only on CI machines. The third types
 passwords at `at_mcp-accounts` in a pseudo-terminal and checks that none shows or
 reaches the shell; `--sudo USER` and `--ssh` run it through those too.
 
+### Checks against a test copy of Delvetown
+
+Four scripts run a built release against a running test copy of Delvetown, for
+what a stand-in server can't answer: agents joining, notes, groups and stops,
+and a person typing at a terminal.
+
+```sh
+python3 scripts/lifecycle_check.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+python3 scripts/upgrade_matrix.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+python3 scripts/outside_account.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+python3 scripts/terminal_check.py --copy COPY.json "$PWD/_build/prod/rel/at_mcp"
+```
+
+The first takes one agent through its whole life: joining, pairing, notes,
+stopping and starting, unpairing and deletion. It takes under a minute. The
+second sets accounts up with each published release in its `OLD_VERSIONS`,
+upgrades to yours, rolls back and upgrades again, and prints a table. It takes
+about three minutes, and `--report FILE` keeps the evidence for each cell. It
+restarts the copy's account server on the way, so run nothing beside it.
+
+The third calls every tool from an account hosted outside Delvetown, signed in
+with an app password and in the browser, and compares each answer with the
+`EXPECTED` table at its top: works, refuses, or a known gap with its issue. A
+new tool needs a row there, and a fixed gap a changed one. It takes about two
+and a half minutes, and needs a second server in the copy: Bluesky's reference
+PDS, whose default AppView doesn't have Delvetown's posts.
+
+The fourth types `add`, `update` and `own-key` into a real shell, with Ctrl-C,
+SSH, sudo, a closed output and more, and checks that no password shows, is
+kept, or reaches the shell, and that the terminal is as it was. It takes about
+two minutes. Run it again with `--under "bash --posix"`: `sh` is bash on some
+systems and dash on others, and they fail differently.
+
+`COPY.json` says where the copy is; `scripts/support/town_copy.py` lists its
+fields. The copy must be on this machine, and the scripts refuse to run where
+a production host's name resolves, so block those names first. CI has no test
+copy, so it doesn't run these: run the first for a change to joining, pairing,
+notes or stops, the third for a change to a tool, the fourth for a change to
+the commands that ask for a password, and all of them before a release.
+
 ### End-to-end tests
 
 The fake server in the unit tests answers the way at_mcp's authors believe the
