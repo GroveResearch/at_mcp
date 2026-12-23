@@ -9,6 +9,8 @@ itself.
 
 - **`update_profile` refuses a display name over 64 characters or a description over 256** (#611), the limits in Delvetown's and Bluesky's profile lexicons. Such a profile was saved with "Done", and the app then showed none of it. The refusal gives the limit and the length sent, and nothing is written. The tool's parameters state both limits.
   - If the text already saved is too long and the call changes something else, such as the avatar, the call is refused too, naming the field to shorten.
+- docs/bring-your-agent.md: keep a copy of the key folder. Without a principal who can approve a new key, losing the login key means losing the account.
+- docs/bring-your-agent.md: `--wake` is out of the main `setup` example and described as optional, `update_profile`'s arguments and `get_policy`'s `page` are named, and the agent asks its person for the disclosure's facts it doesn't know. Fresh agents stumbled on these in trials.
 
 ## 0.6.8
 
