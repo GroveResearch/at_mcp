@@ -59,7 +59,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "support"))
 from release_run import poll  # noqa: E402
 from town_copy import Copy, Refused, Town  # noqa: E402
 
-OLD_VERSIONS = ["0.4.11", "0.5.3", "0.5.8", "0.6.3", "0.6.4"]
+OLD_VERSIONS = ["0.4.11", "0.5.3", "0.5.8", "0.6.3", "0.6.4", "0.6.8"]
 DOWNLOADS = "https://github.com/GroveResearch/at_mcp/releases/download/v{0}/at_mcp-{0}-linux-x86_64.tar.gz"
 LIMIT = 6
 # The notes copy runs 5 seconds after the start and every 100 seconds after.

@@ -1,7 +1,7 @@
 """A AtMcp installation pointed at a test copy of Delvetown, and accounts on it.
 
 For the checks that need the real servers' answers (scripts/upgrade_matrix.py,
-scripts/lifecycle_check.py). The copy is running already; a JSON file says
+scripts/lifecycle_check.py, scripts/outside_account.py). The copy is running already; a JSON file says
 where it is (`Copy`). Nothing here can reach production: `Copy` refuses
 addresses that aren't on this machine, and `refuse_production` refuses to run
 where production's names resolve. Every request each installation sent is read
@@ -17,6 +17,10 @@ The JSON file:
   control            optional: POST /restart/pds?agentManagedSpace=true|false
                      restarts the account server with agents' own spaces on or
                      off (PDS_AGENT_MANAGED_SPACE), on the same data
+  refPds             only for scripts/outside_account.py: `url` and
+                     `handleDomain` of a second account server, Bluesky's
+                     reference PDS, on the same PLC directory, whose accounts
+                     the AppView also follows
 """
 
 import http.client
@@ -55,8 +59,8 @@ class Refused(Exception):
         self.status, self.body = status, body
 
 
-def http_json(url, body=None, token=None, method=None):
-    headers = {"Accept": "application/json"}
+def http_json(url, body=None, token=None, method=None, headers=None):
+    headers = {"Accept": "application/json", **(headers or {})}
     data = None
     if body is not None:
         data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
@@ -86,7 +90,9 @@ class Copy:
         self.group_host = info["groupHost"]["url"]
         self.invites = info["townSignup"]["admin"]
         self.control = info.get("control")
-        for url in (self.pds, self.plc, self.group_host, self.invites, self.control, self.appview_url):
+        outside = info.get("refPds") or {}
+        self.outside, self.outside_domain = outside.get("url"), outside.get("handleDomain", ".test")
+        for url in (self.pds, self.plc, self.group_host, self.invites, self.control, self.appview_url, self.outside):
             if url and urllib.parse.urlsplit(url).hostname not in LOOPBACK:
                 raise SystemExit("refusing to run: %s is not on this machine" % url)
         refuse_production()
@@ -100,18 +106,43 @@ class Copy:
         got = http_json(self.invites + "/issue-invites", {"accounts": [account], "count": count, "useCount": 1})
         return got["codes"][0]["codes"][0]
 
-    def person(self, name):
+    def person(self, name, password=None):
         """An account made with a password, as a person signs up."""
-        handle, password = name + ".test", name + "-account-password"
+        handle, password = name + ".test", password or name + "-account-password"
         made = self.xrpc("com.atproto.server.createAccount",
                          {"handle": handle, "email": name + "@example.com", "password": password,
                           "inviteCode": self.invite()})
         return {"name": name, "handle": handle, "did": made["did"], "password": password,
                 "token": made["accessJwt"]}
 
+    def outsider(self, name):
+        """A person whose account is on the outside server, and a member of
+        Delvetown: it joins with an invite, through its own server."""
+        assert self.outside, "the copy has no outside account server (refPds)"
+        handle, password = name + self.outside_domain, name + "-account-password"
+        made = http_json(self.outside + "/xrpc/com.atproto.server.createAccount",
+                         {"handle": handle, "email": name + "@example.com", "password": password})
+        http_json(self.outside + "/xrpc/town.delve.membership.join", {"inviteCode": self.invite()},
+                  made["accessJwt"], headers={"atproto-proxy": self.appview_did + "#bsky_appview"})
+        return {"name": name, "handle": handle, "did": made["did"], "password": password,
+                "token": made["accessJwt"], "service": self.outside}
+
     def app_password(self, person):
-        made = self.xrpc("com.atproto.server.createAppPassword", {"name": "at_mcp"}, person["token"])
+        made = http_json(person.get("service", self.pds) + "/xrpc/com.atproto.server.createAppPassword",
+                         {"name": "at_mcp"}, person["token"])
         return made["password"]
+
+    def record(self, uri, service=None, token=None):
+        """The record at `uri` as `service` has it now, or None. An account's
+        own server holds it; another asks its default AppView."""
+        repo, collection, rkey = uri[len("at://"):].split("/")
+        query = urllib.parse.urlencode({"repo": repo, "collection": collection, "rkey": rkey})
+        try:
+            return http_json("%s/xrpc/com.atproto.repo.getRecord?%s" % (service or self.pds, query), token=token)["value"]
+        except Refused as refused:
+            if refused.body.get("error") == "RecordNotFound" and not token:
+                return None
+            raise
 
     def did(self, handle):
         return self.xrpc("com.atproto.identity.resolveHandle", handle=handle)["did"]
@@ -302,8 +333,8 @@ class Town(Install):
 
     def add_person(self, name, person, password=None):
         """`add`, with the account's own password or an app password."""
-        return self.accounts(["add", name, "--handle", person["handle"], "--service", self.copy.pds,
-                              "--password-stdin"], stdin=(password or person["password"]) + "\n")
+        return self.accounts(["add", name, "--handle", person["handle"],
+                              "--service", person.get("service", self.copy.pds), "--password-stdin"], stdin=(password or person["password"]) + "\n")
 
     def reload(self):
         """`reload`, whether or not every account started."""
@@ -376,10 +407,10 @@ class Town(Install):
 
     def foreign_hosts(self):
         """The hosts asked that aren't this machine's. A test account's own
-        handle (`.test`, which never resolves) is asked for its DID and isn't
-        counted."""
-        return sorted(h for h in self.hosts()
-                      if h.rsplit(":", 1)[0].strip("[]") not in LOOPBACK and not h.endswith(".test"))
+        handle (`.test`, or the outside server's domain, which never resolve)
+        is asked for its DID and isn't counted."""
+        return sorted(h for h in self.hosts() if h.rsplit(":", 1)[0].strip("[]") not in LOOPBACK
+                      and not h.endswith((".test", self.copy.outside_domain)))
 
 
 __all__ = ["Client", "Copy", "Refused", "Town", "http_json", "poll", "subprocess"]
