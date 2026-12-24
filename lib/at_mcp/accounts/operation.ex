@@ -104,7 +104,7 @@ defmodule AtMcp.Accounts.Operation do
 
     {:ok,
      %{
-       accounts: results,
+       accounts: Enum.sort_by(results ++ reused(plan.reused, stop_failed), & &1.id),
        stop_failed: Enum.sort(stop_failed),
        removed: Enum.sort(plan.removed),
        changed_fields: plan.changed_fields,
@@ -114,6 +114,33 @@ defmodule AtMcp.Accounts.Operation do
        not_running: not_running(Map.keys(plan.configs) -- plan.changed),
        dids: Map.get(plan, :dids, %{})
      }}
+  end
+
+  # Refused, each by itself: its name already belongs to another account.
+  defp reused(reused, stop_failed) do
+    for {id, %{was: was, did: did, ran?: ran?}} <- reused do
+      old =
+        cond do
+          MapSet.member?(stop_failed, id) ->
+            "The old account still runs under this name, because it couldn't be stopped: restart the service. "
+
+          ran? ->
+            "The old account still ran under this name, and this reload stopped it. "
+
+          true ->
+            ""
+        end
+
+      %{
+        id: id,
+        status: "unavailable",
+        reason: "account_identity_changed",
+        retried: false,
+        message:
+          "Not started: the name #{id} belonged to another account here (#{was}), and a name keeps its account. #{old}" <>
+            "Save #{did} under another name: at_mcp-accounts remove #{id}, then add-agent OTHER_NAME --did #{did} --key-file FILE for an account with a login key (remove leaves the file), or add OTHER_NAME for one with an app password. Then reload, and give its client a new connection."
+      }
+    end
   end
 
   defp not_running(ids) do

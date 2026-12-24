@@ -122,13 +122,14 @@ defmodule AtMcp.MCP.HTTP do
   @doc false
   # The DID a client's session is bound to: the account its grant names,
   # whether or not that account runs. ExMCP answers a session whose DID
-  # changed with `Session not found`, so an account that isn't signed in yet
-  # (an agent waiting for its principal, a start under way) has the DID it
-  # is configured with, which is the only one it can sign in as.
+  # changed with `Session not found`. A grant that keeps no DID is for the
+  # account under its name: one that isn't signed in yet (an agent waiting
+  # for its principal, a start under way) has the DID it is configured with,
+  # which is the only one it can sign in as.
   def principal(conn) do
     case conn.private do
-      %{at_mcp_effects: effects, at_mcp_account: account} ->
-        running_did(effects) || AtMcp.Accounts.known_did(account)
+      %{at_mcp_effects: effects, at_mcp_account: account, at_mcp_did: did} ->
+        did || running_did(effects) || AtMcp.Accounts.known_did(account)
 
       _ ->
         nil
@@ -155,6 +156,7 @@ defmodule AtMcp.MCP.HTTP do
       |> put_private(:at_mcp_unavailable, nil)
       |> put_private(:at_mcp_effects, effects)
       |> put_private(:at_mcp_account, account)
+      |> put_private(:at_mcp_did, granted.did)
       |> put_private(:at_mcp_scope, scope)
       |> put_private(:at_mcp_format, format)
       |> put_private(:at_mcp_tools, tools)
@@ -171,6 +173,7 @@ defmodule AtMcp.MCP.HTTP do
         |> put_private(:at_mcp_unavailable, reason)
         |> put_private(:at_mcp_effects, nil)
         |> put_private(:at_mcp_account, granted.account)
+        |> put_private(:at_mcp_did, granted.did)
         |> put_private(:at_mcp_scope, granted.scope)
         |> put_private(:at_mcp_format, granted.format)
         |> put_private(:at_mcp_tools, granted.tools)
@@ -323,11 +326,60 @@ defmodule AtMcp.MCP.HTTP do
     end
   end
 
+  # The account running under the grant's name, which must be the one the
+  # grant was issued for: a name can be saved for another account while the
+  # old one still runs, or a grant can outlive its account. Asked for every
+  # request, a new stream's included. The answer is the runtime itself, not
+  # its name, so a request under way never goes on as an account that takes
+  # the name meanwhile.
   defp effects(account, granted) do
     case AtMcp.Identity.effects_name(account) do
-      nil -> {:unavailable, unavailable(account), granted}
-      effects -> {:ok, effects}
+      nil -> {:unavailable, not_there(account, granted), granted}
+      name -> name |> GenServer.whereis() |> issued_for(account, granted)
     end
+  end
+
+  # Under its name, but its owner is gone: being started again.
+  defp issued_for(nil, _account, _granted), do: {:error, 503, %{error: "account_unavailable"}}
+
+  defp issued_for(effects, account, granted) do
+    if granted.did == nil or running_dids(effects) == [granted.did],
+      do: {:ok, effects},
+      else: {:unavailable, another_account(account), granted}
+  end
+
+  # The DID it signed in as and the one it is configured with: the same one,
+  # or only the second before it has signed in.
+  defp running_dids(effects) do
+    [AtMcp.Effects.account_did(effects), AtMcp.Effects.expected_did(effects)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp not_there(account, %{did: did}) do
+    case known_record(account) do
+      %{did: known} when is_binary(known) and is_binary(did) and known != did ->
+        another_account(account)
+
+      _ ->
+        unavailable(account)
+    end
+  end
+
+  defp known_record(account) do
+    AtMcp.Inbound.Store.accounts()[account]
+  catch
+    :exit, _ -> nil
+  end
+
+  defp another_account(account) do
+    %{
+      error: "account_unavailable",
+      reason: "name_of_another_account",
+      retried: false,
+      message:
+        "On this at_mcp the name #{account} belongs to another account than the one this connection's grant was issued for, so nothing was done. Its operator runs at_mcp-accounts reload, which says what to do."
+    }
   end
 
   # Why the account isn't running, when its last start failed: the

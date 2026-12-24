@@ -145,9 +145,10 @@ defmodule AtMcp.MCP.GrantWatchTest do
     test "a tool call under way when its grant is revoked is still answered", %{id: id} do
       token = Grant.token(id)
       session = Grant.session!(token)
-      # The account answers nothing for a while, as a slow server would.
-      effects = id |> AtMcp.Identity.effects_name() |> GenServer.whereis()
-      :ok = :sys.suspend(effects)
+      # The tool's answer waits on this for a while, as on a slow server.
+      quota = Process.whereis(AtMcp.WriteQuota)
+      :ok = :sys.suspend(quota)
+      on_exit(fn -> :sys.resume(quota) end)
 
       call =
         Task.async(fn ->
@@ -167,7 +168,7 @@ defmodule AtMcp.MCP.GrantWatchTest do
       :ok = AtMcp.Grants.revoke(token)
       Process.sleep(300)
       assert Task.yield(call, 0) == nil
-      :ok = :sys.resume(effects)
+      :ok = :sys.resume(quota)
 
       assert %{status: 200, body: %{"result" => result}} = Task.await(call)
       refute result["isError"]

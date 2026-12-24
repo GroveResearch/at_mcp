@@ -177,4 +177,65 @@ defmodule AtMcp.GrantsTest do
     assert {:ok, at, _} = DateTime.from_iso8601(grant.expires_at)
     assert DateTime.diff(at, DateTime.utc_now(), :day) in 6..7
   end
+
+  test "a grant keeps the DID of the entry it is issued for, by every way that issues one", ctx do
+    file = Path.join(Path.dirname(ctx.opts[:path]), "accounts.json")
+
+    entry = %{
+      "id" => "alice",
+      "handle" => "alice.test",
+      "did" => "did:plc:alice",
+      "password" => "p",
+      "service" => "https://pds.example"
+    }
+
+    {:ok, _} = AtMcp.AccountConfig.add(file, entry)
+
+    # `connection`, which `setup` ends with too.
+    assert {:ok, %{grant: %{id: from_cli}}} =
+             AtMcp.AccountSetup.execute(["--file", file, "connection", "alice"], [])
+
+    assert {:ok, %{headers: headers}} =
+             AtMcp.AccountConfig.descriptor(entry, "http", path: ctx.opts[:path])
+
+    "Bearer " <> token = Enum.find(headers, &(&1.name == "authorization")).value
+    assert {:ok, %{did: "did:plc:alice"}} = Grants.request(token, ctx.opts)
+
+    rows = ctx.opts[:path] |> File.read!() |> Jason.decode!() |> Map.fetch!("grants")
+    assert Enum.map(rows, & &1["did"]) == ["did:plc:alice", "did:plc:alice"]
+    assert hd(rows)["id"] == from_cli
+
+    # One issued with no entry says that it has none.
+    {:ok, bare} = Grants.issue("carol", ctx.opts)
+    assert {:ok, %{did: nil}} = Grants.request(bare.token, ctx.opts)
+    assert {:error, :invalid_account} = Grants.issue("carol", [did: "carol.test"] ++ ctx.opts)
+  end
+
+  test "saving an account under a free name removes the grants of another, and only those", ctx do
+    {:ok, mine} = Grants.issue("alice", [did: "did:plc:new"] ++ ctx.opts)
+    {:ok, others} = Grants.issue("alice", [did: "did:plc:old"] ++ ctx.opts)
+    {:ok, early} = Grants.issue("alice", ctx.opts)
+    {:ok, older} = Grants.issue("alice", ctx.opts)
+    {:ok, bob} = Grants.issue("bob", [did: "did:plc:old"] ++ ctx.opts)
+
+    # As a version before DIDs wrote it: no `did` at all.
+    data = ctx.opts[:path] |> File.read!() |> Jason.decode!()
+
+    rows =
+      Enum.map(data["grants"], &if(&1["id"] == older.id, do: Map.delete(&1, "did"), else: &1))
+
+    File.write!(ctx.opts[:path], Jason.encode!(%{data | "grants" => rows}))
+
+    save = fn -> {:ok, :saved} end
+    assert {:ok, :saved} = Grants.forget_others("alice", "did:plc:new", [then: save] ++ ctx.opts)
+    {:ok, left} = Grants.list(ctx.opts)
+    assert Enum.map(left, & &1.id) == [mine.id, early.id, bob.id]
+    assert Grants.authorize(others.token, ctx.opts) == {:error, :unknown_grant}
+    assert Grants.authorize(older.token, ctx.opts) == {:error, :unknown_grant}
+
+    # What the save answers is the answer, and no file is made for it.
+    none = [path: ctx.opts[:path] <> ".none", then: fn -> {:error, :duplicate_did} end]
+    assert {:error, :duplicate_did} = Grants.forget_others("alice", "did:plc:new", none)
+    refute File.exists?(none[:path])
+  end
 end

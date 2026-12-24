@@ -70,6 +70,11 @@ defmodule AtMcp.AccountsReloadTest do
         end
       end
     end
+
+    # Nothing else is served, so a read of it ends at once.
+    match _ do
+      send_resp(conn, 404, ~s({"error":"NotFound"}))
+    end
   end
 
   setup do
@@ -386,17 +391,273 @@ defmodule AtMcp.AccountsReloadTest do
     File.write!(file, "broken sentinel-secret")
     assert {:error, :config_corrupt} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
-    write(file, [Map.put(a, "did", "did:plc:different"), b])
-    assert {:error, :account_identity_changed} = Accounts.reload()
-    assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
     write(file, [a, b])
-
     assert {:ok, %{unchanged: [_, _]}} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
 
     File.rm!(file)
     assert {:error, :config_missing} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
+  end
+
+  # What a client with `grant` acts as: the DID identity_status answers, or
+  # the refusal. `headers`: more of them.
+  defp acts_as(token, headers \\ []) do
+    session =
+      case AtMcp.Test.Grant.session(token) do
+        {:ok, session} -> session
+        {:error, 401, _} -> AtMcp.Test.Grant.headers(token)
+      end
+
+    response =
+      Req.post!(AtMcp.Test.Grant.url(),
+        headers: session ++ headers,
+        json: %{
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: %{name: "identity_status", arguments: %{format: "json"}}
+        },
+        retry: false
+      )
+
+    case response do
+      %{status: 200, body: %{"result" => %{"isError" => true} = result}} ->
+        result["structuredContent"]
+
+      %{status: 200, body: %{"result" => %{"content" => [%{"text" => text} | _]}}} ->
+        Jason.decode!(text)["did"]
+
+      %{status: status, body: body} ->
+        {status, body["error"]}
+    end
+  end
+
+  # A grant as `connection` and `setup` issue it, for the entry saved now.
+  defp connection(file, id) do
+    assert {:ok, %{mcp: %{headers: headers}}} =
+             AtMcp.AccountSetup.execute(["--file", file, "connection", id, "--show-secret"], [])
+
+    %{value: "Bearer " <> token} = Enum.find(headers, &(&1.name == "authorization"))
+    token
+  end
+
+  defp take_out(file, id) do
+    assert {:ok, %{removed: true}} =
+             AtMcp.AccountSetup.execute(["--file", file, "remove", id], [])
+  end
+
+  defp reused_name(_ctx = %{config_file: file, rows: [a, _b], prefix: prefix, service: service}) do
+    old = connection(file, a["id"])
+    assert acts_as(old) == a["did"]
+    take_out(file, a["id"])
+    new = Map.put(row(prefix <> "c", service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    {old, new, connection(file, a["id"])}
+  end
+
+  test "a name saved for another account: its grant never reaches the one still running", ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    a_pid = Identity.whereis(a["id"])
+    b_pid = Identity.whereis(b["id"])
+    {old, new, token} = reused_name(ctx)
+
+    # Before any reload: the old account still runs under the name.
+    assert Identity.whereis(a["id"]) == a_pid
+
+    for headers <- [[], [{"x-at-mcp-account-did", new["did"]}]] do
+      assert %{"code" => "account_unavailable", "reason" => "name_of_another_account"} =
+               said = acts_as(token, headers)
+
+      assert said["message"] =~ "belongs to another account"
+      assert said["message"] =~ "at_mcp-accounts reload"
+    end
+
+    # The old account's own grant went with it.
+    assert acts_as(old) == {401, "unknown_grant"}
+
+    # And no stream of its notifications opens.
+    listen =
+      Req.post!(AtMcp.Test.Grant.url(),
+        headers:
+          AtMcp.Test.Grant.headers(token) ++
+            [
+              {"accept", "application/json, text/event-stream"},
+              {"mcp-protocol-version", "2026-07-28"},
+              {"mcp-method", "subscriptions/listen"}
+            ],
+        json: %{
+          jsonrpc: "2.0",
+          id: 1,
+          method: "subscriptions/listen",
+          params: %{
+            "notifications" => %{"resourceSubscriptions" => [AtMcp.Wake.uri(a["did"])]},
+            "_meta" => %{
+              "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+              "io.modelcontextprotocol/clientInfo" => %{"name" => "t", "version" => "1"},
+              "io.modelcontextprotocol/clientCapabilities" => %{}
+            }
+          }
+        },
+        retry: false,
+        receive_timeout: 2_000
+      )
+
+    assert listen.body["error"]["data"]["reason"] == "name_of_another_account"
+
+    # The reload refuses that name only, stops the old account, and applies
+    # what else changed.
+    changed_b = Map.put(b, "password", "replacement")
+    write(file, [changed_b, new])
+    assert {:ok, reloaded} = Accounts.reload()
+    refute Identity.whereis(a["id"])
+    refute Process.alive?(a_pid)
+    assert Identity.whereis(b["id"]) != b_pid
+
+    assert [%{status: "unavailable", reason: "account_identity_changed"} = refused] =
+             Enum.filter(reloaded.accounts, &(&1.id == a["id"]))
+
+    assert %{status: "ready"} = Enum.find(reloaded.accounts, &(&1.id == b["id"]))
+    assert refused.message =~ "the name #{a["id"]} belonged to another account here (#{a["did"]})"
+    assert refused.message =~ "this reload stopped it"
+    assert refused.message =~ "Save #{new["did"]} under another name"
+    # setup --resume tells its own account by its DID here.
+    assert reloaded.dids[a["id"]] == new["did"]
+
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+
+    # Again, with nothing running under it.
+    assert {:ok, %{accounts: [%{id: id, message: message}]}} = Accounts.reload()
+    assert id == a["id"]
+    refute message =~ "still r"
+
+    # Saved under another name, it runs, and its client gets a grant there.
+    take_out(file, a["id"])
+    moved = Map.put(new, "id", ctx.prefix <> "c")
+    assert {:ok, _} = AccountConfig.add(file, moved)
+    assert {:ok, %{accounts: [%{status: "ready"}]}} = Accounts.reload()
+    assert acts_as(connection(file, moved["id"])) == new["did"]
+  end
+
+  test "a name saved for another account after a reload stays refused, and the others apply",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    take_out(file, a["id"])
+    assert {:ok, %{removed: [_]}} = Accounts.reload()
+    new = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    token = connection(file, a["id"])
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+    write(file, [Map.put(b, "password", "replacement"), new])
+
+    assert {:ok, %{accounts: accounts}} = Accounts.reload()
+
+    assert Enum.sort(Enum.map(accounts, &{&1.id, &1.status})) ==
+             Enum.sort([{a["id"], "unavailable"}, {b["id"], "ready"}])
+
+    refute Enum.find(accounts, &(&1.id == a["id"])).message =~ "ran under"
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+  end
+
+  test "a grant an earlier version issued has no DID: it works for its account, and none outlives it",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    grants = AtMcp.Grants.path_for(file)
+    old_a = connection(file, a["id"])
+    old_b = connection(file, b["id"])
+
+    without_did = fn ->
+      data = grants |> File.read!() |> Jason.decode!()
+      rows = Enum.map(data["grants"], &Map.delete(&1, "did"))
+      File.write!(grants, Jason.encode!(%{data | "grants" => rows}))
+    end
+
+    without_did.()
+    assert acts_as(old_a) == a["did"]
+    assert acts_as(old_b) == b["did"]
+
+    # Left behind by an older version's remove, which didn't take it: gone
+    # once the name is saved again.
+    assert {:ok, _} = AccountConfig.remove(file, a["id"])
+    {:ok, before} = AtMcp.Grants.list(path: grants)
+    assert Enum.count(before, &(&1.account == a["id"])) == 1
+    new = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    assert acts_as(old_a) == {401, "unknown_grant"}
+    assert {:ok, [%{account: only}]} = AtMcp.Grants.list(path: grants)
+    assert only == b["id"]
+    assert acts_as(old_b) == b["did"]
+  end
+
+  test "a request under way never goes on as an account that takes the name meanwhile", ctx do
+    %{config_file: file, rows: [a, _]} = ctx
+    token = connection(file, a["id"])
+    session = AtMcp.Test.Grant.session!(token)
+
+    body =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: %{name: "identity_status", arguments: %{format: "json"}}
+      })
+
+    # The headers alone: the grant and the account are checked with them, and
+    # the request then waits for its body.
+    ask = fn between ->
+      {:ok, socket} =
+        :gen_tcp.connect({127, 0, 0, 1}, :ranch.get_port(:at_mcp_http), [:binary, active: false])
+
+      :ok =
+        :gen_tcp.send(socket, [
+          "POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n",
+          "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n",
+          for({k, v} <- session, do: "#{k}: #{v}\r\n"),
+          "\r\n"
+        ])
+
+      Process.sleep(300)
+      between.()
+      :ok = :gen_tcp.send(socket, body)
+      {:ok, answer} = read_all(socket, "")
+      answer
+    end
+
+    other = "did:plc:taken-meanwhile"
+
+    answer =
+      ask.(fn ->
+        Identities.stop_identity(a["id"])
+
+        assert {:ok, _} =
+                 Identities.start_identity(
+                   id: a["id"],
+                   listen_enabled: false,
+                   backend: AtMcp.Test.MockBackend,
+                   backend_state: %{did: other, mock: true},
+                   expected_did: other
+                 )
+      end)
+
+    assert answer =~ "HTTP/1.1"
+    refute answer =~ other
+    refute answer =~ "login_count"
+  end
+
+  defp read_all(socket, seen) do
+    case :gen_tcp.recv(socket, 0, 10_000) do
+      {:ok, data} -> read_all(socket, seen <> data)
+      {:error, :closed} -> {:ok, seen}
+      error -> error
+    end
+  end
+
+  test "a name that is in use is refused, and its grants stay", ctx do
+    %{config_file: file, rows: [a, _]} = ctx
+    token = connection(file, a["id"])
+    other = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:error, :duplicate_id} = AccountConfig.add(file, other)
+    assert acts_as(token) == a["did"]
   end
 
   test "bad updated credentials leave old owner stopped and visibly unavailable", %{

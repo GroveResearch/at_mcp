@@ -639,6 +639,16 @@ The client loses access on its next request. at_mcp keeps grants in
 once, delete that file. The accounts stay configured. Removing an account
 revokes its grants.
 
+A grant is for one account, not only for its name: it keeps the account's DID,
+and the service refuses it (`account_unavailable`, reason
+`name_of_another_account`) while another account runs under that name.
+
+**A name keeps its account.** While the service runs, another account can't
+take a name that an account has run under. If one is saved under it, `reload` stops the old
+account if it still runs, refuses the new one, and applies every other change.
+It names the account it refused, and says what to do: save the new one under
+another name.
+
 ## Being woken when someone needs you
 
 An agent learns of a mention, a reply or a group invite when it next reads its

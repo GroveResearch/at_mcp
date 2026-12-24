@@ -60,6 +60,17 @@ defmodule AtMcp.Grants do
   program that parses results gets `"json"` here, so it does not have to pass
   `format` on every call. A grant without a format gets text.
 
+  ## The account behind the name
+
+  A name can be given to another account later, so a grant also keeps the DID
+  of the account it was issued for (`did`), and `AtMcp.MCP.HTTP` serves it
+  only while the account running under the name has that DID. A grant issued
+  by a version before 0.8.0 has no `did` and names whichever account runs
+  under its name; none outlives its account, since removing the account
+  revokes its grants and saving an account under a free name removes what an
+  older version may have left there (`forget_others/3`). Older versions
+  read a file with DIDs in it as before, and keep them when they write it.
+
   Revocation is removing the grant, and takes effect on the next request: this
   module reads the file on each call rather than caching it, the way the
   accounts file already reloads without a restart.
@@ -74,6 +85,7 @@ defmodule AtMcp.Grants do
   @type grant :: %{
           id: binary(),
           account: binary(),
+          did: binary() | nil,
           scope: scope(),
           format: binary() | nil,
           tools: binary() | nil,
@@ -107,7 +119,9 @@ defmodule AtMcp.Grants do
   With `for: {accounts_file, entry}`, as `at_mcp-accounts connection` issues
   one, the entry must still be in that file, for the same DID: read while the
   grants file is locked, so an account being removed at that moment gets no
-  grant that outlives it (`revoke_account/2`).
+  grant that outlives it (`revoke_account/2`). The grant is for that entry's
+  DID; without `for:`, for the DID given as `did:`, or for whichever account
+  runs under the name when neither is given.
   """
   @spec issue(binary(), keyword()) :: {:ok, %{required(atom()) => term()}} | {:error, term()}
   def issue(account, opts \\ []) when is_binary(account) do
@@ -119,7 +133,10 @@ defmodule AtMcp.Grants do
     days =
       Keyword.get(opts, :expires_in_days) || Application.get_env(:at_mcp, :grant_lifetime_days)
 
+    did = Keyword.get(opts, :did) || for_did(opts[:for])
+
     with :ok <- valid_account(account),
+         :ok <- valid_did(did),
          :ok <- valid_lifetime(days),
          :ok <- valid_scope(scope),
          :ok <- valid_format(format),
@@ -131,6 +148,9 @@ defmodule AtMcp.Grants do
       row = %{
         "id" => new_id(),
         "account" => account,
+        # Said also when it isn't known: a row without the key is an older
+        # version's.
+        "did" => did,
         "scope" => Atom.to_string(scope),
         "digest" => digest(token),
         "issued_at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -206,7 +226,13 @@ defmodule AtMcp.Grants do
   """
   @spec request(binary(), keyword()) ::
           {:ok,
-           %{account: binary(), scope: scope(), format: binary() | nil, tools: binary() | nil}}
+           %{
+             account: binary(),
+             did: binary() | nil,
+             scope: scope(),
+             format: binary() | nil,
+             tools: binary() | nil
+           }}
           | {:error, :unknown_grant | :expired_grant | :grants_unreadable}
   def request(token, opts \\ []) do
     case find(token, Keyword.get(opts, :path) || path()) do
@@ -215,6 +241,7 @@ defmodule AtMcp.Grants do
          %{
            id: row["id"],
            account: row["account"],
+           did: row["did"],
            scope: String.to_existing_atom(row["scope"]),
            format: row["format"],
            tools: row["tools"]
@@ -324,7 +351,43 @@ defmodule AtMcp.Grants do
     )
   end
 
+  @doc """
+  Before `account` is saved as a new entry, for `did`: removes the grants
+  under that name issued for another DID, or by an older version, which kept
+  none. `save` then writes the entry, while the grants file is still locked;
+  its answer is the result.
+
+  With no grants file, or one that can't be read (no grant in it works),
+  only `save` runs.
+  """
+  def forget_others(account, did, opts) when is_binary(account) and is_binary(did) do
+    file = Keyword.get(opts, :path) || path()
+    save = Keyword.fetch!(opts, :then)
+
+    other? = fn row ->
+      row["account"] == account and row["did"] != did and
+        not (Map.has_key?(row, "did") and is_nil(row["did"]))
+    end
+
+    with {:ok, grants} <- load(file),
+         true <- Enum.any?(grants, other?),
+         {:ok, saved} <-
+           write(file, &{:ok, Enum.reject(&1, other?), nil}, fn _ -> save.() end) do
+      saved
+    else
+      {:error, :config_busy} = busy -> busy
+      _ -> save.()
+    end
+  end
+
   # --- internals ---
+
+  defp for_did({_file, %{"did" => did}}), do: did
+  defp for_did(_), do: nil
+
+  defp valid_did(nil), do: :ok
+  defp valid_did("did:" <> _), do: :ok
+  defp valid_did(_), do: {:error, :invalid_account}
 
   defp find(token, file) when is_binary(token) and token != "" do
     wanted = digest(token)
@@ -378,6 +441,7 @@ defmodule AtMcp.Grants do
   defp row?(%{"id" => id, "account" => account, "scope" => scope, "digest" => digest} = row)
        when is_binary(id) and is_binary(account) and is_binary(digest) do
     scope in Enum.map(@scopes, &Atom.to_string(&1)) and byte_size(digest) == 64 and
+      valid_did(Map.get(row, "did")) == :ok and
       valid_format(Map.get(row, "format")) == :ok and valid_tools(Map.get(row, "tools")) == :ok
   end
 

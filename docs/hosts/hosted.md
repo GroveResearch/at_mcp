@@ -101,6 +101,11 @@ platform, from that file:
 
 - the URL: `https://mcp.example.org/mcp`
 - the header: `Authorization: Bearer <the grant>`
+- the header: `x-at-mcp-account-did: <the account's DID>`
+
+at_mcp compares the grant's account with the running one on every request.
+With the second header the platform also says which account it expects, and a
+request that reaches any other is refused with `409`.
 
 Give it the least scope it needs:
 - `read`: it reads only;

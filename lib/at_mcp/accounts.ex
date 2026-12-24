@@ -417,12 +417,25 @@ defmodule AtMcp.Accounts do
 
   defp handle_request(:reload, from, state) do
     with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
-         :ok <- validate_saved_identities(specs),
          # Last of the checks: a reload refused for another reason doesn't
          # switch the network of a service that started with no account.
          :ok <- AtMcp.Network.Detect.still(accounts),
          :ok <- AtMcp.Network.AppView.still(accounts) do
+      # A name keeps its account: an entry that gives one another DID is
+      # refused, and only that one. The account that had the name is no
+      # longer in the file, so it is stopped as any removed one.
+      {reused, specs} = Enum.split_with(specs, &reused_name?/1)
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
+
+      reused =
+        for opts <- reused, id = to_string(opts[:id]), into: %{} do
+          {id,
+           %{
+             was: Store.accounts()[id].did,
+             did: opts[:expected_did],
+             ran?: not is_nil(AtMcp.Identity.whereis(id))
+           }}
+        end
 
       disconnected_running =
         for {id, _} <- Store.accounts(),
@@ -509,6 +522,7 @@ defmodule AtMcp.Accounts do
       plan = %{
         configs: configs,
         changed: changed,
+        reused: reused,
         removed: removed,
         forget: forget,
         stop: stop_ids,
@@ -520,7 +534,7 @@ defmodule AtMcp.Accounts do
         dids:
           for(
             {id, entry} <- entries,
-            Map.has_key?(configs, id),
+            Map.has_key?(configs, id) or Map.has_key?(reused, id),
             is_binary(entry["did"]),
             into: %{},
             do: {id, entry["did"]}
@@ -1034,15 +1048,11 @@ defmodule AtMcp.Accounts do
          Enum.any?(records, fn {_, other} -> other.did == r.did and other.disabled end))
   end
 
-  defp validate_saved_identities(specs) do
-    records = Store.accounts()
-
-    if Enum.any?(specs, fn opts ->
-         case records[to_string(opts[:id])] do
-           %{did: did} when is_binary(did) -> did != opts[:expected_did]
-           _ -> false
-         end
-       end), do: {:error, :account_identity_changed}, else: :ok
+  defp reused_name?(opts) do
+    case Store.accounts()[to_string(opts[:id])] do
+      %{did: did} when is_binary(did) -> did != opts[:expected_did]
+      _ -> false
+    end
   end
 
   # A configuration this runtime would refuse to start is refused before it is
