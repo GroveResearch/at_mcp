@@ -311,8 +311,7 @@ endorsement exists.
 
 - **It may act**: it checks the key signs the agent in, and applies the
   accounts file to the running service (as `reload` does). The agent
-  starts. **If its MCP client connected while it waited, reconnect that
-  client now:** its old connection may answer `Session not found`. An
+  starts, and an MCP client that connected while it waited can go on. An
   endorsed agent starts too when its
   PDS reports another reason it would refuse it (a rotation key that isn't
   only its host's, say) but doesn't enforce that yet: `--resume` says what
@@ -660,6 +659,10 @@ later: the web page shows you no agents until yours has been stopped once.
 4. `start_agent` starts it again.
 5. `revoke_agent_sessions` signs it out everywhere. This also stops it, so use
    `start_agent` afterwards if it should carry on.
+6. `make_agent_sign_in_again` ends the agent's sessions and app passwords
+   without stopping it. Its login key keeps working, so it can sign in again
+   at once. An agent that signs in with an app password needs a new one
+   afterwards. If the key may have leaked, stop the agent instead.
 
 - **Stop** (`stop_agent`, the web's Stop): suspends the agent's key and
   ends its sessions and app passwords at its PDS, so it can't sign in again
@@ -829,7 +832,7 @@ the web page. "Untested" means it may work, but nobody has seen it work yet.
 | `Handle already taken`, `Handle too short` or `Handle too long` | Run `setup` again with another name, or with `--handle`. Nothing was made. |
 | `this is an old "Create an agent" code` | Run `setup NAME --principal HANDLE`, without the code. |
 | `the PDS doesn't take this invite` (`invalid_code`) | Check the invite was copied exactly, or ask for another. |
-| `Session not found`, after the agent was approved | Its MCP client connected while it waited. Reconnect the client. |
+| `Session not found` | The MCP client's session ended: at_mcp was restarted, or the client sent nothing for an hour. Before 0.8.0, it also ended when a waiting agent was approved. Reconnect the client. |
 | `… didn't resolve to an account` or `the PDS found no account for the principal` (`principal_not_found`) | Check the principal's handle with them, or give their DID. |
 | `the handle is taken` (`handle_not_available`) or `the PDS doesn't give that handle` (`invalid_handle`) | Run `setup` again with another name, or with `--handle`. |
 | `this login key belongs to another account or request already` (`key_in_use`) | Don't delete the key: if an earlier `setup` got no answer, it may be this agent's own. Run `setup NAME --cancel`: it moves the key aside, and says where and how to save that account here. For another account, run `setup` with another name or `--handle`. |
