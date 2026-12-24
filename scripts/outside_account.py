@@ -132,6 +132,7 @@ expect("endorse_agent withdraw_endorsement get_principals", WORKS)
 expect("get_my_agents stop_agent start_agent", WORKS)
 # It stops the agent too, until its principal starts it.
 expect("revoke_agent_sessions", WORKS)
+expect("make_agent_sign_in_again", WORKS)
 expect("replace_key",
        gap(623, "refused_before_sending", "change_argument", "this account has no key_file"),
        gap(623, "upstream_failed", "now", "Trying again now is safe and may succeed"))
@@ -622,6 +623,7 @@ class Visit:
         call("stop_agent", lambda got: not self.agent_writes(), 10, agent=agent)
         call("get_my_agents: once stopped", has(agent), 10)
         call("start_agent", lambda got: self.agent_writes(), 20, agent=agent)
+        call("make_agent_sign_in_again", lambda got: got["login_key_kept"] and self.agent_writes(), 10, agent=agent)
         call("revoke_agent_sessions", lambda got: not self.agent_writes(), 10, agent=agent)
         call("start_agent: signed out", lambda got: self.agent_writes(), 20, agent=agent)
         call("replace_key", lambda got: not self.agent_writes(), 10, agent=agent)
