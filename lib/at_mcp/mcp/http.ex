@@ -46,6 +46,21 @@ defmodule AtMcp.MCP.HTTP do
     count * 4 * div(bytes + 2, 3) + 6 * text_bytes + @envelope_bytes
   end
 
+  @doc """
+  The listener's own options (Cowboy's), for the server this plug runs in.
+
+  Cowboy closes a connection that carried nothing for `idle_ms`, and by
+  default counts only what the client sends: a `subscriptions/listen`
+  stream, where only the service talks, ended after a minute. What the
+  service sends counts too here, and ExMCP sends a comment on an open
+  stream every `keepalive_ms` (`init/1`), so a stream stays. A request that
+  is silent both ways still ends, and so does the stream of a client that
+  is gone: its connection closes, or nothing more can be sent on it.
+  """
+  def protocol_options(idle_ms \\ 60_000),
+    do: [idle_timeout: idle_ms, reset_idle_timeout_on_send: true]
+
+  # `:keepalive_ms` must stay well under `protocol_options/1`'s idle time.
   def init(opts) do
     port = Keyword.fetch!(opts, :port)
     body_limit = body_limit()
@@ -67,6 +82,7 @@ defmodule AtMcp.MCP.HTTP do
           end,
           server_info: AtMcp.MCP.Server.server_info(),
           handler_call_timeout: handler_call_timeout(),
+          subscription_keepalive_interval_ms: Keyword.get(opts, :keepalive_ms, 15_000),
           body_limit: body_limit,
           legacy_http_sse: false,
           cors_enabled: false,

@@ -162,7 +162,12 @@ defmodule AtMcp.Application do
         Plug.Cowboy.child_spec(
           scheme: :http,
           plug: {AtMcp.MCP.HTTP, port: port},
-          options: [port: port, ip: {127, 0, 0, 1}, ref: :at_mcp_http]
+          options: [
+            port: port,
+            ip: {127, 0, 0, 1},
+            ref: :at_mcp_http,
+            protocol_options: AtMcp.MCP.HTTP.protocol_options()
+          ]
         )
       ]
     else

@@ -19,6 +19,9 @@ itself.
 - **An agent under the name of one whose join was cancelled now starts** (#652). After `at_mcp-accounts setup NAME --cancel`, a running service kept the name as disconnected, so the next agent set up as NAME was let in but never ran. The service now forgets an account that is removed before it ever signed in. An account that has run, or that you paused with `disconnect`, still stays disconnected when it is saved again.
 - **`setup NAME --resume` no longer says "Done: the service runs it now" about an agent that doesn't run** (#652). It says that the account is disconnected and names the command that starts it, `at_mcp-accounts reconnect NAME`. That command also starts a name left disconnected by an earlier version. `at_mcp-accounts reload` lists accounts it had nothing to change for and that don't run under `not_running`.
 - **After a failed `reconnect` or `reload`, saving a working password and running `reload` is enough** (#661). Both disconnect a running account while they replace it, and left it disconnected when the new sign-in was refused, as if its operator had paused it. A later `reload` then didn't start it; only a second `reconnect` did. An account you paused with `disconnect` still stays paused.
+- **An agent that waits for notifications keeps hearing about them.** Nothing arrived after the first minute, and no error said so.
+  - **On the service's endpoint:** a `subscriptions/listen` stream was cut after 60 seconds without a request from the client. It now stays open.
+  - **Through `at_mcp-connect`:** it stopped passing updates on once its stream had been cut, or the service had restarted. It now subscribes again, waiting longer between tries, and tells its client once that something may have arrived meanwhile. If the service refuses its grant, it says so on standard error.
 
 ## 0.7.0
 
