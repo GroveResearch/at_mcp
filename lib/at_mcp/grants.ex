@@ -333,6 +333,22 @@ defmodule AtMcp.Grants do
   end
 
   @doc """
+  The one grant under an account's name, when it is `did`'s own and hasn't
+  expired. `:none` when there is no grant or there are several, or when that
+  one was issued for another DID, for none that is known (an older version's),
+  or has expired: what the account's client may do can't be told from it.
+  """
+  @spec only_current(binary(), binary(), keyword()) :: {:ok, map()} | :none | {:error, term()}
+  def only_current(account, did, opts \\ []) when is_binary(account) and is_binary(did) do
+    with {:ok, grants} <- load(Keyword.get(opts, :path) || path()) do
+      case Enum.filter(grants, &(&1["account"] == account)) do
+        [%{"did" => ^did} = row] -> if expired?(row), do: :none, else: {:ok, public(row)}
+        _ -> :none
+      end
+    end
+  end
+
+  @doc """
   Remove every grant naming one account, for an account being removed.
 
   `then:` removes the account's entry: called with the count once the grants

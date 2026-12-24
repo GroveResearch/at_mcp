@@ -1203,6 +1203,34 @@ defmodule AtMcp.JoinTest do
     end
   end
 
+  # The DID and the handle are the account server's words.
+  test "a DID or handle with a shell command in it is quoted in every command that is printed",
+       %{path: path} do
+    ran = Path.join(Path.dirname(path), "ran")
+    did = "did:plc:x;touch${IFS}#{ran};echo"
+    signed_up(path)
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    File.write!(path, Jason.encode!(%{version: 1, accounts: [%{saved | "did" => did}]}))
+
+    assert {:ok, %{status: "cancelled", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert ShellWords.after_flag(m, "--did", " --key-file") == [did]
+
+    said = &AtMcp.AccountSetup.message_for/1
+    stopped = said.({:found_but_stopped, "setup", "scout", "scout.example", did, "/k/key.json"})
+    assert ShellWords.after_flag(stopped, "--did", " --key-file") == [did]
+    gone = said.({:found_but_cancelled, "setup", "scout", "scout.example", did, nil})
+    assert ShellWords.after_flag(gone, "--did", ", and a principal") == [did]
+
+    handle = "x;touch${IFS}#{ran};echo"
+    steps = AtMcp.Spaces.SignIns.steps("did:plc:nobody", handle)
+    assert ShellWords.after_flag(steps, "--handle", " (with its") == [handle]
+    refute File.exists?(ran)
+  end
+
   test "--cancel leaves a waiting signup's key where it is when it can't be moved, and says so",
        %{
          path: path

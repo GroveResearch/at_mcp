@@ -138,7 +138,8 @@ defmodule AtMcp.Accounts.Operation do
         retried: false,
         message:
           "Not started: the name #{id} belonged to another account here (#{was}), and a name keeps its account. #{old}" <>
-            "Save #{did} under another name: at_mcp-accounts remove #{id}, then add-agent OTHER_NAME --did #{did} --key-file FILE for an account with a login key (remove leaves the file), or add OTHER_NAME for one with an app password. Then reload, and give its client a new connection."
+            "Save #{did} under another name. If it is an agent that still waits for its principal, first wait until they have endorsed it (at_mcp-accounts setup #{id} --resume says whether they have). Then run at_mcp-accounts remove #{id}, and add-agent OTHER_NAME --did #{AtMcp.Shell.quote(did)} --key-file FILE for an account with a login key (remove leaves the file), or add OTHER_NAME for one with an app password. Give it its own wake, delivery and write limit again if it had any, since remove drops them. Then reload, and give its client a new connection, with the same scope and other options as before. " <>
+            "If #{id} is still #{was}, and its DID was only mistyped in the accounts file, correct it there instead, then run at_mcp-accounts reload and at_mcp-accounts reconnect #{id}."
       }
     end
   end

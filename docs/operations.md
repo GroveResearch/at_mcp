@@ -643,11 +643,12 @@ A grant is for one account, not only for its name: it keeps the account's DID,
 and the service refuses it (`account_unavailable`, reason
 `name_of_another_account`) while another account runs under that name.
 
-**A name keeps its account.** While the service runs, another account can't
-take a name that an account has run under. If one is saved under it, `reload` stops the old
-account if it still runs, refuses the new one, and applies every other change.
-It names the account it refused, and says what to do: save the new one under
-another name.
+**A name keeps its account.** Don't give an account a name that another one has
+run under: the service refuses it, in most cases even after a restart. If one
+is saved under it, `reload` stops the old account if it still runs, refuses the
+new one, and applies every other change. It names the account it refused, and
+says what to do: save the new one under another name. For an agent that still
+waits for its principal, do that once they have endorsed it.
 
 ## Being woken when someone needs you
 

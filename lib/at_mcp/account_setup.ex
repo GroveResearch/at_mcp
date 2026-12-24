@@ -924,6 +924,11 @@ defmodule AtMcp.AccountSetup do
 
       # An invite someone made for an agent of theirs still waits for them.
       who = principal || "whoever made the invite"
+      waits_for = if(joined.status != "active", do: who)
+      finished = finish_setup(saved, opts, dependencies, waits_for)
+      # Refused for its name: `applied_note` says that, and the message here
+      # stays setup's own, with the key code its principal needs.
+      finished = if(used_name?(finished), do: Map.delete(finished, :message), else: finished)
 
       %{
         account: public(saved),
@@ -945,28 +950,35 @@ defmodule AtMcp.AccountSetup do
               "Asked #{who} to answer for @#{joined.handle}. The account exists, switched off until they endorse it: in the app (their Agents page), or with endorse_agent if they use at_mcp. " <>
                 hosted_outside_line() <>
                 " " <>
-                waiting_line(id, joined.expires_at, joined.fingerprint)
+                waiting_line(id, joined.expires_at, joined.fingerprint, used_name?(finished))
           end
       }
-      |> Map.merge(finish_setup(saved, opts, dependencies))
+      |> Map.merge(finished)
       |> Map.put(:status, joined.status)
       |> then(fn result ->
         # What finish_setup says is left stays; otherwise what comes next is
         # the principal's endorsement.
-        if joined.status == "active" do
-          result
-        else
-          Map.put(
-            result,
-            :next,
-            "Waiting for #{who}. " <>
-              if(Map.has_key?(result, :left),
-                do: AtMcp.AgentState.sentence(result.next) <> " ",
-                else:
-                  "Give the agent's MCP client its entry now (mcp_file holds it whole, grant included): until they endorse it, every call says it is waiting. "
-              ) <>
-              "Once they have, run at_mcp-accounts setup #{id} --resume."
-          )
+        cond do
+          joined.status == "active" ->
+            result
+
+          # Its steps start with the endorsement, and --resume wouldn't
+          # start it under this name.
+          used_name?(finished) ->
+            Map.update!(result, :next, &("Waiting for #{who}. " <> &1))
+
+          true ->
+            Map.put(
+              result,
+              :next,
+              "Waiting for #{who}. " <>
+                if(Map.has_key?(result, :left),
+                  do: AtMcp.AgentState.sentence(result.next) <> " ",
+                  else:
+                    "Give the agent's MCP client its entry now (mcp_file holds it whole, grant included): until they endorse it, every call says it is waiting. "
+                ) <>
+                "Once they have, run at_mcp-accounts setup #{id} --resume."
+            )
         end
       end)
       |> then(&{:ok, &1})
@@ -992,15 +1004,127 @@ defmodule AtMcp.AccountSetup do
 
   # What is said while a new agent waits: until when, and the key code of
   # the login key it signed up with, which the app may ask its principal for.
-  defp waiting_line(id, expires_at, fingerprint) do
+  # `used_name?`: the service refuses to run it under this name.
+  defp waiting_line(id, expires_at, fingerprint, used_name?) do
     if(is_binary(expires_at), do: "The wait lapses at #{expires_at}. ", else: "") <>
       if(is_binary(fingerprint),
         do:
           "Key code: #{fingerprint}; tell them by another channel: they give it when they endorse it (the app asks for it, and so does endorse_agent's key_code). ",
         else: ""
       ) <>
-      "Nothing is signed in or written until then. Once they endorse it, run at_mcp-accounts setup #{id} --resume (or reload), and it starts."
+      "Nothing is signed in or written until then. " <>
+      if(used_name?,
+        do:
+          "Once they endorse it, save it under another name, as `left` says: it can't run as #{id}.",
+        else:
+          "Once they endorse it, run at_mcp-accounts setup #{id} --resume (or reload), and it starts."
+      )
   end
+
+  # The service refused the account for its name, which belonged to another
+  # account there (`AtMcp.Accounts.reload/0`): neither a reload nor a restart
+  # starts it, so what is left is to save it under another name.
+  defp used_name?({:error, {:not_started, %{"reason" => "account_identity_changed"}}}), do: true
+  defp used_name?(%{reason: "account_identity_changed"}), do: true
+  defp used_name?(_), do: false
+
+  # `waits_for`: who hasn't endorsed the agent yet. Until they have, its key
+  # signs nothing in, and add-agent has to sign it in. `connect`: the command
+  # that gives its client the access it had.
+  defp other_name_steps(account, opts, waits_for, connect) do
+    id = account["id"]
+
+    account =
+      if(opts[:wake], do: Map.put(account, "wake", %{"command" => opts[:wake]}), else: account)
+
+    [
+      waits_for &&
+        "wait until #{waits_for} has endorsed @#{AtMcp.Shell.quote(account["handle"])} (at_mcp-accounts setup #{id} --resume#{file_flag(opts)} says whether they have)",
+      "at_mcp-accounts remove #{id}#{file_flag(opts)}",
+      "at_mcp-accounts add-agent OTHER_NAME --did #{AtMcp.Shell.quote(account["did"])} --handle #{AtMcp.Shell.quote(account["handle"])} --key-file #{AtMcp.Shell.quote(account["key_file"])}#{file_flag(opts)}",
+      setting_command("write-quota", account["write_quota"], opts),
+      Map.has_key?(account, "delivery") &&
+        setting_command("delivery", account["delivery"] || :disable, opts),
+      Map.has_key?(account, "wake") &&
+        setting_command("wake", account["wake"] || :disable, opts),
+      "at_mcp-accounts reload",
+      connect
+    ]
+    |> Enum.filter(&is_binary/1)
+  end
+
+  # A setting of the account's own that `remove` drops, as the command that
+  # gives it to the new entry.
+  defp setting_command(_command, nil, _opts), do: nil
+
+  defp setting_command(command, setting, opts) do
+    flags =
+      case setting do
+        :disable ->
+          " --disable"
+
+        %{} ->
+          Enum.map_join(Enum.sort(setting), fn {k, v} ->
+            " --#{String.replace(k, "_", "-")} #{AtMcp.Shell.quote(to_string(v))}"
+          end)
+      end
+
+    "at_mcp-accounts #{command} OTHER_NAME#{flags}#{file_flag(opts)}"
+  end
+
+  # `connection` for the new name with what the one grant under the old name
+  # gives, since a scope left out is `write`. With none, several, one that
+  # isn't this account's or has expired, or no way to tell, the operator says
+  # it: `--scope SCOPE` as printed is refused.
+  defp same_connection_command(%{"id" => id, "did" => did}, opts) do
+    with {:ok, grant} <- AtMcp.Grants.only_current(id, did, path: grants_path(opts)),
+         {:ok, days} <- grant_days(grant),
+         {:ok, transport} <- saved_transport(id, opts) do
+      connection_command(
+        "OTHER_NAME",
+        Keyword.take(opts, [:file]) ++
+          [
+            transport: transport,
+            scope: grant.scope,
+            format: grant.format,
+            tools: grant.tools,
+            expires_in: days
+          ]
+      )
+    else
+      _ ->
+        connection_command("OTHER_NAME", Keyword.take(opts, [:file]) ++ [scope: "SCOPE"]) <>
+          " (use the same scope, tools, format, transport and expiry as before)"
+    end
+  end
+
+  # How many days the grant was issued for. One that never expires can't be
+  # asked for again.
+  defp grant_days(%{issued_at: from, expires_at: until})
+       when is_binary(from) and is_binary(until) do
+    with {:ok, from, _} <- DateTime.from_iso8601(from),
+         {:ok, until, _} <- DateTime.from_iso8601(until),
+         days when days > 0 <- round(DateTime.diff(until, from) / 86_400),
+         do: {:ok, days}
+  end
+
+  defp grant_days(_), do: :unknown
+
+  # The transport of the client's entry, as `connection` last wrote it.
+  defp saved_transport(id, opts) do
+    with {:ok, body} <- File.read(connection_file(%{"id" => id}, opts)),
+         {:ok, %{"mcpServers" => servers}} when is_map(servers) <- Jason.decode(body),
+         [entry] when is_map(entry) <- Map.values(servers) do
+      {:ok, if(Map.has_key?(entry, "command"), do: "stdio")}
+    else
+      _ -> :unknown
+    end
+  end
+
+  defp other_name_line(id, steps),
+    do:
+      "it can't run under the name #{id}, which belonged to another account here. What is left, in order: " <>
+        Enum.join(steps, " ; ")
 
   defp not_saved_yet(accounts, id) do
     if Enum.any?(accounts, &(&1["id"] == id)), do: {:error, :duplicate_id}, else: :ok
@@ -1035,6 +1159,11 @@ defmodule AtMcp.AccountSetup do
         with {:ok, _verified} <- key_login(did, current["key_file"], dependencies) do
           applied = finish_reload(dependencies, id, did)
 
+          steps =
+            if(used_name?(applied),
+              do: other_name_steps(current, opts, nil, same_connection_command(current, opts))
+            )
+
           {:ok,
            %{
              account: public(current),
@@ -1052,11 +1181,15 @@ defmodule AtMcp.AccountSetup do
                  {:error, {:not_started, %{"retried" => true}}} ->
                    "It may act, but the service hasn't started it yet; at_mcp tries it again by itself (see applied_note). at_mcp-accounts status says when it is ready."
 
+                 _ when is_list(steps) ->
+                   "It may act, but " <> other_name_line(id, steps)
+
                  _ ->
                    reload_message()
                end
            }
-           |> Map.merge(applied_result(applied))}
+           |> Map.merge(applied_result(applied) |> Map.drop(if(steps, do: [:message], else: [])))
+           |> Map.merge(if(steps, do: %{left: steps}, else: %{}))}
         end
       else
         not_started(standing, id, current, answer)
@@ -1329,7 +1462,7 @@ defmodule AtMcp.AccountSetup do
 
   defp save_again(current, at),
     do:
-      "at_mcp-accounts add-agent #{current["id"]} --did #{current["did"]} --key-file #{AtMcp.Shell.quote(at)} saves it here again."
+      "at_mcp-accounts add-agent #{current["id"]} --did #{AtMcp.Shell.quote(current["did"])} --key-file #{AtMcp.Shell.quote(at)} saves it here again."
 
   # A signup whose outcome wasn't known leaves only its kept key
   # (`join-NAME.json`) and no account: --cancel moves that key aside, so the
@@ -1536,7 +1669,7 @@ defmodule AtMcp.AccountSetup do
     do:
       if(Enum.any?(accounts, &(&1["id"] == current["id"])),
         do: "",
-        else: " --did #{current["did"]}"
+        else: " --did #{AtMcp.Shell.quote(current["did"])}"
       )
 
   defp present_key(current, pending, dependencies) do
@@ -2052,29 +2185,32 @@ defmodule AtMcp.AccountSetup do
   # service (as `reload`), and the connection printed (as `connection`). The
   # account is saved by then, so a step that fails doesn't undo it: the
   # result says what is left, as commands with the account's name in them.
-  defp finish_setup(account, opts, dependencies) do
+  defp finish_setup(account, opts, dependencies, waits_for) do
     id = account["id"]
     wake = finish_wake(id, opts)
     applied = finish_reload(dependencies, id, account["did"])
     connection = finish_connection(account, opts, dependencies)
 
     left =
-      [
-        match?({:error, _}, wake) && wake_command(id, opts),
-        match?({:error, {:other_file, _}}, applied) &&
-          "restart the service with AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(path(opts))}",
-        # Not when at_mcp is trying the account again by itself, nor for an
-        # agent waiting for its principal: a reload changes nothing for it.
-        match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) &&
-          reconnect_command(id),
-        (match?({:error, _}, applied) and
-           not match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) and
-           not match?({:error, {:not_started, %{"retried" => true}}}, applied) and
-           not match?({:error, {:not_started, %{"reason" => "pending_approval"}}}, applied)) &&
-          "at_mcp-accounts reload",
-        match?({:error, _}, connection) && connection_command(id, opts)
-      ]
-      |> Enum.filter(&is_binary/1)
+      if used_name?(applied),
+        do: other_name_steps(account, opts, waits_for, connection_command("OTHER_NAME", opts)),
+        else: [
+          match?({:error, _}, wake) && wake_command(id, opts),
+          match?({:error, {:other_file, _}}, applied) &&
+            "restart the service with AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(path(opts))}",
+          # Not when at_mcp is trying the account again by itself, nor for an
+          # agent waiting for its principal: a reload changes nothing for it.
+          match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) &&
+            reconnect_command(id),
+          (match?({:error, _}, applied) and
+             not match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) and
+             not match?({:error, {:not_started, %{"retried" => true}}}, applied) and
+             not match?({:error, {:not_started, %{"reason" => "pending_approval"}}}, applied)) &&
+            "at_mcp-accounts reload",
+          match?({:error, _}, connection) && connection_command(id, opts)
+        ]
+
+    left = Enum.filter(left, &is_binary/1)
 
     %{wake: wake_result(wake)}
     |> Map.merge(applied_result(applied))
@@ -2092,6 +2228,9 @@ defmodule AtMcp.AccountSetup do
 
         {[], _} ->
           "Set up. Give the agent's MCP client its entry: mcp_file holds it whole, grant included."
+
+        {steps, {:error, {:not_started, %{"reason" => "account_identity_changed"}}}} ->
+          "Saved, but " <> other_name_line(id, steps)
 
         {commands, _} ->
           "Saved, but not all of it took effect. What is left, in order: " <>
@@ -2327,6 +2466,10 @@ defmodule AtMcp.AccountSetup do
 
       {:error, %AtMcp.Effects.Failure{detail: "key_refused"}} ->
         {:error, :key_refused}
+
+      # Nothing is wrong with the key: its principal hasn't endorsed it yet.
+      {:error, %AtMcp.Effects.Failure{detail: "pending_approval"}} ->
+        {:error, :key_login_waits}
 
       {:error, %AtMcp.Effects.Failure{detail: :spaces_unavailable}} ->
         {:error, :spaces_unavailable}
@@ -3852,7 +3995,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_stopped, "setup", id, handle, did, key_file}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{did} --key-file #{AtMcp.Shell.quote(key_file)} (under another name if #{id} is taken now)."
+      "The agent @#{handle} (#{did}) exists, but this pairing was stopped (--cancel --force), and nothing was saved. Its key is in #{key_file}: save it with at_mcp-accounts add-agent #{id} --did #{AtMcp.Shell.quote(did)} --key-file #{AtMcp.Shell.quote(key_file)} (under another name if #{id} is taken now)."
 
   defp message({:found_but_stopped, "repair", id, _handle, did, key_file}),
     do:
@@ -3864,7 +4007,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:found_but_cancelled, "setup", id, handle, did, _}),
     do:
-      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: for a new one, run at_mcp-accounts request-key #{id} --did #{did}, and a principal approves it with the key code it prints."
+      "The agent @#{handle} (#{did}) exists, but this pairing was cancelled and its key is gone: for a new one, run at_mcp-accounts request-key #{id} --did #{AtMcp.Shell.quote(did)}, and a principal approves it with the key code it prints."
 
   defp message({:found_but_cancelled, "repair", id, _handle, did, until})
        when is_integer(until),
@@ -4129,6 +4272,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:key_refused),
     do:
       "The account's PDS refused this login key: it was never enrolled, or its principal revoked or replaced it. No account was changed."
+
+  defp message(:key_login_waits),
+    do:
+      "This agent still waits for its principal to endorse it, and its login key signs nothing in until then. Run the same command again once they have. No account was changed."
 
   defp message(:key_login_failed),
     do:

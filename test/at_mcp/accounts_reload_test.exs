@@ -559,6 +559,304 @@ defmodule AtMcp.AccountsReloadTest do
     assert %{"reason" => "name_of_another_account"} = acts_as(token)
   end
 
+  test "a DID mistyped in the file: corrected, reloaded and reconnected as the message says",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    write(file, [Map.put(a, "did", a["did"] <> "x"), b])
+    assert {:ok, %{accounts: [%{message: message}]}} = Accounts.reload()
+    assert message =~ "If #{a["id"]} is still #{a["did"]}, and its DID was only mistyped"
+    assert message =~ "at_mcp-accounts reload and at_mcp-accounts reconnect #{a["id"]}"
+    write(file, [a, b])
+    assert {:ok, _} = Accounts.reload()
+    assert {:ok, _} = Accounts.reconnect(a["id"])
+    assert Store.ready(a["id"]) == :ok
+  end
+
+  # What `setup` prints for an agent under a used name, followed to the letter
+  # against this running service, by a real shell. Its server gives the DID.
+  for {steps_of, did, flags} <- [
+        {"setup", "did:plc:PREFIXagent", ~w(--scope manage --expires-in 30)},
+        {"setup --resume", "did:plc:PREFIXx;touch${IFS}ROOT/ran;echo",
+         ~w(--scope read --tools full --transport stdio --expires-in 7)}
+      ] do
+    test "an agent set up under a used name runs once the steps #{steps_of} prints are followed",
+         ctx do
+      follow_printed_steps(ctx, unquote(steps_of), unquote(did), unquote(flags))
+    end
+  end
+
+  defp follow_printed_steps(ctx, steps_of, did, flags) do
+    %{config_file: file, rows: [a, b], prefix: prefix, service: service} = ctx
+    id = a["id"]
+    other = prefix <> "c"
+    root = Path.dirname(file)
+    did = did |> String.replace("PREFIX", prefix) |> String.replace("ROOT", root)
+    grants = AtMcp.Grants.path_for(file)
+    waits = &File.write!(Path.join(root, "fixture"), Jason.encode!(%{login_waits: &1}))
+    waits.(true)
+
+    env = %{
+      "FAKE_FIXTURE" => Path.join(root, "fixture"),
+      "FAKE_DID" => did,
+      "FAKE_SERVICE" => service,
+      "FAKE_FIRST_TTL" => "3600"
+    }
+
+    System.put_env(env)
+    on_exit(fn -> Enum.each(Map.keys(env), &System.delete_env/1) end)
+    AtMcp.Test.Settings.put(network: :delve, keys_dir: Path.join(root, "keys"))
+
+    # In place of the application's own, which finds no key sign-in to serve.
+    :ok = Supervisor.terminate_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+
+    on_exit(fn ->
+      Supervisor.restart_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+    end)
+
+    start_supervised!(
+      {AtMcp.Spaces.Helper,
+       script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__),
+       enabled: true,
+       state_dir: Path.join(root, "spaces")}
+    )
+
+    deps = printed_steps_deps(service, did)
+    run = &AtMcp.AccountSetup.execute(&1, deps)
+
+    # A command as printed, with a name for OTHER_NAME.
+    follow = fn "at_mcp-accounts " <> command ->
+      case command |> String.replace("OTHER_NAME", other) |> AtMcp.Test.ShellWords.all() do
+        ["reload"] -> AtMcp.AccountControl.execute(["reload"], deps)
+        args -> run.(if("--file" in args, do: args, else: ["--file", file | args]))
+      end
+    end
+
+    take_out(file, id)
+    assert {:ok, %{removed: [^id]}} = Accounts.reload()
+
+    assert {:ok, set_up} =
+             run.(
+               ["--file", file, "setup", id, "--principal", "boss.example"] ++
+                 ["--service", service, "--wake", "run 'it'" | flags]
+             )
+
+    assert set_up.reason == "account_identity_changed"
+    assert ["wait until boss.example has endorsed @" <> _ = wait | steps] = set_up.left
+    assert wait =~ "at_mcp-accounts setup #{id} --resume"
+    assert set_up.next =~ "Waiting for boss.example"
+    assert set_up.next =~ Enum.join(set_up.left, " ; ")
+    assert set_up.message =~ "it can't run as #{id}"
+    refute set_up.message =~ "and it starts"
+    # What the principal needs is still said.
+    assert set_up.message =~ "Key code: #{set_up.fingerprint}"
+    refute "at_mcp-accounts setup #{id} --resume" in set_up.left
+    # The reload's own words name the wait and a mistyped DID too.
+    assert set_up.applied_note =~ "first wait until they have endorsed it"
+    assert set_up.applied_note =~ "If #{id} is still #{a["did"]}"
+    assert set_up.applied_note =~ "at_mcp-accounts reconnect #{id}"
+
+    # What it says for any shell is quoted for one.
+    assert AtMcp.Test.ShellWords.after_flag(set_up.applied_note, "--did", " --key-file") == [did]
+    assert set_up.applied_note =~ "same scope and other options as before"
+    assert {:ok, [granted]} = AtMcp.Grants.list(path: grants)
+
+    # Settings of its own that remove drops.
+    secret = Path.join(root, "wake-secret")
+    File.write!(secret, String.duplicate("s", 40))
+    File.chmod!(secret, 0o600)
+    url_wake = %{"url" => service <> "/inbound/x", "secret_file" => secret}
+    quota = %{"limit" => 4, "window_seconds" => 60}
+
+    if steps_of == "setup --resume" do
+      assert {:ok, _} = AccountConfig.set_wake(file, id, url_wake)
+      assert {:ok, _} = AccountConfig.set_write_quota(file, id, quota)
+    end
+
+    # Too early: nothing starts, and add-agent says why.
+    assert {:ok, %{status: "waiting"}} = follow.("at_mcp-accounts setup #{id} --resume")
+    [_remove, add | _] = steps
+    assert {:error, :key_login_waits = early} = follow_early(add, other, root, deps)
+
+    assert AtMcp.AccountSetup.said(early) =~ "Run the same command again once they have"
+
+    # Endorsed: --resume gives the same steps, without the wait.
+    waits.(false)
+    assert {:ok, resumed} = follow.("at_mcp-accounts setup #{id} --resume")
+    refute resumed.applied
+    assert resumed.next =~ "It may act, but it can't run under the name #{id}"
+    refute resumed.next =~ "or restart it"
+    assert Enum.take(resumed.left, 2) == Enum.take(steps, 2)
+    assert resumed.next =~ Enum.join(resumed.left, " ; ")
+    refute Identity.whereis(id)
+    b_pid = Identity.whereis(b["id"])
+
+    results = Enum.map(if(steps_of == "setup", do: steps, else: resumed.left), follow)
+    assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
+    assert eventually(fn -> Store.ready(other) == :ok end)
+    assert Store.accounts()[other].did == did
+    assert Identity.whereis(b["id"]) == b_pid
+    {:ok, saved} = AccountConfig.load(file)
+
+    entry = Enum.find(saved, &(&1["id"] == other))
+    assert entry["did"] == did
+    assert entry["handle"] == set_up.account["handle"]
+
+    if steps_of == "setup" do
+      assert entry["wake"] == %{"command" => "run 'it'"}
+    else
+      assert entry["wake"] == url_wake
+      assert entry["write_quota"] == quota
+    end
+
+    # The same access as its client had, and the same transport.
+    assert {:ok, [%{account: ^other} = again]} = AtMcp.Grants.list(path: grants)
+    same = &Map.take(&1, [:scope, :tools, :format])
+    assert same.(again) == same.(granted)
+    assert_in_delta lifetime(again), lifetime(granted), 5
+    client = fn name -> File.read!(Path.join([root, "connections", name <> ".json"])) end
+    assert client.(other) =~ "command" == "stdio" in flags
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  # The step run before its principal endorsed the agent.
+  defp follow_early("at_mcp-accounts " <> add, other, root, deps) do
+    args = add |> String.replace("OTHER_NAME", other) |> AtMcp.Test.ShellWords.all()
+    AtMcp.AccountSetup.execute(args ++ ["--file", Path.join(root, "none.json")], deps)
+  end
+
+  defp lifetime(grant) do
+    [from, until] =
+      for at <- [grant.issued_at, grant.expires_at], do: elem(DateTime.from_iso8601(at), 1)
+
+    DateTime.diff(until, from)
+  end
+
+  test "the steps copy the access only from the one grant that is the account's own and still works",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    id = a["id"]
+    did = "did:plc:" <> ctx.prefix <> "agent"
+    key = Path.join(Path.dirname(file), "agent-key.json")
+    File.write!(key, "{}")
+    File.chmod!(key, 0o600)
+    agent = a |> Map.delete("password") |> Map.merge(%{"did" => did, "key_file" => key})
+    AtMcp.Test.Settings.put(network: :delve)
+    write(file, [agent, b])
+
+    deps =
+      printed_steps_deps(ctx.service, did)
+      |> Keyword.merge(
+        key_login: fn _, _ -> {:ok, %{did: did, service: ctx.service, handle: nil}} end,
+        join_state: fn _, _, _, _ -> {:ok, %{"did" => did, "agent" => true, "ok" => true}} end
+      )
+
+    last = fn ->
+      assert {:ok, %{left: left}} =
+               AtMcp.AccountSetup.execute(["--file", file, "setup", id, "--resume"], deps)
+
+      List.last(left)
+    end
+
+    connect = fn scope ->
+      assert {:ok, _} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", file, "connection", id, "--scope", scope],
+                 []
+               )
+    end
+
+    asks =
+      "at_mcp-accounts connection OTHER_NAME --scope SCOPE --file #{file} (use the same scope"
+
+    assert last.() =~ asks
+    connect.("read")
+    assert last.() =~ "connection OTHER_NAME --scope read"
+
+    # One grant under the name that says nothing of what this client may do.
+    grants = AtMcp.Grants.path_for(file)
+    own = File.read!(grants)
+
+    for {whose, change} <- [
+          {"another account's", &Map.put(&1, "did", a["did"])},
+          {"an older version's, with no DID", &Map.delete(&1, "did")},
+          {"issued with no DID known", &Map.put(&1, "did", nil)},
+          {"expired",
+           &Map.merge(&1, %{
+             "issued_at" => "2026-01-01T00:00:00Z",
+             "expires_at" => "2026-01-31T00:00:00Z"
+           })}
+        ] do
+      data = Jason.decode!(own)
+      assert [row] = data["grants"]
+      File.write!(grants, Jason.encode!(%{data | "grants" => [change.(row)]}))
+      assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
+      assert last.() =~ asks, whose
+    end
+
+    File.write!(grants, own)
+    assert last.() =~ "connection OTHER_NAME --scope read"
+    connect.("write")
+    assert last.() =~ asks
+
+    # Pasted as it is, it issues nothing.
+    assert {:error, :invalid_scope} =
+             AtMcp.AccountSetup.execute(
+               ["--file", file, "connection", id, "--scope", "SCOPE"],
+               []
+             )
+  end
+
+  # The other ends of `setup`: a PDS that takes the signup and says whether the
+  # agent is in, as the fake helper's key sign-in does, and this service.
+  defp printed_steps_deps(service, did) do
+    alias AtMcp.Spaces.Helper
+
+    login = fn asked, key_file ->
+      with {:ok, %{"did" => signed_in}} <-
+             Helper.call("oauth.login", %{account: asked, keyFile: key_file}),
+           do: {:ok, %{did: signed_in, service: service, handle: nil}}
+    end
+
+    helper = fn
+      "key.signTos", _ -> {:ok, %{"tosSignature" => "sig", "tosHash" => "hash"}}
+      "key.public", _ -> {:ok, %{"didKey" => "did:key:zDnaeJoinKey", "jkt" => "jkt"}}
+      method, params -> Helper.call(method, params)
+    end
+
+    get_json = fn url ->
+      cond do
+        url =~ "describeServer" ->
+          {:ok, %{"did" => "did:web:pds.example", "availableUserDomains" => [".example"]}}
+
+        url =~ "resolveHandle?handle=boss.example" ->
+          {:ok, %{"did" => "did:plc:boss"}}
+
+        url =~ "describeRepo?repo=" <> URI.encode_www_form("did:plc:boss") ->
+          {:ok, %{"did" => "did:plc:boss", "handle" => "boss.example", "handleIsCorrect" => true}}
+
+        url =~ "getAgentState" ->
+          in? = match?({:ok, _}, login.(did, "key"))
+          {:ok, %{"did" => did, "agent" => in?, "ok" => in?, "principals" => []}}
+
+        true ->
+          {:error, {:http, 400}}
+      end
+    end
+
+    [
+      pairing: %{
+        helper: helper,
+        get_json: get_json,
+        post_json: fn _, _ -> {:ok, %{"did" => did, "status" => "pendingApproval"}} end
+      },
+      key_login: login,
+      release_root: "/opt/at_mcp",
+      rpc: fn _command, ["rpc", expression], _ ->
+        {ExUnit.CaptureIO.capture_io(fn -> Code.eval_string(expression) end), 0}
+      end
+    ]
+  end
+
   test "a grant an earlier version issued has no DID: it works for its account, and none outlives it",
        ctx do
     %{config_file: file, rows: [a, b]} = ctx

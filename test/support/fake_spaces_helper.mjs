@@ -57,8 +57,15 @@ const creds = (as) => ({
   expiresAt: new Date(Date.now() + issuedTtl * 1000).toISOString(),
 })
 
+// An agent whose principal hasn't endorsed it yet, where a test says so: its
+// key signs nothing in, as the helper says it.
+const waits = () => {
+  if (fixture().login_waits) throw { class: 'refused', code: 'pending_approval', status: 403, message: "This agent's join is waiting for its principal to endorse it (AccountPendingApproval)." }
+}
+
 const methods = {
   'oauth.credentials': (p) => {
+    waits()
     // A helper whose saved sign-in can't be read now, where a test says so.
     if (fixture().credentials_unknown) throw { class: 'indeterminate', code: 'session_unreadable', message: 'no session could be read' }
     // An account with no session of its key here (an app password alone),
@@ -84,6 +91,7 @@ const methods = {
   },
   'oauth.login': async (p) => {
     // A login that takes a while, or one the PDS limits, where a test says so.
+    waits()
     const f = fixture()
     if (f.login_delay_ms) await new Promise((r) => setTimeout(r, f.login_delay_ms))
     if (f.login_error) throw { class: 'refused', code: f.login_error, status: 429, message: 'the PDS is limiting sign-ins' }
