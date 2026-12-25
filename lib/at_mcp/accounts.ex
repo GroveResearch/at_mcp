@@ -417,12 +417,25 @@ defmodule AtMcp.Accounts do
 
   defp handle_request(:reload, from, state) do
     with {:ok, specs, accounts} <- AtMcp.Identities.named_identity_snapshot(state.config_path),
-         :ok <- validate_saved_identities(specs),
          # Last of the checks: a reload refused for another reason doesn't
          # switch the network of a service that started with no account.
          :ok <- AtMcp.Network.Detect.still(accounts),
          :ok <- AtMcp.Network.AppView.still(accounts) do
+      # A name keeps its account: an entry that gives one another DID is
+      # refused, and only that one. The account that had the name is no
+      # longer in the file, so it is stopped as any removed one.
+      {reused, specs} = Enum.split_with(specs, &reused_name?/1)
       configs = Map.new(specs, &{to_string(&1[:id]), &1})
+
+      reused =
+        for opts <- reused, id = to_string(opts[:id]), into: %{} do
+          {id,
+           %{
+             was: Store.accounts()[id].did,
+             did: opts[:expected_did],
+             ran?: not is_nil(AtMcp.Identity.whereis(id))
+           }}
+        end
 
       disconnected_running =
         for {id, _} <- Store.accounts(),
@@ -458,14 +471,23 @@ defmodule AtMcp.Accounts do
       forget =
         for id <- removed, id in unpaused, Store.accounts()[id].did == nil, do: id
 
+      # Paused under another name: the record of this one names no DID before
+      # its first sign-in, so its DID is read from the file. It is
+      # disconnected as that one is, and only a reconnect starts it.
+      paused = for id <- changed, paused_did?(id, configs[id], []), do: id
+      Enum.each(paused, &Store.account({:register, &1}))
+      unpaused = unpaused -- paused
+
       previously_disconnected =
-        Map.new(changed, &{&1, already_disconnected?(&1) and &1 not in unpaused})
+        Map.new(changed, fn id ->
+          {id, id in paused or (already_disconnected?(id) and id not in unpaused)}
+        end)
 
       # A refused account isn't running: nothing of it is stopped, and it is
       # never marked disconnected, so it is started as a fresh start (and,
       # refused again, still says its own reason, not an operator's
       # disconnect).
-      affected = Enum.uniq(removed ++ (changed -- refused))
+      affected = Enum.uniq(removed ++ (changed -- refused) ++ paused)
 
       stop_ids =
         Enum.flat_map(affected, fn id ->
@@ -500,6 +522,7 @@ defmodule AtMcp.Accounts do
       plan = %{
         configs: configs,
         changed: changed,
+        reused: reused,
         removed: removed,
         forget: forget,
         stop: stop_ids,
@@ -511,7 +534,7 @@ defmodule AtMcp.Accounts do
         dids:
           for(
             {id, entry} <- entries,
-            Map.has_key?(configs, id),
+            Map.has_key?(configs, id) or Map.has_key?(reused, id),
             is_binary(entry["did"]),
             into: %{},
             do: {id, entry["did"]}
@@ -783,6 +806,17 @@ defmodule AtMcp.Accounts do
     for {id, record} <- Store.accounts(), not record.disabled or id in replacing, do: id
   end
 
+  # Whether the DID the file gives `id` is disconnected under another name,
+  # `besides` those disconnected only to be replaced with it.
+  defp paused_did?(id, opts, besides) do
+    did = opts[:expected_did]
+
+    is_binary(did) and
+      Enum.any?(Store.accounts(), fn {other, record} ->
+        other != id and record.did == did and record.disabled and other not in besides
+      end)
+  end
+
   # An account that a reconnect or reload disconnected to replace it, and
   # couldn't start, is as it was before: not paused, so a later reload starts
   # it (#661). One whose old runtime couldn't be stopped stays disconnected,
@@ -791,6 +825,7 @@ defmodule AtMcp.Accounts do
   defp restore(state, op) do
     for id <- op.unpaused,
         Map.has_key?(state.configs, id),
+        not paused_did?(id, state.configs[id], op.unpaused),
         match?(%{disabled: true}, Store.accounts()[id]),
         is_nil(AtMcp.Identity.whereis(id)) do
       :ok = Store.account({:unpause, id})
@@ -1013,15 +1048,11 @@ defmodule AtMcp.Accounts do
          Enum.any?(records, fn {_, other} -> other.did == r.did and other.disabled end))
   end
 
-  defp validate_saved_identities(specs) do
-    records = Store.accounts()
-
-    if Enum.any?(specs, fn opts ->
-         case records[to_string(opts[:id])] do
-           %{did: did} when is_binary(did) -> did != opts[:expected_did]
-           _ -> false
-         end
-       end), do: {:error, :account_identity_changed}, else: :ok
+  defp reused_name?(opts) do
+    case Store.accounts()[to_string(opts[:id])] do
+      %{did: did} when is_binary(did) -> did != opts[:expected_did]
+      _ -> false
+    end
   end
 
   # A configuration this runtime would refuse to start is refused before it is

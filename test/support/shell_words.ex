@@ -14,4 +14,10 @@ defmodule AtMcp.Test.ShellWords do
 
     String.split(out, "\n", trim: true)
   end
+
+  @doc "The words `sh` makes of the whole of `command`, running what it would."
+  def all(command) do
+    {out, 0} = System.cmd("sh", ["-c", "set -- #{command}\nprintf '%s\\n' \"$@\""])
+    String.split(out, "\n", trim: true)
+  end
 end

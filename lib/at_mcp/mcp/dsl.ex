@@ -193,9 +193,10 @@ defmodule AtMcp.MCP.DSL do
             # Every request the call makes names it to Delvetown's own
             # services, where that is on (`AtMcp.ToolHeader`).
             AtMcp.ToolHeader.with_tool(name, fn ->
+              known = AtMcp.MCP.Input.known_only(name, arguments, schema)
               arguments = AtMcp.MCP.Input.drop_empty(name, arguments, schema)
 
-              case AtMcp.MCP.Input.validate(arguments, schema) do
+              case with(:ok <- known, do: AtMcp.MCP.Input.validate(arguments, schema)) do
                 :ok ->
                   # The server notices this call's requests get, the web link
                   # lookup's included, are shown in its result however it

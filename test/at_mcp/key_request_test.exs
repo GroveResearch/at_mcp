@@ -294,6 +294,35 @@ defmodule AtMcp.KeyRequestTest do
     refute_received {:posted, _, _}
   end
 
+  test "request-key NAME --did prints the DID quoted for the shell", ctx do
+    ran = Path.join(Path.dirname(ctx.accounts), "ran")
+    did = "did:plc:x;touch${IFS}#{ran};echo"
+
+    get_json = fn
+      "https://plc.directory/" <> _ ->
+        {:ok,
+         %{
+           "service" => [%{"id" => "#atproto_pds", "serviceEndpoint" => @service}],
+           "alsoKnownAs" => []
+         }}
+
+      _ ->
+        {:ok, %{"did" => @pds}}
+    end
+
+    assert {:ok, %{next: next}} =
+             cli(ctx, ["request-key", "other", "--did", did], %{get_json: get_json})
+
+    assert AtMcp.Test.ShellWords.after_flag(
+             String.trim_trailing(next, ".") <> " END",
+             "--did",
+             " END"
+           ) ==
+             [did]
+
+    refute File.exists?(ran)
+  end
+
   test "request-key with a Replace key code, --code-stdin or --principal makes and sends nothing, and names the new flow",
        ctx do
     for args <- [

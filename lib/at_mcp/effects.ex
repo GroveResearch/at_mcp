@@ -1381,7 +1381,8 @@ defmodule AtMcp.Effects do
   @spaces_checked %{
     endorse_agent: {:endorse_check, :write_endorsement},
     withdraw_endorsement: {:withdraw_check, :withdraw_write},
-    hand_on: {:hand_on_check, :hand_on_write},
+    name_principal: {:name_check, :name_write},
+    withdraw_principal_name: {:withdraw_name_check, :withdraw_name_write},
     set_group_notifications: {:group_level_check, :write_group_level},
     join_group: {:join_check, :write_join},
     add_group_admin: {:group_admin_check, :write_group_admin}
@@ -1391,8 +1392,9 @@ defmodule AtMcp.Effects do
   # its sign-in and sent again, it is checked again first. In between, the
   # member may have left or lost a role, which the old reads would put back;
   # or a waiting agent's join may bring another key than the one its key code
-  # was compared with, and the endorsement alone may let it in.
-  @spaces_checked_again [:add_group_admin, :endorse_agent]
+  # was compared with, and the endorsement alone may let it in. Or an account
+  # that named nobody may name someone now, which a write grant can't add to.
+  @spaces_checked_again [:add_group_admin, :endorse_agent, :name_principal]
 
   defp spaces_call(effects, op, args, verb) do
     cond do

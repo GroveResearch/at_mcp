@@ -45,6 +45,12 @@ defmodule AtMcp.Grants do
     * `:manage` — those, plus every other tool whose `destructiveHint` is
       true (`block`, `delete_agent`).
 
+  Two tools also ask for `:manage` for a part of what they do, which only the
+  call itself shows: `withdraw_principal_name` with `principal`
+  (`at_mcp/managePart`), and `name_principal` for an account whose identity
+  names someone already. They check it with the connection's scope
+  (`manages?/1`).
+
   A tool AtMcp does not declare is permitted by no scope, so a renamed tool fails
   closed instead of inheriting the last classification it had.
 
@@ -60,6 +66,17 @@ defmodule AtMcp.Grants do
   program that parses results gets `"json"` here, so it does not have to pass
   `format` on every call. A grant without a format gets text.
 
+  ## The account behind the name
+
+  A name can be given to another account later, so a grant also keeps the DID
+  of the account it was issued for (`did`), and `AtMcp.MCP.HTTP` serves it
+  only while the account running under the name has that DID. A grant issued
+  by a version before 0.8.0 has no `did` and names whichever account runs
+  under its name; none outlives its account, since removing the account
+  revokes its grants and saving an account under a free name removes what an
+  older version may have left there (`forget_others/3`). Older versions
+  read a file with DIDs in it as before, and keep them when they write it.
+
   Revocation is removing the grant, and takes effect on the next request: this
   module reads the file on each call rather than caching it, the way the
   accounts file already reloads without a restart.
@@ -74,6 +91,7 @@ defmodule AtMcp.Grants do
   @type grant :: %{
           id: binary(),
           account: binary(),
+          did: binary() | nil,
           scope: scope(),
           format: binary() | nil,
           tools: binary() | nil,
@@ -103,6 +121,13 @@ defmodule AtMcp.Grants do
   The account need not be configured yet: whether it exists and is running is
   answered when a request arrives, not here, so an operator can issue a grant
   and add the account in either order.
+
+  With `for: {accounts_file, entry}`, as `at_mcp-accounts connection` issues
+  one, the entry must still be in that file, for the same DID: read while the
+  grants file is locked, so an account being removed at that moment gets no
+  grant that outlives it (`revoke_account/2`). The grant is for that entry's
+  DID; without `for:`, for the DID given as `did:`, or for whichever account
+  runs under the name when neither is given.
   """
   @spec issue(binary(), keyword()) :: {:ok, %{required(atom()) => term()}} | {:error, term()}
   def issue(account, opts \\ []) when is_binary(account) do
@@ -114,7 +139,10 @@ defmodule AtMcp.Grants do
     days =
       Keyword.get(opts, :expires_in_days) || Application.get_env(:at_mcp, :grant_lifetime_days)
 
+    did = Keyword.get(opts, :did) || for_did(opts[:for])
+
     with :ok <- valid_account(account),
+         :ok <- valid_did(did),
          :ok <- valid_lifetime(days),
          :ok <- valid_scope(scope),
          :ok <- valid_format(format),
@@ -126,6 +154,9 @@ defmodule AtMcp.Grants do
       row = %{
         "id" => new_id(),
         "account" => account,
+        # Said also when it isn't known: a row without the key is an older
+        # version's.
+        "did" => did,
         "scope" => Atom.to_string(scope),
         "digest" => digest(token),
         "issued_at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -149,7 +180,11 @@ defmodule AtMcp.Grants do
       row = if format, do: Map.put(row, "format", format), else: row
       row = if tools, do: Map.put(row, "tools", tools), else: row
 
-      case write(file, fn grants -> {:ok, grants ++ [row], row} end) do
+      issued = fn grants ->
+        with :ok <- still_saved(opts[:for]), do: {:ok, grants ++ [row], row}
+      end
+
+      case write(file, issued) do
         {:ok, saved} -> {:ok, saved |> public() |> Map.put(:token, token)}
         error -> error
       end
@@ -197,7 +232,13 @@ defmodule AtMcp.Grants do
   """
   @spec request(binary(), keyword()) ::
           {:ok,
-           %{account: binary(), scope: scope(), format: binary() | nil, tools: binary() | nil}}
+           %{
+             account: binary(),
+             did: binary() | nil,
+             scope: scope(),
+             format: binary() | nil,
+             tools: binary() | nil
+           }}
           | {:error, :unknown_grant | :expired_grant | :grants_unreadable}
   def request(token, opts \\ []) do
     case find(token, Keyword.get(opts, :path) || path()) do
@@ -206,6 +247,7 @@ defmodule AtMcp.Grants do
          %{
            id: row["id"],
            account: row["account"],
+           did: row["did"],
            scope: String.to_existing_atom(row["scope"]),
            format: row["format"],
            tools: row["tools"]
@@ -254,6 +296,29 @@ defmodule AtMcp.Grants do
 
   def permits_scope?(_, _), do: false
 
+  @doc """
+  Whether a connection reaches what `:manage` does, by the scope it was given:
+  without one (stdio) there is no grant to bound it.
+  """
+  def manages?(scope), do: scope in [nil, :manage]
+
+  @doc "`:ok` for a connection that `manages?/1`, else `needs_manage/2`."
+  def manage(scope, what), do: if(manages?(scope), do: :ok, else: {:error, needs_manage(what)})
+
+  @doc """
+  The refusal of a call that reaches further than its grant, for a tool whose
+  own scope (`tool_scopes/0`) the grant has, so the grant is write.
+  `otherwise` is a way that works with it.
+  """
+  def needs_manage(what, otherwise \\ ""),
+    do:
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :out_of_scope,
+        message:
+          "Nothing was sent: #{what} needs a manage grant, and this connection's grant is write. The operator issues one with at_mcp-accounts connection NAME --scope manage --tools full." <>
+            otherwise
+      )
+
   @doc "Remove a grant. Already absent is `:ok`: the outcome asked for is the outcome."
   @spec revoke(binary()) :: :ok | {:error, term()}
   def revoke(token, opts \\ [])
@@ -296,16 +361,78 @@ defmodule AtMcp.Grants do
     end
   end
 
-  @doc "Remove every grant naming one account, for an account being removed."
-  @spec revoke_account(binary(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  @doc """
+  The one grant under an account's name, when it is `did`'s own and hasn't
+  expired. `:none` when there is no grant or there are several, or when that
+  one was issued for another DID, for none that is known (an older version's),
+  or has expired: what the account's client may do can't be told from it.
+  """
+  @spec only_current(binary(), binary(), keyword()) :: {:ok, map()} | :none | {:error, term()}
+  def only_current(account, did, opts \\ []) when is_binary(account) and is_binary(did) do
+    with {:ok, grants} <- load(Keyword.get(opts, :path) || path()) do
+      case Enum.filter(grants, &(&1["account"] == account)) do
+        [%{"did" => ^did} = row] -> if expired?(row), do: :none, else: {:ok, public(row)}
+        _ -> :none
+      end
+    end
+  end
+
+  @doc """
+  Remove every grant naming one account, for an account being removed.
+
+  `then:` removes the account's entry: called with the count once the grants
+  are gone, while the grants file is still locked, so none is issued in
+  between. Its answer is the result.
+  """
+  @spec revoke_account(binary(), keyword()) :: {:ok, term()} | {:error, term()}
   def revoke_account(account, opts \\ []) when is_binary(account) do
-    write(Keyword.get(opts, :path) || path(), fn grants ->
-      {keep, drop} = Enum.split_with(grants, &(&1["account"] != account))
-      {:ok, keep, length(drop)}
-    end)
+    write(
+      Keyword.get(opts, :path) || path(),
+      fn grants ->
+        {keep, drop} = Enum.split_with(grants, &(&1["account"] != account))
+        {:ok, keep, length(drop)}
+      end,
+      Keyword.get(opts, :then, & &1)
+    )
+  end
+
+  @doc """
+  Before `account` is saved as a new entry, for `did`: removes the grants
+  under that name issued for another DID, or by an older version, which kept
+  none. `save` then writes the entry, while the grants file is still locked;
+  its answer is the result.
+
+  With no grants file, or one that can't be read (no grant in it works),
+  only `save` runs.
+  """
+  def forget_others(account, did, opts) when is_binary(account) and is_binary(did) do
+    file = Keyword.get(opts, :path) || path()
+    save = Keyword.fetch!(opts, :then)
+
+    other? = fn row ->
+      row["account"] == account and row["did"] != did and
+        not (Map.has_key?(row, "did") and is_nil(row["did"]))
+    end
+
+    with {:ok, grants} <- load(file),
+         true <- Enum.any?(grants, other?),
+         {:ok, saved} <-
+           write(file, &{:ok, Enum.reject(&1, other?), nil}, fn _ -> save.() end) do
+      saved
+    else
+      {:error, :config_busy} = busy -> busy
+      _ -> save.()
+    end
   end
 
   # --- internals ---
+
+  defp for_did({_file, %{"did" => did}}), do: did
+  defp for_did(_), do: nil
+
+  defp valid_did(nil), do: :ok
+  defp valid_did("did:" <> _), do: :ok
+  defp valid_did(_), do: {:error, :invalid_account}
 
   defp find(token, file) when is_binary(token) and token != "" do
     wanted = digest(token)
@@ -359,17 +486,37 @@ defmodule AtMcp.Grants do
   defp row?(%{"id" => id, "account" => account, "scope" => scope, "digest" => digest} = row)
        when is_binary(id) and is_binary(account) and is_binary(digest) do
     scope in Enum.map(@scopes, &Atom.to_string(&1)) and byte_size(digest) == 64 and
+      valid_did(Map.get(row, "did")) == :ok and
       valid_format(Map.get(row, "format")) == :ok and valid_tools(Map.get(row, "tools")) == :ok
   end
 
   defp row?(_), do: false
 
-  defp write(file, change) do
-    AtMcp.PrivateFile.mutate(file, fn
-      :missing -> apply_change(change, [])
-      contents -> with {:ok, grants} <- decode(contents), do: apply_change(change, grants)
-    end)
+  defp write(file, change, written \\ & &1) do
+    AtMcp.PrivateFile.mutate(
+      file,
+      fn
+        :missing -> apply_change(change, [])
+        contents -> with {:ok, grants} <- decode(contents), do: apply_change(change, grants)
+      end,
+      written
+    )
   end
+
+  defp still_saved(nil), do: :ok
+
+  defp still_saved({file, %{"id" => id} = entry}) do
+    with {:ok, accounts} <- AtMcp.AccountConfig.load(file) do
+      case Enum.find(accounts, &(&1["id"] == id)) do
+        nil -> {:error, :not_found}
+        saved -> if same_did?(saved, entry), do: :ok, else: {:error, :account_replaced}
+      end
+    end
+  end
+
+  # An entry read before its DID was known is still the same entry.
+  defp same_did?(%{"did" => a}, %{"did" => b}) when is_binary(a) and is_binary(b), do: a == b
+  defp same_did?(_saved, _entry), do: true
 
   defp apply_change(change, grants) do
     with {:ok, next, result} <- change.(grants) do
@@ -444,6 +591,9 @@ defmodule AtMcp.Grants do
           # space: write, though destructive (a model without it published a
           # note with put_record instead).
           Map.get(annotations, :"at_mcp/ownNotes") == true -> :write
+          # Its harmful call is refused by the tool itself, to a grant below
+          # manage; the rest stays in reach of write (withdraw_principal_name).
+          Map.get(annotations, :"at_mcp/managePart") == true -> :write
           Map.get(annotations, :destructiveHint) == true -> :manage
           Map.get(annotations, :readOnlyHint) == true -> :read
           true -> :write

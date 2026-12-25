@@ -46,6 +46,21 @@ defmodule AtMcp.MCP.HTTP do
     count * 4 * div(bytes + 2, 3) + 6 * text_bytes + @envelope_bytes
   end
 
+  @doc """
+  The listener's own options (Cowboy's), for the server this plug runs in.
+
+  Cowboy closes a connection that carried nothing for `idle_ms`, and by
+  default counts only what the client sends: a `subscriptions/listen`
+  stream, where only the service talks, ended after a minute. What the
+  service sends counts too here, and ExMCP sends a comment on an open
+  stream every `keepalive_ms` (`init/1`), so a stream stays. A request that
+  is silent both ways still ends, and so does the stream of a client that
+  is gone: its connection closes, or nothing more can be sent on it.
+  """
+  def protocol_options(idle_ms \\ 60_000),
+    do: [idle_timeout: idle_ms, reset_idle_timeout_on_send: true]
+
+  # `:keepalive_ms` must stay well under `protocol_options/1`'s idle time.
   def init(opts) do
     port = Keyword.fetch!(opts, :port)
     body_limit = body_limit()
@@ -67,6 +82,7 @@ defmodule AtMcp.MCP.HTTP do
           end,
           server_info: AtMcp.MCP.Server.server_info(),
           handler_call_timeout: handler_call_timeout(),
+          subscription_keepalive_interval_ms: Keyword.get(opts, :keepalive_ms, 15_000),
           body_limit: body_limit,
           legacy_http_sse: false,
           cors_enabled: false,
@@ -106,13 +122,14 @@ defmodule AtMcp.MCP.HTTP do
   @doc false
   # The DID a client's session is bound to: the account its grant names,
   # whether or not that account runs. ExMCP answers a session whose DID
-  # changed with `Session not found`, so an account that isn't signed in yet
-  # (an agent waiting for its principal, a start under way) has the DID it
-  # is configured with, which is the only one it can sign in as.
+  # changed with `Session not found`. A grant that keeps no DID is for the
+  # account under its name: one that isn't signed in yet (an agent waiting
+  # for its principal, a start under way) has the DID it is configured with,
+  # which is the only one it can sign in as.
   def principal(conn) do
     case conn.private do
-      %{at_mcp_effects: effects, at_mcp_account: account} ->
-        running_did(effects) || AtMcp.Accounts.known_did(account)
+      %{at_mcp_effects: effects, at_mcp_account: account, at_mcp_did: did} ->
+        did || running_did(effects) || AtMcp.Accounts.known_did(account)
 
       _ ->
         nil
@@ -133,12 +150,13 @@ defmodule AtMcp.MCP.HTTP do
            grant(conn),
          {:ok, effects} <- effects(account, granted),
          :ok <- confirmed_binding(conn, effects) do
-      watch_stream(conn)
+      if conn.method == "GET", do: watch_stream(conn)
 
       conn
       |> put_private(:at_mcp_unavailable, nil)
       |> put_private(:at_mcp_effects, effects)
       |> put_private(:at_mcp_account, account)
+      |> put_private(:at_mcp_did, granted.did)
       |> put_private(:at_mcp_scope, scope)
       |> put_private(:at_mcp_format, format)
       |> put_private(:at_mcp_tools, tools)
@@ -155,6 +173,7 @@ defmodule AtMcp.MCP.HTTP do
         |> put_private(:at_mcp_unavailable, reason)
         |> put_private(:at_mcp_effects, nil)
         |> put_private(:at_mcp_account, granted.account)
+        |> put_private(:at_mcp_did, granted.did)
         |> put_private(:at_mcp_scope, granted.scope)
         |> put_private(:at_mcp_format, granted.format)
         |> put_private(:at_mcp_tools, granted.tools)
@@ -255,11 +274,12 @@ defmodule AtMcp.MCP.HTTP do
         "The Authorization header holds no grant. at_mcp-accounts connection doesn't print it: the whole MCP entry, grant included, is in the file it prints as mcp_file (or pass --show-secret)."
     }
 
-  # A stream (MCP's GET) stays open past the request that opened it: it is
-  # closed once its grant expires or is revoked, checked every
-  # `AT_MCP_GRANT_WATCH_MS` (30 s). A POST is answered and done; the next
-  # request is checked anew.
-  defp watch_stream(%Plug.Conn{method: "GET"} = conn) do
+  # A stream (MCP's GET, or a `subscriptions/listen` POST) stays open past
+  # the request that opened it: it is closed once its grant expires or is
+  # revoked, checked every `AT_MCP_GRANT_WATCH_MS` (30 s). Any other POST is
+  # answered and done, and never cut off while it is; the next request is
+  # checked anew.
+  defp watch_stream(conn) do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] ->
         watch_grant(self(), token, Application.get_env(:at_mcp, :grant_watch_ms, 30_000))
@@ -268,8 +288,6 @@ defmodule AtMcp.MCP.HTTP do
         :ok
     end
   end
-
-  defp watch_stream(_conn), do: :ok
 
   @doc false
   # Kills `handler` once `token` no longer names a live grant, looking every
@@ -308,11 +326,60 @@ defmodule AtMcp.MCP.HTTP do
     end
   end
 
+  # The account running under the grant's name, which must be the one the
+  # grant was issued for: a name can be saved for another account while the
+  # old one still runs, or a grant can outlive its account. Asked for every
+  # request, a new stream's included. The answer is the runtime itself, not
+  # its name, so a request under way never goes on as an account that takes
+  # the name meanwhile.
   defp effects(account, granted) do
     case AtMcp.Identity.effects_name(account) do
-      nil -> {:unavailable, unavailable(account), granted}
-      effects -> {:ok, effects}
+      nil -> {:unavailable, not_there(account, granted), granted}
+      name -> name |> GenServer.whereis() |> issued_for(account, granted)
     end
+  end
+
+  # Under its name, but its owner is gone: being started again.
+  defp issued_for(nil, _account, _granted), do: {:error, 503, %{error: "account_unavailable"}}
+
+  defp issued_for(effects, account, granted) do
+    if granted.did == nil or running_dids(effects) == [granted.did],
+      do: {:ok, effects},
+      else: {:unavailable, another_account(account), granted}
+  end
+
+  # The DID it signed in as and the one it is configured with: the same one,
+  # or only the second before it has signed in.
+  defp running_dids(effects) do
+    [AtMcp.Effects.account_did(effects), AtMcp.Effects.expected_did(effects)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp not_there(account, %{did: did}) do
+    case known_record(account) do
+      %{did: known} when is_binary(known) and is_binary(did) and known != did ->
+        another_account(account)
+
+      _ ->
+        unavailable(account)
+    end
+  end
+
+  defp known_record(account) do
+    AtMcp.Inbound.Store.accounts()[account]
+  catch
+    :exit, _ -> nil
+  end
+
+  defp another_account(account) do
+    %{
+      error: "account_unavailable",
+      reason: "name_of_another_account",
+      retried: false,
+      message:
+        "On this at_mcp the name #{account} belongs to another account than the one this connection's grant was issued for, so nothing was done. Its operator runs at_mcp-accounts reload, which says what to do."
+    }
   end
 
   # Why the account isn't running, when its last start failed: the
@@ -411,7 +478,10 @@ defmodule AtMcp.MCP.HTTP do
   defp authorize(%{method: "POST"} = conn, scope, opts) do
     case read_body(conn, length: opts.body_limit, read_length: opts.body_limit) do
       {:ok, body, conn} ->
-        case {conn.private[:at_mcp_unavailable], requested_tool(body)} do
+        call = Jason.decode(body)
+        if match?({:ok, %{"method" => "subscriptions/listen"}}, call), do: watch_stream(conn)
+
+        case {conn.private[:at_mcp_unavailable], requested_tool(call)} do
           {nil, requested} -> authorize_body(conn, body, requested, scope, opts)
           {reason, requested} -> while_unavailable(conn, body, requested, reason, opts)
         end
@@ -532,8 +602,8 @@ defmodule AtMcp.MCP.HTTP do
   # a body ExMCP will reject itself — carries no scope question here, and ExMCP
   # stays the one place that decides whether a body is well formed. `tools/list`
   # is answered by the handler from the scope passed in `handler_opts`.
-  defp requested_tool(body) do
-    case Jason.decode(body) do
+  defp requested_tool(call) do
+    case call do
       {:ok, %{"method" => "tools/call", "params" => %{"name" => name}} = call}
       when is_binary(name) ->
         {:ok, name, Map.get(call, "id")}

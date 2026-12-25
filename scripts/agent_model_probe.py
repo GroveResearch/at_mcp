@@ -42,7 +42,6 @@ SERVED = [
     "startAgent",  # start_agent: start again with the agent's own key
     "revokeSessions",  # stop_agent
     "deleteAgent",  # delete_agent
-    "offerHandOn",  # hand_on: hand on a place
 ]
 
 # Routes a key sign-in asks for by name (lib/at_mcp/spaces.ex, the rpc:

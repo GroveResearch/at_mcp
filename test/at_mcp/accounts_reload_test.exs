@@ -70,6 +70,11 @@ defmodule AtMcp.AccountsReloadTest do
         end
       end
     end
+
+    # Nothing else is served, so a read of it ends at once.
+    match _ do
+      send_resp(conn, 404, ~s({"error":"NotFound"}))
+    end
   end
 
   setup do
@@ -386,17 +391,571 @@ defmodule AtMcp.AccountsReloadTest do
     File.write!(file, "broken sentinel-secret")
     assert {:error, :config_corrupt} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
-    write(file, [Map.put(a, "did", "did:plc:different"), b])
-    assert {:error, :account_identity_changed} = Accounts.reload()
-    assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
     write(file, [a, b])
-
     assert {:ok, %{unchanged: [_, _]}} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
 
     File.rm!(file)
     assert {:error, :config_missing} = Accounts.reload()
     assert Enum.map([a, b], &Identity.whereis(&1["id"])) == owners
+  end
+
+  # What a client with `grant` acts as: the DID identity_status answers, or
+  # the refusal. `headers`: more of them.
+  defp acts_as(token, headers \\ []) do
+    session =
+      case AtMcp.Test.Grant.session(token) do
+        {:ok, session} -> session
+        {:error, 401, _} -> AtMcp.Test.Grant.headers(token)
+      end
+
+    response =
+      Req.post!(AtMcp.Test.Grant.url(),
+        headers: session ++ headers,
+        json: %{
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: %{name: "identity_status", arguments: %{format: "json"}}
+        },
+        retry: false
+      )
+
+    case response do
+      %{status: 200, body: %{"result" => %{"isError" => true} = result}} ->
+        result["structuredContent"]
+
+      %{status: 200, body: %{"result" => %{"content" => [%{"text" => text} | _]}}} ->
+        Jason.decode!(text)["did"]
+
+      %{status: status, body: body} ->
+        {status, body["error"]}
+    end
+  end
+
+  # A grant as `connection` and `setup` issue it, for the entry saved now.
+  defp connection(file, id) do
+    assert {:ok, %{mcp: %{headers: headers}}} =
+             AtMcp.AccountSetup.execute(["--file", file, "connection", id, "--show-secret"], [])
+
+    %{value: "Bearer " <> token} = Enum.find(headers, &(&1.name == "authorization"))
+    token
+  end
+
+  defp take_out(file, id) do
+    assert {:ok, %{removed: true}} =
+             AtMcp.AccountSetup.execute(["--file", file, "remove", id], [])
+  end
+
+  defp reused_name(_ctx = %{config_file: file, rows: [a, _b], prefix: prefix, service: service}) do
+    old = connection(file, a["id"])
+    assert acts_as(old) == a["did"]
+    take_out(file, a["id"])
+    new = Map.put(row(prefix <> "c", service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    {old, new, connection(file, a["id"])}
+  end
+
+  test "a name saved for another account: its grant never reaches the one still running", ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    a_pid = Identity.whereis(a["id"])
+    b_pid = Identity.whereis(b["id"])
+    {old, new, token} = reused_name(ctx)
+
+    # Before any reload: the old account still runs under the name.
+    assert Identity.whereis(a["id"]) == a_pid
+
+    for headers <- [[], [{"x-at-mcp-account-did", new["did"]}]] do
+      assert %{"code" => "account_unavailable", "reason" => "name_of_another_account"} =
+               said = acts_as(token, headers)
+
+      assert said["message"] =~ "belongs to another account"
+      assert said["message"] =~ "at_mcp-accounts reload"
+    end
+
+    # The old account's own grant went with it.
+    assert acts_as(old) == {401, "unknown_grant"}
+
+    # And no stream of its notifications opens.
+    listen =
+      Req.post!(AtMcp.Test.Grant.url(),
+        headers:
+          AtMcp.Test.Grant.headers(token) ++
+            [
+              {"accept", "application/json, text/event-stream"},
+              {"mcp-protocol-version", "2026-07-28"},
+              {"mcp-method", "subscriptions/listen"}
+            ],
+        json: %{
+          jsonrpc: "2.0",
+          id: 1,
+          method: "subscriptions/listen",
+          params: %{
+            "notifications" => %{"resourceSubscriptions" => [AtMcp.Wake.uri(a["did"])]},
+            "_meta" => %{
+              "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+              "io.modelcontextprotocol/clientInfo" => %{"name" => "t", "version" => "1"},
+              "io.modelcontextprotocol/clientCapabilities" => %{}
+            }
+          }
+        },
+        retry: false,
+        receive_timeout: 2_000
+      )
+
+    assert listen.body["error"]["data"]["reason"] == "name_of_another_account"
+
+    # The reload refuses that name only, stops the old account, and applies
+    # what else changed.
+    changed_b = Map.put(b, "password", "replacement")
+    write(file, [changed_b, new])
+    assert {:ok, reloaded} = Accounts.reload()
+    refute Identity.whereis(a["id"])
+    refute Process.alive?(a_pid)
+    assert Identity.whereis(b["id"]) != b_pid
+
+    assert [%{status: "unavailable", reason: "account_identity_changed"} = refused] =
+             Enum.filter(reloaded.accounts, &(&1.id == a["id"]))
+
+    assert %{status: "ready"} = Enum.find(reloaded.accounts, &(&1.id == b["id"]))
+    assert refused.message =~ "the name #{a["id"]} belonged to another account here (#{a["did"]})"
+    assert refused.message =~ "this reload stopped it"
+    assert refused.message =~ "Save #{new["did"]} under another name"
+    # setup --resume tells its own account by its DID here.
+    assert reloaded.dids[a["id"]] == new["did"]
+
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+
+    # Again, with nothing running under it.
+    assert {:ok, %{accounts: [%{id: id, message: message}]}} = Accounts.reload()
+    assert id == a["id"]
+    refute message =~ "still r"
+
+    # Saved under another name, it runs, and its client gets a grant there.
+    take_out(file, a["id"])
+    moved = Map.put(new, "id", ctx.prefix <> "c")
+    assert {:ok, _} = AccountConfig.add(file, moved)
+    assert {:ok, %{accounts: [%{status: "ready"}]}} = Accounts.reload()
+    assert acts_as(connection(file, moved["id"])) == new["did"]
+  end
+
+  test "a name saved for another account after a reload stays refused, and the others apply",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    take_out(file, a["id"])
+    assert {:ok, %{removed: [_]}} = Accounts.reload()
+    new = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    token = connection(file, a["id"])
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+    write(file, [Map.put(b, "password", "replacement"), new])
+
+    assert {:ok, %{accounts: accounts}} = Accounts.reload()
+
+    assert Enum.sort(Enum.map(accounts, &{&1.id, &1.status})) ==
+             Enum.sort([{a["id"], "unavailable"}, {b["id"], "ready"}])
+
+    refute Enum.find(accounts, &(&1.id == a["id"])).message =~ "ran under"
+    assert %{"reason" => "name_of_another_account"} = acts_as(token)
+  end
+
+  test "a DID mistyped in the file: corrected, reloaded and reconnected as the message says",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    write(file, [Map.put(a, "did", a["did"] <> "x"), b])
+    assert {:ok, %{accounts: [%{message: message}]}} = Accounts.reload()
+    assert message =~ "If #{a["id"]} is still #{a["did"]}, and its DID was only mistyped"
+    assert message =~ "at_mcp-accounts reload and at_mcp-accounts reconnect #{a["id"]}"
+    write(file, [a, b])
+    assert {:ok, _} = Accounts.reload()
+    assert {:ok, _} = Accounts.reconnect(a["id"])
+    assert Store.ready(a["id"]) == :ok
+  end
+
+  # What `setup` prints for an agent under a used name, followed to the letter
+  # against this running service, by a real shell. Its server gives the DID.
+  for {steps_of, did, flags} <- [
+        {"setup", "did:plc:PREFIXagent", ~w(--scope manage --expires-in 30)},
+        {"setup --resume", "did:plc:PREFIXx;touch${IFS}ROOT/ran;echo",
+         ~w(--scope read --tools full --transport stdio --expires-in 7)}
+      ] do
+    test "an agent set up under a used name runs once the steps #{steps_of} prints are followed",
+         ctx do
+      follow_printed_steps(ctx, unquote(steps_of), unquote(did), unquote(flags))
+    end
+  end
+
+  defp follow_printed_steps(ctx, steps_of, did, flags) do
+    %{config_file: file, rows: [a, b], prefix: prefix, service: service} = ctx
+    id = a["id"]
+    other = prefix <> "c"
+    root = Path.dirname(file)
+    did = did |> String.replace("PREFIX", prefix) |> String.replace("ROOT", root)
+    grants = AtMcp.Grants.path_for(file)
+    waits = &File.write!(Path.join(root, "fixture"), Jason.encode!(%{login_waits: &1}))
+    waits.(true)
+
+    env = %{
+      "FAKE_FIXTURE" => Path.join(root, "fixture"),
+      "FAKE_DID" => did,
+      "FAKE_SERVICE" => service,
+      "FAKE_FIRST_TTL" => "3600"
+    }
+
+    System.put_env(env)
+    on_exit(fn -> Enum.each(Map.keys(env), &System.delete_env/1) end)
+    AtMcp.Test.Settings.put(network: :delve, keys_dir: Path.join(root, "keys"))
+
+    # In place of the application's own, which finds no key sign-in to serve.
+    :ok = Supervisor.terminate_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+
+    on_exit(fn ->
+      Supervisor.restart_child(AtMcp.Supervisor, AtMcp.Spaces.Helper)
+    end)
+
+    start_supervised!(
+      {AtMcp.Spaces.Helper,
+       script: Path.expand("../support/fake_spaces_helper.mjs", __DIR__),
+       enabled: true,
+       state_dir: Path.join(root, "spaces")}
+    )
+
+    deps = printed_steps_deps(service, did)
+    run = &AtMcp.AccountSetup.execute(&1, deps)
+
+    # A command as printed, with a name for OTHER_NAME.
+    follow = fn "at_mcp-accounts " <> command ->
+      case command |> String.replace("OTHER_NAME", other) |> AtMcp.Test.ShellWords.all() do
+        ["reload"] -> AtMcp.AccountControl.execute(["reload"], deps)
+        args -> run.(if("--file" in args, do: args, else: ["--file", file | args]))
+      end
+    end
+
+    take_out(file, id)
+    assert {:ok, %{removed: [^id]}} = Accounts.reload()
+
+    assert {:ok, set_up} =
+             run.(
+               ["--file", file, "setup", id, "--principal", "boss.example"] ++
+                 ["--service", service, "--wake", "run 'it'" | flags]
+             )
+
+    assert set_up.reason == "account_identity_changed"
+    assert ["wait until boss.example has endorsed @" <> _ = wait | steps] = set_up.left
+    assert wait =~ "at_mcp-accounts setup #{id} --resume"
+    assert set_up.next =~ "Waiting for boss.example"
+    assert set_up.next =~ Enum.join(set_up.left, " ; ")
+    assert set_up.message =~ "it can't run as #{id}"
+    refute set_up.message =~ "and it starts"
+    # What the principal needs is still said.
+    assert set_up.message =~ "Key code: #{set_up.fingerprint}"
+    refute "at_mcp-accounts setup #{id} --resume" in set_up.left
+    # The reload's own words name the wait and a mistyped DID too.
+    assert set_up.applied_note =~ "first wait until they have endorsed it"
+    assert set_up.applied_note =~ "If #{id} is still #{a["did"]}"
+    assert set_up.applied_note =~ "at_mcp-accounts reconnect #{id}"
+
+    # What it says for any shell is quoted for one.
+    assert AtMcp.Test.ShellWords.after_flag(set_up.applied_note, "--did", " --key-file") == [did]
+    assert set_up.applied_note =~ "same scope and other options as before"
+    assert {:ok, [granted]} = AtMcp.Grants.list(path: grants)
+
+    # Settings of its own that remove drops.
+    secret = Path.join(root, "wake-secret")
+    File.write!(secret, String.duplicate("s", 40))
+    File.chmod!(secret, 0o600)
+    url_wake = %{"url" => service <> "/inbound/x", "secret_file" => secret}
+    quota = %{"limit" => 4, "window_seconds" => 60}
+
+    if steps_of == "setup --resume" do
+      assert {:ok, _} = AccountConfig.set_wake(file, id, url_wake)
+      assert {:ok, _} = AccountConfig.set_write_quota(file, id, quota)
+    end
+
+    # Too early: nothing starts, and add-agent says why.
+    assert {:ok, %{status: "waiting"}} = follow.("at_mcp-accounts setup #{id} --resume")
+    [_remove, add | _] = steps
+    assert {:error, :key_login_waits = early} = follow_early(add, other, root, deps)
+
+    assert AtMcp.AccountSetup.said(early) =~ "Run the same command again once they have"
+
+    # Endorsed: --resume gives the same steps, without the wait.
+    waits.(false)
+    assert {:ok, resumed} = follow.("at_mcp-accounts setup #{id} --resume")
+    refute resumed.applied
+    assert resumed.next =~ "It may act, but it can't run under the name #{id}"
+    refute resumed.next =~ "or restart it"
+    assert Enum.take(resumed.left, 2) == Enum.take(steps, 2)
+    assert resumed.next =~ Enum.join(resumed.left, " ; ")
+    refute Identity.whereis(id)
+    b_pid = Identity.whereis(b["id"])
+
+    results = Enum.map(if(steps_of == "setup", do: steps, else: resumed.left), follow)
+    assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
+    assert eventually(fn -> Store.ready(other) == :ok end)
+    assert Store.accounts()[other].did == did
+    assert Identity.whereis(b["id"]) == b_pid
+    {:ok, saved} = AccountConfig.load(file)
+
+    entry = Enum.find(saved, &(&1["id"] == other))
+    assert entry["did"] == did
+    assert entry["handle"] == set_up.account["handle"]
+
+    if steps_of == "setup" do
+      assert entry["wake"] == %{"command" => "run 'it'"}
+    else
+      assert entry["wake"] == url_wake
+      assert entry["write_quota"] == quota
+    end
+
+    # The same access as its client had, and the same transport.
+    assert {:ok, [%{account: ^other} = again]} = AtMcp.Grants.list(path: grants)
+    same = &Map.take(&1, [:scope, :tools, :format])
+    assert same.(again) == same.(granted)
+    assert_in_delta lifetime(again), lifetime(granted), 5
+    client = fn name -> File.read!(Path.join([root, "connections", name <> ".json"])) end
+    assert client.(other) =~ "command" == "stdio" in flags
+    refute File.exists?(Path.join(root, "ran"))
+  end
+
+  # The step run before its principal endorsed the agent.
+  defp follow_early("at_mcp-accounts " <> add, other, root, deps) do
+    args = add |> String.replace("OTHER_NAME", other) |> AtMcp.Test.ShellWords.all()
+    AtMcp.AccountSetup.execute(args ++ ["--file", Path.join(root, "none.json")], deps)
+  end
+
+  defp lifetime(grant) do
+    [from, until] =
+      for at <- [grant.issued_at, grant.expires_at], do: elem(DateTime.from_iso8601(at), 1)
+
+    DateTime.diff(until, from)
+  end
+
+  test "the steps copy the access only from the one grant that is the account's own and still works",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    id = a["id"]
+    did = "did:plc:" <> ctx.prefix <> "agent"
+    key = Path.join(Path.dirname(file), "agent-key.json")
+    File.write!(key, "{}")
+    File.chmod!(key, 0o600)
+    agent = a |> Map.delete("password") |> Map.merge(%{"did" => did, "key_file" => key})
+    AtMcp.Test.Settings.put(network: :delve)
+    write(file, [agent, b])
+
+    deps =
+      printed_steps_deps(ctx.service, did)
+      |> Keyword.merge(
+        key_login: fn _, _ -> {:ok, %{did: did, service: ctx.service, handle: nil}} end,
+        join_state: fn _, _, _, _ -> {:ok, %{"did" => did, "agent" => true, "ok" => true}} end
+      )
+
+    last = fn ->
+      assert {:ok, %{left: left}} =
+               AtMcp.AccountSetup.execute(["--file", file, "setup", id, "--resume"], deps)
+
+      List.last(left)
+    end
+
+    connect = fn scope ->
+      assert {:ok, _} =
+               AtMcp.AccountSetup.execute(
+                 ["--file", file, "connection", id, "--scope", scope],
+                 []
+               )
+    end
+
+    asks =
+      "at_mcp-accounts connection OTHER_NAME --scope SCOPE --file #{file} (use the same scope"
+
+    assert last.() =~ asks
+    connect.("read")
+    assert last.() =~ "connection OTHER_NAME --scope read"
+
+    # One grant under the name that says nothing of what this client may do.
+    grants = AtMcp.Grants.path_for(file)
+    own = File.read!(grants)
+
+    for {whose, change} <- [
+          {"another account's", &Map.put(&1, "did", a["did"])},
+          {"an older version's, with no DID", &Map.delete(&1, "did")},
+          {"issued with no DID known", &Map.put(&1, "did", nil)},
+          {"expired",
+           &Map.merge(&1, %{
+             "issued_at" => "2026-01-01T00:00:00Z",
+             "expires_at" => "2026-01-31T00:00:00Z"
+           })}
+        ] do
+      data = Jason.decode!(own)
+      assert [row] = data["grants"]
+      File.write!(grants, Jason.encode!(%{data | "grants" => [change.(row)]}))
+      assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
+      assert last.() =~ asks, whose
+    end
+
+    File.write!(grants, own)
+    assert last.() =~ "connection OTHER_NAME --scope read"
+    connect.("write")
+    assert last.() =~ asks
+
+    # Pasted as it is, it issues nothing.
+    assert {:error, :invalid_scope} =
+             AtMcp.AccountSetup.execute(
+               ["--file", file, "connection", id, "--scope", "SCOPE"],
+               []
+             )
+  end
+
+  # The other ends of `setup`: a PDS that takes the signup and says whether the
+  # agent is in, as the fake helper's key sign-in does, and this service.
+  defp printed_steps_deps(service, did) do
+    alias AtMcp.Spaces.Helper
+
+    login = fn asked, key_file ->
+      with {:ok, %{"did" => signed_in}} <-
+             Helper.call("oauth.login", %{account: asked, keyFile: key_file}),
+           do: {:ok, %{did: signed_in, service: service, handle: nil}}
+    end
+
+    helper = fn
+      "key.signTos", _ -> {:ok, %{"tosSignature" => "sig", "tosHash" => "hash"}}
+      "key.public", _ -> {:ok, %{"didKey" => "did:key:zDnaeJoinKey", "jkt" => "jkt"}}
+      method, params -> Helper.call(method, params)
+    end
+
+    get_json = fn url ->
+      cond do
+        url =~ "describeServer" ->
+          {:ok, %{"did" => "did:web:pds.example", "availableUserDomains" => [".example"]}}
+
+        url =~ "resolveHandle?handle=boss.example" ->
+          {:ok, %{"did" => "did:plc:boss"}}
+
+        url =~ "describeRepo?repo=" <> URI.encode_www_form("did:plc:boss") ->
+          {:ok, %{"did" => "did:plc:boss", "handle" => "boss.example", "handleIsCorrect" => true}}
+
+        url =~ "getAgentState" ->
+          in? = match?({:ok, _}, login.(did, "key"))
+          {:ok, %{"did" => did, "agent" => in?, "ok" => in?, "principals" => []}}
+
+        true ->
+          {:error, {:http, 400}}
+      end
+    end
+
+    [
+      pairing: %{
+        helper: helper,
+        get_json: get_json,
+        post_json: fn _, _ -> {:ok, %{"did" => did, "status" => "pendingApproval"}} end
+      },
+      key_login: login,
+      release_root: "/opt/at_mcp",
+      rpc: fn _command, ["rpc", expression], _ ->
+        {ExUnit.CaptureIO.capture_io(fn -> Code.eval_string(expression) end), 0}
+      end
+    ]
+  end
+
+  test "a grant an earlier version issued has no DID: it works for its account, and none outlives it",
+       ctx do
+    %{config_file: file, rows: [a, b]} = ctx
+    grants = AtMcp.Grants.path_for(file)
+    old_a = connection(file, a["id"])
+    old_b = connection(file, b["id"])
+
+    without_did = fn ->
+      data = grants |> File.read!() |> Jason.decode!()
+      rows = Enum.map(data["grants"], &Map.delete(&1, "did"))
+      File.write!(grants, Jason.encode!(%{data | "grants" => rows}))
+    end
+
+    without_did.()
+    assert acts_as(old_a) == a["did"]
+    assert acts_as(old_b) == b["did"]
+
+    # Left behind by an older version's remove, which didn't take it: gone
+    # once the name is saved again.
+    assert {:ok, _} = AccountConfig.remove(file, a["id"])
+    {:ok, before} = AtMcp.Grants.list(path: grants)
+    assert Enum.count(before, &(&1.account == a["id"])) == 1
+    new = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:ok, _} = AccountConfig.add(file, new)
+    assert acts_as(old_a) == {401, "unknown_grant"}
+    assert {:ok, [%{account: only}]} = AtMcp.Grants.list(path: grants)
+    assert only == b["id"]
+    assert acts_as(old_b) == b["did"]
+  end
+
+  test "a request under way never goes on as an account that takes the name meanwhile", ctx do
+    %{config_file: file, rows: [a, _]} = ctx
+    token = connection(file, a["id"])
+    session = AtMcp.Test.Grant.session!(token)
+
+    body =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: %{name: "identity_status", arguments: %{format: "json"}}
+      })
+
+    # The headers alone: the grant and the account are checked with them, and
+    # the request then waits for its body.
+    ask = fn between ->
+      {:ok, socket} =
+        :gen_tcp.connect({127, 0, 0, 1}, :ranch.get_port(:at_mcp_http), [:binary, active: false])
+
+      :ok =
+        :gen_tcp.send(socket, [
+          "POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n",
+          "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n",
+          for({k, v} <- session, do: "#{k}: #{v}\r\n"),
+          "\r\n"
+        ])
+
+      Process.sleep(300)
+      between.()
+      :ok = :gen_tcp.send(socket, body)
+      {:ok, answer} = read_all(socket, "")
+      answer
+    end
+
+    other = "did:plc:taken-meanwhile"
+
+    answer =
+      ask.(fn ->
+        Identities.stop_identity(a["id"])
+
+        assert {:ok, _} =
+                 Identities.start_identity(
+                   id: a["id"],
+                   listen_enabled: false,
+                   backend: AtMcp.Test.MockBackend,
+                   backend_state: %{did: other, mock: true},
+                   expected_did: other
+                 )
+      end)
+
+    assert answer =~ "HTTP/1.1"
+    refute answer =~ other
+    refute answer =~ "login_count"
+  end
+
+  defp read_all(socket, seen) do
+    case :gen_tcp.recv(socket, 0, 10_000) do
+      {:ok, data} -> read_all(socket, seen <> data)
+      {:error, :closed} -> {:ok, seen}
+      error -> error
+    end
+  end
+
+  test "a name that is in use is refused, and its grants stay", ctx do
+    %{config_file: file, rows: [a, _]} = ctx
+    token = connection(file, a["id"])
+    other = Map.put(row(ctx.prefix <> "c", ctx.service), "id", a["id"])
+    assert {:error, :duplicate_id} = AccountConfig.add(file, other)
+    assert acts_as(token) == a["did"]
   end
 
   test "bad updated credentials leave old owner stopped and visibly unavailable", %{
@@ -486,6 +1045,70 @@ defmodule AtMcp.AccountsReloadTest do
     write(file, [Map.put(a, "password", "working"), b])
     assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
     refute Identity.whereis(id)
+  end
+
+  # The new name's own record says nothing of the DID before it signs in.
+  test "an account paused under one name isn't started under another, however many reloads; reconnect starts it",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    old = b["id"]
+    id = prefix <> "c"
+    renamed = %{b | "id" => id}
+    assert :ok = Accounts.disconnect(old)
+
+    # "wait" would hold its sign-in while the next reload runs: none is sent.
+    for password <- ["wait", "working", "fixture"] do
+      write(file, [a, %{renamed | "password" => password}])
+      assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+      refute_received {:pds_login, _, _}
+      refute Identity.whereis(id)
+      assert Store.accounts()[old].disabled
+      assert Store.accounts()[id].disabled
+    end
+
+    assert {:ok, %{accounts: [], not_running: [%{id: ^id, status: "disconnected"}]}} =
+             Accounts.reload()
+
+    assert {:ok, _} = Accounts.reconnect(id)
+    assert Store.ready(id) == :ok
+    refute Store.accounts()[old].disabled
+  end
+
+  test "pausing the old name while a reload starts the new one keeps the account paused",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    old = b["id"]
+    id = prefix <> "c"
+    renamed = %{b | "id" => id}
+
+    # Three reloads at once, the pause between the first two.
+    write(file, [a, %{renamed | "password" => "wait"}])
+    first = Task.async(&Accounts.reload/0)
+    assert_receive {:pds_login, pds, _}, 2_000
+    assert :ok = Accounts.disconnect(old)
+
+    write(file, [a, Map.merge(renamed, %{"password" => "wait", "handle" => id})])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    write(file, [a, %{renamed | "password" => "working"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "disconnected"}]}} = Accounts.reload()
+    send(pds, :release_login)
+    Task.await(first)
+
+    refute Identity.whereis(id)
+    assert Store.accounts()[old].disabled
+    assert Store.accounts()[id].disabled
+  end
+
+  test "a refused reconnect of a new name leaves it disconnected while its DID is",
+       %{config_file: file, rows: [a, b], prefix: prefix} do
+    id = prefix <> "c"
+    # Refused before its record names the DID; the old name, removed, stays
+    # disconnected.
+    write(file, [a, %{b | "id" => id, "password" => "bad"}])
+    assert {:ok, %{accounts: [%{id: ^id, status: "unavailable"}]}} = Accounts.reload()
+    assert Store.accounts()[id] == %{did: nil, disabled: false}
+    assert Store.accounts()[b["id"]].disabled
+
+    assert {:error, {:authentication_failed, _}} = Accounts.reconnect(id)
+    assert Store.accounts()[id].disabled
   end
 
   test "a reload that takes over from one still running starts the account it was replacing",

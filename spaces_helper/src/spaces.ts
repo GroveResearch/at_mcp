@@ -308,11 +308,13 @@ export class Spaces {
    * each writer is read on its own (`readWriters`): one whose host refuses
    * or fails is skipped and reported, never failing the read, and a read
    * fetches at most `maxWriters` of them, newest first, within `timeoutMs`.
+   * The writers in `first` are read before the others and not counted: ones
+   * the account knows, whom strangers must not crowd out.
    */
   async all(
     did: string,
     space: SpaceArg,
-    { limit = 200, untrusted = false, maxWriters, timeoutMs }: { limit?: number; untrusted?: boolean; maxWriters?: number; timeoutMs?: number } = {},
+    { limit = 200, untrusted = false, maxWriters, timeoutMs, first }: { limit?: number; untrusted?: boolean; maxWriters?: number; timeoutMs?: number; first?: string[] } = {},
   ) {
     return this.#on(did, space, async (s) => {
       const records: unknown[] = []
@@ -322,6 +324,7 @@ export class Spaces {
             maxWriters,
             timeoutMs,
             limit,
+            first,
             owner: this.#uri(did, space).uri.split('/')[1],
             hostOf: (repo) => this.#hostOf(repo, false),
           })
@@ -347,7 +350,7 @@ export class Spaces {
         })
       }
       if (!read) return { records, more }
-      return { records, more: more || read.capped > 0 || read.truncated, writers: read.writers, skipped: read.skipped, unread: read.unread, capped: read.capped }
+      return { records, more: more || read.capped > 0 || read.truncated, writers: read.writers, skipped: read.skipped, unread: read.unread, firstUnread: read.firstUnread, capped: read.capped }
     })
   }
 
@@ -551,6 +554,7 @@ export async function readWriters(
     concurrency = UNTRUSTED_READ.concurrency,
     limit = Infinity,
     owner = undefined,
+    first = [],
     hostOf = async () => undefined,
   }: {
     maxWriters?: number
@@ -561,6 +565,7 @@ export async function readWriters(
     concurrency?: number
     limit?: number
     owner?: string
+    first?: string[]
     hostOf?: (repo: string) => Promise<string | undefined>
   } = {},
 ) {
@@ -575,15 +580,20 @@ export async function readWriters(
   const own = owner !== undefined && all.includes(owner)
   // Listed in ascending spaceRev: the newest writers last, read first; the
   // owner first of all, and not counted against maxWriters.
-  const others = all.filter((r) => r !== owner).reverse()
-  const queue = [...(own ? [owner as string] : []), ...others.slice(0, maxWriters)]
+  // So are the writers the account knows (`first`), next.
+  const wanted = new Set(first)
+  const known = all.filter((r) => r !== owner && wanted.has(r)).reverse()
+  const others = all.filter((r) => r !== owner && !wanted.has(r)).reverse()
+  const queue = [...(own ? [owner as string] : []), ...known, ...others.slice(0, maxWriters)]
   const skipped: { repo: string; host?: string; error: string }[] = []
   const records: ReadRecord[] = []
   let capped = 0
+  let firstUnread = 0
   let unread = others.length - Math.min(others.length, maxWriters)
   while (queue.length) {
     if (deadline.aborted) {
       unread += queue.length
+      firstUnread = queue.filter((r) => wanted.has(r)).length
       break
     }
     const batch = queue.splice(0, concurrency)
@@ -627,8 +637,11 @@ export async function readWriters(
     )
   }
   // Newest writers first; within the cap of valid records per writer, the
-  // read's limit can be reached only by maxWriters × perWriter records.
-  return { records: records.slice(0, limit), writers: all.length, skipped, unread, capped, truncated: records.length > limit }
+  // read's limit can be reached only by the owner's records, those of the
+  // writers in `first`, and maxWriters × perWriter others. A known writer
+  // that loses records to it is counted, as one that wasn't read is.
+  firstUnread += new Set(records.slice(limit).map((r) => r.repo).filter((r) => wanted.has(r))).size
+  return { records: records.slice(0, limit), writers: all.length, skipped, unread, firstUnread, capped, truncated: records.length > limit }
 }
 
 const createdAt = (r: ReadRecord) => {

@@ -856,6 +856,14 @@ defmodule AtMcp.JoinTest do
     assert result.next =~ "Waiting for boss.example"
     assert result.next =~ "setup scout --resume"
 
+    # What the principal needs stays, though the service answered (#673): its
+    # own words are in applied_note.
+    assert result.message =~ "Asked boss.example to answer for"
+    assert result.message =~ "Key code: #{result.fingerprint}"
+    assert result.message =~ "The wait lapses at #{result.expires_at}"
+    assert result.message =~ "endorse_agent"
+    assert result.applied_note =~ "This agent's join is waiting for its principal"
+
     assert {:ok, [%{scope: :manage, account: "scout"}]} =
              AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
   end
@@ -1078,7 +1086,18 @@ defmodule AtMcp.JoinTest do
     assert paused.applied_note =~ "at_mcp-accounts reconnect scout"
 
     starting =
-      resumed.([%{id: "scout", status: "unavailable", reason: "starting", retried: true}])
+      resumed.([
+        %{
+          id: "scout",
+          status: "unavailable",
+          reason: "starting",
+          retried: true,
+          message: "The service's words."
+        }
+      ])
+
+    assert starting.message == paused.message
+    assert starting.applied_note =~ "The service's words."
 
     refute starting.applied
     refute starting.next =~ "Done"
@@ -1118,8 +1137,27 @@ defmodule AtMcp.JoinTest do
     signed_up(path)
     key_file = AtMcp.Spaces.key_path(@agent)
     key = File.read!(key_file)
-    assert {:ok, [_]} = AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
-    assert File.exists?(Path.join([Path.dirname(path), "connections", "scout.json"]))
+    grants = AtMcp.Grants.path_for(path)
+    assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
+    connection = Path.join([Path.dirname(path), "connections", "scout.json"])
+    assert File.exists?(connection)
+
+    # While its grants can't be revoked nothing is taken, so none outlives
+    # the account, and the same command works later.
+    entry = File.read!(path)
+    {:ok, held} = AtMcp.NativeLock.flock(grants <> ".lock", wait: false, monitor_owner: false)
+
+    assert {:error, {:grants_not_revoked, "scout", ^grants, :config_busy, false}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    AtMcp.NativeLock.unflock(held)
+    assert File.read!(path) == entry
+    assert File.read!(key_file) == key
+    assert Path.wildcard(key_file <> ".kept-*") == []
+    assert File.exists?(connection)
+    assert {:ok, [_]} = AtMcp.Grants.list(path: grants)
 
     assert {:ok, %{status: "cancelled", message: m}} =
              AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
@@ -1182,6 +1220,34 @@ defmodule AtMcp.JoinTest do
 
       assert ShellWords.after_flag(m, "--key-file", " (the principal sees") == [kept]
     end
+  end
+
+  # The DID and the handle are the account server's words.
+  test "a DID or handle with a shell command in it is quoted in every command that is printed",
+       %{path: path} do
+    ran = Path.join(Path.dirname(path), "ran")
+    did = "did:plc:x;touch${IFS}#{ran};echo"
+    signed_up(path)
+    {:ok, [saved]} = AtMcp.AccountConfig.load(path)
+    File.write!(path, Jason.encode!(%{version: 1, accounts: [%{saved | "did" => did}]}))
+
+    assert {:ok, %{status: "cancelled", message: m}} =
+             AtMcp.AccountSetup.execute(["--file", path, "setup", "scout", "--cancel"],
+               pairing: fakes()
+             )
+
+    assert ShellWords.after_flag(m, "--did", " --key-file") == [did]
+
+    said = &AtMcp.AccountSetup.message_for/1
+    stopped = said.({:found_but_stopped, "setup", "scout", "scout.example", did, "/k/key.json"})
+    assert ShellWords.after_flag(stopped, "--did", " --key-file") == [did]
+    gone = said.({:found_but_cancelled, "setup", "scout", "scout.example", did, nil})
+    assert ShellWords.after_flag(gone, "--did", ", and a principal") == [did]
+
+    handle = "x;touch${IFS}#{ran};echo"
+    steps = AtMcp.Spaces.SignIns.steps("did:plc:nobody", handle)
+    assert ShellWords.after_flag(steps, "--handle", " (with its") == [handle]
+    refute File.exists?(ran)
   end
 
   test "--cancel leaves a waiting signup's key where it is when it can't be moved, and says so",

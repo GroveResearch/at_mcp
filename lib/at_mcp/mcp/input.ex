@@ -87,8 +87,44 @@ defmodule AtMcp.MCP.Input do
   @empty_means %{
     "update_profile" => ["display_name", "description", "pronouns", "website"],
     "update_list" => ["description"],
-    "update_starter_pack" => ["description"]
+    "update_starter_pack" => ["description"],
+    # Left out, it means every name nobody has endorsed: a blank is refused by
+    # the tool, never taken for that.
+    "withdraw_principal_name" => ["principal"]
   }
+
+  # Tools whose optional argument narrows what they do: called with one they
+  # don't know (a misnamed one), they would do more than was asked, so they
+  # are refused instead of the argument being reported as ignored.
+  @known_only ["withdraw_principal_name"]
+
+  # What some clients add to every call: it changes how a result is written,
+  # never what a tool does, so it is reported as ignored there too. (`_meta`,
+  # MCP's own, is never reported: `ignored/2`.)
+  @on_every_tool ["format"]
+
+  @doc """
+  Refuses a call to one of the tools that take no unknown argument, with the
+  arguments as the caller gave them (before `drop_empty/3`, which would take a
+  blank one out). `:ok` for every other tool.
+  """
+  def known_only(name, arguments, schema) when name in @known_only do
+    case ignored(arguments, schema) -- @on_every_tool do
+      [] ->
+        :ok
+
+      paths ->
+        {:error,
+         invalid(
+           Enum.map(
+             paths,
+             &%{path: &1, message: "This tool doesn't take it, and would do more without it."}
+           )
+         )}
+    end
+  end
+
+  def known_only(_name, _arguments, _schema), do: :ok
 
   @doc """
   The arguments with every optional value filled in with nothing taken out,
@@ -120,6 +156,10 @@ defmodule AtMcp.MCP.Input do
         # A null display_name or description is dropped, as if omitted; an
         # empty string clears the field.
         name == "update_profile" and field in ["display_name", "description"] and is_nil(value) ->
+          Map.delete(acc, key)
+
+        # Null is how clients leave an option out.
+        name == "withdraw_principal_name" and is_nil(value) ->
           Map.delete(acc, key)
 
         field in required or field in keep or value == [] ->

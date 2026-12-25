@@ -155,7 +155,8 @@ defmodule AtMcp.AccountConfig do
         scope = Keyword.get(dependencies, :scope, :manage)
 
         opts =
-          [scope: scope] ++ Keyword.take(dependencies, [:format, :tools, :path, :expires_in_days])
+          [scope: scope, did: account["did"]] ++
+            Keyword.take(dependencies, [:format, :tools, :path, :expires_in_days])
 
         case AtMcp.Grants.issue(account["id"], opts) do
           {:ok, %{token: token}} -> {:ok, token}
@@ -183,10 +184,24 @@ defmodule AtMcp.AccountConfig do
     _, _ -> Application.get_env(:at_mcp, :mcp_port, 4400)
   end
 
-  @doc "Add one account configuration without replacing an existing account."
+  @doc """
+  Add one account configuration without replacing an existing account. A
+  grant left under its name for another account goes first
+  (`AtMcp.Grants.forget_others/3`).
+  """
   def add(path, account) when is_binary(path) do
-    with :ok <- validate(account) do
-      mutate(path, fn accounts -> {:ok, accounts ++ [account], account} end)
+    save = fn -> mutate(path, fn accounts -> {:ok, accounts ++ [account], account} end) end
+
+    with :ok <- validate(account),
+         {:ok, accounts} <- load(path) do
+      # A name in use is refused by `save`, and its grants are its own.
+      if Enum.any?(accounts, &(&1["id"] == account["id"])),
+        do: save.(),
+        else:
+          AtMcp.Grants.forget_others(account["id"], account["did"],
+            path: AtMcp.Grants.path_for(path),
+            then: save
+          )
     end
   end
 

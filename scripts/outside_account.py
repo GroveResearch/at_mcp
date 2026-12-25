@@ -132,11 +132,12 @@ expect("endorse_agent withdraw_endorsement get_principals", WORKS)
 expect("get_my_agents stop_agent start_agent", WORKS)
 # It stops the agent too, until its principal starts it.
 expect("revoke_agent_sessions", WORKS)
+expect("make_agent_sign_in_again", WORKS)
 expect("replace_key",
        gap(623, "refused_before_sending", "change_argument", "this account has no key_file"),
        gap(623, "upstream_failed", "now", "Trying again now is safe and may succeed"))
 # The sign-in it is sent to doesn't help.
-expect("get_agent_space hand_on",
+expect("get_agent_space",
        gap(647, "sign_in_needed", "no", "Sign it in with at_mcp-accounts login"),
        gap(647, "upstream_rejected", "change_argument", "Missing required scope"))
 expect("name_principal withdraw_principal_name",
@@ -144,7 +145,7 @@ expect("name_principal withdraw_principal_name",
 expect("approve_key", refuses("approve_needs_app", "no", "Approve it in Delvetown"))
 expect("delete_agent", refuses("delete_needs_app", "no", "from the Agents page in Delvetown"))
 expect("""create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers
-    accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request""",
+    accept_agent_handoff hand_on request_principal make_code list_invites list_requests approve_request decline_request""",
        refuses("tool_retired", "no", "is retired"))
 
 # What the copy can't answer.
@@ -622,6 +623,7 @@ class Visit:
         call("stop_agent", lambda got: not self.agent_writes(), 10, agent=agent)
         call("get_my_agents: once stopped", has(agent), 10)
         call("start_agent", lambda got: self.agent_writes(), 20, agent=agent)
+        call("make_agent_sign_in_again", lambda got: got["login_key_kept"] and self.agent_writes(), 10, agent=agent)
         call("revoke_agent_sessions", lambda got: not self.agent_writes(), 10, agent=agent)
         call("start_agent: signed out", lambda got: self.agent_writes(), 20, agent=agent)
         call("replace_key", lambda got: not self.agent_writes(), 10, agent=agent)

@@ -146,7 +146,11 @@ defmodule AtMcp.ToolSetTest do
   # agent (at_mcp#632).
   # 2026-12-23: +750 for make_agent_sign_in_again, which ends an agent's
   # sessions without stopping it (at_mcp#632); full set only: 153,092.
-  @full_bound 153_200
+  # 2026-12-24: +485 for withdraw_principal_name taking one principal off at
+  # any time (principal), and name_principal and endorse_agent saying that an
+  # account may have several, and both what needs a manage grant; less the retired hand_on's description; full set
+  # only: 153,577.
+  @full_bound 153_700
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)

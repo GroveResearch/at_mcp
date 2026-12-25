@@ -4593,7 +4593,7 @@ defmodule AtMcp.MCP.Server do
   tool "offer_agent_handoff",
        write_description(
          :offer_agent_handoff,
-         "Retired: removed after 2027-03-04. A principal hands its own place on with hand_on; the other principals stay. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. The agent names another principal itself (name_principal), they endorse it, and then the old one goes (withdraw_principal_name). This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:offer_agent_handoff, %{
@@ -4619,7 +4619,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_agent_handoff_offers",
-       "Retired: removed after 2027-03-04. A place handed on to this account is accepted on its Agents page in Delvetown. This tool refuses and reads nothing." do
+       "Retired: removed after 2027-03-04. An agent names its new principal itself (name_principal); get_my_agents lists it. This tool refuses and reads nothing." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:agent_handoff_offers))
 
@@ -4631,7 +4631,7 @@ defmodule AtMcp.MCP.Server do
   tool "accept_agent_handoff",
        write_description(
          :accept_agent_handoff,
-         "Retired: removed after 2027-03-04. A place handed on to this account (hand_on) is accepted on its Agents page in Delvetown. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-04. An agent names its new principal itself (name_principal), and they endorse it (endorse_agent). This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:accept_agent_handoff, %{
@@ -4653,7 +4653,7 @@ defmodule AtMcp.MCP.Server do
   tool "endorse_agent",
        write_description(
          :endorse_agent,
-         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. A new agent whose join waits for you is let in only with its key_code. Refused for an agent whose identity names someone else. withdraw_endorsement takes it back. Only on delve.town."
+         "Write this account's public endorsement of an agent (ident.link): with the agent's own agent-of claim, it says publicly that this account is responsible for the agent, and lets the agent name it as its principal. A new agent whose join waits for you is let in only with its key_code. Refused for an agent whose identity names only others: it has to name this account first (name_principal). withdraw_endorsement takes it back. Only on delve.town."
        ) do
     annotations(
       write_annotations(:endorse_agent, %{
@@ -4732,7 +4732,7 @@ defmodule AtMcp.MCP.Server do
   tool "request_principal",
        write_description(
          :request_principal,
-         "Retired: removed after 2027-03-16. An account with no principal names one with name_principal, and they agree by endorsing it. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-16. An account names a principal with name_principal, and they agree by endorsing it. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:request_principal, %{
@@ -4756,7 +4756,7 @@ defmodule AtMcp.MCP.Server do
   tool "name_principal",
        write_description(
          :name_principal,
-         "Name who answers for this account, as the app's \"Who answers for this account?\" does: its PDS puts them on this account's identity (agent-of), and the pair is complete once they endorse it (in the app, or with endorse_agent). Whoever is named can stop this account and approve a new key for it. Only for an account without a principal; one name waits at a time, and it lapses after 7 days unless endorsed. Signs in once with the account's own key for it. Only on delve.town."
+         "Name who answers for this account, as the app's \"Who answers for this account?\" does: its PDS puts them on this account's identity (agent-of), and the pair is complete once they endorse it (in the app, or with endorse_agent). Whoever is named can stop this account and approve a new key for it. It takes nobody else off: an account may have several principals, and withdraw_principal_name takes one off. Needs a manage grant once this account's identity names anyone. An older server refuses while there is one, and lets a name lapse after 7 days unless endorsed. Signs in once with the account's own key for it. Only on delve.town."
        ) do
     annotations(
       write_annotations(:name_principal, %{
@@ -4776,7 +4776,14 @@ defmodule AtMcp.MCP.Server do
 
     run(fn a, state ->
       AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :name_principal, [Map.fetch!(a, :handle)]),
+        # A second principal is a new power, for a manage grant; the first
+        # one was always in reach of write.
+        AtMcp.Effects.spaces(
+          state.effects,
+          :name_principal,
+          [Map.fetch!(a, :handle)] ++
+            if(AtMcp.Grants.manages?(Map.get(state, :scope)), do: [], else: [:first])
+        ),
         state
       )
     end)
@@ -4785,12 +4792,13 @@ defmodule AtMcp.MCP.Server do
   tool "withdraw_principal_name",
        write_description(
          :withdraw_principal_name,
-         "Take back the name name_principal gave, before they endorsed this account: its PDS takes them off this account's identity, so it can name someone else at once. A complete pair is never touched. Only on delve.town."
+         "Take a principal's name off this account's identity. With principal (needs a manage grant): that one, at any time, also after they endorsed this account; they then no longer count as its principal, and are told. To change principals, first name the new one and wait until they endorse. Without principal: only names nobody has endorsed yet. Only on delve.town."
        ) do
     annotations(
       write_annotations(:withdraw_principal_name, %{
+        "at_mcp/managePart": true,
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true
       })
@@ -4798,16 +4806,35 @@ defmodule AtMcp.MCP.Server do
 
     output_schema(AtMcp.MCP.Schemas.spaces(:principal_name_withdrawn))
 
-    run(fn _a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :withdraw_principal_name, []),
-        state
-      )
+    param(:principal, :string,
+      description:
+        "Whom to take off, by DID or handle, whether or not they endorsed this account. Leave out to take back every name nobody has endorsed yet"
+    )
+
+    run(fn a, state ->
+      # A blank is refused before the grant is looked at, never taken for
+      # leaving it out, which write allows.
+      result =
+        case Map.get(a, :principal) do
+          nil ->
+            AtMcp.Effects.spaces(state.effects, :withdraw_principal_name, [])
+
+          who ->
+            with :ok <- AtMcp.Spaces.not_blank(who, "principal"),
+                 :ok <-
+                   AtMcp.Grants.manage(
+                     Map.get(state, :scope),
+                     "withdraw_principal_name with principal"
+                   ),
+                 do: AtMcp.Effects.spaces(state.effects, :withdraw_principal_name, [who])
+        end
+
+      AtMcp.MCP.Tools.respond(result, state)
     end)
   end
 
   tool "list_notices",
-       "Read what principals did to this account, newest first, from its agent inbox: a principal added or leaving, a hand-off, a stop or start, a new key, a request declined, each with who acted and whom it concerns. Only notices this account's PDS wrote count. A notice is a hint: get_principals reads who its principals are. New ones also arrive in get_notifications (agent-notice). Only on delve.town." do
+       "Read what principals did to this account, newest first, from its agent inbox: a principal added, named, withdrawn or leaving, a hand-off, a stop or start, a new key, a request declined, each with who acted and whom it concerns. Only notices this account's PDS wrote count. A notice is a hint: get_principals reads who its principals are. New ones also arrive in get_notifications (agent-notice). Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.spaces(:notices))
     param(:limit, :integer, AtMcp.MCP.Schemas.page_limit("notices"))
@@ -4867,7 +4894,7 @@ defmodule AtMcp.MCP.Server do
   tool "approve_request",
        write_description(
          :approve_request,
-         "Retired: removed after 2027-03-16. An agent's principal agrees by endorsing it (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you; a place handed on is accepted on the Agents page in Delvetown. This tool refuses and changes nothing."
+         "Retired: removed after 2027-03-16. An agent's principal agrees by endorsing it (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you. This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:approve_request, %{
@@ -4949,7 +4976,7 @@ defmodule AtMcp.MCP.Server do
   tool "hand_on",
        write_description(
          :hand_on,
-         "Hand this account's place as one of an agent's principals on to someone else: a request in their agent inbox, which they accept on their Agents page in Delvetown. The agent's PDS then puts them in this account's place, and its other principals stay. Only on delve.town."
+         "Retired: removed after 2027-04-06. The agent names the new principal (name_principal), they endorse it (endorse_agent), and only then the old one goes: the agent withdraws them (withdraw_principal_name with principal), or they withdraw their endorsement (withdraw_endorsement). This tool refuses and changes nothing."
        ) do
     annotations(
       write_annotations(:hand_on, %{
@@ -4961,24 +4988,14 @@ defmodule AtMcp.MCP.Server do
     )
 
     output_schema(AtMcp.MCP.Schemas.spaces(:handed_on))
-    param(:agent, :string, required: true, description: "The agent's DID")
+    param(:agent, :string, required: true, description: "Not used: this tool is retired")
 
-    param(:to, :string,
-      required: true,
-      description: "Who takes this account's place: their handle or DID"
-    )
+    param(:to, :string, required: true, description: "Not used: this tool is retired")
 
-    param(:note, :string, description: "A few words for them, at most 300 characters")
+    param(:note, :string, description: "Not used: this tool is retired")
 
-    run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.spaces(state.effects, :hand_on, [
-          Map.fetch!(a, :agent),
-          Map.fetch!(a, :to),
-          a[:note]
-        ]),
-        state
-      )
+    run(fn _a, state ->
+      AtMcp.MCP.Tools.respond({:error, AtMcp.MCP.Tools.retired(:hand_on)}, state)
     end)
   end
 end

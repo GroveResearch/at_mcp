@@ -64,33 +64,118 @@ defmodule AtMcp.MCP.SharedStdio do
   end
 
   # The service tells this connection when the account's notifications
-  # change; pass that on to the stdio client. A service that offers no such
-  # subscription leaves the tools as they were.
+  # change; pass that on to the stdio client, for as long as it runs. A
+  # stream that ends (the service restarted) is opened again: ExMCP does so
+  # itself while the service can't be reached, and `follow/3` when it gave
+  # up, waiting longer each time. What arrived in between isn't known, so
+  # the client is told once that its notifications changed, and reads them.
+  # A grant the service refuses ends it, said on standard error. A service
+  # that offers no such subscription leaves the tools as they were.
+  #
+  # `opts`: `:first_ms` and `:max_ms`, the waits between tries; `:stuck_ms`,
+  # how long ExMCP's own reopening may take; `:say`, for the tests.
   @doc false
-  def relay_updates(client, server, did) do
-    uri = AtMcp.Wake.uri(did)
+  def relay_updates(client, server, did, opts \\ []) do
+    relay = %{
+      client: client,
+      server: server,
+      uri: AtMcp.Wake.uri(did),
+      first_ms: Keyword.get(opts, :first_ms, 1_000),
+      max_ms: Keyword.get(opts, :max_ms, 30_000),
+      stuck_ms: Keyword.get(opts, :stuck_ms, 60_000),
+      say: Keyword.get(opts, :say, &IO.puts(:stderr, &1))
+    }
 
-    spawn_link(fn ->
-      case ExMCP.Client.listen(client, %{"resourceSubscriptions" => [uri]}) do
-        {:ok, listener} -> relay(listener, server)
-        _ -> :ok
-      end
-    end)
+    spawn_link(fn -> follow(relay, relay.first_ms, false) end)
   end
 
-  defp relay(listener, server) do
-    receive do
-      {:ex_mcp_subscription, ^listener, "notifications/resources/updated", %{"uri" => uri}} ->
-        ExMCP.Server.notify_resource_update(server, uri)
-        relay(listener, server)
+  # `missed?`: whether something may have arrived with nobody listening.
+  defp follow(relay, wait_ms, missed?) do
+    {reason, wait_ms} =
+      case ExMCP.Client.listen(relay.client, %{"resourceSubscriptions" => [relay.uri]}) do
+        {:ok, %{pid: pid}} ->
+          if missed?, do: updated(relay)
+          ref = Process.monitor(pid)
+          since = System.monotonic_time(:millisecond)
+          reason = relay(relay, pid, ref, :infinity)
+          Process.demonitor(ref, [:flush])
+          stop_listening(pid)
+          lasted = System.monotonic_time(:millisecond) - since
+          {reason, if(lasted > relay.max_ms, do: relay.first_ms, else: wait_ms)}
 
-      {:ex_mcp_subscription_closed, ^listener, _reason} ->
+        {:error, reason} ->
+          {reason, wait_ms}
+      end
+
+    case next(reason) do
+      :again ->
+        Process.sleep(wait_ms)
+        follow(relay, min(wait_ms * 2, relay.max_ms), true)
+
+      :stop ->
         :ok
 
-      _other ->
-        relay(listener, server)
+      {:refused, status} ->
+        relay.say.(
+          "AtMcp: the service refused this connection (HTTP #{status}), so its client is no longer told of new notifications. " <>
+            "Its grant was revoked or has expired, or is for another account: at_mcp-accounts connection NAME issues a new one. Then restart the client."
+        )
     end
   end
+
+  # Passes updates on until the subscription is over; answers why. A
+  # reopened subscription keeps its process and has a new reference.
+  defp relay(relay, pid, ref, timeout) do
+    receive do
+      {:ex_mcp_subscription, %{pid: ^pid}, "notifications/resources/updated", _} ->
+        updated(relay)
+        relay(relay, pid, ref, timeout)
+
+      {:ex_mcp_subscription_resync, ^pid, :started} ->
+        relay(relay, pid, ref, relay.stuck_ms)
+
+      {:ex_mcp_subscription_resync, %{pid: ^pid}, {:complete, _}} ->
+        updated(relay)
+        relay(relay, pid, ref, :infinity)
+
+      {:ex_mcp_subscription_resync, ^pid, {:failed, reason}} ->
+        reason
+
+      {:ex_mcp_subscription_closed, %{pid: ^pid}, reason} ->
+        reason
+
+      {:ex_mcp_subscription_closed, ^pid, reason} ->
+        reason
+
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        reason
+
+      _other ->
+        relay(relay, pid, ref, timeout)
+    after
+      timeout -> :stuck
+    end
+  end
+
+  defp updated(relay), do: ExMCP.Server.notify_resource_update(relay.server, relay.uri)
+
+  defp stop_listening(pid) do
+    GenServer.stop(pid, :normal, 1_000)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp next({:error, reason}), do: next(reason)
+
+  defp next({:stream_error, {:http_error, status}}) when status in [401, 403, 409],
+    do: {:refused, status}
+
+  defp next({:client_unavailable, _}), do: :stop
+  defp next(:client_disconnected), do: :stop
+  defp next(%{"code" => -32601}), do: :stop
+  defp next(:subscriptions_require_mcp_2026_07_28), do: :stop
+  defp next(:subscription_requires_streaming_transport), do: :stop
+  defp next(_), do: :again
 
   defp fail do
     IO.puts(
@@ -258,26 +343,77 @@ defmodule AtMcp.MCP.SharedStdio do
       {:ok, result} ->
         {:ok, result, state}
 
-      _ ->
-        {sentence, fields} = AtMcp.MCP.Tools.advice_for(:check_first)
-
-        text =
-          "AtMcp could not confirm the upstream tool outcome. The operation may have completed. " <>
-            sentence
-
-        {:ok,
-         %{
-           isError: true,
-           content: [%{type: "text", text: text}],
-           structuredContent:
-             Map.merge(fields, %{
-               code: "upstream_outcome_unknown",
-               outcome: "unknown",
-               message: text
-             })
-         }, state}
+      other ->
+        {:ok, not_answered(refused(other)), state}
     end
   end
+
+  @new_grant "On the machine at_mcp runs on, at_mcp-accounts connection NAME issues a new one. Then restart this MCP client with it."
+
+  # Refused at the endpoint's door, before any tool ran (`AtMcp.MCP.HTTP`
+  # checks the grant first): nothing was done, whatever the tool.
+  defp not_answered({:refused, code, why}) do
+    text = "Nothing was done: " <> why <> " Trying again won't help. " <> @new_grant
+
+    %{
+      isError: true,
+      content: [%{type: "text", text: "error: " <> text}],
+      structuredContent: %{code: code, message: text, retry: "no"}
+    }
+  end
+
+  defp not_answered(:unknown) do
+    {sentence, fields} = AtMcp.MCP.Tools.advice_for(:check_first)
+
+    text =
+      "AtMcp could not confirm the upstream tool outcome. The operation may have completed. " <>
+        sentence
+
+    %{
+      isError: true,
+      content: [%{type: "text", text: text}],
+      structuredContent:
+        Map.merge(fields, %{
+          code: "upstream_outcome_unknown",
+          outcome: "unknown",
+          message: text
+        })
+    }
+  end
+
+  @refused_grant {:refused, "grant_refused",
+                  "the service refused this connection's grant. It was revoked, has expired, or belongs to another accounts file than the one the service reads."}
+
+  # Only what the endpoint is known to answer before a tool runs. Everything
+  # else, a 5xx or a lost connection included, may have come after it.
+  #
+  # A 401 arrives without its body: ExMCP takes it for an invitation to sign
+  # in with OAuth, which this endpoint doesn't have, and reports that failure.
+  # It reports a 403 with a `WWW-Authenticate: Bearer` header the same way. The
+  # endpoint sends none: one sent after a tool ran would make "Nothing was
+  # done" wrong here.
+  defp refused({:error, error}), do: refused(error)
+  defp refused(%{reason: reason}), do: refused(reason)
+  defp refused({:oauth_failed, _}), do: @refused_grant
+  defp refused({:unauthorized, 401, _body, _header}), do: @refused_grant
+
+  defp refused({:http_error, status, body}) when status in [409, 429] and is_binary(body) do
+    case {status, Jason.decode(body)} do
+      # Too many refused grants from this address: a good one is still served,
+      # so this one was refused too.
+      {429, {:ok, %{"error" => "too_many_failed_grants"}}} ->
+        @refused_grant
+
+      {409, {:ok, %{"error" => "account_identity_mismatch" = code}}} ->
+        {:refused, code,
+         "this connection's grant is for another account than the one it was set up for."}
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp refused(_), do: :unknown
 
   # One loopback HTTP round trip on top of the endpoint's own limit.
   @relay_margin_ms 5_000

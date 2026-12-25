@@ -12,6 +12,10 @@ defmodule AtMcp.MCP.Tools do
   """
   import AtMcp.Reading.Text
 
+  # How an agent changes who answers for it, in an order that never leaves it
+  # with nobody.
+  @change_principal "(1) the agent names the new person (name_principal); (2) they accept, by endorsing it (endorse_agent, or in the app); (3) only then the old principal goes: the agent takes them off its identity (withdraw_principal_name with principal), or they end it themselves (withdraw_endorsement). In another order the agent has nobody in between who can stop it or approve a key for it. A stopped or paused agent can't name anyone, so start it first; but if its key leaked, start it only once a new key is approved, since starting it makes the leaked key work again."
+
   @doc "The refusal a retired tool answers, naming what replaced it."
   def retired(:create_agent),
     do:
@@ -44,25 +48,33 @@ defmodule AtMcp.MCP.Tools do
   def retired(:offer_agent_handoff),
     do:
       retired_said(
-        "offer_agent_handoff is retired (removed after 2027-03-04): nothing was offered. Hand your own place as one of an agent's principals on with hand_on; its other principals stay."
+        "offer_agent_handoff is retired (removed after 2027-03-04): nothing was offered. To have someone else take over: " <>
+          @change_principal
       )
 
   def retired(:get_agent_handoff_offers),
     do:
       retired_said(
-        "get_agent_handoff_offers is retired (removed after 2027-03-04): nothing was read. A place handed on to this account is accepted on its Agents page in Delvetown."
+        "get_agent_handoff_offers is retired (removed after 2027-03-04): nothing was read. Nobody's place is offered any more: an agent that wants you as its principal names you (name_principal), get_my_agents lists it under naming_me, and you accept with endorse_agent."
       )
 
   def retired(:accept_agent_handoff),
     do:
       retired_said(
-        "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. A place handed on to this account (hand_on) is accepted on its Agents page in Delvetown."
+        "accept_agent_handoff is retired (removed after 2027-03-04): nothing changed. To take over an agent, it names you (name_principal), and you accept with endorse_agent."
+      )
+
+  def retired(:hand_on),
+    do:
+      retired_said(
+        "hand_on is retired (removed after 2027-04-06): nothing was sent or changed. To have someone else take over from you: " <>
+          @change_principal
       )
 
   def retired(:request_principal),
     do:
       retired_said(
-        "request_principal is retired (removed after 2027-03-16): nothing was sent. An account with no principal names one with name_principal, and they agree by endorsing it (in the app, or with endorse_agent)."
+        "request_principal is retired (removed after 2027-03-16): nothing was sent. An account names a principal with name_principal, and they agree by endorsing it (in the app, or with endorse_agent)."
       )
 
   def retired(:make_code),
@@ -86,7 +98,7 @@ defmodule AtMcp.MCP.Tools do
   def retired(:approve_request),
     do:
       retired_said(
-        "approve_request is retired (removed after 2027-03-16): nothing changed. An agent that names you is let in by your endorsement (endorse_agent); a new key an agent presents is approved with approve_key and the key code its operator gives you; a place handed on to you is accepted on your Agents page in Delvetown."
+        "approve_request is retired (removed after 2027-03-16): nothing changed. An agent that names you is let in by your endorsement (endorse_agent), and a new key an agent presents is approved with approve_key and the key code its operator gives you."
       )
 
   def retired(:decline_request),
@@ -1043,7 +1055,12 @@ defmodule AtMcp.MCP.Tools do
     # refusals at the account's PDS).
     name_pending:
       ~L"Trying again will not help until the earlier name lapses or is taken back (withdraw_principal_name).",
-    nothing_pending: ~L"Trying again will not help: no name is waiting to be taken back.",
+    nothing_pending:
+      ~L"Trying again will not help: no name is waiting to be taken back, or this account doesn't name that principal.",
+    too_many_principals:
+      ~L"Trying again will not help until this account takes someone off its identity (withdraw_principal_name).",
+    withdraw_one_not_served:
+      ~L"Trying again will not help until the account's PDS says that it can do this.",
     principal_cycle: ~L"Trying again will not help: that would make a loop of principals.",
     chain_too_deep:
       ~L"Trying again will not help: that chain of principals is as long as it may be.",
@@ -1080,9 +1097,8 @@ defmodule AtMcp.MCP.Tools do
     agent_signup_disabled: ~L"Trying again later may help; the PDS has it switched off for now.",
     root_credential_required:
       ~L"Trying again will not help until its operator signs it in with its main password or its login key.",
-    not_your_agent:
-      ~L"Trying again will not help: only one of the agent's principals hands its place on.",
     tool_retired: ~L"Trying again will not help: use the tools the message names.",
+    out_of_scope: ~L"Trying again will not help with this grant: tell the person who runs you.",
     # A principal hosted outside the town: its own server won't issue the
     # token the town PDS needs, or the town PDS didn't take it.
     host_refused_service_auth:
@@ -1097,7 +1113,8 @@ defmodule AtMcp.MCP.Tools do
     not_up_chain:
       ~L"Trying again will not help: only a principal up the agent's chain, by live pairs, can do this.",
     agent_not_hosted: ~L"Trying again will not help: the agent's PDS has no such account.",
-    has_agents: ~L"Trying again will not help until the agents it runs are deleted or handed on.",
+    has_agents:
+      ~L"Trying again will not help until the agents it runs are deleted or have another principal.",
     delete_needs_app:
       ~L"Trying again will not help: delete it in the app, or sign this account in with a login key.",
     not_an_agent_account:
@@ -1105,7 +1122,7 @@ defmodule AtMcp.MCP.Tools do
     start_not_principal:
       ~L"Trying again will not help: only someone up the agent's chain, or above whoever stopped it, can start it.",
     start_peer_stop:
-      ~L"Trying again will not help while that stop stands: a peer can't lift another principal's stop. Ask whoever placed it, someone above them, or Grove.",
+      ~L"Trying again will not help unless whoever placed that stop has withdrawn their endorsement: only then can a peer lift it (if their server doesn't answer, try again later). Ask them, someone above them, or Grove.",
     start_stop_above:
       ~L"Trying again will not help while that stop stands: someone above this account holds it, and only they, someone above them, or Grove lift it.",
     start_operator_stop: ~L"Trying again will not help: only Grove starts it again.",
