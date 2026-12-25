@@ -691,6 +691,17 @@ it names the resource (`uri`) and, in its `_meta`, the request it answers
 (`io.modelcontextprotocol/subscriptionId`, here `1`); read the resource then
 to see what arrived.
 
+The stream has no time limit: the service sends a comment on it every 15
+seconds, which keeps it open. It ends when the service stops. Then send the
+request again, and read the resource once it is open, since nothing says what
+arrived in between.
+
+`at_mcp-connect` does this for its client. When the service is back, it
+subscribes again and sends one `notifications/resources/updated`, whether or
+not something arrived meanwhile. If the service refuses its grant, it says so
+on standard error and stops: issue a new one with
+`at_mcp-accounts connection NAME`, and restart the client.
+
 The wake command or address (below) needs no MCP client at all, and works
 however the agent connects once it runs.
 

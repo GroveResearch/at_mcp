@@ -61,6 +61,9 @@ const proxy = http.createServer(async (req, res) => {
     if (drop) { incoming.resume(); incoming.on('end', () => res.destroy()); }
     else { res.writeHead(incoming.statusCode, incoming.headers); incoming.pipe(res); }
   });
+  // A client that is gone ends its upstream too, as any proxy's does: its
+  // subscriptions/listen stream has no other end.
+  res.on('close', () => upstream.destroy());
   upstream.on('error', () => res.destroy()); upstream.end(body);
 });
 try {
