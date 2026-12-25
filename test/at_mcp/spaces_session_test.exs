@@ -60,6 +60,34 @@ defmodule AtMcp.SpacesSessionTest do
       # longer matches, where a test says so.
       own_endorsement =
         cond do
+          # The agents this account endorsed, as its repository lists them:
+          # pages of DIDs, or :down.
+          String.contains?(url, "com.atproto.repo.listRecords") and
+              String.contains?(url, "link.ident.endorsement") ->
+            at = URI.decode_query(URI.parse(url).query || "")["cursor"] || "0"
+
+            case Application.get_env(:at_mcp, :spaces_session_test_endorsed, [[]]) do
+              :down ->
+                {503, %{error: "InternalServerError", message: "down"}}
+
+              pages ->
+                n = String.to_integer(at)
+
+                records =
+                  for agent <- Enum.at(pages, n) do
+                    %{
+                      uri:
+                        "at://did:plc:oauthagentxxxxxxxxxxxxxx/link.ident.endorsement/#{agent}",
+                      cid: "bafyendorsed",
+                      value: %{"$type" => "link.ident.endorsement", agent: agent}
+                    }
+                  end
+
+                page = %{records: records}
+                more = if n + 1 < length(pages), do: %{cursor: "#{n + 1}"}, else: %{}
+                {200, Map.merge(page, more)}
+            end
+
           String.contains?(url, "com.atproto.repo.getRecord") and
               String.contains?(url, "link.ident.endorsement") ->
             rkey = URI.decode_query(URI.parse(url).query || "")["rkey"]
@@ -11123,6 +11151,8 @@ defmodule AtMcp.SpacesSessionTest do
                stands.([%{stopper: peer, at: "2026-12-07T06:00:00.000Z"}])
 
       assert m =~ "a peer's stop stands"
+      # Not never: a peer lifts it once whoever placed it has left.
+      assert m =~ "only once that principal has withdrawn their endorsement. Ask them, or Grove"
       assert m =~ "#{peer} since 2026-12-07T06:00:00.000Z"
       assert [%{stopper: ^peer, kind: "principal"}] = f.said["stoppedBy"]
 
@@ -11146,8 +11176,13 @@ defmodule AtMcp.SpacesSessionTest do
       # Said to the client under its own code, with the stops as fields.
       {:error, refusal} = stands.([%{stopper: peer, at: "2026-12-07T06:00:00.000Z"}])
 
-      assert {:ok, %{structuredContent: %{code: "start_peer_stop", stopped_by: [stop]}}, :state} =
-               AtMcp.MCP.Tools.respond({:error, refusal}, :state)
+      assert {:ok,
+              %{
+                content: [%{text: said} | _],
+                structuredContent: %{code: "start_peer_stop", stopped_by: [stop]}
+              }, :state} = AtMcp.MCP.Tools.respond({:error, refusal}, :state)
+
+      assert said =~ "unless whoever placed that stop has withdrawn their endorsement"
 
       assert stop["stopper"] == peer
 
@@ -11650,6 +11685,10 @@ defmodule AtMcp.SpacesSessionTest do
       # A principal is optional: naming one stops nothing.
       assert named.message =~ "it may act as before"
       refute named.message =~ "can't act"
+      # It takes nobody off; an older server's name lapses, and that is said.
+      assert named.message =~ "took nobody else off its identity"
+      assert named.message =~ "up to about half a minute until get_my_agents shows"
+      assert named.message =~ "The name lapses at 2026-12-23T00:00:00.000Z"
 
       assert_received {:agent_route, :name_principal,
                        %{"principal" => ^mira, "currentKeyProof" => proof}, "DPoP"}
@@ -11708,6 +11747,289 @@ defmodule AtMcp.SpacesSessionTest do
                ])
 
       assert 3 == Enum.count(calls(ctx.log), &(&1["method"] == "oauth.loginOnce"))
+    end
+
+    # Security review, 2026-12-24, through the tool itself: what narrows the
+    # withdrawal is never lost on the way in, and a write grant reaches only
+    # what it always did.
+    test "through the tool: a blank or misnamed principal withdraws nobody, and the new powers need a manage grant",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      me = "did:plc:oauthagentxxxxxxxxxxxxxx"
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      other = "did:plc:otherxxxxxxxxxxxxxxxxxxx"
+
+      Application.put_env(:at_mcp, :spaces_session_test_town_delve, %{
+        "agentModel" => true,
+        "agentPolicy" => %{"withdrawAnyPrincipal" => true}
+      })
+
+      Application.put_env(:at_mcp, :plc_url, ctx.fake_service <> "/plc")
+
+      on_exit(fn ->
+        Application.delete_env(:at_mcp, :plc_url)
+        Application.delete_env(:at_mcp, :spaces_session_test_agent_of)
+      end)
+
+      # Over the HTTP endpoint with a real grant; with no scope, as stdio.
+      id = "principals_by_grant_#{System.unique_integer([:positive])}"
+      {:ok, _} = Registry.register(AtMcp.Identity.Registry, id, %{effects: ctx.effects})
+
+      headers =
+        for scope <- [:write, :manage],
+            into: %{},
+            do: {scope, AtMcp.Test.Grant.session!(AtMcp.Test.Grant.token(id, scope))}
+
+      call = fn
+        nil, tool, arguments ->
+          {:ok, result, _} =
+            AtMcp.MCP.Server.handle_call_tool(tool, arguments, %{
+              effects: ctx.effects,
+              scope: nil,
+              tools: "full"
+            })
+
+          {result[:isError] == true, result.structuredContent}
+
+        scope, tool, arguments ->
+          %{status: 200, body: %{"result" => result}} =
+            Req.post!(AtMcp.Test.Grant.url(),
+              headers: headers[scope],
+              json: %{
+                jsonrpc: "2.0",
+                id: System.unique_integer([:positive]),
+                method: "tools/call",
+                params: %{name: tool, arguments: arguments}
+              },
+              retry: false
+            )
+
+          said = result["structuredContent"]
+
+          {result["isError"] == true,
+           %{code: said["code"], retry: said["retry"], message: said["message"]}}
+      end
+
+      for scope <- [nil, :manage, :write],
+          arguments <- [
+            %{"principal" => ""},
+            %{"principal" => " \n"},
+            %{"handle" => "mira.test"},
+            %{"handle" => ""},
+            %{"principal" => mira, "handle" => "mira.test"},
+            %{"principals" => [mira]},
+            %{"Principal" => mira},
+            %{"handle" => "mira.test", "format" => "json"},
+            %{"Format" => "json"}
+          ] do
+        assert {true, said} = call.(scope, "withdraw_principal_name", arguments),
+               inspect({scope, arguments})
+
+        assert said.code in ["invalid_arguments", "invalid_argument"], inspect(said)
+      end
+
+      refute_received {:agent_route, :withdraw_principal_name, _, _}
+
+      # Left out, or null, which is how clients leave it out: as before.
+      for scope <- [:write, :manage], arguments <- [%{}, %{"principal" => nil}] do
+        assert {false, _} = call.(scope, "withdraw_principal_name", arguments)
+        assert_received {:agent_route, :withdraw_principal_name, sent, _}
+        refute Map.has_key?(sent, "principal")
+      end
+
+      # `format`, which some clients add to every call, is no misnamed
+      # principal: the call goes through, and says it was ignored, as every
+      # other write does. So does MCP's own `_meta`.
+      for scope <- [nil, :manage] do
+        assert {:ok, result, _} =
+                 AtMcp.MCP.Server.handle_call_tool(
+                   "withdraw_principal_name",
+                   %{"principal" => mira, "format" => "json", "_meta" => %{"x" => 1}},
+                   %{effects: ctx.effects, scope: scope, tools: "full"}
+                 )
+
+        refute result[:isError]
+        assert result.structuredContent["ignored"] == ["format"]
+        assert_received {:agent_route, :withdraw_principal_name, %{"principal" => ^mira}, _}
+      end
+
+      for scope <- [:write, :manage] do
+        assert {false, _} = call.(scope, "withdraw_principal_name", %{"format" => "json"})
+        assert_received {:agent_route, :withdraw_principal_name, sent, _}
+        refute Map.has_key?(sent, "principal")
+      end
+
+      # One by name: manage only (stdio has no grant to bound it).
+      assert {true, %{code: "out_of_scope", retry: "no", message: m}} =
+               call.(:write, "withdraw_principal_name", %{"principal" => mira})
+
+      assert m =~ "Nothing was sent"
+      assert m =~ "needs a manage grant, and this connection's grant is write"
+      # These tools are in the full set only, so the new grant needs it too.
+      assert m =~ "at_mcp-accounts connection NAME --scope manage --tools full"
+      refute_received {:agent_route, :withdraw_principal_name, _, _}
+
+      for scope <- [nil, :manage] do
+        assert {false, _} = call.(scope, "withdraw_principal_name", %{"principal" => mira})
+        assert_received {:agent_route, :withdraw_principal_name, %{"principal" => ^mira}, _}
+      end
+
+      # Naming the first one is in reach of write; one beside another isn't.
+      name = &call.(&1, "name_principal", %{"handle" => mira})
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{me => []})
+      assert {false, _} = name.(:write)
+      assert_received {:agent_route, :name_principal, %{"principal" => ^mira}, _}
+
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{me => [other]})
+      assert {true, %{code: "out_of_scope", message: m}} = name.(:write)
+      assert m =~ "--scope manage"
+      assert m =~ "withdraw_principal_name without principal, then name_principal"
+      refute_received {:agent_route, :name_principal, _, _}
+
+      # Any entry counts, a malformed one too.
+      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{me => ["nobody at all"]})
+      assert {true, %{code: "out_of_scope"}} = name.(:write)
+      refute_received {:agent_route, :name_principal, _, _}
+      assert {false, _} = name.(:manage)
+      assert_received {:agent_route, :name_principal, %{"principal" => ^mira}, _}
+
+      # Its identity unread: not taken for one that names nobody.
+      Application.put_env(:at_mcp, :plc_url, "http://127.0.0.1:1")
+      assert {true, %{message: m}} = name.(:write)
+      assert m =~ "couldn't be read now" and m =~ "Try again"
+      refute m =~ "may have completed"
+      refute_received {:agent_route, :name_principal, _, _}
+      assert {false, _} = name.(:manage)
+    end
+
+    # A server without the rule doesn't know `principal`, and would withdraw
+    # whichever name waits: it is sent only where the PDS shows the rule.
+    test "withdraw_principal_name with principal withdraws that one, and is sent only to a PDS that has the rule",
+         ctx do
+      ctx.write_accounts.(nil)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+      withdraw = &AtMcp.Effects.spaces(ctx.effects, :withdraw_principal_name, &1)
+
+      on_exit(fn ->
+        for k <- [
+              :spaces_session_test_name_principal,
+              :spaces_session_test_withdraw_principal_name,
+              :spaces_session_test_describe_fails
+            ],
+            do: Application.delete_env(:at_mcp, k)
+      end)
+
+      town = fn policy ->
+        Application.put_env(
+          :at_mcp,
+          :spaces_session_test_town_delve,
+          Map.merge(
+            %{"agentModel" => true, "agentFeatures" => %{"managedSpace" => true}},
+            policy
+          )
+        )
+      end
+
+      # A PDS that doesn't say it can, and ones that say anything but true.
+      for policy <- [
+            %{"agentPolicy" => %{"maxPrincipals" => 9, "maxChainDepth" => 8}},
+            %{"agentPolicy" => %{"withdrawAnyPrincipal" => false}},
+            %{"agentPolicy" => %{"withdrawAnyPrincipal" => "true"}},
+            %{"agentPolicy" => %{"withdrawAnyPrincipal" => 1}},
+            %{}
+          ] do
+        town.(policy)
+
+        assert {:error,
+                %AtMcp.Effects.Failure{
+                  kind: :refused,
+                  detail: :withdraw_one_not_served,
+                  message: older
+                }} = withdraw.([mira])
+
+        assert older =~ "Nothing was sent"
+        assert older =~ "doesn't say that it can take one principal off by name"
+        assert older =~ "withdraw_endorsement"
+      end
+
+      # Unread: not known, and nothing sent either.
+      Application.put_env(:at_mcp, :spaces_session_test_describe_fails, true)
+
+      assert {:error,
+              %AtMcp.Effects.Failure{
+                kind: :indeterminate,
+                detail: :pds_rules_unread,
+                message: unread
+              }} = withdraw.([mira])
+
+      assert unread =~ "Trying again is safe"
+
+      # Without principal nothing is asked first: as before on any server.
+      assert {:ok, %{withdrawn: [^mira]}} = withdraw.([])
+      Application.delete_env(:at_mcp, :spaces_session_test_describe_fails)
+      assert_received {:agent_route, :withdraw_principal_name, sent, "DPoP"}
+      refute Map.has_key?(sent, "principal")
+      refute_received {:agent_route, :withdraw_principal_name, _, _}
+
+      # Refused here: itself, and a name given empty is never left out.
+      town.(%{"agentPolicy" => %{"withdrawAnyPrincipal" => true}})
+
+      for bad <- ["did:plc:oauthagentxxxxxxxxxxxxxx", ""] do
+        assert {:error, %AtMcp.Effects.Failure{}} = withdraw.([bad])
+      end
+
+      refute_received {:agent_route, :withdraw_principal_name, _, _}
+
+      # The new rule: that one, and what the server said it took off.
+      assert {:ok, %{withdrawn: [^mira], message: said}} = withdraw.([mira])
+
+      assert_received {:agent_route, :withdraw_principal_name,
+                       %{"principal" => ^mira, "currentKeyProof" => _}, "DPoP"}
+
+      assert said =~ mira and said =~ "no longer its principal"
+      assert said =~ "get_principals says who is left"
+
+      # An account that isn't named: the PDS's refusal, nothing changed.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_withdraw_principal_name,
+        {400, %{error: "NothingPending", message: "This account doesn’t name that principal"}}
+      )
+
+      assert {:error,
+              %AtMcp.Effects.Failure{kind: :refused, detail: :nothing_pending, message: m}} =
+               withdraw.([mira])
+
+      assert m =~ "Nothing changed: the PDS refused withdrawPrincipalName"
+
+      # A name there doesn't lapse, and too many names say what to do.
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_name_principal,
+        {200, %{did: "did:plc:oauthagentxxxxxxxxxxxxxx", principal: mira, endorsed: false}}
+      )
+
+      assert {:ok, %{lapses_at: nil, message: named}} =
+               AtMcp.Effects.spaces(ctx.effects, :name_principal, [mira])
+
+      refute named =~ "lapse"
+      assert named =~ "withdraw_principal_name with principal"
+
+      Application.put_env(
+        :at_mcp,
+        :spaces_session_test_name_principal,
+        {400, %{error: "TooManyPrincipals", message: "This account names 9 people already"}}
+      )
+
+      assert {:error, %AtMcp.Effects.Failure{detail: :too_many_principals} = full} =
+               AtMcp.Effects.spaces(ctx.effects, :name_principal, [mira])
+
+      assert {:ok, %{structuredContent: answer}, :state} =
+               AtMcp.MCP.Tools.respond({:error, full}, :state)
+
+      assert inspect(answer) =~ "withdraw_principal_name"
     end
 
     defp receive_requests_with_auth(acc \\ []) do
@@ -13238,15 +13560,26 @@ defmodule AtMcp.SpacesSessionTest do
       assert {:error, %AtMcp.Effects.Failure{detail: :confirm_needed, message: m}} =
                withdraw.([agent, false])
 
-      assert m =~ "last principal" and m =~ "nobody can stop it through at_mcp"
+      assert m =~ "last principal" and m =~ "once this account can't stop it any more, nobody can"
+
+      assert m =~
+               "can usually still stop #{agent} and end its sessions for up to an hour afterwards"
+
+      refute m =~ "no longer counts"
       assert m =~ "confirm: true"
       refute_received {:record_deleted, _}
 
       # With confirm: deleted as it was read, and said plainly.
       assert {:ok, r} = withdraw.([agent, true])
       assert r.withdrawn == true and r.pair_ended == true and r.other_principals == []
-      assert r.next =~ "no longer counts this account as its principal"
-      assert r.next =~ "it now has no principal"
+      # The agent's server still takes a stop from it for a while: never said
+      # as over, nor the hour as certain, and with what prevents it.
+      refute r.next =~ "no longer counts"
+      assert r.next =~ "the pair with #{agent} has ended"
+      assert r.next =~ "can usually still stop #{agent} and end its sessions for up to an hour"
+      assert r.next =~ "in rare cases longer"
+      assert r.next =~ "(withdraw_principal_name with principal) before it is stopped"
+      assert r.next =~ "nobody can approve a new key for it now"
 
       assert_received {:record_deleted,
                        %{
@@ -13266,6 +13599,9 @@ defmodule AtMcp.SpacesSessionTest do
       assert m =~ "Its other principals stay (#{other})"
       assert {:ok, %{other_principals: [^other], next: next}} = withdraw.([agent, true])
       assert next =~ "Its other principals stay"
+      assert next =~ "can usually still stop #{agent}" and next =~ "in rare cases longer"
+      # An endorsement alone doesn't bring a principal who left back.
+      assert next =~ "have it name this account again (name_principal), then endorse it"
 
       # An identity that doesn't name this account: no pair ends, no confirm.
       Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => []})
@@ -13287,7 +13623,14 @@ defmodule AtMcp.SpacesSessionTest do
       Application.put_env(:at_mcp, :spaces_session_test_agent_of_at_delete, %{agent => [me]})
       assert {:ok, %{withdrawn: true, next: next}} = withdraw.([agent, false])
       assert next =~ "its PDS let it in meanwhile" and next =~ "it can act"
-      assert next =~ "endorse_agent again, then stop_agent"
+      refute next =~ "you can't stop it"
+      assert next =~ "call stop_agent now: this account can usually still stop it"
+      assert next =~ "If that stop is refused, call endorse_agent again, then stop_agent"
+      # That endorsement may not count at once: said, with who can still act.
+      assert next =~
+               "If that is refused too, your endorsement doesn't count until the agent names"
+
+      assert next =~ "Grove can still take the agent down"
 
       # Active, and naming nobody: it wasn't let in on this account's word.
       Application.put_env(:at_mcp, :spaces_session_test_agent_of_at_delete, %{agent => []})
@@ -14606,67 +14949,6 @@ defmodule AtMcp.SpacesSessionTest do
       refute_received {:agent_route, :replace_key, _}
     end
 
-    @mira "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
-    @mira_inbox "at:space/did:plc:miraxxxxxxxxxxxxxxxxxxxx/town.delve.agent.inbox/self"
-
-    defp request_puts(log),
-      do:
-        for(
-          %{"method" => "space.records.put", "params" => p} <- calls(log),
-          p["collection"] == "town.delve.agent.request",
-          do: p
-        )
-
-    test "hand_on writes a handOn naming the newcomer as candidate, only from a principal by a live pair",
-         ctx do
-      agent = @newcomer
-      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me]})
-      write_fixture(ctx, %{verify: %{@me => %{found: true, record: %{agent: agent}}}})
-
-      assert {:ok, handed} =
-               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, "over to you"])
-
-      assert handed.kind == "handOn" and handed.to == @mira
-      assert handed.next =~ "withdraw_endorsement takes it back"
-
-      [put] = request_puts(ctx.log)
-      assert put["space"] == @mira_inbox and put["rkey"] == agent
-
-      assert %{
-               "kind" => "handOn",
-               "agent" => ^agent,
-               "candidate" => @mira,
-               "note" => "over to you"
-             } = put["record"]
-
-      # Its endorsement not confirmed: not a principal by a live pair.
-      write_fixture(ctx, %{verify: %{@me => %{found: false}}})
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_your_agent}} =
-               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, nil])
-
-      # Its identity doesn't name this account.
-      write_fixture(ctx, %{verify: %{@me => %{found: true, record: %{agent: agent}}}})
-
-      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{
-        agent => ["did:plc:otherxxxxxxxxxxxxxxxxxxx"]
-      })
-
-      assert {:error, %AtMcp.Effects.Failure{detail: :not_your_agent}} =
-               AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, @mira, nil])
-
-      # To a principal already, to itself, or to the agent: refused.
-      Application.put_env(:at_mcp, :spaces_session_test_agent_of, %{agent => [@me, @mira]})
-
-      for to <- [@mira, @me, agent] do
-        assert {:error, %AtMcp.Effects.Failure{detail: :invalid_argument}} =
-                 AtMcp.Effects.spaces(ctx.effects, :hand_on, [agent, to, nil]),
-               to
-      end
-
-      assert length(request_puts(ctx.log)) == 1
-    end
-
     test "list_notices keeps only notices this account's own repo wrote about it", ctx do
       notice = fn repo, agent, action ->
         inbox_record(repo, "notice", "3knotice" <> action, %{
@@ -14759,6 +15041,144 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "1 about other agents left out."
       assert text =~ "can be missing from its list of agents"
       refute text =~ "list_notices again"
+    end
+
+    # The one withdrawn is off the agent's identity, so the agent is off its
+    # list of agents: the notice counts by this account's own endorsement,
+    # which a stranger's notice about itself lacks.
+    test "a withdrawn principal is told, and only by an agent it endorsed", ctx do
+      me = @me
+      gone = "did:plc:otheragentxxxxxxxxxxxxxx"
+      stranger = "did:plc:strangerxxxxxxxxxxxxxxxx"
+      listed = "did:plc:newagentxxxxxxxxxxxxxxxx"
+      mira = "did:plc:miraxxxxxxxxxxxxxxxxxxxx"
+
+      notice = fn writer, rkey, action, actor, subject, at ->
+        inbox_record(writer, "notice", rkey, %{
+          "action" => action,
+          "agent" => writer,
+          "actor" => actor,
+          "subject" => subject,
+          "createdAt" => "2027-01-07T0#{at}:00:00.000Z"
+        })
+      end
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_endorsed) end)
+
+      # The endorsement is on the second page of this account's own.
+      write = fn endorsed ->
+        Application.put_env(:at_mcp, :spaces_session_test_endorsed, [[listed], [endorsed]])
+
+        write_fixture(ctx, %{
+          all: %{
+            @my_inbox => [
+              notice.(listed, "3knamed", "principalNamed", listed, mira, 1),
+              notice.(listed, "3kother", "principalWithdrawn", listed, mira, 2),
+              notice.(gone, "3kme", "principalWithdrawn", gone, me, 3),
+              # Not about this account, not by the agent, or not a withdrawal.
+              notice.(gone, "3knotme", "principalWithdrawn", gone, mira, 4),
+              notice.(gone, "3knotit", "principalWithdrawn", mira, me, 5),
+              notice.(gone, "3kstop", "stopped", gone, me, 6)
+            ]
+          }
+        })
+      end
+
+      write.(gone)
+
+      assert {:ok, %{notices: notices}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
+
+      assert [
+               {"principalWithdrawn", ^gone},
+               {"principalWithdrawn", ^listed},
+               {"principalNamed", _}
+             ] =
+               Enum.map(notices, &{&1.action, &1.agent})
+
+      text =
+        AtMcp.Reading.agent_notices(
+          Jason.decode!(Jason.encode!(%{notices: notices, notices_unchecked: 0}))
+        )
+
+      assert text =~ ~r/ withdrew this account as one of its principals, /
+      assert text =~ ~r/ withdrew \S*mira\S* as one of its principals, /
+
+      assert text =~
+               ~r/ named \S*mira\S* as one of its principals, which they are once they endorse it, /
+
+      # Without this account's endorsement of it, it may be anyone's word.
+      write.(stranger)
+
+      assert {:ok, %{notices: notices}} =
+               AtMcp.Effects.spaces(ctx.effects, :list_notices, [20])
+
+      refute Enum.any?(notices, &(&1.agent == gone))
+      assert length(notices) == 2
+    end
+
+    # Security review, 2026-12-24: a writer sets its notice's date, so 60
+    # strangers' dated 2099 must not hide the one real notice.
+    test "strangers' notices, however many and however dated, don't hide a withdrawal", ctx do
+      gone = "did:plc:otheragentxxxxxxxxxxxxxx"
+
+      on_exit(fn -> Application.delete_env(:at_mcp, :spaces_session_test_endorsed) end)
+
+      withdrew = fn agent, at ->
+        inbox_record(agent, "notice", "3k", %{
+          "action" => "principalWithdrawn",
+          "agent" => agent,
+          "actor" => agent,
+          "subject" => @me,
+          "createdAt" => at
+        })
+      end
+
+      strangers =
+        for n <- 1..60 do
+          id = n |> Integer.to_string() |> String.pad_leading(2, "0")
+          id = String.replace(id, ~r/[0189]/, &<<String.to_integer(&1) + ?a>>)
+          withdrew.("did:plc:stranger#{id}xxxxxxxxxxxxxx", "2099-01-01T00:00:00.000Z")
+        end
+
+      write_fixture(ctx, %{
+        all: %{@my_inbox => strangers ++ [withdrew.(gone, "2027-01-07T00:00:00.000Z")]}
+      })
+
+      list = fn -> AtMcp.Effects.spaces(ctx.effects, :list_notices, [20]) end
+
+      Application.put_env(:at_mcp, :spaces_session_test_endorsed, [[gone]])
+      assert {:ok, %{notices: [only], notices_unchecked: 0}} = list.()
+      assert only.agent == gone
+
+      # The read of the inbox is told whom to read before strangers.
+      assert [%{"first" => [^gone]} | _] =
+               for(
+                 %{"method" => "space.all", "params" => %{"space" => @my_inbox} = p} <-
+                   Enum.reverse(calls(ctx.log)),
+                 do: p
+               )
+
+      # One of those that couldn't be read is counted, a stranger isn't.
+      write_fixture(ctx, %{
+        all_gaps: %{
+          @my_inbox => %{
+            skipped: [
+              %{repo: gone, error: "x"},
+              %{repo: "did:plc:strangeraaxxxxxxxxxxxxxx", error: "x"}
+            ],
+            firstUnread: 2
+          }
+        }
+      })
+
+      assert {:ok, %{notices_unchecked: 3}} = list.()
+      write_fixture(ctx, %{all_gaps: %{}})
+
+      # Its endorsements unreadable: nothing is believed, and nothing dropped
+      # without a word.
+      Application.put_env(:at_mcp, :spaces_session_test_endorsed, :down)
+      assert {:ok, %{notices: [], notices_unchecked: 61}} = list.()
     end
   end
 

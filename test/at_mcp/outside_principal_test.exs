@@ -378,7 +378,8 @@ defmodule AtMcp.OutsidePrincipalTest do
 
     for call <- [
           fn -> Spaces.name_principal(s.session, @agent) end,
-          fn -> Spaces.withdraw_principal_name(s.session) end
+          fn -> Spaces.withdraw_principal_name(s.session) end,
+          fn -> Spaces.withdraw_principal_name(s.session, @agent) end
         ] do
       assert {:error, %Failure{kind: :refused, detail: :naming_not_served} = f} = call.()
       assert f.message =~ "Nothing was sent"

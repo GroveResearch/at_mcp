@@ -926,9 +926,6 @@ defmodule AtMcp.AccountSetup do
       who = principal || "whoever made the invite"
       waits_for = if(joined.status != "active", do: who)
       finished = finish_setup(saved, opts, dependencies, waits_for)
-      # Refused for its name: `applied_note` says that, and the message here
-      # stays setup's own, with the key code its principal needs.
-      finished = if(used_name?(finished), do: Map.delete(finished, :message), else: finished)
 
       %{
         account: public(saved),
@@ -1188,7 +1185,7 @@ defmodule AtMcp.AccountSetup do
                    reload_message()
                end
            }
-           |> Map.merge(applied_result(applied) |> Map.drop(if(steps, do: [:message], else: [])))
+           |> Map.merge(applied_result(applied))
            |> Map.merge(if(steps, do: %{left: steps}, else: %{}))}
         end
       else
@@ -2327,6 +2324,8 @@ defmodule AtMcp.AccountSetup do
       status: "disconnected"
     }
 
+  # The row's own words go in `applied_note` only: `message` is setup's, with
+  # what the agent's principal needs (its key code, what they do and by when).
   defp applied_result({:error, {:not_started, row}}),
     do:
       %{
@@ -2336,11 +2335,7 @@ defmodule AtMcp.AccountSetup do
             (row["message"] || row["status"] || "unavailable"),
         status: row["status"]
       }
-      |> Map.merge(
-        row
-        |> Map.take(["reason", "message"])
-        |> Map.new(fn {k, v} -> {String.to_atom(k), v} end)
-      )
+      |> Map.merge(if(row["reason"], do: %{reason: row["reason"]}, else: %{}))
 
   defp applied_result({:error, {:other_file, _response}}),
     do: %{

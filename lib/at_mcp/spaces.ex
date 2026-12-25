@@ -1153,8 +1153,14 @@ defmodule AtMcp.Spaces do
   # newest first, in 15 seconds (8 per writer). A writer's host refusing is
   # never this account's service refusing (muse's inbox, 2026-12-07: one
   # such writer made get_group_invites answer upstream_rejected).
-  defp untrusted_read(session, space, limit) do
-    result = helper(session, "space.all", %{space: space, limit: limit, untrusted: true})
+  defp untrusted_read(session, space, limit, first \\ []) do
+    result =
+      helper(
+        session,
+        "space.all",
+        %{space: space, limit: limit, untrusted: true}
+        |> put_present(:first, if(first != [], do: first))
+      )
 
     with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
       for k <- skipped do
@@ -7820,9 +7826,6 @@ defmodule AtMcp.Spaces do
     do:
       "An account can't endorse itself as its own agent: endorse_agent writes this account's half of the ident.link pair for one of its agents, and that DID is this account."
 
-  defp self_refusal(:hand_on),
-    do: "An account can't hand on its place for itself: that DID is this account."
-
   defp self_refusal(:remove_group_member),
     do:
       "remove_group_member puts another member out of the group; that DID is this account. To leave the group, use leave_group."
@@ -8276,7 +8279,7 @@ defmodule AtMcp.Spaces do
      principal_refusal(
        f,
        :has_agents,
-       "Nothing was deleted: #{agent} is the principal of agents of its own#{said}. Deleting never leaves agents linked to a deleted account: delete those first (get_my_agents lists them under it), or have them hand on its place (hand_on)."
+       "Nothing was deleted: #{agent} is the principal of agents of its own#{said}. Deleting never leaves agents linked to a deleted account: delete those first (get_my_agents lists them under it), or have each of them change principal: it names someone else (name_principal), they endorse it, and only then it takes #{agent} off its identity (withdraw_principal_name with principal)."
      )}
   end
 
@@ -8289,7 +8292,7 @@ defmodule AtMcp.Spaces do
        principal_refusal(
          f,
          :not_an_agent_account,
-         "Nothing was deleted: #{agent} isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and its PDS lets only Grove delete it, after an export. Ask Grove if it should go. To end your part instead, stop it (stop_agent) or hand on your place (hand_on)."
+         "Nothing was deleted: #{agent} isn't an agent by origin (made as an agent, or joined by signing up as one): it is an existing account that took a principal, such as a resident, and its PDS lets only Grove delete it, after an export. Ask Grove if it should go. To end your part instead, stop it (stop_agent), or have someone else take over: it names them (name_principal), they endorse it, and only then you withdraw your endorsement (withdraw_endorsement)."
        )}
 
   # Every principal it declares must be readable before a deletion is asked,
@@ -9233,7 +9236,8 @@ defmodule AtMcp.Spaces do
   web's Stop does (`revokeSessions`, allowed to anyone up its chain): every
   session and app password ends, its login key is suspended, and the agents
   it runs are held with it. The stop is this account's own: this account,
-  or anyone above it, starts it again; a peer can't. A stop of this
+  or anyone above it, starts it again; a peer can't, unless this account withdraws its
+  endorsement. A stop of this
   account's that already stands is the outcome asked for.
   """
   def stop_agent(session, agent, make_principal_admin \\ nil) do
@@ -9337,7 +9341,7 @@ defmodule AtMcp.Spaces do
 
         "principal" in kinds ->
           {:start_peer_stop,
-           "a peer's stop stands: a principal who isn't below this account stopped it, and a peer can't lift another's stop. Ask them, or Grove"}
+           "a peer's stop stands: a principal who isn't below this account stopped it, and a peer can lift another's stop only once that principal has withdrawn their endorsement. Ask them, or Grove"}
 
         "replace_key" in kinds ->
           {:start_key_replacement,
@@ -9853,7 +9857,7 @@ defmodule AtMcp.Spaces do
       Map.merge(view, %{
         endorsed: false,
         next:
-          "Not endorsed by its principal any more, so the pair is broken: its PDS lists it for up to 30 days after. endorse_agent pairs it again."
+          "Not endorsed by its principal any more, so the pair is broken: its PDS lists it for up to 30 days after. To pair again, it names this account again (name_principal), then endorse_agent."
       })
 
   defp unendorsed(view, true), do: Map.put(view, :endorsed, true)
@@ -10597,133 +10601,17 @@ defmodule AtMcp.Spaces do
   defp refreshed(:unknown, session), do: session
   defp refreshed(fresh, _session), do: fresh
 
-  @doc """
-  `hand_on`: this account, a principal of `agent`, offers its own place to
-  `to`: a `handOn` request (key: the agent's DID; `candidate`: the
-  newcomer, the inbox's owner) in their agent inbox. They accept it on
-  their Agents page in Delvetown; the agent's PDS then swaps this account's `agent-of`
-  for theirs, and the agent's other principals stay. `note` is a few words
-  for them.
-  """
-  def hand_on(session, agent, to, note \\ nil) do
-    with {:ok, checked} <- hand_on_check(session, agent, to, note),
-         do: hand_on_write(session, checked)
-  end
-
-  @doc "The reads `hand_on/4` makes before it writes (as `request_check/4`)."
-  def hand_on_check(session, agent, to, note \\ nil) do
-    me = Session.did(session)
-
-    with {:ok, _} <- names(),
-         {:ok, agent} <- did_arg(agent, "agent"),
-         :ok <- not_self(session, agent, :hand_on),
-         :ok <- request_note(note),
-         {:ok, candidate} <- resolve_actor(session, to),
-         :ok <-
-           if(candidate in [me, agent],
-             do: invalid("to", "is this account or the agent itself"),
-             else: :ok
-           ),
-         {:ok, named} <- agent_principals(session, agent),
-         :ok <- your_agent(session, me, agent, named),
-         :ok <-
-           if(candidate in named,
-             do: invalid("to", "is a principal of the agent already"),
-             else: :ok
-           ),
-         {:ok, _session} <- agent_inbox_session(session) do
-      {:ok, %{agent: agent, to: to, candidate: candidate, note: note}}
-    end
-  end
-
-  @doc "The hand-off request itself, for one `hand_on_check/4` passed."
-  def hand_on_write(session, %{agent: agent, to: to, candidate: candidate, note: note}) do
-    record =
-      %{
-        "kind" => "handOn",
-        "agent" => agent,
-        "candidate" => candidate,
-        "createdAt" => now_ms_iso()
-      }
-      |> put_present("note", note)
-
-    case helper(session, "space.records.put", %{
-           space: agent_inbox_uri(candidate),
-           collection: agent_collection("request"),
-           rkey: agent,
-           record: record
-         }) do
-      {:ok, written} ->
-        {:ok,
-         %{
-           agent: agent,
-           to: candidate,
-           kind: "handOn",
-           uri: written["uri"],
-           next:
-             "#{to} sees it on their Agents page and in their notifications, and accepts it there. The agent's PDS then puts them in your place, and its other principals stay. Your endorsement of the agent stays in your repository after that, a one-sided pair that counts as nothing; withdraw_endorsement takes it back. Asking again replaces the offer."
-         }}
-
-      {:error, %Failure{detail: "SpaceNotFound"}} ->
-        {:error,
-         Failure.new(:refused,
-           detail: :no_agent_inbox,
-           message:
-             "Nothing was sent: #{to} has no agent inbox yet. It is made the first time they open their Agents page on Delvetown (or their at_mcp starts with this release); ask them to, then try again."
-         )}
-
-      {:error, f} ->
-        {:error, to_failure(f)}
-    end
-  end
-
-  # The principals the agent's identity names (agent-of).
-  defp agent_principals(session, agent) do
-    case resolve_did_doc(session, agent) do
-      {:ok, doc} ->
-        {:ok, for("https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)}
-
-      {:error, f} ->
-        {:error,
-         Failure.new(:indeterminate,
-           detail: :identity_unavailable,
-           message:
-             "#{agent}'s identity couldn't be read now (#{failure_text(to_failure(f))}): nothing was sent. Try again shortly."
-         )}
-    end
-  end
-
-  # Only one of the agent's principals by a live pair hands its place on.
-  defp your_agent(session, me, agent, named) do
-    if me in named and endorsement(session, me, agent) == "confirmed",
-      do: :ok,
-      else:
-        {:error,
-         Failure.new(:refused,
-           detail: :not_your_agent,
-           message:
-             "Nothing was sent: this account isn't a principal of #{agent} by a live pair (its identity names #{if named == [], do: "no principal", else: Enum.join(named, ", ")}, and only one whose endorsement confirms it hands its place on)."
-         )}
-  end
-
-  defp request_note(nil), do: :ok
-
-  defp request_note(note) when is_binary(note) do
-    if String.length(note) <= 300 and byte_size(note) <= 3000,
-      do: :ok,
-      else: invalid("note", "may be at most 300 characters")
-  end
-
-  defp request_note(_), do: invalid("note", "must be text")
-
   # --- who answers for this account: namePrincipal (the one join) ---
 
   @doc """
   Names who answers for this account (`town.delve.agent.namePrincipal`, the
   agent model's "Who answers for this account?"): its PDS adds
   `https://ident.link/agent-of/<principal>` to the account's identity, and
-  the pair is complete once the principal endorses it. For an account with
-  no complete pair; a new agent names its principal at signup instead
+  the pair is complete once the principal endorses it. It removes nobody:
+  an account may name another principal at any time, where its PDS has that
+  rule (an older one refuses while a pair is complete, `AlreadyHasPrincipal`,
+  or a name waits, `NamePending`, and lets a name lapse, `lapsesAt`). A new
+  agent names its first principal at signup instead
   (`at_mcp-accounts setup NAME --principal HANDLE`).
 
   Whoever is named can stop the account and approve a new key for it, so no
@@ -10732,14 +10620,65 @@ defmodule AtMcp.Spaces do
   its live login key signed for it.
   """
   def name_principal(session, who) do
+    with {:ok, checked} <- name_check(session, who), do: name_write(session, checked)
+  end
+
+  @doc """
+  What `name_principal/2` reads before it sends anything. With `:first`, only
+  an account whose identity names nobody passes: naming another principal
+  beside one takes a manage grant, and the caller's is smaller. An identity
+  that can't be read now is not taken for one that names nobody.
+  """
+  def name_check(session, who, reach \\ :any) do
     me = Session.did(session)
 
-    with {:ok, names} <- names(),
+    with {:ok, _names} <- names(),
          {:ok, candidate} <- resolve_actor(session, who),
          :ok <- if(candidate == me, do: invalid("handle", "is this account itself"), else: :ok),
-         method = names.agent <> ".namePrincipal",
+         :ok <- names_nobody(session, me, reach),
+         do: {:ok, %{who: who, candidate: candidate}}
+  end
+
+  defp names_nobody(_session, _me, :any), do: :ok
+
+  defp names_nobody(session, me, :first) do
+    with :ok <- naming_served(session) do
+      case resolve_did_doc(session, me) do
+        {:ok, %{} = doc} ->
+          if agent_of(doc) == [],
+            do: :ok,
+            else:
+              {:error,
+               AtMcp.Grants.needs_manage(
+                 "naming a principal for an account whose identity names someone already",
+                 " If nobody it names has endorsed it yet, this works with a write grant: withdraw_principal_name without principal, then name_principal."
+               )}
+
+        {:error, reason} ->
+          {:error,
+           Failure.new(:indeterminate,
+             detail: :identity_unavailable,
+             message:
+               "Nothing was sent: this account's identity couldn't be read now (#{failure_text(to_failure(reason))}), and naming a principal beside another needs a manage grant, which this connection doesn't have. Try again shortly."
+           )}
+      end
+    end
+  end
+
+  # The principals a DID document names (agent-of), as it writes them: every
+  # entry, a malformed one too, so none is taken for nobody.
+  defp agent_of(doc),
+    do: for("https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], do: p)
+
+  @doc "The naming itself, for what `name_check/3` passed."
+  def name_write(session, %{who: who, candidate: candidate}) do
+    with {:ok, names} <- names(),
          {:ok, answer} <-
-           own_route_once(session, method, &%{"principal" => candidate, "currentKeyProof" => &1}) do
+           own_route_once(
+             session,
+             names.agent <> ".namePrincipal",
+             &%{"principal" => candidate, "currentKeyProof" => &1}
+           ) do
       endorsed = answer["endorsed"] == true
 
       {:ok,
@@ -10752,24 +10691,63 @@ defmodule AtMcp.Spaces do
              do:
                "Named: #{who} answers for this account, and has endorsed it already. It may act as before.",
              else:
-               "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then this account has no confirmed principal, and it may act as before#{if answer["lapsesAt"], do: ". The name lapses at #{answer["lapsesAt"]}", else: ""}. withdraw_principal_name takes it back."
+               "Named: #{who} is on this account's identity as the one who answers for it. They agree by endorsing it (in the app, or with endorse_agent); until then they don't count as its principal. It can take up to about half a minute until get_my_agents shows them this account (naming_me). Naming them took nobody else off its identity, and it may act as before#{if answer["lapsesAt"], do: ". The name lapses at #{answer["lapsesAt"]}. withdraw_principal_name takes it back.", else: ". withdraw_principal_name with principal takes them off again."}"
            )
        }}
     end
   end
 
   @doc """
-  Takes back the name `name_principal/2` gave, before its principal endorsed
-  it (`town.delve.agent.withdrawPrincipalName`); a complete pair is never
-  touched. Signed in once for it, with `currentKeyProof`, as naming is.
+  Takes a principal's name off this account's identity
+  (`town.delve.agent.withdrawPrincipalName`). With `principal`, that one,
+  whether or not they endorsed it; without, every name not endorsed yet, and
+  no complete pair. Signed in once for it, with `currentKeyProof`, as naming
+  is.
+
+  A PDS without the rule doesn't know `principal`: it would ignore it and
+  take back whatever name waits, perhaps someone else's. So it is sent only
+  to a PDS that says it has the rule (`names_any_time/1`).
   """
-  def withdraw_principal_name(session) do
+  def withdraw_principal_name(session, principal \\ nil) do
+    with {:ok, checked} <- withdraw_name_check(session, principal),
+         do: withdraw_name_write(session, checked)
+  end
+
+  @doc "What `withdraw_principal_name/2` reads before it sends anything."
+  def withdraw_name_check(session, principal \\ nil)
+  def withdraw_name_check(_session, nil), do: {:ok, %{}}
+
+  def withdraw_name_check(session, principal) do
+    with {:ok, _names} <- names(),
+         :ok <- not_blank(principal, "principal"),
+         # Hosted elsewhere, it is told that first, whatever its server says.
+         :ok <- naming_served(session),
+         {:ok, principal} <- resolve_actor(session, principal),
+         :ok <-
+           if(principal == Session.did(session),
+             do: invalid("principal", "is this account itself"),
+             else: :ok
+           ),
+         :ok <- names_any_time(session),
+         do: {:ok, %{"principal" => principal}}
+  end
+
+  # Never taken for left out, which would withdraw others than the one meant.
+  @doc false
+  def not_blank(value, field) do
+    if is_binary(value) and String.trim(value) != "",
+      do: :ok,
+      else: invalid(field, "is blank: give a DID or handle, or leave it out")
+  end
+
+  @doc "The withdrawal itself, for what `withdraw_name_check/2` passed."
+  def withdraw_name_write(session, body) do
     with {:ok, names} <- names(),
          {:ok, answer} <-
            own_route_once(
              session,
              names.agent <> ".withdrawPrincipalName",
-             &%{"currentKeyProof" => &1}
+             &Map.put(body, "currentKeyProof", &1)
            ) do
       withdrawn = for d <- List.wrap(answer["withdrawn"]), is_binary(d), do: d
 
@@ -10777,8 +10755,40 @@ defmodule AtMcp.Spaces do
        %{
          withdrawn: withdrawn,
          message:
-           "Withdrawn: #{Enum.join(withdrawn, ", ")} no longer named on this account's identity. It can name someone else now (name_principal)."
+           if(body == %{},
+             do:
+               "Withdrawn: #{Enum.join(withdrawn, ", ")} no longer named on this account's identity. It can name someone else now (name_principal).",
+             else:
+               "Withdrawn: #{Enum.join(withdrawn, ", ")} no longer named on this account's identity, and so no longer its principal: they can't stop it or approve a key for it as its principal. get_principals says who is left. name_principal names them again."
+           )
        }}
+    end
+  end
+
+  # Whether this account's PDS says that an agent can withdraw any of its
+  # principals, read afresh from its describeServer
+  # (`town.delve.agentPolicy.withdrawAnyPrincipal`). Only an exact true
+  # counts: a server that doesn't say so is taken for one that can't.
+  defp names_any_time(session) do
+    case town_features_for_agent_space(session) do
+      {:ok, %{"agentPolicy" => %{"withdrawAnyPrincipal" => true}}} ->
+        :ok
+
+      {:ok, _unsaid} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :withdraw_one_not_served,
+           message:
+             "Nothing was sent: this account's PDS doesn't say that it can take one principal off by name, and one that can't would take off whichever names nobody has endorsed yet instead. Without principal, withdraw_principal_name takes back only a name nobody has endorsed yet. A principal who has endorsed this account ends the pair themselves (withdraw_endorsement, or in the app)."
+         )}
+
+      {:error, reason} ->
+        {:error,
+         Failure.new(:indeterminate,
+           detail: :pds_rules_unread,
+           message:
+             "Nothing was sent: whether this account's PDS takes one principal off by name couldn't be read now (#{failure_text(to_failure(reason))}). Trying again is safe."
+         )}
     end
   end
 
@@ -10890,15 +10900,19 @@ defmodule AtMcp.Spaces do
   this account is a principal of, newest first, from its own agent inbox.
   A notice counts only when its writer is the agent it names (the agent's
   PDS writes it in the agent's repo); each says who acted, whom it
-  concerns. A notice is a hint;
-  get_principals and get_my_agents read the pairs themselves.
+  concerns. The agent itself acts in two: it named a principal, or
+  withdrew one. A notice is a hint; get_principals and get_my_agents read
+  the pairs themselves.
   """
   def list_notices(session, limit \\ 20) do
     me = Session.did(session)
 
     with {:ok, _} <- names(),
          {:ok, session} <- agent_inbox_session(session),
-         {:ok, records} <- inbox_records(session, me) do
+         # Its own endorsements first: those agents' notices are read
+         # whatever others write into this inbox, or how they date it.
+         {endorsed, whole?} = own_endorsed(session),
+         {:ok, records, missed} <- inbox_records(session, me, endorsed) do
       notices =
         for r <- records,
             r["collection"] == agent_collection("notice"),
@@ -10911,7 +10925,8 @@ defmodule AtMcp.Spaces do
       # About another account: only an agent this account answers for now
       # (listAgents), so an account that writes into this inbox can't pass
       # off a notice about itself as one about this account's agent.
-      {notices, unchecked} = own_agents_notices(session, notices)
+      {notices, unchecked} = own_agents_notices(session, notices, endorsed, whole?)
+      unchecked = unchecked + missed
 
       notices =
         notices |> Enum.sort_by(& &1.created_at, :desc) |> Enum.take(min(limit, @notices_listed))
@@ -10948,13 +10963,26 @@ defmodule AtMcp.Spaces do
   end
 
   # The notices about this account, and those about agents listAgents
-  # names for it; with how many about others were left out because the
-  # list couldn't be read (0 when none were).
-  defp own_agents_notices(session, notices) do
+  # names for it; with how many about others were left out because they
+  # couldn't be checked (0 when none were).
+  #
+  # An agent that withdrew this account may be off its list, and its notice is
+  # how this account learns of it. Anyone can write one into this inbox about
+  # themselves, so it counts only for an agent this account endorsed
+  # (`own_endorsed/1`): its own repository still holds that, since the
+  # withdrawal changes the agent's identity alone.
+  defp own_agents_notices(session, notices, endorsed, whole?) do
+    me = Session.did(session)
     {mine, others} = Enum.split_with(notices, & &1.about_self)
 
+    {withdrew, others} =
+      Enum.split_with(others, &(withdrew?(&1, me) and MapSet.member?(endorsed, &1.agent)))
+
+    # With the endorsements not all read, one left may be real all the same.
+    unsure = fn left -> if whole?, do: 0, else: Enum.count(left, &withdrew?(&1, me)) end
+
     if others == [] do
-      {mine, 0}
+      {mine ++ withdrew, 0}
     else
       case get_my_agents(session) do
         {:ok, %{agents: agents}} ->
@@ -10963,11 +10991,56 @@ defmodule AtMcp.Spaces do
 
           # Where the list may be short, an agent not on it may be this
           # account's all the same: counted, not dropped without a word.
-          {mine ++ known, if(hosted_outside_town?(session), do: length(unknown), else: 0)}
+          {mine ++ withdrew ++ known,
+           if(hosted_outside_town?(session), do: length(unknown), else: unsure.(unknown))}
 
         _ ->
-          {mine, length(others)}
+          {mine ++ withdrew, length(others)}
       end
+    end
+  end
+
+  defp withdrew?(n, me),
+    do: n.action == "principalWithdrawn" and n[:subject] == me and n.actor == n.agent
+
+  # The agents this account endorses, from its own repository, and whether
+  # that is all of them: false where a page couldn't be read, or past
+  # `@endorsed_pages` pages of 100.
+  @endorsed_pages 10
+
+  defp own_endorsed(session, cursor \\ nil, page \\ 1, found \\ MapSet.new()) do
+    params =
+      put_present(
+        %{
+          repo: Session.did(session),
+          collection: AtMcp.Network.collection(:endorsement),
+          limit: 100
+        },
+        :cursor,
+        cursor
+      )
+
+    with {:ok, answer} <- AtMcp.ATProto.list_records(session, params),
+         records when is_list(records) <- answer[:records] || answer["records"] do
+      found =
+        for r <- records,
+            %{} = value <- [r[:value] || r["value"]],
+            agent = value[:agent] || value["agent"],
+            is_binary(agent),
+            into: found,
+            do: agent
+
+      case answer[:cursor] || answer["cursor"] do
+        next when is_binary(next) and records != [] ->
+          if page < @endorsed_pages,
+            do: own_endorsed(session, next, page + 1, found),
+            else: {found, false}
+
+        _ ->
+          {found, true}
+      end
+    else
+      _ -> {found, false}
     end
   end
 
@@ -10981,18 +11054,29 @@ defmodule AtMcp.Spaces do
         actor: notice["actor"],
         actor_is_you: notice["actor"] == me,
         subject: notice["subject"],
+        subject_is_you: notice["subject"] == me,
         created_at: notice["createdAt"]
       }
       |> Map.reject(fn {k, v} -> is_nil(v) and k == :subject end)
 
   # Every record in `did`'s agent inbox this session may read (the owner
-  # reads all of them). A missing inbox is an empty one.
-  defp inbox_records(session, did) do
-    case untrusted_read(session, agent_inbox_uri(did), @agent_inbox_read) do
-      {:ok, %{"records" => records}} -> {:ok, Enum.filter(records, &(&1["valid"] != false))}
-      {:ok, _} -> {:ok, []}
-      {:error, %Failure{detail: "SpaceNotFound"}} -> {:ok, []}
-      {:error, f} -> {:error, to_failure(f)}
+  # reads all of them), the writers in `first` before any other; with how many
+  # of those couldn't be read. A missing inbox is an empty one.
+  defp inbox_records(session, did, first) do
+    case untrusted_read(session, agent_inbox_uri(did), @agent_inbox_read, Enum.sort(first)) do
+      {:ok, %{"records" => records} = read} ->
+        skipped = for %{"repo" => repo} <- List.wrap(read["skipped"]), repo in first, do: repo
+        unread = if is_integer(read["firstUnread"]), do: read["firstUnread"], else: 0
+        {:ok, Enum.filter(records, &(&1["valid"] != false)), length(skipped) + unread}
+
+      {:ok, _} ->
+        {:ok, [], 0}
+
+      {:error, %Failure{detail: "SpaceNotFound"}} ->
+        {:ok, [], 0}
+
+      {:error, f} ->
+        {:error, to_failure(f)}
     end
   end
 
@@ -11005,18 +11089,15 @@ defmodule AtMcp.Spaces do
       else: for({did, p} <- author_profiles(session, dids), into: %{}, do: {did, p["handle"]})
   end
 
-  defp now_ms_iso,
-    do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
-
   # --- identity ---
 
   @doc """
   Writes this account's `link.ident.endorsement` of `agent` (key: the
   agent's DID), the half of the ident.link pair this account gives: only
   for an agent whose identity names this account as its principal
-  (agent-of) or names no principal yet (one that will name this account
-  afterwards), never for one whose identity names someone
-  else, this account itself or its own principal. An
+  (agent-of), whoever else it names, or names no principal yet (one that
+  will name this account afterwards); never for one whose identity names
+  only others, this account itself or its own principal. An
   identity that can't be read now is said so, and nothing is written.
 
   A new agent whose join waits for this account (`pendingApproval`) is
@@ -11044,9 +11125,17 @@ defmodule AtMcp.Spaces do
          {:ok, key_code} <- key_code_arg(key_code),
          :ok <- not_self(session, agent, :endorse_agent),
          :ok <- not_own_principal(session, agent),
-         {:ok, handle} <- claims_agent_of(session, agent),
+         {:ok, handle, others} <- claims_agent_of(session, agent),
          {:ok, join_before} <- join_checked(session, agent, key_code),
-         do: {:ok, %{agent: agent, handle: handle, key_code: key_code, join_before: join_before}}
+         do:
+           {:ok,
+            %{
+              agent: agent,
+              handle: handle,
+              also_names: others,
+              key_code: key_code,
+              join_before: join_before
+            }}
   end
 
   # Where the agent's join stands before this account's endorsement, and
@@ -11279,32 +11368,28 @@ defmodule AtMcp.Spaces do
   end
 
   # The agent's half of the pair, which the endorsement completes: its
-  # identity names this account (agent-of), or names no principal yet: a
-  # principal endorses first, and the agent declares it afterwards (the
-  # town PDS's declarePrincipal checks the endorsement before it records
-  # anything). One whose
-  # identity names someone else already has a principal: an endorsement
-  # would say something its identity contradicts.
+  # identity names this account (agent-of), whoever else it names: an agent
+  # may have several principals. Or it names no principal yet: a principal
+  # endorses first, and the agent names it afterwards. One whose identity
+  # names only others hasn't agreed to this account: an endorsement would say
+  # something its identity contradicts, until the agent names this account.
   defp claims_agent_of(session, agent) do
     me = Session.did(session)
 
     case resolve_did_doc(session, agent) do
       {:ok, %{} = doc} ->
         # Read fresh from the directory (`AtMcp.Actors.did_document/1`
-        # caches nothing), so an agent-of naming someone else that was
-        # added a moment ago is seen. Any entry naming another account
-        # refuses, even beside one naming this account.
-        others =
-          for "https://ident.link/agent-of/" <> p <- doc["alsoKnownAs"] || [], p != me, do: p
+        # caches nothing), so a name added or taken off a moment ago is seen.
+        named = agent_of(doc)
 
-        if others == [],
-          do: {:ok, verified_handle(session, agent, doc)},
+        if named == [] or me in named,
+          do: {:ok, verified_handle(session, agent, doc), others_named(named, me)},
           else:
             {:error,
              Failure.new(:refused,
                detail: :not_agent_of,
                message:
-                 "#{agent}'s identity names #{Enum.join(others, ", ")} as its principal, so nothing was written: an endorsement from this account would contradict it."
+                 "#{agent}'s identity names #{Enum.join(named, ", ")} as its principal and not this account, so nothing was written: an endorsement from this account would contradict it. The agent has to name this account first (name_principal); then endorse_agent again."
              )}
 
       # The directory answered that there is no such identity: only a 404
@@ -11326,6 +11411,15 @@ defmodule AtMcp.Spaces do
     end
   end
 
+  # Who else the agent names, for the answer: anyone writes anything into
+  # their own identity, so only DIDs, and at most as many as fit a line.
+  defp others_named(named, me),
+    do:
+      named
+      |> Enum.uniq()
+      |> Enum.filter(&(&1 != me and AtMcp.WebLink.did?(&1)))
+      |> Enum.take(16)
+
   @doc """
   The endorsement itself, only for what `endorse_check/3` passed: it may let
   a waiting agent in by itself, so nothing else writes one.
@@ -11340,6 +11434,7 @@ defmodule AtMcp.Spaces do
     with {:ok, written} <- begin_endorsement(session, agent) do
       written
       |> Map.put(:handle, handle)
+      |> Map.put(:also_names, checked[:also_names] || [])
       |> then(&let_in(session, &1, key_code, before, checked[:join_before]))
       |> never_repeated()
     end
@@ -11390,9 +11485,11 @@ defmodule AtMcp.Spaces do
   of `agent` (key: the agent's DID), held to the CID read just before
   (`swapRecord`), so a record changed since is never deleted. Where the
   agent's identity still names this account (agent-of), that ends the pair:
-  the agent no longer counts this account as its principal, and if no other
-  principal has a pair in good standing, it has none, and nobody can stop it
-  through at_mcp. That takes `confirm: true`, after the answer without it
+  this account can't approve a key for the agent any more, but the agent's PDS
+  usually still takes a stop from it for up to an hour, in rare cases longer,
+  unless the agent takes it off its identity before it is stopped. If no other
+  principal has a pair in good standing, nobody can stop the agent through
+  at_mcp after that. That takes `confirm: true`, after the answer without it
   says so. Refused for this account itself and for its own principal; no
   endorsement there answers "nothing to withdraw" (at_mcp#477).
   """
@@ -11484,7 +11581,7 @@ defmodule AtMcp.Spaces do
       {:ok, "active"} ->
         case answering_for(session, agent, Session.did(session)) do
           {:ok, true, _others} ->
-            " But its PDS let it in meanwhile, on that endorsement: its identity names this account now, and it can act. Without your endorsement you can't stop it. If it shouldn't run, call endorse_agent again, then stop_agent."
+            " But its PDS let it in meanwhile, on that endorsement: its identity names this account now, and it can act. If it shouldn't run, call stop_agent now: this account can usually still stop it for up to an hour. If that stop is refused, call endorse_agent again, then stop_agent. If that is refused too, your endorsement doesn't count until the agent names this account again (name_principal); Grove can still take the agent down."
 
           _ ->
             ""
@@ -11501,11 +11598,18 @@ defmodule AtMcp.Spaces do
 
   defp withdrawn_next(agent, true, []),
     do:
-      "Withdrawn: #{agent} no longer counts this account as its principal. It was its last: it now has no principal, and nobody can stop it through at_mcp (Grove can still take it down). Its identity still names this account (agent-of) until it changes it; without your endorsement that counts as nothing. endorse_agent writes it again."
+      "Withdrawn: the pair with #{agent} has ended. #{still_stops(agent)} This account was its last principal: nobody can approve a new key for it now, and once this account can't stop it any more, nobody can through at_mcp (Grove can still take it down). To be its principal again, have it name this account again (name_principal), then endorse it."
 
   defp withdrawn_next(agent, true, others),
     do:
-      "Withdrawn: #{agent} no longer counts this account as its principal. Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it. endorse_agent writes yours again."
+      "Withdrawn: the pair with #{agent} has ended. #{still_stops(agent)} Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it. To be its principal again, have it name this account again (name_principal), then endorse it."
+
+  # The agent's PDS doesn't ask this account's server before every stop, so a
+  # withdrawal takes effect there later; the agent's own change of its
+  # identity does at once, and a stopped agent can't make one.
+  defp still_stops(agent),
+    do:
+      "This account can usually still stop #{agent} and end its sessions for up to an hour, and in rare cases longer. To prevent that, #{agent} takes this account off its identity (withdraw_principal_name with principal) before it is stopped."
 
   # This account's own endorsement of `agent` and its CID, read from its
   # repository now: nil where there is none.
@@ -11570,7 +11674,7 @@ defmodule AtMcp.Spaces do
     meaning =
       if others == [],
         do:
-          "This account is its last principal: afterwards it has none, and nobody can stop it through at_mcp (Grove can still take it down).",
+          "This account is its last principal: afterwards nobody can approve a new key for it, and once this account can't stop it any more, nobody can through at_mcp (Grove can still take it down).",
         else:
           "Its other principals stay (#{Enum.join(others, ", ")}), and they can still stop it."
 
@@ -11578,7 +11682,7 @@ defmodule AtMcp.Spaces do
      Failure.new(:refused,
        detail: :confirm_needed,
        message:
-         "Nothing was withdrawn: #{agent}'s identity names this account as its principal, so withdrawing the endorsement ends the pair, and it no longer counts this account as its principal. " <>
+         "Nothing was withdrawn: #{agent}'s identity names this account as its principal, so withdrawing the endorsement ends the pair. This account can usually still stop #{agent} and end its sessions for up to an hour afterwards, and in rare cases longer. " <>
            meaning <> " To go ahead, withdraw_endorsement again with confirm: true."
      )}
   end

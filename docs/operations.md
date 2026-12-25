@@ -443,8 +443,8 @@ and `withdraw_principal_name` sign in once for their route, so no session
 holds it. Deleting an
 agent deletes it at once, and it can't be undone
 ([delvetown.md](delvetown.md#a-principal-and-its-agents)).
-`enroll_agent_key`, `set_agent_status` and the old hand-off tools are retired
-(`tool_retired`), and so is `at_mcp-accounts repair`: a principal no longer
+`enroll_agent_key`, `set_agent_status`, `hand_on` and the old hand-off tools
+are retired (`tool_retired`), and so is `at_mcp-accounts repair`: a principal no longer
 chooses an agent's key. For a lost key, the agent's operator presents a
 new one with `request-key`, and anyone up the agent's chain approves it
 with the key code the operator gives them (in the app, or `approve_key`).

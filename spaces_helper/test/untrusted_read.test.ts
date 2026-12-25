@@ -239,3 +239,35 @@ test("a failure reading the owner's own repo fails the read; a stranger's doesn'
   const ok = await readWriters(space([owner, 'did:plc:other'], { 'did:plc:other': xrpcError(400, 'InvalidRequest') }), { owner })
   assert.equal(ok.skipped.length, 1)
 })
+
+// Security review, 2026-12-24: whoever writes last into an open inbox is read
+// first, so 60 strangers must not keep an agent the account endorsed unread.
+test('the writers the account knows are read before strangers, outside their cap', async () => {
+  const strangers = Array.from({ length: 60 }, (_, i) => `did:plc:s${i}`)
+  const s = space(['did:plc:known', ...strangers], {})
+  const r = await readWriters(s, { first: ['did:plc:known', 'did:plc:notthere'] })
+  assert.equal(s.asked[0], 'did:plc:known')
+  assert.equal(r.records[0].repo, 'did:plc:known')
+  assert.equal(r.records.length, 1 + UNTRUSTED_READ.maxWriters)
+  assert.equal(r.unread, 10)
+  assert.equal(r.firstUnread, 0)
+})
+
+test('writers the account knows that the time ran out for are counted', async () => {
+  const known = Array.from({ length: 6 }, (_, i) => `did:plc:k${i}`)
+  const s = space(known, Object.fromEntries(known.map((k) => [k, 'stall'])))
+  const r = await readWriters(s, { first: known, timeoutMs: 100, perWriterMs: 10_000, concurrency: 4 })
+  assert.equal(r.firstUnread, 2)
+  assert.equal(r.skipped.length, 4)
+})
+
+test("known writers whose records the read's limit cuts off are counted; strangers aren't", async () => {
+  const known = Array.from({ length: 6 }, (_, i) => `did:plc:k${i}`)
+  const s = space([...known, 'did:plc:stranger'], {})
+  const cut = await readWriters(s, { first: known, limit: 4 })
+  assert.equal(cut.records.length, 4)
+  assert.equal(cut.firstUnread, 2)
+  const whole = await readWriters(s, { first: known, limit: 6 })
+  assert.equal(whole.firstUnread, 0, 'only the stranger was cut')
+  assert.equal(whole.truncated, true)
+})

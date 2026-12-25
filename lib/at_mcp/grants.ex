@@ -45,6 +45,12 @@ defmodule AtMcp.Grants do
     * `:manage` — those, plus every other tool whose `destructiveHint` is
       true (`block`, `delete_agent`).
 
+  Two tools also ask for `:manage` for a part of what they do, which only the
+  call itself shows: `withdraw_principal_name` with `principal`
+  (`at_mcp/managePart`), and `name_principal` for an account whose identity
+  names someone already. They check it with the connection's scope
+  (`manages?/1`).
+
   A tool AtMcp does not declare is permitted by no scope, so a renamed tool fails
   closed instead of inheriting the last classification it had.
 
@@ -289,6 +295,29 @@ defmodule AtMcp.Grants do
   end
 
   def permits_scope?(_, _), do: false
+
+  @doc """
+  Whether a connection reaches what `:manage` does, by the scope it was given:
+  without one (stdio) there is no grant to bound it.
+  """
+  def manages?(scope), do: scope in [nil, :manage]
+
+  @doc "`:ok` for a connection that `manages?/1`, else `needs_manage/2`."
+  def manage(scope, what), do: if(manages?(scope), do: :ok, else: {:error, needs_manage(what)})
+
+  @doc """
+  The refusal of a call that reaches further than its grant, for a tool whose
+  own scope (`tool_scopes/0`) the grant has, so the grant is write.
+  `otherwise` is a way that works with it.
+  """
+  def needs_manage(what, otherwise \\ ""),
+    do:
+      AtMcp.Effects.Failure.new(:refused,
+        detail: :out_of_scope,
+        message:
+          "Nothing was sent: #{what} needs a manage grant, and this connection's grant is write. The operator issues one with at_mcp-accounts connection NAME --scope manage --tools full." <>
+            otherwise
+      )
 
   @doc "Remove a grant. Already absent is `:ok`: the outcome asked for is the outcome."
   @spec revoke(binary()) :: :ok | {:error, term()}
@@ -562,6 +591,9 @@ defmodule AtMcp.Grants do
           # space: write, though destructive (a model without it published a
           # note with put_record instead).
           Map.get(annotations, :"at_mcp/ownNotes") == true -> :write
+          # Its harmful call is refused by the tool itself, to a grant below
+          # manage; the rest stays in reach of write (withdraw_principal_name).
+          Map.get(annotations, :"at_mcp/managePart") == true -> :write
           Map.get(annotations, :destructiveHint) == true -> :manage
           Map.get(annotations, :readOnlyHint) == true -> :read
           true -> :write

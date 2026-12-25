@@ -905,7 +905,8 @@
       "required": [
         "agent",
         "to"
-      ]
+      ],
+      "remove_after": "2027-04-06"
     },
     "hide_reply": {
       "arguments": {
@@ -1602,7 +1603,9 @@
       ]
     },
     "withdraw_principal_name": {
-      "arguments": {},
+      "arguments": {
+        "principal": "string"
+      },
       "required": []
     }
   }

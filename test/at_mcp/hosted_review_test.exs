@@ -73,9 +73,8 @@ defmodule AtMcp.HostedReviewTest do
   # Tools beyond write that write no record in this account's repository:
   # they call a service (account, preferences, a group host) or write in a
   # Spaces space.
-  # create_agent, adopt_agent, make_code, approve_request and decline_request
-  # are retired: they refuse and write nothing. hand_on writes in an agent
-  # inbox. replace_key and approve_key call the agent's PDS (replaceKey,
+  # create_agent, adopt_agent, make_code, approve_request, decline_request
+  # and hand_on are retired: they refuse and write nothing. replace_key and approve_key call the agent's PDS (replaceKey,
   # approveKey), which changes the agent's key.
   @no_repo_record ~w(add_group_admin adopt_agent create_agent make_code approve_request approve_key decline_request hand_on offer_agent_handoff approve_app_sign_in approve_group_app approve_join_request
     create_group delete_agent delete_draft delete_note delete_record deny_join_request

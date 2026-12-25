@@ -515,6 +515,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"request_principal", %{"handle" => "mira.test", "code" => "ABCD-EFGH-JKMN"}},
     {"name_principal", %{"handle" => "mira.test"}},
     {"withdraw_principal_name", %{}},
+    {"withdraw_principal_name", %{"principal" => "did:plc:mira"}},
     {"list_notices", %{}},
     {"make_code", %{}},
     {"list_requests", %{}},
@@ -876,7 +877,9 @@ defmodule AtMcp.MCP.ToolsTest do
     assert still =~
              "while its key is replaced (started by did:plc:mira) since 2026-12-07T07:00:00.000Z"
 
-    assert still =~ "A peer can't lift another principal's stop"
+    assert still =~
+             "A peer can't lift another principal's stop, unless that principal has withdrawn their endorsement"
+
     refute still =~ "Started did:plc:b"
 
     started =
@@ -1111,7 +1114,51 @@ defmodule AtMcp.MCP.ToolsTest do
     assert spoof =~ ~s("ok\\")
   end
 
-  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request)
+  @retired ~w(create_agent adopt_agent enroll_agent_key set_agent_status offer_agent_handoff get_agent_handoff_offers accept_agent_handoff request_principal make_code list_invites list_requests approve_request decline_request hand_on)
+
+  # Whoever still calls hand_on, or is refused a deletion, is told an order
+  # that never leaves the agent with nobody in between.
+  test "hand_on says who does what, in order, and changes nothing" do
+    {:ok, effects} = AtMcp.Test.QuotaFixture.start_effects(backend: AtMcp.Test.MockBackend)
+    assert {:ok, _} = AtMcp.Effects.login(effects)
+    state = %{effects: effects, tools: "full"}
+
+    assert {:ok, %{isError: true} = result, ^state} =
+             AtMcp.MCP.Server.handle_call_tool(
+               "hand_on",
+               %{"agent" => "did:plc:agent", "to" => "mira.test", "note" => "over to you"},
+               state
+             )
+
+    said = result.structuredContent.message
+
+    for m <- [said, AtMcp.MCP.Tools.retired(:offer_agent_handoff).message] do
+      at = fn words ->
+        assert {n, _} = :binary.match(m, words), words
+        n
+      end
+
+      assert at.("the agent names the new person (name_principal)") <
+               at.("they accept, by endorsing it (endorse_agent, or in the app)")
+
+      assert at.("(endorse_agent, or in the app)") < at.("only then the old principal goes")
+
+      assert at.("only then the old principal goes") <
+               at.("withdraw_principal_name with principal")
+
+      assert m =~ "they end it themselves (withdraw_endorsement)"
+      assert m =~ "nobody in between"
+      assert m =~ "stopped or paused agent can't name anyone, so start it first"
+      assert m =~ "if its key leaked, start it only once a new key is approved"
+    end
+
+    # No other text sends anyone to the retired tool.
+    {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
+
+    for tool <- tools,
+        tool.name != "hand_on",
+        do: refute(tool.description =~ "hand_on", tool.name)
+  end
 
   test "a read returns text alone, and its summary when asked; a write returns its summary" do
     {:ok, effects} =
@@ -1124,7 +1171,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
 
     assert Enum.map(tools, & &1.name) |> Enum.sort() ==
-             @calls |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+             @calls |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
 
     # A retired tool refuses, saying what replaced it (`AtMcp.MCP.Tools.retired/1`).
     for {name, arguments} <- @calls, name in @retired do
@@ -1136,7 +1183,7 @@ defmodule AtMcp.MCP.ToolsTest do
 
       said = result[:structuredContent] || Jason.decode!(hd(result.content).text, keys: :atoms)
       assert said.code == "tool_retired", name
-      assert said.message =~ ~r/removed after 2027-03-(04|16)/, name
+      assert said.message =~ ~r/removed after 2027-(03-(04|16)|04-06)/, name
     end
 
     for {name, arguments} <- @calls, name not in @retired do

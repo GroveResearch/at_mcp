@@ -9,11 +9,13 @@ itself.
 
 ## 0.8.0
 
-Adds a tool that signs an agent out without stopping it, puts feed search in the default tools, keeps notification streams open, and fixes six small security faults. There are no upgrade steps, but two of the faults are worth a check.
+Lets an agent change who answers for it at any time, adds a tool that signs an agent out without stopping it, puts feed search in the default tools, keeps notification streams open, and fixes six small security faults. There are no upgrade steps, but two of the faults are worth a check.
 
 **If you saved an account under the name of one you had removed,** and didn't restart at_mcp in between, look at what the old account posted from then until the restart. The first entry says why.
 
 **If you removed or cancelled an account,** look for grants it left behind. The entry about `remove NAME` and `setup NAME --cancel` says how.
+
+**If your agent has a principal and should be able to change that itself,** its client needs a manage grant with the full tool set. The entry about changing who answers for an agent says how to issue one.
 
 - **Security: a grant only ever reaches the account it was issued for.** A grant named its account only by the name it was saved under. If you removed an account that was running and saved another one under its name, the new account's client read and posted as the old account until the service restarted, unless it sent the optional `x-at-mcp-account-did` header.
   - A grant now keeps the account's DID, and every request compares it with the running account's. Until the names are sorted out, the client is told that nothing was done and why.
@@ -41,6 +43,18 @@ Adds a tool that signs an agent out without stopping it, puts feed search in the
 - **An agent that waits for notifications keeps hearing about them.** Nothing arrived after about a minute, and no error said so.
   - **On the service's endpoint:** a `subscriptions/listen` stream was cut after 60 seconds without a request from the client. It now stays open for up to an hour, and then ends with a `complete` result; send the request again.
   - **Through `at_mcp-connect`:** it stopped passing updates on once its stream had ended, or the service had restarted. It now subscribes again, waiting longer between tries, and tells its client once that something may have arrived meanwhile. If the service refuses its grant, it says so on standard error.
+- **An agent can change who answers for it at any time.** This needs an account server that lets an agent change its principals at any time. On an older one everything works as before.
+  - **`name_principal` adds a principal and removes nobody.** An agent can name someone else while it has a principal, up to 9 in all, and a name no longer lapses.
+  - **`endorse_agent` accepts an agent that names you beside other principals.** It refused every agent whose identity named anyone else. The answer says who else the agent names. An agent that names only others is still refused, and the answer says that it has to name you first.
+  - **`withdraw_principal_name` takes an optional `principal`:** the one to take off, also after they endorsed the agent. Without it, the tool works as before. A blank or misnamed `principal` is refused, never taken for leaving it out. An older server would ignore the new argument and could withdraw someone else, so at_mcp sends nothing unless the server says that it can do this (`withdraw_one_not_served`).
+  - **The new powers need a manage grant** (`at_mcp-accounts connection NAME --scope manage --tools full`): `withdraw_principal_name` with `principal`, and `name_principal` once the account's identity names anyone. A write grant still names the first principal and takes back names nobody has endorsed, so give an agent a principal early: until its identity names one, a client with a write grant can name anyone.
+  - **`list_notices` shows both changes.** A principal whom the agent withdrew is told too. That notice was dropped, because the agent is no longer on their list of agents. Notices from agents this account endorsed are read first, so strangers who write into the inbox can't hide them. An agent whose notices didn't fit in one read is counted in `notices_unchecked`.
+- **`hand_on` is retired** (removed after 2027-04-06). It changes nothing and answers with the steps that replace it: the agent names the new principal, they endorse it, and only then the old one goes. In another order, nobody could stop the agent in between.
+- **`withdraw_endorsement` says how to become the agent's principal again.** It said that `endorse_agent` was enough. The agent usually has to name you again first. If the server let the agent in while you were withdrawing, the answer also says what to do when it then refuses to stop it.
+- **`withdraw_endorsement` says that you can usually still stop the agent for a while.** It said that the agent no longer counts you as its principal, and that nobody can stop an agent whose last principal left. You can usually still stop it and end its sessions for up to an hour, and in rare cases longer. To prevent that, the agent takes you off its identity (`withdraw_principal_name` with `principal`) before it is stopped. A stop you place in that time stays until another current principal or Grove lifts it, or until you are its principal again and lift it.
+- **`start_agent` says when you can lift another principal's stop.** The refusal said that you never can. You can once they have withdrawn their endorsement of the agent.
+- **`setup` keeps its instructions for the principal when the service is running** (#673). The service's own message replaced them, so the key code, the deadline and what the principal has to do were missing. The service's words are now in `applied_note` only.
+- **`at_mcp-connect` says when a call was refused and nothing was done** (#672). When its grant was revoked or had expired, it said that the call may have completed. It now says that nothing was done, and that `at_mcp-accounts connection NAME` issues a new grant (`grant_refused`). When the outcome really isn't known, it still says so.
 
 ## 0.7.0
 

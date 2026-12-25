@@ -606,7 +606,9 @@ defmodule AtMcp.Test.MockBackend do
   defp spaces_summary(:endorse_agent, [agent | _]),
     do: %{agent: agent, uri: "at://x", cid: "c", join: "none"}
 
-  defp spaces_summary(:name_principal, [who]),
+  defp spaces_summary(:name_check, [who | _reach]), do: %{who: who, candidate: who}
+
+  defp spaces_summary(:name_write, [%{who: who}]),
     do: %{
       principal: "did:plc:" <> String.replace(who, ".", ""),
       endorsed: false,
@@ -614,8 +616,11 @@ defmodule AtMcp.Test.MockBackend do
       message: "Named; waiting for their endorsement."
     }
 
-  defp spaces_summary(:withdraw_principal_name, []),
-    do: %{withdrawn: ["did:plc:principal"], message: "Withdrawn."}
+  defp spaces_summary(:withdraw_name_check, []), do: %{}
+  defp spaces_summary(:withdraw_name_check, [who]), do: %{"principal" => who}
+
+  defp spaces_summary(:withdraw_name_write, [body]),
+    do: %{withdrawn: [body["principal"] || "did:plc:principal"], message: "Withdrawn."}
 
   defp spaces_summary(:withdraw_endorsement, [agent | _]),
     do: %{agent: agent, withdrawn: true, pair_ended: false, other_principals: []}
@@ -679,12 +684,6 @@ defmodule AtMcp.Test.MockBackend do
       stopped_by: [],
       next: "Approved; start_agent starts it."
     }
-
-  defp spaces_summary(:hand_on_check, [agent, to, note]),
-    do: %{agent: agent, to: to, candidate: to, note: note}
-
-  defp spaces_summary(:hand_on_write, [%{agent: agent, candidate: to}]),
-    do: %{agent: agent, to: to, kind: "handOn", uri: "at:space/x", next: "Offered."}
 
   defp spaces_summary(:request_principal, [who | _]),
     do: %{

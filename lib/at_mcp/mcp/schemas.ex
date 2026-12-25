@@ -2608,7 +2608,7 @@ defmodule AtMcp.MCP.Schemas do
           nullable_boolean("Whether they have endorsed it already, so the pair is complete"),
         "lapses_at" =>
           nullable_string(
-            "While not endorsed: when the name lapses, after which another may replace it"
+            "On an older server, while not endorsed: when the name lapses. Null where a name doesn't lapse"
           ),
         "message" => nullable_string()
       })
@@ -2619,7 +2619,7 @@ defmodule AtMcp.MCP.Schemas do
         "withdrawn" => %{
           "type" => ["array", "null"],
           "items" => %{"type" => "string"},
-          "description" => "The principals whose names were taken back"
+          "description" => "The principals whose names were taken off this account's identity"
         },
         "message" => nullable_string()
       })
@@ -2635,7 +2635,7 @@ defmodule AtMcp.MCP.Schemas do
               "uri" => nullable_string(),
               "action" =>
                 nullable_string(
-                  "principalAdded, principalLeft, handedOn, stopped, started, rekeyed or requestDeclined"
+                  "principalAdded, principalLeft, principalNamed or principalWithdrawn (the agent named or withdrew them itself), handedOn, stopped, started, rekeyed or requestDeclined"
                 ),
               "agent" => nullable_string(),
               "actor" => nullable_string("Who acted"),
@@ -2646,6 +2646,7 @@ defmodule AtMcp.MCP.Schemas do
                 nullable_boolean("true: about this account; false: about one of its agents"),
               "agent_handle" => nullable_string(),
               "actor_is_you" => nullable_boolean(),
+              "subject_is_you" => nullable_boolean(),
               "created_at" => nullable_string()
             }
           }
@@ -2653,7 +2654,7 @@ defmodule AtMcp.MCP.Schemas do
         "notices_unchecked" => %{
           "type" => ["integer", "null"],
           "description" =>
-            "Notices about other agents left out because this account's agents couldn't be read to check them, or may be missing from its list (notices_note)"
+            "Notices about other agents left out because this account's agents or endorsements couldn't be read to check them, or may be missing from its list (notices_note); an agent whose notices couldn't be read counts as one"
         },
         "notices_note" =>
           nullable_string(
@@ -2828,6 +2829,12 @@ defmodule AtMcp.MCP.Schemas do
         "handle" => nullable_string("The agent's handle, as its DID document names it"),
         "uri" => nullable_string(),
         "cid" => nullable_string(),
+        "also_names" => %{
+          "type" => ["array", "null"],
+          "items" => %{"type" => "string"},
+          "description" =>
+            "The other principals its identity names (DIDs, at most 16), whether or not they endorsed it"
+        },
         "join" =>
           nullable_string(
             "accepted, waiting_for_key_code, blocked, lapsed, unknown or none (no join waits)"

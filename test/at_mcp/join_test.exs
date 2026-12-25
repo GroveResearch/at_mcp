@@ -856,6 +856,14 @@ defmodule AtMcp.JoinTest do
     assert result.next =~ "Waiting for boss.example"
     assert result.next =~ "setup scout --resume"
 
+    # What the principal needs stays, though the service answered (#673): its
+    # own words are in applied_note.
+    assert result.message =~ "Asked boss.example to answer for"
+    assert result.message =~ "Key code: #{result.fingerprint}"
+    assert result.message =~ "The wait lapses at #{result.expires_at}"
+    assert result.message =~ "endorse_agent"
+    assert result.applied_note =~ "This agent's join is waiting for its principal"
+
     assert {:ok, [%{scope: :manage, account: "scout"}]} =
              AtMcp.Grants.list(path: AtMcp.Grants.path_for(path))
   end
@@ -1078,7 +1086,18 @@ defmodule AtMcp.JoinTest do
     assert paused.applied_note =~ "at_mcp-accounts reconnect scout"
 
     starting =
-      resumed.([%{id: "scout", status: "unavailable", reason: "starting", retried: true}])
+      resumed.([
+        %{
+          id: "scout",
+          status: "unavailable",
+          reason: "starting",
+          retried: true,
+          message: "The service's words."
+        }
+      ])
+
+    assert starting.message == paused.message
+    assert starting.applied_note =~ "The service's words."
 
     refute starting.applied
     refute starting.next =~ "Done"

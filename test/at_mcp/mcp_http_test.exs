@@ -411,12 +411,13 @@ defmodule AtMcp.MCP.HTTPTest do
     read_only = Enum.filter(everything, &hint.(&1, "readOnlyHint"))
     # A destructive tool that only undoes the account's own action
     # (at_mcp/undoesOwn), or changes only this agent's own notes
-    # (at_mcp/ownNotes), is a write.
+    # (at_mcp/ownNotes), is a write. So is one that asks for manage itself
+    # for its harmful call (at_mcp/managePart).
     not_destructive =
       Enum.reject(
         everything,
         &(hint.(&1, "destructiveHint") and not hint.(&1, "at_mcp/undoesOwn") and
-            not hint.(&1, "at_mcp/ownNotes"))
+            not hint.(&1, "at_mcp/ownNotes") and not hint.(&1, "at_mcp/managePart"))
       )
 
     assert names.(listed.read) == names.(read_only)

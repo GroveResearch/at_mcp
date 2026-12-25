@@ -116,7 +116,7 @@ defmodule AtMcp.MCP.WebLinks do
     "report_in_group" => %{"subject" => @account},
     "get_principals" => %{"account" => @account},
     "name_principal" => %{"handle" => @account},
-    "hand_on" => %{"to" => @account}
+    "withdraw_principal_name" => %{"principal" => @account}
   }
 
   @doc "The arguments of each tool that take a web link, and what each may name."

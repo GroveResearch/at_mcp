@@ -1608,8 +1608,13 @@ defmodule AtMcp.Reading do
   def agent_notices(%{"notices" => notices} = r) when is_list(notices) do
     lines =
       case notices do
-        [] -> [~L"No notices: no principal has acted on this account or its agents."]
-        _ -> Enum.map(notices, &notice_line/1)
+        [] ->
+          [
+            ~L"No notices: nothing changed about who answers for this account or its agents, or whether they may act."
+          ]
+
+        _ ->
+          Enum.map(notices, &notice_line/1)
       end
 
     lines =
@@ -1669,6 +1674,23 @@ defmodule AtMcp.Reading do
 
         "principalLeft" ->
           cat([subject || actor, ~L" left as a principal of ", it])
+
+        # The agent itself acts in these two.
+        "principalNamed" ->
+          cat([
+            actor,
+            ~L" named ",
+            if(n["subject_is_you"] == true, do: ~L"this account", else: subject || ~L"someone"),
+            ~L" as one of its principals, which they are once they endorse it"
+          ])
+
+        "principalWithdrawn" ->
+          cat([
+            actor,
+            ~L" withdrew ",
+            if(n["subject_is_you"] == true, do: ~L"this account", else: subject || ~L"someone"),
+            ~L" as one of its principals"
+          ])
 
         "handedOn" ->
           cat([
@@ -1828,7 +1850,7 @@ defmodule AtMcp.Reading do
   defp what_a_stop_ends(r),
     do:
       cat([
-        ~L" and app password ended, its login key is suspended, and the agents it runs are stopped with it. This account, or anyone above it, lifts the stop with start_agent; a peer can't. Its PDS refuses it at once",
+        ~L" and app password ended, its login key is suspended, and the agents it runs are stopped with it. This account, or anyone above it, lifts the stop with start_agent; a peer can't, unless this account withdraws its endorsement. Its PDS refuses it at once",
         if(is_binary(r["revocation_complete_at"]),
           do:
             cat([
@@ -2378,7 +2400,7 @@ defmodule AtMcp.Reading do
             ident(r["did"]),
             ~L", but it stays stopped: ",
             stops_line(stops),
-            ~L". A peer can't lift another principal's stop: they, someone above them, or Grove start it."
+            ~L". A peer can't lift another principal's stop, unless that principal has withdrawn their endorsement: they, someone above them, or Grove start it."
           ])
 
         _ ->
@@ -2415,7 +2437,19 @@ defmodule AtMcp.Reading do
         if(r["handle"], do: ~L")", else: ~L""),
         ~L" as this account's agent (",
         ident(r["uri"]),
-        ~L"). The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal. withdraw_endorsement takes it back (at_mcp's delete_record doesn't touch it)."
+        ~L"). ",
+        case r["also_names"] do
+          [_ | _] = others ->
+            cat([
+              ~L"Its identity also names ",
+              join(Enum.map(others, &ident/1), :comma),
+              ~L" as principals: each who endorsed it can stop it too. "
+            ])
+
+          _ ->
+            ~L""
+        end,
+        ~L"The endorsement is public: it says this account answers for that agent, and it lets that account name this one as its principal. withdraw_endorsement takes it back (at_mcp's delete_record doesn't touch it)."
       ])
 
   defp written_line("withdraw_endorsement", %{"withdrawn" => true} = r),
@@ -2865,7 +2899,7 @@ defmodule AtMcp.Reading do
   # `AtMcp.Spaces.get_my_agents/1`'s waiting_on and next say it).
   defp next_step(%{"endorsed" => false}),
     do:
-      ~L"its principal's endorsement is gone, so the pair is broken; its PDS lists it for up to 30 days. endorse_agent pairs it again."
+      ~L"its principal's endorsement is gone, so the pair is broken; its PDS lists it for up to 30 days. To pair again, it names this account again (name_principal), then endorse_agent."
 
   defp next_step(%{"state" => "taken down"}), do: ~L"waiting on Grove, who took it down."
 
@@ -3796,7 +3830,7 @@ defmodule AtMcp.Reading do
               ident(reason),
               if(reason == "agent-request",
                 do: ~L": an agent asks this account to be its principal, ",
-                else: ~L": a principal acted on an agent, written by "
+                else: ~L": who answers for an agent, or its state, changed, written by "
               ),
               who(item)
             ]),
@@ -3810,7 +3844,7 @@ defmodule AtMcp.Reading do
     next =
       if reason == "agent-request",
         do:
-          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in; a place handed on is accepted on the Agents page in Delvetown.",
+          ~L"Next: get_my_agents lists the agents that name this account, and endorse_agent lets one in.",
         else: ~L"Next: see list_notices; get_principals says who this account's principals are."
 
     join([header | body(item)] ++ [next, ids(item)], :line)

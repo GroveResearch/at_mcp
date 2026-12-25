@@ -2,6 +2,38 @@ defmodule AtMcp.MCP.SharedStdioTest do
   use ExUnit.Case, async: false
   alias AtMcp.MCP.SharedStdio
 
+  # The service, but for a call of `post`, which it answers as told.
+  defmodule Refusing do
+    import Plug.Conn
+    def init(opts), do: opts
+
+    def call(conn, {url, status, answer}) do
+      {:ok, body, conn} = read_body(conn)
+
+      if body =~ ~s("name":"post") do
+        conn |> put_resp_content_type("application/json") |> send_resp(status, answer)
+      else
+        headers =
+          Enum.reject(conn.req_headers, fn {k, _} -> k in ["host", "origin", "content-length"] end)
+
+        got =
+          Req.request!(
+            method: conn.method,
+            url: url,
+            headers: headers,
+            body: body,
+            raw: true,
+            retry: false
+          )
+
+        got.headers
+        |> Enum.reject(fn {k, _} -> k in ["transfer-encoding", "content-length"] end)
+        |> Enum.reduce(conn, fn {k, [v | _]}, conn -> put_resp_header(conn, k, v) end)
+        |> send_resp(got.status, got.body)
+      end
+    end
+  end
+
   setup do
     # The release entrypoint traps exits; failed linked client init may also
     # deliver an EXIT after returning its error tuple. Exercise that same context.
@@ -132,6 +164,77 @@ defmodule AtMcp.MCP.SharedStdioTest do
     assert result.isError
     assert result.structuredContent.outcome == "unknown"
     refute Jason.encode!(result) =~ "sentinel-secret"
+  end
+
+  # The endpoint checks the grant before any tool runs, so a refused one means
+  # that nothing was done (#672).
+  test "a refused grant says that nothing was done and how to get a new one", %{
+    url: url,
+    did: did,
+    id: id
+  } do
+    on_exit(fn -> :ets.delete(AtMcp.MCP.GrantAttempts, "127.0.0.1") end)
+    :ets.delete(AtMcp.MCP.GrantAttempts, "127.0.0.1")
+    {:ok, grant} = AtMcp.Grants.issue(id, scope: :manage)
+    {:ok, client} = SharedStdio.connect(url, did, grant.token)
+    {:ok, state} = SharedStdio.init(client: client)
+    AtMcp.Grants.revoke(grant.token)
+
+    refused = fn ->
+      {:ok, result, ^state} = SharedStdio.handle_call_tool("post", %{"text" => "x"}, state)
+      assert result.isError
+      assert %{code: "grant_refused", retry: "no", message: message} = result.structuredContent
+      refute Map.has_key?(result.structuredContent, :outcome)
+      assert message =~ "Nothing was done: the service refused this connection's grant"
+      assert message =~ "at_mcp-accounts connection NAME issues a new one"
+      assert message =~ "restart this MCP client"
+      refute message =~ "may have"
+      assert [%{text: "error: " <> ^message}] = result.content
+      refute inspect(result) =~ grant.token
+    end
+
+    refused.()
+
+    # Past the limit of refused grants the endpoint answers 429 instead.
+    for _ <- 1..20, do: AtMcp.MCP.GrantAttempts.failed("127.0.0.1")
+    assert {:wait, _} = AtMcp.MCP.GrantAttempts.check("127.0.0.1")
+    refused.()
+  end
+
+  test "only the endpoint's own refusals count as nothing done", %{
+    url: url,
+    did: did,
+    grant: grant
+  } do
+    answer = fn status, body ->
+      ref = make_ref()
+      {:ok, _} = Plug.Cowboy.http(Refusing, {url, status, body}, port: 0, ref: ref)
+      on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+      front = "http://127.0.0.1:#{:ranch.get_port(ref)}/mcp"
+      {:ok, client} = SharedStdio.connect(front, did, grant)
+      {:ok, state} = SharedStdio.init(client: client)
+      {:ok, result, ^state} = SharedStdio.handle_call_tool("post", %{"text" => "x"}, state)
+      assert result.isError
+      result.structuredContent
+    end
+
+    assert %{code: "account_identity_mismatch", retry: "no", message: m} =
+             answer.(409, ~s({"error":"account_identity_mismatch"}))
+
+    assert m =~ "Nothing was done" and m =~ "is for another account"
+
+    for {status, body} <- [
+          {409, "{}"},
+          {409, "not json"},
+          {429, ~s({"error":"slow_down"})},
+          {429, ~s({"error":"account_identity_mismatch"})},
+          {500, ~s({"error":"account_identity_mismatch"})},
+          {503, ~s({"error":"account_unavailable"})}
+        ] do
+      assert %{code: "upstream_outcome_unknown", outcome: "unknown", retry: "check_first"} =
+               answer.(status, body),
+             inspect({status, body})
+    end
   end
 
   test "modern discovery advertises the same surface as legacy initialize: the tools and the notifications resource" do

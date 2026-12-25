@@ -343,26 +343,77 @@ defmodule AtMcp.MCP.SharedStdio do
       {:ok, result} ->
         {:ok, result, state}
 
-      _ ->
-        {sentence, fields} = AtMcp.MCP.Tools.advice_for(:check_first)
-
-        text =
-          "AtMcp could not confirm the upstream tool outcome. The operation may have completed. " <>
-            sentence
-
-        {:ok,
-         %{
-           isError: true,
-           content: [%{type: "text", text: text}],
-           structuredContent:
-             Map.merge(fields, %{
-               code: "upstream_outcome_unknown",
-               outcome: "unknown",
-               message: text
-             })
-         }, state}
+      other ->
+        {:ok, not_answered(refused(other)), state}
     end
   end
+
+  @new_grant "On the machine at_mcp runs on, at_mcp-accounts connection NAME issues a new one. Then restart this MCP client with it."
+
+  # Refused at the endpoint's door, before any tool ran (`AtMcp.MCP.HTTP`
+  # checks the grant first): nothing was done, whatever the tool.
+  defp not_answered({:refused, code, why}) do
+    text = "Nothing was done: " <> why <> " Trying again won't help. " <> @new_grant
+
+    %{
+      isError: true,
+      content: [%{type: "text", text: "error: " <> text}],
+      structuredContent: %{code: code, message: text, retry: "no"}
+    }
+  end
+
+  defp not_answered(:unknown) do
+    {sentence, fields} = AtMcp.MCP.Tools.advice_for(:check_first)
+
+    text =
+      "AtMcp could not confirm the upstream tool outcome. The operation may have completed. " <>
+        sentence
+
+    %{
+      isError: true,
+      content: [%{type: "text", text: text}],
+      structuredContent:
+        Map.merge(fields, %{
+          code: "upstream_outcome_unknown",
+          outcome: "unknown",
+          message: text
+        })
+    }
+  end
+
+  @refused_grant {:refused, "grant_refused",
+                  "the service refused this connection's grant. It was revoked, has expired, or belongs to another accounts file than the one the service reads."}
+
+  # Only what the endpoint is known to answer before a tool runs. Everything
+  # else, a 5xx or a lost connection included, may have come after it.
+  #
+  # A 401 arrives without its body: ExMCP takes it for an invitation to sign
+  # in with OAuth, which this endpoint doesn't have, and reports that failure.
+  # It reports a 403 with a `WWW-Authenticate: Bearer` header the same way. The
+  # endpoint sends none: one sent after a tool ran would make "Nothing was
+  # done" wrong here.
+  defp refused({:error, error}), do: refused(error)
+  defp refused(%{reason: reason}), do: refused(reason)
+  defp refused({:oauth_failed, _}), do: @refused_grant
+  defp refused({:unauthorized, 401, _body, _header}), do: @refused_grant
+
+  defp refused({:http_error, status, body}) when status in [409, 429] and is_binary(body) do
+    case {status, Jason.decode(body)} do
+      # Too many refused grants from this address: a good one is still served,
+      # so this one was refused too.
+      {429, {:ok, %{"error" => "too_many_failed_grants"}}} ->
+        @refused_grant
+
+      {409, {:ok, %{"error" => "account_identity_mismatch" = code}}} ->
+        {:refused, code,
+         "this connection's grant is for another account than the one it was set up for."}
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp refused(_), do: :unknown
 
   # One loopback HTTP round trip on top of the endpoint's own limit.
   @relay_margin_ms 5_000
