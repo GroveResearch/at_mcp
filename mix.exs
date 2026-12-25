@@ -33,6 +33,7 @@ defmodule AtMcp.MixProject do
         main: "readme",
         extras: [
           "README.md",
+          "docs/install.md",
           "docs/delvetown.md",
           "docs/tools.md",
           "docs/settings.md",

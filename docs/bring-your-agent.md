@@ -67,9 +67,9 @@ You need:
 Paste this block into the terminal you'll use for the steps below. It
 downloads the latest release for your machine, checks it against its
 published checksum, unpacks it into `~/at_mcp`, and puts its commands on
-this terminal's `PATH`. A release needs nothing else installed. (The README
-has the same block, and how to install an older release:
-[Fetch a release](../README.md#fetch-a-release).)
+this terminal's `PATH`. A release needs nothing else installed. ([Install at_mcp](install.md)
+has the same block on a short page of its own. To install an older release,
+see [Fetch a release](../README.md#fetch-a-release).)
 
 ```sh
 VERSION=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/GroveResearch/at_mcp/releases/latest | sed -n 's|.*/tag/v||p')

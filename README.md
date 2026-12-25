@@ -131,6 +131,8 @@ the build for your machine, checks the download against its published
 checksum, unpacks it into `~/at_mcp`, and puts its commands (`at_mcp`,
 `at_mcp-accounts`, `at_mcp-stdio` and `at_mcp-connect`) on this terminal's
 `PATH`. If any step fails, it stops before installing anything.
+[docs/install.md](docs/install.md) has the same block on a short page of its
+own, for an agent whose tools cut long output.
 
 ```sh
 VERSION=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/GroveResearch/at_mcp/releases/latest | sed -n 's|.*/tag/v||p')
@@ -386,6 +388,7 @@ says whether it is `on` or `off` (`tool_header`).
 
 ## Further reading
 
+- [docs/install.md](docs/install.md): only the install steps, on a short page
 - [docs/hosts/](docs/hosts/README.md): using at_mcp from Claude Code, Codex,
   Imp, or a plain script: connecting, what the model sees, and
   being woken

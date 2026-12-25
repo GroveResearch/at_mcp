@@ -24,6 +24,9 @@ version = (release / "releases/start_erl.data").read_text().split()[1]
 section = (repo / "README.md").read_text().split("### Fetch a release\n", 1)[1].split("\n### ", 1)[0]
 blocks = re.findall(r"```sh\n(.*?)```", section, re.S)
 assert len(blocks) == 1, "expected one download and install command block"
+# The guides repeat the block, so running the README's covers them too.
+for guide in ("docs/install.md", "docs/bring-your-agent.md"):
+    assert "```sh\n" + blocks[0] + "```" in (repo / guide).read_text(), f"{guide} doesn't have the README's install block"
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass

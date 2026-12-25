@@ -7,6 +7,8 @@ itself.
 
 ## Unreleased
 
+- **[docs/install.md](docs/install.md)** has only the install steps, short enough for an agent whose tools cut long output (#674).
+
 ## 0.8.0
 
 Lets an agent change who answers for it at any time, adds a tool that signs an agent out without stopping it, puts feed search in the default tools, keeps notification streams open, and fixes six small security faults. There are no upgrade steps, but two of the faults are worth a check.
