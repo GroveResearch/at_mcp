@@ -793,6 +793,29 @@ defmodule AtMcp.Inbound.StoreTest do
     refute Process.alive?(bob)
   end
 
+  # A reload forgets a removed account that never signed in (#652); it chooses
+  # it before, so the store looks again.
+  test "forget takes only an account that never signed in, and a late sign-in of one is refused",
+       %{dir: dir} do
+    pid = store(dir)
+    account = &GenServer.call(pid, {:account, &1})
+    records = fn -> :sys.get_state(pid).data.accounts end
+
+    for id <- ["late", "waiting"], do: assert(:ok = account.({:register, id}))
+
+    # The reload disconnects both; one signs in before it is forgotten.
+    for id <- ["late", "waiting"], do: assert({:ok, [^id]} = account.({:disconnect, id}))
+    assert :ok = account.({:bind, "late", "did:plc:late"})
+    for id <- ["late", "waiting"], do: assert(:ok = account.({:forget, id}))
+
+    assert records.() == %{"late" => %{did: "did:plc:late", disabled: true}}
+
+    # The other's sign-in ends now: refused, and nothing comes back.
+    assert {:error, :account_disconnected} = account.({:bind, "waiting", "did:plc:waiting"})
+    assert records.() == %{"late" => %{did: "did:plc:late", disabled: true}}
+    assert {:error, :account_disconnected} = account.({:ready, "waiting"})
+  end
+
   test "damaged state fails startup instead of silently losing the queue", %{dir: dir} do
     File.mkdir_p!(dir)
     File.write!(Path.join(dir, "inbound.term"), "damaged")

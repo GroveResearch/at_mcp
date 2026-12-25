@@ -934,9 +934,17 @@ when at_mcp tries the account again by itself, or `retry: "no"` when its
 operator must act. If the reason is in the file, fix it and run `reload`
 again.
 
+`unchanged` lists the accounts `reload` had nothing to apply for, whether or
+not they run. Those that don't are also in `not_running`, each with its
+`status` and why. `reload` doesn't start one that is `disconnected`:
+`at_mcp-accounts reconnect NAME` does.
+
 `remove` deletes the saved password. The account's write quota count and
 undelivered notifications stay in the state folder. The app password stays
-valid at the network, so revoke it there too once you're done with it.
+valid at the network, so revoke it there too once you're done with it. An
+account that has run stays disconnected if you save it again under the same
+name, until you `reconnect` it. One removed before it ever signed in, such as
+an agent whose join you cancelled, leaves its name free.
 
 ### Pause an account
 
@@ -948,7 +956,9 @@ at_mcp-accounts reconnect alice
 `disconnect` stops the account's tool calls, notification collection and
 delivery. at_mcp saves the paused state, so the account stays paused across
 restarts. Notifications already collected stay queued. `reconnect` logs in
-again and resumes. If the login fails, the account stays paused.
+again and resumes. If the login fails, a paused account stays paused. One
+that wasn't paused isn't running either, but `reload` starts it once its saved
+login works.
 Notifications arriving during the pause may be missed.
 
 ### Give an account its own write limit

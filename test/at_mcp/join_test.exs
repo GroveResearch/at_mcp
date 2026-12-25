@@ -1045,6 +1045,48 @@ defmodule AtMcp.JoinTest do
     assert key_file == AtMcp.Spaces.key_path(@agent)
     refute result.applied
 
+    # In, but the service doesn't run it, though nothing of it changed: never
+    # "Done" (#652).
+    resumed = fn rows ->
+      answer =
+        Jason.encode!(%{
+          ok: true,
+          accounts: [],
+          unchanged: ["scout"],
+          not_running: rows,
+          dids: %{"scout" => @agent}
+        })
+
+      {:ok, result} =
+        AtMcp.AccountSetup.execute(
+          resume,
+          [
+            pairing: fakes(state: {:ok, active_state()}),
+            key_login: fn did, _ -> {:ok, %{did: did}} end
+          ] ++ service({answer <> "\n", 0})
+        )
+
+      result
+    end
+
+    assert %{applied: true, next: "Done: the service runs it now."} = resumed.([])
+
+    paused = resumed.([%{id: "scout", status: "disconnected"}])
+    refute paused.applied
+    refute paused.next =~ "Done"
+    assert paused.next =~ "at_mcp-accounts reconnect scout"
+    assert paused.applied_note =~ "at_mcp-accounts reconnect scout"
+
+    starting =
+      resumed.([%{id: "scout", status: "unavailable", reason: "starting", retried: true}])
+
+    refute starting.applied
+    refute starting.next =~ "Done"
+    assert starting.next =~ "tries it again by itself"
+
+    # Another account's row says nothing of this one.
+    assert %{applied: true} = resumed.([%{id: "other", status: "disconnected"}])
+
     # The PDS couldn't be asked: nothing is guessed.
     assert {:error, %Failure{kind: :indeterminate}} =
              AtMcp.AccountSetup.execute(resume, pairing: fakes(state: {:error, :timeout}))

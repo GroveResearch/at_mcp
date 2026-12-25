@@ -1043,8 +1043,17 @@ defmodule AtMcp.AccountSetup do
              message: in_message(current["handle"], answer, current["key_file"]),
              next:
                case applied do
-                 {:ok, _} -> "Done: the service runs it now."
-                 _ -> reload_message()
+                 {:ok, _} ->
+                   "Done: the service runs it now."
+
+                 {:error, {:not_started, %{"status" => "disconnected"}}} ->
+                   "It may act, but the service doesn't run it: it is disconnected there. Start it with #{reconnect_command(id)}."
+
+                 {:error, {:not_started, %{"retried" => true}}} ->
+                   "It may act, but the service hasn't started it yet; at_mcp tries it again by itself (see applied_note). at_mcp-accounts status says when it is ready."
+
+                 _ ->
+                   reload_message()
                end
            }
            |> Map.merge(applied_result(applied))}
@@ -2057,7 +2066,10 @@ defmodule AtMcp.AccountSetup do
           "restart the service with AT_MCP_ACCOUNTS_FILE=#{AtMcp.Shell.quote(path(opts))}",
         # Not when at_mcp is trying the account again by itself, nor for an
         # agent waiting for its principal: a reload changes nothing for it.
+        match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) &&
+          reconnect_command(id),
         (match?({:error, _}, applied) and
+           not match?({:error, {:not_started, %{"status" => "disconnected"}}}, applied) and
            not match?({:error, {:not_started, %{"retried" => true}}}, applied) and
            not match?({:error, {:not_started, %{"reason" => "pending_approval"}}}, applied)) &&
           "at_mcp-accounts reload",
@@ -2147,14 +2159,35 @@ defmodule AtMcp.AccountSetup do
 
   defp reload_row(response, id, rows, true) do
     cond do
-      Enum.any?(rows, &(&1["status"] == "ready")) -> :ready
-      rows != [] -> {:not_started, hd(rows)}
-      id in List.wrap(response["unchanged"]) -> :ready
-      true -> :absent
+      Enum.any?(rows, &(&1["status"] == "ready")) ->
+        :ready
+
+      rows != [] ->
+        {:not_started, hd(rows)}
+
+      # Nothing of it changed, but it doesn't run: paused, or not started yet.
+      idle = Enum.find(List.wrap(response["not_running"]), &(&1["id"] == id)) ->
+        {:not_started, idle}
+
+      id in List.wrap(response["unchanged"]) ->
+        :ready
+
+      true ->
+        :absent
     end
   end
 
   defp applied_result({:ok, _}), do: %{applied: true}
+
+  # Only `disconnect`, or removing an account that has run, does this, and
+  # neither a reload nor a restart undoes it.
+  defp applied_result({:error, {:not_started, %{"status" => "disconnected", "id" => id}}}),
+    do: %{
+      applied: false,
+      applied_note:
+        "The running service has this account, but it is disconnected, so it doesn't run. A reload or a restart doesn't start it: #{reconnect_command(id)} does.",
+      status: "disconnected"
+    }
 
   defp applied_result({:error, {:not_started, row}}),
     do:
@@ -2233,6 +2266,8 @@ defmodule AtMcp.AccountSetup do
 
   defp file_flag(opts),
     do: if(opts[:file], do: " --file " <> AtMcp.Shell.quote(path(opts)), else: "")
+
+  defp reconnect_command(id), do: "at_mcp-accounts reconnect #{id}"
 
   defp reload_message do
     "Saved configuration changed. The running service is unchanged; apply this file with at_mcp-accounts reload, or restart it."

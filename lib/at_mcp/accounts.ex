@@ -104,6 +104,9 @@ defmodule AtMcp.Accounts do
   alias has authenticated and the durable disconnect is cleared. Retained inbound work
   can then resume. This operation also replaces an already running account.
 
+  When it fails, an account that was disconnected before stays so. One that
+  wasn't is left stopped but not disconnected, so a later reload starts it.
+
   Returns `{:error, :configuration_required}` when this runtime has no configuration
   for the ID, including an unknown ID. Supply one through
   `AtMcp.Identities.start_identity/1` first. Other errors include
@@ -394,9 +397,11 @@ defmodule AtMcp.Accounts do
 
       {:ok, opts} ->
         :ok = Store.account({:register, id})
+        unpaused = unpaused(state)
         {:ok, ids} = Store.account({:disconnect, id})
         state = invalidate(state, ids)
-        {:noreply, launch(state, ids, {:reconnect, id, opts, state.configs, ids}, from)}
+
+        {:noreply, launch(state, ids, {:reconnect, id, opts, state.configs, ids}, from, unpaused)}
     end
   end
 
@@ -444,7 +449,18 @@ defmodule AtMcp.Accounts do
               id in refused,
             do: id
 
-      previously_disconnected = Map.new(changed, &{&1, already_disconnected?(&1)})
+      # Removed before it ever signed in (an agent whose join was cancelled),
+      # and not paused by its operator: forgotten, so another account under
+      # its name starts (#652). One that has run keeps its record, and stays
+      # disconnected if it is saved again.
+      unpaused = unpaused(state)
+
+      forget =
+        for id <- removed, id in unpaused, Store.accounts()[id].did == nil, do: id
+
+      previously_disconnected =
+        Map.new(changed, &{&1, already_disconnected?(&1) and &1 not in unpaused})
+
       # A refused account isn't running: nothing of it is stopped, and it is
       # never marked disconnected, so it is started as a fresh start (and,
       # refused again, still says its own reason, not an operator's
@@ -485,6 +501,7 @@ defmodule AtMcp.Accounts do
         configs: configs,
         changed: changed,
         removed: removed,
+        forget: forget,
         stop: stop_ids,
         previously_disconnected: previously_disconnected,
         changed_fields: fields,
@@ -501,7 +518,7 @@ defmodule AtMcp.Accounts do
           )
       }
 
-      {:noreply, launch(state, affected ++ stop_ids, {:reload, plan}, from)}
+      {:noreply, launch(state, affected ++ stop_ids, {:reload, plan}, from, unpaused)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -639,12 +656,14 @@ defmodule AtMcp.Accounts do
     end
   end
 
-  defp launch(state, ids, command, from) do
-    {state, _token} = launch_operation(state, ids, command, from)
+  defp launch(state, ids, command, from, unpaused \\ []) do
+    {state, _token} = launch_operation(state, ids, command, from, unpaused)
     state
   end
 
-  defp launch_operation(state, ids, command, from) do
+  # `unpaused`: the accounts that weren't disconnected before this operation
+  # disconnected them to replace them (`unpaused/1`).
+  defp launch_operation(state, ids, command, from, unpaused \\ []) do
     owner = self()
     token = make_ref()
 
@@ -658,6 +677,7 @@ defmodule AtMcp.Accounts do
       ids: MapSet.new(ids),
       sequence: state.sequence,
       own_versions: %{},
+      unpaused: Enum.filter(ids, &(&1 in unpaused)),
       command: command,
       waiters: if(from, do: [{from, :direct}], else: [])
     }
@@ -689,6 +709,7 @@ defmodule AtMcp.Accounts do
     state = %{state | operations: Map.delete(state.operations, token)}
     retry? = retry?(result)
     report(op.command, result, retry?)
+    restored = restore(state, op)
 
     pending =
       Enum.reduce(op.ids, state.pending, fn id, pending ->
@@ -699,7 +720,8 @@ defmodule AtMcp.Accounts do
           Store.ready(id) == :ok ->
             MapSet.delete(pending, id)
 
-          retry? and (Map.has_key?(state.configs, id) or is_pid(AtMcp.Identity.whereis(id))) ->
+          again?(op.command, id, id in restored, retry?) and
+              (Map.has_key?(state.configs, id) or is_pid(AtMcp.Identity.whereis(id))) ->
             MapSet.put(pending, id)
 
           true ->
@@ -736,6 +758,43 @@ defmodule AtMcp.Accounts do
       %{state | boot_waiters: []}
     else
       state
+    end
+  end
+
+  # Whether an account that isn't ready is started again by itself: by its own
+  # failure where the operation is about several accounts (a reload), or was
+  # stopped with another account of its DID. A refused sign-in never is, as
+  # its answer says; one nothing refused is.
+  defp again?({:reload, _}, id, _restored?, _retry?), do: retried?(id)
+  defp again?(_command, id, true, _retry?), do: retried?(id)
+  defp again?(_command, _id, false, retry?), do: retry?
+
+  defp retried?(id) do
+    case AtMcp.Accounts.Unavailable.get(id) do
+      %{retried: retried?} -> retried?
+      nil -> true
+    end
+  end
+
+  # The accounts no operator paused: not disconnected, or only by a reconnect
+  # or reload still running, which disconnects an account to replace it.
+  defp unpaused(state) do
+    replacing = Enum.flat_map(state.operations, fn {_, op} -> op.unpaused end)
+    for {id, record} <- Store.accounts(), not record.disabled or id in replacing, do: id
+  end
+
+  # An account that a reconnect or reload disconnected to replace it, and
+  # couldn't start, is as it was before: not paused, so a later reload starts
+  # it (#661). One whose old runtime couldn't be stopped stays disconnected,
+  # and so does one its operator disconnects meanwhile, which ends the
+  # operation (`invalidate/3`).
+  defp restore(state, op) do
+    for id <- op.unpaused,
+        Map.has_key?(state.configs, id),
+        match?(%{disabled: true}, Store.accounts()[id]),
+        is_nil(AtMcp.Identity.whereis(id)) do
+      :ok = Store.account({:unpause, id})
+      id
     end
   end
 
@@ -862,10 +921,16 @@ defmodule AtMcp.Accounts do
   defp command_ids({:account, {:bind, id, did}}), do: aliases(id, did)
 
   defp command_ids({:account, {:enable, ids, _}}),
-    do: Enum.flat_map(ids, &aliases(&1, Store.accounts()[&1].did))
+    do: Enum.flat_map(ids, &aliases(&1, bound_did(&1)))
 
-  defp command_ids({:account, {:disconnect, id}}), do: aliases(id, Store.accounts()[id].did)
+  defp command_ids({:account, {:disconnect, id}}), do: aliases(id, bound_did(id))
+
   defp command_ids({:account, {:starting, id, _}}), do: [id]
+  defp command_ids({:account, {:forget, id}}), do: [id]
+
+  # Read before the operation is known to be current, so its account may have
+  # been forgotten.
+  defp bound_did(id), do: get_in(Store.accounts(), [id, :did])
 
   defp aliases(id, did),
     do:
