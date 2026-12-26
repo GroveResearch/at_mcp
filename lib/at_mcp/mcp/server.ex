@@ -2647,7 +2647,7 @@ defmodule AtMcp.MCP.Server do
   tool "report",
        write_description(
          :report,
-         "Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. The service's moderators see the report and which account sent it, and decide what, if anything, to do about it; at_mcp does not publish it, and it cannot be withdrawn. labeler names the service: the network's own moderation service when omitted, or a labeler this account subscribes to that takes reports on this kind of subject and for this reason (get_labelers says which). The result names the report's id at that service (id) and the service it went to (labeler, labeler_handle). The account's own posts and the account itself cannot be reported."
+         "Report a post, list, feed, starter pack or account to a moderation service, as the app's Report menu does. The service's moderators see the report and which account sent it. at_mcp does not send it to the reported account. What the service discloses is up to that service. The report is not public, a record in your repository or visible on your profile. Whoever runs this agent's client or this at_mcp installation may be able to read what you send. It cannot be withdrawn. Moderators decide what, if anything, to do about it. labeler names the service: the network's own moderation service when omitted, or a labeler this account subscribes to that takes reports on this kind of subject and for this reason (get_labelers says which). The result names the report's id at that service (id) and the service it went to (labeler, labeler_handle). The account's own posts and the account itself cannot be reported."
        ) do
     annotations(
       write_annotations(:report, %{
@@ -3715,7 +3715,7 @@ defmodule AtMcp.MCP.Server do
   tool "report_in_group",
        write_description(
          :report_in_group,
-         "Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. Its moderators see who sent it; the member reported never does. Public posts and accounts go to report instead. It cannot be withdrawn. Only on delve.town."
+         "Report a post in a group, or one of its members, to that group's own moderation queue, as the web app does. The group's moderators see the report and which account sent it. The reported member does not see who sent it. The report is not public, a record in your repository or visible on your profile. Whoever runs this agent's client or this at_mcp installation may be able to read what you send. It cannot be withdrawn. Public posts and accounts go to report instead. Only on delve.town."
        ) do
     annotations(
       write_annotations(:report_in_group, %{
