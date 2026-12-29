@@ -446,7 +446,7 @@ defmodule AtMcp.AccountSetup do
              # line's end goes.
              &String.trim_trailing(&1, "\n")
            ),
-         {:ok, session} <- login(current["handle"], password, current["service"], dependencies),
+         {:ok, session} <- own_key_login(current, password, dependencies),
          {:ok, current, new?} <- own_key_identity(current, session, accounts),
          {:ok, enrolled} <-
            pairing(dependencies, fn deps ->
@@ -508,8 +508,7 @@ defmodule AtMcp.AccountSetup do
          message:
            "The agent now owns itself: it holds its own root key, made on this machine and kept at key_file, enrolled at its PDS. The key is a root credential, as the account's password is: it signs the agent in and approves its sessions with no browser and no one else." <>
              if(is_binary(old),
-               do:
-                 " It replaced the key the account had before, the one its principal approved included; that key no longer works.",
+               do: " It replaced the key the account had before; that key no longer works.",
                else:
                  if(opts[:replace_key],
                    do: " Any key the account had before no longer works.",
@@ -565,11 +564,12 @@ defmodule AtMcp.AccountSetup do
                else: ""
              ),
          next:
-           if(new?,
-             do:
-               "If your MCP client starts at_mcp itself (at_mcp-stdio), restart the client: at_mcp finds the key by the account's handle, and you can take AT_MCP_APP_PASSWORD out of the client's configuration. If at_mcp runs as a service: #{reload_message()}",
-             else: reload_message()
-           )
+           "If your MCP client starts at_mcp itself (at_mcp-stdio), restart the client: at_mcp finds the key by the account's handle, and you can take AT_MCP_APP_PASSWORD out of the client's configuration. If at_mcp runs as a service: #{reload_message()}" <>
+             if(opts[:retire_password] && !opts[:keep_app_passwords],
+               do: "",
+               else:
+                 " An app password the account had still works until you delete it in the app's settings; do that once nothing else uses it."
+             )
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -3866,12 +3866,29 @@ defmodule AtMcp.AccountSetup do
       {{:error, _}, handle} ->
         candidate = %{"id" => id, "handle" => handle, "did" => "did:plc:pending"}
 
-        with {:ok, service} <- add_service(id, opts, handle, accounts, dependencies),
+        # Where the handle says it is hosted, whatever --service or
+        # AT_MCP_NETWORK say: a mistyped handle that is someone else's stops
+        # here, before a password is typed for it.
+        with {:ok, hosted} <- own_key_hosted(handle, dependencies),
+             :ok <- town_server(hosted),
+             {:ok, service} <- add_service(id, opts, handle, accounts, dependencies),
              current = Map.put(candidate, "service", service),
              # Checked before anything is sent, with a stand-in for the key.
              :ok <- AccountConfig.validate(Map.put(current, "key_file", "/pending")),
              do: {:ok, Map.delete(current, "did")}
     end
+  end
+
+  defp own_key_hosted(handle, dependencies) do
+    resolve = Keyword.get(dependencies, :resolve_pds, &AtMcp.Network.Detect.resolve_pds/1)
+
+    with {:error, why} <- resolve.(handle), do: {:error, {:own_key_unresolved, handle, why}}
+  end
+
+  defp own_key_login(current, password, dependencies) do
+    with {:error, :authentication_failed} <-
+           login(current["handle"], password, current["service"], dependencies),
+         do: {:error, {:own_key_login_failed, current["handle"]}}
   end
 
   # Asked before the password is: it goes to the town's own server or
@@ -4204,6 +4221,14 @@ defmodule AtMcp.AccountSetup do
   defp message({:own_key_elsewhere, service}),
     do:
       "Nothing was sent, and your password wasn't asked for: this account is on #{own_key_host(service)}, and login keys work only for accounts on #{own_key_host(AtMcp.Network.town_pds_url() || "https://pds.delve.town")}. If you expected Delvetown, check that the handle is spelled right. An account hosted elsewhere keeps its app password. For groups, sign it in through a browser (at_mcp-accounts login NAME), if its server supports them. For a staging or test copy, set AT_MCP_TOWN_PDS_DID to its server's DID."
+
+  defp message({:own_key_unresolved, handle, why}),
+    do:
+      "Nothing was sent, and your password wasn't asked for: at_mcp couldn't find where @#{handle} is hosted (#{why}). Check that the handle is spelled right, then try again."
+
+  defp message({:own_key_login_failed, handle}),
+    do:
+      "Nothing changed: the sign-in as @#{handle} failed. This command needs the account's main password, the one you sign in to the app with, not an app password. Check the password and the handle, then run it again."
 
   defp message({:own_key_unsaved, id}),
     do:

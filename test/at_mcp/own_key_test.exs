@@ -372,6 +372,29 @@ defmodule AtMcp.OwnKeyTest do
       assert {:error, _} = run.(empty, ["--handle", "scout.delve.town", "--service", service])
     end
 
+    # --service or AT_MCP_NETWORK doesn't vouch for a handle hosted elsewhere.
+    for detected <- [:no_accounts, nil] do
+      if detected,
+        do: Application.put_env(:at_mcp, :network_detected, detected),
+        else: Application.delete_env(:at_mcp, :network_detected)
+
+      for args <- [[], ["--service", "https://pds.delve.town"]] do
+        assert {:error, {:own_key_elsewhere, "https://pds.evil.example"}} =
+                 run.(empty, ["--handle", "scout.example.com" | args])
+      end
+    end
+
+    nobody = Keyword.put(deps, :resolve_pds, fn _ -> {:error, "no such handle"} end)
+
+    assert {:error, {:own_key_unresolved, "typo.delve.town", _} = unresolved} =
+             AtMcp.AccountSetup.execute(
+               ["--file", empty, "own-key", "agent", "--handle", "typo.delve.town"] ++
+                 ["--service", "https://pds.delve.town"],
+               nobody
+             )
+
+    assert AtMcp.AccountSetup.said(unresolved) =~ "spelled right"
+
     # An account saved here on another server too.
     {:ok, _} =
       AtMcp.AccountConfig.add(empty, %{
@@ -418,6 +441,21 @@ defmodule AtMcp.OwnKeyTest do
       assert File.read!(final) == "works today"
       File.rm!(final <> ".next")
     end
+  end
+
+  test "a wrong password is said as this command's own, the main one", ctx do
+    assert {:error, why} =
+             AtMcp.AccountSetup.execute(["--file", ctx.accounts, "own-key", "scout"],
+               node_check: fn -> :ok end,
+               password: fn -> "wrong\n" end,
+               login: fn _, _, _ -> {:error, :no} end,
+               pairing: %{helper: helper(), state_json: no_key()}
+             )
+
+    said = AtMcp.AccountSetup.said(why)
+    assert said =~ "main password"
+    assert said =~ "not an app password"
+    refute said =~ "No account was saved"
   end
 
   test "a key kept here before is moved aside, never written over", ctx do
@@ -766,7 +804,7 @@ defmodule AtMcp.OwnKeyTest do
       assert result.message =~ "can still replace this key"
 
       assert result.message =~
-               "It replaced the key the account had before, the one its principal approved included"
+               "It replaced the key the account had before; that key no longer works"
 
       assert result.message =~ "The agent now owns itself"
 

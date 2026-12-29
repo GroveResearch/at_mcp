@@ -200,7 +200,7 @@ defmodule AtMcp.Spaces.SignIns do
       :none ->
         name = suggested_name(handle)
 
-        "at_mcp-accounts add #{name} --handle #{AtMcp.Shell.quote(handle || "HANDLE")} (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login #{name}"
+        "at_mcp-accounts add #{name} --handle #{AtMcp.Shell.quote(handle || "HANDLE")}#{if own_key?(did), do: test_copy(), else: ""} (with its app password; it isn't in this installation's accounts file yet, and login needs it there), then at_mcp-accounts login #{name}"
     end
   end
 

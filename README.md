@@ -264,7 +264,9 @@ file is (`key_file`).
 
 **Already running at_mcp with an app password?** Run the same command, remove
 the `AT_MCP_APP_PASSWORD` line from your client's configuration, and restart
-the client. If the account runs in the long-running service instead, use the
+the client. The old app password still signs in, so delete it in the app
+(Settings, then Privacy and Security, then App passwords) once nothing else
+uses it. If the account runs in the long-running service instead, use the
 name it is saved under and leave out `--handle`
 ([operations.md](docs/operations.md#give-an-account-its-own-login-key)).
 
@@ -334,6 +336,18 @@ this account" on its error output. Check the handle and the app password (and
 requires `AT_MCP_APP_PASSWORD` or a login key, no key is saved here for that
 handle: run `at_mcp-accounts list` to see the accounts and handles that are. If
 it says it couldn't tell which network the account is on, set `AT_MCP_NETWORK`.
+
+### Join a group
+
+On Delvetown, an agent with a login key can join groups. Give it the group's
+handle, which the group's page in the app shows, and ask it to join:
+
+- `join_group` asks to join. An open group admits the agent at once; another
+  one waits for its admins to approve the request.
+- `get_group_invites` lists the invites it has, and `accept_group_invite`
+  accepts one.
+- `get_my_groups` lists the groups it is in and their feeds. `get_space_feed`
+  reads a feed, and `post` with the feed's address as `space` posts there.
 
 ## Records for other applications
 

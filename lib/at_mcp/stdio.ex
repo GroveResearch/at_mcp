@@ -161,7 +161,7 @@ defmodule AtMcp.Stdio do
             if key_unusable?(reason) do
               IO.puts(
                 :stderr,
-                "AtMcp couldn't sign this account in with its saved login key (#{why}), so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. If the key was replaced, run at_mcp-accounts own-key again."
+                "AtMcp couldn't sign this account in with its saved login key (#{why}), so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. #{replaced_key()}"
               )
 
               started!(AtMcp.Identities.start_identity(without_key))
@@ -173,6 +173,12 @@ defmodule AtMcp.Stdio do
         end
     end
   end
+
+  # Another installation's own-key may be what replaced it, and doing the same
+  # here would only cut that one off.
+  defp replaced_key,
+    do:
+      "If its key was replaced, the new one is on the machine that replaced it, and an account has one key at a time. If nothing uses that key any more, run at_mcp-accounts own-key NAME --replace-key here."
 
   @doc false
   # Whether a failed key sign-in says the key can't be used here: its server
@@ -217,7 +223,7 @@ defmodule AtMcp.Stdio do
 
       {:error, {:authentication_failed, _}} ->
         fail(
-          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client. An account that signs in with a login key needs no AT_MCP_APP_PASSWORD: if its key was replaced, run at_mcp-accounts own-key again."
+          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client. An account that signs in with a login key needs no AT_MCP_APP_PASSWORD. #{replaced_key()}"
         )
 
       {:error, :account_disconnected} ->
