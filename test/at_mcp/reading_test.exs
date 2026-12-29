@@ -1212,7 +1212,7 @@ defmodule AtMcp.ReadingTest do
     assert AtMcp.Reading.groups(%{"groups" => []}) =~ "This account is in no groups."
 
     assert AtMcp.Reading.groups(%{"groups" => [], "sign_in" => "Its operator runs X."}) =~
-             "Sign-in: Its operator runs X."
+             ~s(Sign-in: "Its operator runs X.")
 
     added =
       AtMcp.Reading.groups(%{
