@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { KEPT, KeptRepos } from '../src/kept.ts'
 import type { Spaces } from '../src/spaces.ts'
 import { GROUP, SPACE, mockSpace, post, refuse } from './mock-space.ts'
+import { stayAwake } from './awake.ts'
+
+stayAwake()
 
 const ME = 'did:plc:meaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER = 'did:plc:otheraaaaaaaaaaaaaaaaaaa'

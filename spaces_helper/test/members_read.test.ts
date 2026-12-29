@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import { XrpcResponseError } from '@atproto/lex-client'
 import { refused } from '../src/errors.ts'
 import { readMembers, type WriterSource } from '../src/spaces.ts'
+import { stayAwake } from './awake.ts'
+
+stayAwake()
 
 const gone = (error: string) =>
   new XrpcResponseError({ nsid: 'com.atproto.space.getRepo' } as never, new Response(null, { status: 400 }), {
