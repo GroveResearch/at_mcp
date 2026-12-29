@@ -8508,7 +8508,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message =~ "No group was founded"
       assert message =~ "at_mcp-accounts login"
-      assert message =~ "give it a login key of its own"
+      assert message =~ "signs in with a login key of its own"
       refute_received {:created, _}
 
       assert {:ok, %{isError: true, structuredContent: %{code: "sign_in_needed"}}, _} =
