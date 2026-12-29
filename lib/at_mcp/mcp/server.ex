@@ -343,9 +343,11 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_posts",
-       AtMcp.MCP.Schemas.describe("Fetch posts by a list of AT URIs ({batch} per call).") do
+       AtMcp.MCP.Schemas.describe(
+         "Fetch posts by a list of AT URIs ({batch} per call). A post the service doesn't show is named with the reason: too new, deleted, or hidden."
+       ) do
     annotations(%{readOnlyHint: true, openWorldHint: true})
-    output_schema(AtMcp.MCP.Schemas.post_page())
+    output_schema(AtMcp.MCP.Schemas.posts_by_uri())
 
     param(:uris, {:array, :string}, AtMcp.MCP.Schemas.batch("AT URIs"))
 

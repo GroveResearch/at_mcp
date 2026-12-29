@@ -956,6 +956,9 @@ defmodule AtMcp.Effects.ProtoRune do
   end
 
   @impl true
+  def record_in_repository(session, uri), do: AtMcp.MissingPosts.look(session, uri)
+
+  @impl true
   def xrpc_query(session, method, params, service) do
     case AtMcp.ATProto.xrpc_query(session, method, params, service) do
       {:ok, output} ->

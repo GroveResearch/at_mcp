@@ -491,6 +491,16 @@ defmodule AtMcp.MCP.Schemas do
 
   defmacro profile_view, do: Macro.escape(unread(object(profile_view_schema()["properties"])))
 
+  defmacro posts_by_uri do
+    unread(held(cut(page(post_view_schema()))))
+    |> put_in(["properties", "missing"], %{
+      "type" => "array",
+      "description" => "The posts asked for that the service doesn't show. Absent when none",
+      "items" => missing_schema()
+    })
+    |> Macro.escape()
+  end
+
   defmacro post_page, do: Macro.escape(unread(held(cut(page(post_view_schema())))))
 
   defmacro profile_page, do: Macro.escape(unread(page(profile_view_schema())))
@@ -664,6 +674,7 @@ defmodule AtMcp.MCP.Schemas do
       Map.merge(post_view_schema()["properties"], %{
         "type" => nullable_string("Thread node $type"),
         "not_found" => %{"type" => ["boolean", "null"]},
+        "missing" => missing_schema(),
         "blocked" => %{"type" => ["boolean", "null"]},
         "parent" => %{
           "type" => ["object", "null"],
@@ -753,6 +764,23 @@ defmodule AtMcp.MCP.Schemas do
   # each element the same shape, plus the replies directly under the requested
   # post. The element fields come from `AtMcp.Summary`; the flags beside them
   # are AtMcp's own reading of the node, so they are declared here.
+  defp missing_schema do
+    %{
+      "type" => ["object", "null"],
+      "properties" => %{
+        "uri" => nullable_string("The address asked for"),
+        "why" => %{
+          "type" => ["string", "null"],
+          "enum" => AtMcp.MissingPosts.whys() ++ [nil],
+          "description" =>
+            "What the author's own server says: not_indexed_yet (written in the last minutes; read it again later), no_created_at (its record lacks a required field, so it never shows), not_shown (it exists; the service doesn't say why it hides it), not_in_repository (deleted, or never written) or unchecked (the server couldn't be asked)"
+        },
+        "written_at" =>
+          nullable_string("When the post's key says it was written; null when it doesn't")
+      }
+    }
+  end
+
   defp chain_post_schema do
     %{
       "type" => "object",
@@ -767,6 +795,7 @@ defmodule AtMcp.MCP.Schemas do
             "type" => ["boolean", "null"],
             "description" => "True when the service reports the post deleted or missing"
           },
+          "missing" => missing_schema(),
           "blocked" => %{
             "type" => ["boolean", "null"],
             "description" => "True when a block hides the post from this account"

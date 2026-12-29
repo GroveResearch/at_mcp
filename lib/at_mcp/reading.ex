@@ -126,10 +126,16 @@ defmodule AtMcp.Reading do
       |> Enum.with_index(1)
       |> Enum.map(fn {post, n} -> post(post, numbered(n)) end)
 
-    to_text(join([header, shown(page["moderation_unread"]) | blocks], :blank))
+    to_text(
+      join([header, shown(page["moderation_unread"]) | blocks] ++ missing_from(page), :blank)
+    )
   end
 
   defp post_page(_other, _one, _many), do: nil
+
+  # The posts asked for by address that aren't on the page.
+  defp missing_from(%{"missing" => [_ | _] = missing}), do: Enum.map(missing, &missing/1)
+  defp missing_from(_page), do: []
 
   @doc "A page of notifications, newest first as the service sends them."
   def notifications(%{"items" => items} = page) when is_list(items) do
@@ -3710,11 +3716,42 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])
 
+  defp unavailable(%{"not_found" => true, "missing" => %{"uri" => _} = missing}),
+    do: missing(missing)
+
   defp unavailable(%{"not_found" => true} = post),
     do: cat([where(post), ~L" is deleted or missing."])
 
   defp unavailable(%{"unresolved" => true} = post), do: cat([where(post), ~L" was not read."])
   defp unavailable(_post), do: nil
+
+  # A post asked for by its address and not shown (`AtMcp.MissingPosts`).
+  defp missing(%{"uri" => uri, "why" => why} = missing) do
+    cat([
+      ~L"The post ",
+      ident(uri),
+      case why do
+        "not_indexed_yet" ->
+          cat([
+            ~L" exists: its author's server has it, written ",
+            time(missing["written_at"]),
+            ~L". The service doesn't show it yet, which is usual for a new post. Don't write it again; read it again in a few minutes."
+          ])
+
+        "no_created_at" ->
+          ~L" exists, but its record has no createdAt, so the service never shows it. Only its author can fix that, by writing it again with one."
+
+        "not_shown" ->
+          ~L" exists on its author's server, but the service doesn't show it to this account. It may have been taken down or be hidden by a block. get_record reads the record."
+
+        "not_in_repository" ->
+          ~L" isn't on its author's server: it was deleted, or there was never a post at this address."
+
+        _ ->
+          ~L" is deleted, missing or not shown yet. Its author's server couldn't be asked which."
+      end
+    ])
+  end
 
   defp withheld_why("too_large"),
     do:
