@@ -12161,6 +12161,8 @@ defmodule AtMcp.Spaces do
   afterwards, and every password and app-password session ends and the app
   passwords are deleted, unless `opts[:keep_app_passwords]`; only for an
   agent's account. A later change or reset of the password ends the key.
+  `opts[:replace_key]`: replace a login key the account already has. Without
+  it, an account that has one, or may have one, is refused and nothing changes.
   `opts[:helper]` is the Spaces helper's call (`AtMcp.Spaces.Helper.call/2`
   by default; `at_mcp-accounts own-key` passes its own), `opts[:accounts_file]`
   the accounts file to update.
@@ -12228,6 +12230,7 @@ defmodule AtMcp.Spaces do
          :ok <- full_session(session),
          {:ok, pds_did} <- pds_did(session),
          :ok <- login_keys_served(session) do
+      ask = %{session: session, did: did, pds_did: pds_did, helper: helper, opts: opts}
       final = key_path(did)
       # One path per account, never removed here before a try: a key left
       # by a try whose outcome wasn't known refuses the next one
@@ -12238,6 +12241,7 @@ defmodule AtMcp.Spaces do
       result =
         with {:ok, %{"didKey" => "did:key:" <> _ = did_key}} <-
                helper.("key.generate", %{keyFile: next}),
+             :ok <- no_key_to_replace(ask, next),
              {:ok, %{"proof" => proof}} when is_binary(proof) <-
                helper.("key.prove", %{
                  keyFile: next,
@@ -12308,6 +12312,64 @@ defmodule AtMcp.Spaces do
           File.rm(next)
           error
       end
+    end
+  end
+
+  # The PDS holds one login key per account, and enrolling one ends the one
+  # before, perhaps the only way in of the same agent on another machine. So
+  # an account that has a key is told, and its key is replaced only when the
+  # caller says so (`opts[:replace_key]`).
+  #
+  # No route lists an account's own key. getAgentState, asked with a proof
+  # signed by the new key, tells: the PDS answers 401 InvalidKeyProof when the
+  # account has no live key at all, and 400 when it has one that didn't sign
+  # the proof. Only that 401 counts as none: any other answer, or none, stops
+  # here too, since a key that may be there isn't replaced unasked.
+  defp no_key_to_replace(%{opts: opts} = ask, next) do
+    if Keyword.get(opts, :replace_key, false),
+      do: :ok,
+      else: key_there(ask, next)
+  end
+
+  defp key_there(ask, next) do
+    get_json = Keyword.get(ask.opts, :get_json, &AtMcp.Join.get_json/1)
+
+    seen = fn url ->
+      answer = get_json.(url)
+      Process.put(:own_key_answer, answer)
+      answer
+    end
+
+    asked =
+      AtMcp.AgentState.ask(
+        %{did: ask.did, base: AtMcp.ATProto.base_url(ask.session), key_file: next},
+        {:ok, ask.pds_did},
+        %{helper: ask.helper, get_json: seen}
+      )
+
+    case {Process.delete(:own_key_answer), asked} do
+      # The helper made no proof, so nothing was asked.
+      {nil, _} ->
+        :no_proof
+
+      {{:error, {:http, 401, %{"error" => "InvalidKeyProof"}}}, _} ->
+        :ok
+
+      {{:error, {:http, 400, %{"error" => "InvalidKeyProof"}}}, _} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_present,
+           message:
+             "Nothing changed: this account already has a login key, and it can have only one. A new key ends the old one, so an agent that signs in with the old key, on this machine or another, could no longer sign in. If that key is on this machine, save it with at_mcp-accounts key NAME --key-file ABSOLUTE_PATH. To replace it, run the same command again with --replace-key."
+         )}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_present_unknown,
+           message:
+             "Nothing changed: at_mcp couldn't tell whether this account already has a login key. An account can have only one, so a new key would end the old one, and an agent that signs in with it could no longer sign in. Try again in a few minutes. If you know that no agent uses an older key, run the same command again with --replace-key."
+         )}
     end
   end
 
@@ -12385,8 +12447,7 @@ defmodule AtMcp.Spaces do
            "Nothing was sent: the account's root key needs the account's own password, and this sign-in isn't a password session. Its password holder runs at_mcp-accounts own-key NAME."
        )}
 
-  # The root key replaces any key, so only a key left by a try whose outcome
-  # wasn't known stops it.
+  # A key left by a try whose outcome wasn't known stops the next one.
   defp no_unknown_key(did) do
     next = key_path(did) <> ".next"
 
@@ -13122,30 +13183,31 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. #{sign_in_steps(session, outside?)}"
         )
 
       lost = lost_sign_in(status, did) ->
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
-        )
-
-      outside? ->
-        Failure.new(:refused,
-          detail: :sign_in_needed,
-          message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). #{sign_in_steps(session, outside?)}"
         )
 
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. #{sign_in_steps(session, outside?)}"
         )
     end
+  end
+
+  # What gives it a session: on the town's server a login key of its own,
+  # which signs it in again by itself, and a browser sign-in for a person
+  # without the main password; elsewhere only the browser sign-in.
+  defp sign_in_steps(session, outside?) do
+    key? = is_map(AtMcp.Network.spaces()) and not outside?
+    AtMcp.Spaces.SignIns.how(Session.did(session), Session.handle(session), key?)
   end
 
   defp helper_status(did), do: Helper.call("oauth.status", %{did: did})
@@ -13160,18 +13222,6 @@ defmodule AtMcp.Spaces do
 
       _ ->
         nil
-    end
-  end
-
-  # The other way to Spaces, where the network has agent routes: a login key
-  # of its own, which signs it in with no browser.
-  defp key_instead do
-    case AtMcp.Network.spaces() do
-      %{} ->
-        " Or give it a login key of its own (at_mcp-accounts own-key), which signs it in with no browser and no password."
-
-      nil ->
-        ""
     end
   end
 

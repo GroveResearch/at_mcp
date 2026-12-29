@@ -94,11 +94,22 @@ defmodule AtMcp.Spaces.SignIns do
 
       if status == "ended",
         do:
-          "The sign-in for #{who} ended #{date}: groups, notes and the invite inbox are stopped until its operator runs #{steps(did, handle)}.",
-        else: "Sign-in for #{who} ends #{date}; run #{steps(did, handle)}."
+          "The sign-in for #{who} ended #{date}: groups, notes and the invite inbox are stopped until its operator runs #{steps(did, handle)}." <>
+            no_more_browser(did, handle),
+        else:
+          "Sign-in for #{who} ends #{date}; run #{steps(did, handle)}." <>
+            no_more_browser(did, handle)
     else
       _ -> nil
     end
+  end
+
+  # The way to stop renewing it, where the account can have a login key.
+  defp no_more_browser(did, handle) do
+    if own_key?(did),
+      do:
+        " To need no browser again, give it a login key instead: #{key_steps(did, handle)}, once, with the account's main password.",
+      else: ""
   end
 
   @doc "What a key-login account is told when the helper it signs in through can't run."
@@ -106,9 +117,54 @@ defmodule AtMcp.Spaces.SignIns do
     do:
       "This account signs in with its login key, through at_mcp's Spaces helper, which can't run here (#{why}), so it can't sign in. Its operator fixes that, or gives the account an app password too (at_mcp-accounts update)."
 
-  @doc "What an account with no sign-in yet is told it needs, for its first view."
-  def needed(did, handle) do
-    "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who(did, handle)}; it signs in here with an app password. Its operator runs #{steps(did, handle)} on this installation."
+  @doc """
+  What an account with no sign-in yet is told it needs, for its first view;
+  `key?` as `how/3` takes it.
+  """
+  def needed(did, handle, key? \\ nil) do
+    key? = if is_nil(key?), do: own_key?(did), else: key?
+
+    "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who(did, handle)}; it signs in here with an app password. #{how(did, handle, key?)}"
+  end
+
+  # Whether `did` last signed in at the town's own server, the only one that
+  # takes a login key. Not known yet counts as no: the browser sign-in works
+  # on either.
+  defp own_key?(did) do
+    town = AtMcp.Network.spaces() && AtMcp.Network.town_pds_url()
+    host = AtMcp.Spaces.Host.host(did)
+
+    is_binary(town) and is_binary(host) and
+      URI.parse(town).host == host |> String.split(":") |> hd()
+  end
+
+  @doc """
+  How the account's operator gives it a session for Spaces. With `key?` (an
+  account on Delvetown's server), its own login key first: one command, and
+  it signs in again by itself from then on. A browser sign-in is for a person
+  without the account's main password, and lasts #{@lifetime_days} days.
+  """
+  def how(did, handle, true) do
+    "Its operator runs #{key_steps(did, handle)} on this installation and types the account's main password once (not an app password). Then they run at_mcp-accounts reload, or restart the MCP client if it starts at_mcp itself. From then on the account signs in with a login key of its own, with no browser. Without the main password: #{steps(did, handle)}, a browser sign-in that lasts #{@lifetime_days} days."
+  end
+
+  def how(did, handle, false),
+    do:
+      "Sign it in with at_mcp-accounts login: its operator runs #{steps(did, handle)} on this installation."
+
+  @doc """
+  The command that gives `did` its own login key, `at_mcp-accounts own-key`
+  with the name this installation's accounts file gives it; an account the
+  file doesn't name is saved by the same command, from its handle.
+  """
+  def key_steps(did, handle) do
+    case named(did) do
+      {:ok, name} ->
+        "at_mcp-accounts own-key #{name}"
+
+      :none ->
+        "at_mcp-accounts own-key #{suggested_name(handle)} --handle #{AtMcp.Shell.quote(handle || "HANDLE")}"
+    end
   end
 
   @doc """

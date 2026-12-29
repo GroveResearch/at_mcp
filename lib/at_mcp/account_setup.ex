@@ -40,6 +40,7 @@ defmodule AtMcp.AccountSetup do
     note: :string,
     resume: :boolean,
     retire_password: :boolean,
+    replace_key: :boolean,
     keep_app_passwords: :boolean,
     delete: :boolean,
     yes: :boolean
@@ -435,7 +436,7 @@ defmodule AtMcp.AccountSetup do
   defp dispatch(["own-key", id], opts, dependencies) do
     with :ok <- node_ready(dependencies, :always),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
-         {:ok, current} <- find(accounts, id),
+         {:ok, current} <- own_key_account(accounts, id, opts, dependencies),
          {:ok, password} <-
            password(
              opts,
@@ -445,17 +446,15 @@ defmodule AtMcp.AccountSetup do
              &String.trim_trailing(&1, "\n")
            ),
          {:ok, session} <- login(current["handle"], password, current["service"], dependencies),
-         :ok <-
-           if(ProtoRune.Session.did(session) == current["did"],
-             do: :ok,
-             else: {:error, :account_identity_changed}
-           ),
+         {:ok, current, new?} <- own_key_identity(current, session, accounts),
          {:ok, enrolled} <-
            pairing(dependencies, fn deps ->
              enroll = Keyword.get(dependencies, :enroll_root_key, &AtMcp.Spaces.enroll_root_key/2)
 
              enroll.(session,
                helper: deps.helper,
+               get_json: Map.get(deps, :state_json, &AtMcp.Join.get_json/1),
+               replace_key: opts[:replace_key] == true,
                # The password just typed, in the enrollment itself: the PDS
                # takes a self-enrollment only with it (the production
                # hotfix of 2026-12-08). In memory only, never stored or said.
@@ -466,7 +465,16 @@ defmodule AtMcp.AccountSetup do
              )
            end) do
       signs_in? = match?({:ok, _}, key_login(current["did"], enrolled.key_file, dependencies))
-      saved? = is_list(enrolled.saved_as) and id in enrolled.saved_as
+
+      saved? =
+        if new?,
+          do:
+            match?(
+              {:ok, _},
+              AccountConfig.add(path(opts), Map.put(current, "key_file", enrolled.key_file))
+            ),
+          else: is_list(enrolled.saved_as) and id in enrolled.saved_as
+
       old = current["key_file"]
       moved? = is_binary(old) and old != enrolled.key_file
 
@@ -501,7 +509,11 @@ defmodule AtMcp.AccountSetup do
              if(is_binary(old),
                do:
                  " It replaced the key the account had before, the one its principal approved included; that key no longer works.",
-               else: " It replaces any key the account had, one its principal approved included."
+               else:
+                 if(opts[:replace_key],
+                   do: " Any key the account had before no longer works.",
+                   else: ""
+                 )
              ) <>
              if(opts[:retire_password],
                do:
@@ -518,7 +530,13 @@ defmodule AtMcp.AccountSetup do
              if(saved?,
                do: "",
                else:
-                 " The accounts file wasn't updated: at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(enrolled.key_file)} saves it."
+                 " The accounts file wasn't updated: " <>
+                   if(new?,
+                     do:
+                       "at_mcp-accounts add-agent #{id} --did #{AtMcp.Shell.quote(current["did"])} --handle #{AtMcp.Shell.quote(current["handle"])} --key-file #{AtMcp.Shell.quote(enrolled.key_file)} saves it.",
+                     else:
+                       "at_mcp-accounts key #{id} --key-file #{AtMcp.Shell.quote(enrolled.key_file)} saves it."
+                   )
              ) <>
              if(forgot?,
                do:
@@ -540,7 +558,12 @@ defmodule AtMcp.AccountSetup do
                  " The old key at #{old} no longer works (the PDS replaced it), and the running service still points at it until it reloads: reload now, then delete that file.",
                else: ""
              ),
-         next: reload_message()
+         next:
+           if(new?,
+             do:
+               "If your MCP client starts at_mcp itself (at_mcp-stdio), restart the client: at_mcp finds the key by the account's handle, and you can take AT_MCP_APP_PASSWORD out of the client's configuration. If at_mcp runs as a service: #{reload_message()}",
+             else: reload_message()
+           )
        }}
     else
       {:error, reason} -> {:error, reason}
@@ -3808,6 +3831,58 @@ defmodule AtMcp.AccountSetup do
   defp failure_said(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
   defp failure_said(%AtMcp.Effects.Failure{detail: d}), do: inspect(d)
 
+  # The account own-key is about: the one saved under NAME, or with --handle
+  # one that isn't saved yet (at_mcp-stdio runs its account from the client's
+  # environment, never from the accounts file), saved once it has its key.
+  defp own_key_account(accounts, id, opts, dependencies) do
+    handle = opts[:handle] && opts[:handle] |> String.trim_leading("@") |> String.downcase()
+
+    case {find(accounts, id), handle} do
+      {{:ok, current}, nil} ->
+        {:ok, current}
+
+      {{:ok, %{"handle" => saved} = current}, handle} ->
+        if String.downcase(saved) == handle,
+          do: {:ok, current},
+          else: {:error, :duplicate_id}
+
+      {{:error, _}, nil} ->
+        {:error, {:own_key_unsaved, id}}
+
+      {{:error, _}, handle} ->
+        candidate = %{"id" => id, "handle" => handle, "did" => "did:plc:pending"}
+
+        with {:ok, service} <- add_service(id, opts, handle, accounts, dependencies),
+             current = Map.put(candidate, "service", service),
+             # Checked before anything is sent, with a stand-in for the key.
+             :ok <- AccountConfig.validate(Map.put(current, "key_file", "/pending")),
+             do: {:ok, Map.delete(current, "did")}
+    end
+  end
+
+  # The sign-in is the saved account's own; or a new one's, which no other
+  # name here has yet (one DID, one entry), as its server names it.
+  defp own_key_identity(%{"did" => did} = current, session, _accounts) do
+    if ProtoRune.Session.did(session) == did,
+      do: {:ok, current, false},
+      else: {:error, :account_identity_changed}
+  end
+
+  defp own_key_identity(current, session, accounts) do
+    did = ProtoRune.Session.did(session)
+
+    case Enum.find(accounts, &(&1["did"] == did)) do
+      nil when is_binary(did) ->
+        {:ok, Map.put(current, "did", did), true}
+
+      %{"id" => other} ->
+        {:error, {:own_key_saved_as, other}}
+
+      _ ->
+        {:error, :invalid_account_identity}
+    end
+  end
+
   defp find(accounts, id) do
     case Enum.find(accounts, &(&1["id"] == id)) do
       nil -> {:error, :not_found}
@@ -3861,9 +3936,12 @@ defmodule AtMcp.AccountSetup do
       add-agent NAME --did DID [--key-file ABSOLUTE_PATH] [--handle HANDLE]
                      [--service URL]
       key NAME --key-file ABSOLUTE_PATH
-      own-key NAME [--password-stdin] [--retire-password [--keep-app-passwords]]
+      own-key NAME [--handle HANDLE [--service URL]] [--replace-key]
+                   [--password-stdin] [--retire-password [--keep-app-passwords]]
                              (the account's password holder gives the agent its
-                              own root key, once: then the agent owns itself)
+                              own login key, once: then it signs in by itself,
+                              groups and notes included; --handle for an account
+                              not saved here yet)
       forget-password NAME   (removes the stored app password, once the account's
                               login key signs it in)
       login NAME|HANDLE   (an OAuth sign-in in a browser, for groups and notes)
@@ -4099,6 +4177,14 @@ defmodule AtMcp.AccountSetup do
   defp message(:no_hidden_prompt),
     do:
       "Nothing was asked for and nothing changed: this command needs a password, and typing can't be hidden here (it has no terminal, runs in the background, or can't turn the terminal's echo off). Don't type the password now: it would show. Give it from a file only you can read, or through a pipe, not typed: at_mcp-accounts ... --password-stdin < FILE."
+
+  defp message({:own_key_unsaved, id}),
+    do:
+      "No account is saved here as #{id}. Nothing was changed. To give an account that isn't saved yet its own login key, add its handle: at_mcp-accounts own-key #{id} --handle HANDLE. at_mcp-accounts list shows the saved ones."
+
+  defp message({:own_key_saved_as, name}),
+    do:
+      "This account is already saved here as #{name}. Nothing was changed. Run at_mcp-accounts own-key #{name}."
 
   defp message(:duplicate_id),
     do: "That account name already exists. Use list to inspect saved accounts."

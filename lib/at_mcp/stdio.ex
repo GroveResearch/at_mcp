@@ -20,6 +20,8 @@ defmodule AtMcp.Stdio do
     Logger.configure(level: :none)
 
     opts = account_options!()
+    {key_service, opts} = Keyword.pop(opts, :key_service)
+    opts = Keyword.put(opts, :service, opts[:service] || key_service)
 
     # Its one account's network, unless AT_MCP_NETWORK sets it, before the
     # state folder below (named with the network's default PDS) or anything
@@ -132,8 +134,38 @@ defmodule AtMcp.Stdio do
         "AtMcp could not start its account runtime. Check the installed release and state directory."
       )
 
+  # With its login key when it has one. An app password the client's
+  # configuration still holds is the way back: a key this machine can't use
+  # (no Spaces helper, or replaced elsewhere since) doesn't cost an account
+  # the sign-in it had.
   defp start_account!(opts) do
-    case AtMcp.Identities.start_identity(opts) do
+    {key, without_key} = Keyword.split(opts, [:key_file, :expected_did])
+
+    cond do
+      key == [] ->
+        started!(AtMcp.Identities.start_identity(opts))
+
+      opts[:password] == nil ->
+        started!(AtMcp.Identities.start_identity(opts))
+
+      true ->
+        case AtMcp.Identities.start_identity(Keyword.delete(opts, :password)) do
+          {:ok, _} ->
+            :ok
+
+          {:error, _} ->
+            IO.puts(
+              :stderr,
+              "AtMcp couldn't sign this account in with its saved login key, so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. If the key was replaced, run at_mcp-accounts own-key again."
+            )
+
+            started!(AtMcp.Identities.start_identity(without_key))
+        end
+    end
+  end
+
+  defp started!(result) do
+    case result do
       {:ok, _} ->
         :ok
 
@@ -150,7 +182,7 @@ defmodule AtMcp.Stdio do
 
       {:error, {:authentication_failed, _}} ->
         fail(
-          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client."
+          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client. An account that signs in with a login key needs no AT_MCP_APP_PASSWORD: if its key was replaced, run at_mcp-accounts own-key again."
         )
 
       {:error, :account_disconnected} ->
@@ -166,18 +198,63 @@ defmodule AtMcp.Stdio do
   end
 
   # The account comes from the environment, which config/runtime.exs reads.
+  # Its login key, when `at_mcp-accounts own-key` gave it one, comes from the
+  # accounts file, found by the account's handle, so the client's
+  # configuration needs no secret and no change.
   defp account_options! do
     account = Application.get_env(:at_mcp, :env_accounts, [])[:default] || []
+    handle = required!(account, :handle, "AT_MCP_HANDLE")
+    key = saved_key(handle, account[:service])
+
+    unless account[:password] || match?({:ok, _}, key), do: no_credential(key)
 
     [
       id: "stdio",
-      handle: required!(account, :handle, "AT_MCP_HANDLE"),
-      password: required!(account, :password, "AT_MCP_APP_PASSWORD"),
+      handle: handle,
+      password: account[:password],
       service: account[:service],
       listen_enabled: false,
       notifications_enabled: false,
       write_quota: AtMcp.WriteQuota
-    ]
+    ] ++ key_options(key)
+  end
+
+  defp key_options({:ok, saved}),
+    do: [key_file: saved["key_file"], expected_did: saved["did"], key_service: saved["service"]]
+
+  defp key_options(_none), do: []
+
+  @doc false
+  # The saved account with this handle and a login key, on the service the
+  # client named, if it named one.
+  def saved_key(handle, service, path \\ AtMcp.AccountConfig.path()) do
+    with {:ok, accounts} <- AtMcp.AccountConfig.load(path) do
+      case Enum.find(accounts, fn saved ->
+             is_binary(saved["key_file"]) and same_handle?(saved["handle"], handle) and
+               (service == nil or same_service?(saved["service"], service))
+           end) do
+        nil -> {:error, :no_key}
+        saved -> {:ok, saved}
+      end
+    end
+  end
+
+  defp same_handle?(a, b), do: plain(a) == plain(b)
+  defp plain(handle), do: handle |> to_string() |> String.trim_leading("@") |> String.downcase()
+
+  defp same_service?(a, b),
+    do: String.trim_trailing(to_string(a), "/") == String.trim_trailing(to_string(b), "/")
+
+  defp no_credential({:error, :no_key}) do
+    fail(
+      "AtMcp requires AT_MCP_APP_PASSWORD, or a login key saved here for AT_MCP_HANDLE. For a Delvetown account, make the key once with at_mcp-accounts own-key NAME --handle HANDLE. Otherwise set AT_MCP_APP_PASSWORD in the MCP client's environment or AT_MCP_STDIO_ENV_FILE."
+    )
+  end
+
+  defp no_credential({:error, _unreadable}) do
+    fail(
+      "AtMcp has no AT_MCP_APP_PASSWORD, and couldn't read the accounts file (#{AtMcp.AccountConfig.path()}) to look for this account's login key. Check that your user owns the file and that it is readable by you alone."
+    )
   end
 
   @doc false
