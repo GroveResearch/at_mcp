@@ -3,18 +3,18 @@
   "packages": {
     "@atproto/lex-space": {
       "exports": [
-        "SpaceClient", "SpaceClient.openSpace", "SpaceClient.createSpace", "SpaceClient#uri",
+        "SpaceClient", "SpaceClient.createSpace", "SpaceClient#uri",
         "SpaceClient#createRecord", "SpaceClient#putRecord", "SpaceClient#getRecord", "SpaceClient#listRecords",
         "SpaceClient#deleteRecord", "SpaceClient#clearRecords", "SpaceClient#listWriters", "SpaceClient#allRecords",
-        "SpaceClient#authorize", "SpaceClient#pullRepo",
+        "SpaceClient#authorize", "SpaceClient#pullRepo", "SpaceClient#writers", "SpaceClient#getRepoSnapshot", "SpaceClient#syncRepo",
         "SpaceClient.Options", "SpaceClient.OpenSpaceOptions", "SpaceClient.CreateSpaceOptions", "SpaceClient.CreateSpaceInput",
         "SpaceClient.ListRecordsOptions", "SpaceClient.GetRecordOptions", "SpaceClient.RepoOptions",
-        "SpaceReader", "SpaceReader.Options", "SpaceReader.RepoPull", "SpaceReader.RepoChanges", "SpaceReader.RepoSnapshot", "SpaceReader.RepoHead", "SpaceReader.PullRepoOptions",
+        "SpaceReader", "SpaceReader.Options", "SpaceReader.RepoPull", "SpaceReader.RepoChanges", "SpaceReader.RepoSnapshot", "SpaceReader.RepoHead", "SpaceReader.PullRepoOptions", "SpaceReader.SyncRepoOptions",
         "SpaceReader.AllRecordsItem", "SpaceReader.AllRecordsOptions", "SpaceReader.ListWritersOptions",
         "SpaceManager", "SpaceManager.open", "SpaceManager.ManagePolicyOptions", "SpaceManager.PolicyManagerOf", "SpaceManager#getSpace",
         "MemberspacePolicyManager#putMembers", "MemberspacePolicyManager#removeMembers", "MemberspacePolicyManager#members",
         "MemberspacePolicyManager", "memberspace", "personalspace", "listSpaces",
-        "SpaceCredential", "SpaceCredentialProvider", "SpaceRepoVerificationError"
+        "SpaceCredential", "SpaceCredentialProvider", "SpaceRepoVerificationError", "SpaceRef", "RepoGapError"
       ],
       "files": [
         "dist/lexicons/com/atproto/space/*.defs.d.ts",
@@ -24,7 +24,7 @@
       ]
     },
     "@atproto/lex": {
-      "exports": ["Client", "Client#agent", "Client#call", "lexToJson", "jsonToLex", "LexValue",
+      "exports": ["Client", "Client#agent", "Client#call", "lexToJson", "jsonToLex", "LexValue", "encode", "decode", "cidForLex",
         "l.record", "l.object", "l.string", "l.optional", "l.array", "l.space"]
     },
     "@atproto/oauth-scopes": {
