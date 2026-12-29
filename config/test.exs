@@ -48,6 +48,8 @@ config :at_mcp,
   # its accounts ask for the town's own scopes; a test of an account hosted
   # elsewhere names another town PDS.
   town_pds_did: "did:web:pds.test",
+  # Delvetown's group host is never asked by a test that names none.
+  group_host: "https://groups.invalid",
   # No link card is looked up from Bluesky's card service, which is past this
   # machine. The tests of `AtMcp.LinkCards` name one on localhost.
   card_service: nil,

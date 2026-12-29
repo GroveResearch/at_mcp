@@ -488,11 +488,20 @@ defmodule AtMcp.OwnKeyTest do
     for reason <- [
           failed.(:auth_refused, "InvalidClient"),
           failed.(:refused, :no_key),
-          failed.(:indeterminate, :spaces_helper_exited)
+          failed.(:indeterminate, :spaces_helper_exited),
+          {:authentication_failed, Failure.new(:refused, detail: "authorize_failed", status: 400)}
         ],
         do: assert(AtMcp.Stdio.key_unusable?(reason), inspect(reason))
 
-    for reason <- [failed.(:indeterminate, :timeout), :account_disconnected],
+    for reason <- [
+          failed.(:indeterminate, :timeout),
+          failed.(:indeterminate, :spaces_helper_timeout),
+          failed.(:refused, "authorize_failed"),
+          {:authentication_failed,
+           Failure.new(:refused, detail: "authorize_failed", status: 503)},
+          failed.(:refused, "AgentAuthorizationOff"),
+          :account_disconnected
+        ],
         do: refute(AtMcp.Stdio.key_unusable?(reason), inspect(reason))
   end
 

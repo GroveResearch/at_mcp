@@ -183,17 +183,22 @@ defmodule AtMcp.Stdio do
   @doc false
   # Whether a failed key sign-in says the key can't be used here: its server
   # refused it, or the Spaces helper it signs in through can't run. A server
-  # that didn't answer says nothing about the key.
+  # that didn't answer says nothing about the key, and the helper calls that
+  # `authorize_failed` with no 4xx (its oauth.ts). Nor does an agent that may
+  # not act now: its app password may not either.
   def key_unusable?({:authentication_failed, %AtMcp.Effects.Failure{} = failure}) do
-    failure.kind in [:refused, :auth_refused] or helper?(failure.detail)
+    detail = failure.detail
+
+    case if(is_atom(detail) or is_binary(detail), do: to_string(detail)) do
+      "authorize_failed" -> failure.status in 400..499
+      "spaces_helper_timeout" -> false
+      "AgentAuthorizationOff" -> false
+      "spaces_helper" <> _ -> true
+      _ -> failure.kind in [:refused, :auth_refused]
+    end
   end
 
   def key_unusable?(_reason), do: false
-
-  defp helper?(detail) when is_atom(detail),
-    do: String.starts_with?(Atom.to_string(detail), "spaces_helper")
-
-  defp helper?(_detail), do: false
 
   defp why_not({:authentication_failed, %AtMcp.Effects.Failure{message: m}})
        when is_binary(m) and m != "",
@@ -245,7 +250,7 @@ defmodule AtMcp.Stdio do
   defp account_options! do
     account = Application.get_env(:at_mcp, :env_accounts, [])[:default] || []
     handle = required!(account, :handle, "AT_MCP_HANDLE")
-    key = saved_key_here(handle, account[:service])
+    key = saved_key(handle, account[:service])
 
     unless account[:password] || match?({:ok, _}, key), do: no_credential(key)
 
@@ -263,15 +268,17 @@ defmodule AtMcp.Stdio do
   defp key_options({:ok, saved}),
     do: [key_file: saved["key_file"], expected_did: saved["did"], key_service: saved["service"]]
 
-  defp key_options(_none), do: []
+  # Only with an app password too: without one, `no_credential/1` says it.
+  defp key_options({:error, {:handle_moved, id}}) do
+    IO.puts(
+      :stderr,
+      "AT_MCP_HANDLE now names another account than the one saved here as #{id}, so that one's login key wasn't used."
+    )
 
-  # A client may start at_mcp with no HOME, and then there is no accounts
-  # file to look in unless AT_MCP_ACCOUNTS_FILE names one.
-  defp saved_key_here(handle, service) do
-    if Application.get_env(:at_mcp, :accounts_file) || System.get_env("HOME"),
-      do: saved_key(handle, service),
-      else: {:error, :no_key}
+    []
   end
+
+  defp key_options(_none), do: []
 
   @doc false
   # The saved account with this handle and a login key, on the service the

@@ -615,7 +615,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     on_exit(fn ->
       Plug.Cowboy.shutdown(ref)
-      Application.delete_env(:at_mcp, :group_host)
+      Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
     end)
   end
 
@@ -2023,7 +2023,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "is registered with the AppView, so its invites reach the notifications", ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       session =
@@ -2050,7 +2050,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "an answer that says neither is never tried again on its own, and a reader the account removed stays removed",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       inbox = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/org.atgrp.inbox/self"
@@ -2083,7 +2083,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "the sign-in that counts is the one the helper holds, not an app password session",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       # Made without the reader, refused for the scope: marked.
@@ -2100,7 +2100,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a helper sign-in whose scope can't be read adds nothing, and a mark stays until the reader is listed",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
@@ -2132,7 +2132,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal record that isn't as at_mcp writes it (empty, or an entry not a DID) is fail-closed and never written over",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
 
@@ -2172,7 +2172,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal record that can't be read lists the reader for no one, and isn't written over",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
 
@@ -2199,7 +2199,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal and a renewal never cross, and a new inbox after the removal doesn't list the reader",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       did = "did:plc:oauthagentxxxxxxxxxxxxxx"
@@ -2302,7 +2302,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a key account's mark older than 14 days, or one for an account that took the reader off, adds nothing",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
@@ -2353,7 +2353,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "a session established anew lists the reader a sign-in was refused, once", ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
       accounts = [{:agent, ctx.effects}]
@@ -2377,7 +2377,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "made by a sign-in that can't list the reader, the inbox stands, says so, and a later sign-in adds it",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
 
@@ -3965,7 +3965,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn ->
         Plug.Cowboy.shutdown(:inbox_group_host)
-        Application.delete_env(:at_mcp, :group_host)
+        Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
         Application.delete_env(:at_mcp, :appview_client_id)
         Application.delete_env(:at_mcp, :spaces_allow_http)
 
@@ -7528,7 +7528,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn ->
         Plug.Cowboy.shutdown(:spaces_group_host)
-        Application.delete_env(:at_mcp, :group_host)
+        Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
       end)
     end
 
