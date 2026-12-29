@@ -71,6 +71,9 @@ const pds=http.createServer(async(req,res)=>{try {
   const body=JSON.parse(text);assert.equal(body.repo,did);assert.equal(body.collection,'town.delve.feed.post');writes++;
   req.socket.destroy();return;
  }
+ // Whether a post the AppView left out is in this account's own repository:
+ // its own server knows, asked with its own session.
+ if(u.pathname.endsWith('com.atproto.repo.getRecord')) {assert.equal(u.searchParams.get('repo'),did);return send(res,400,{error:'RecordNotFound'});}
  throw new Error('Unexpected home request '+u.pathname);
 } catch(e){faults.push(e.message);send(res,500,{error:'FixtureFailure'});}});
 await new Promise(r=>pds.listen(0,'127.0.0.1',r));
