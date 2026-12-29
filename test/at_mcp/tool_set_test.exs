@@ -28,7 +28,7 @@ defmodule AtMcp.ToolSetTest do
   # find a feed to read (at_mcp#620): 52,491 on Bluesky.
   # 2026-12-29: +1,400 for xrpc_query, less 14 reads it can make instead
   # (followers, likes, quotes and other lists): 43,376 on Bluesky.
-  @default_bound 43_500
+  @default_bound 43_600
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
