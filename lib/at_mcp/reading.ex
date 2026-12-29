@@ -99,7 +99,7 @@ defmodule AtMcp.Reading do
       |> Enum.with_index(1)
       |> Enum.map(fn {post, n} -> brief(post, numbered(n)) end)
 
-    to_text(join([header, shown(page["moderation_unread"]) | lines], :line))
+    to_text(join([header, unread_members(page), shown(page["moderation_unread"]) | lines], :line))
   end
 
   def brief_posts(_other), do: nil
@@ -127,11 +127,37 @@ defmodule AtMcp.Reading do
       |> Enum.map(fn {post, n} -> post(post, numbered(n)) end)
 
     to_text(
-      join([header, shown(page["moderation_unread"]) | blocks] ++ missing_from(page), :blank)
+      join(
+        [header, unread_members(page), shown(page["moderation_unread"]) | blocks] ++
+          missing_from(page),
+        :blank
+      )
     )
   end
 
   defp post_page(_other, _one, _many), do: nil
+
+  # Members of the group whose servers couldn't be read, so whose posts,
+  # likes and replies are missing here (`AtMcp.Spaces`).
+  defp unread_members(%{"unread_members" => [_ | _] = members}) do
+    cat([
+      ~L"Not everything is here: at_mcp couldn't read the servers of ",
+      join(Enum.map(members, &unread_member/1), :comma),
+      ~L". Their posts, replies and likes are left out. Read again later to see them."
+    ])
+  end
+
+  defp unread_members(_page), do: nil
+
+  defp unread_member(%{"did" => did} = member) do
+    cat([
+      ident(did),
+      if(is_binary(member["host"]), do: cat([~L" (", ident(member["host"]), ~L")"])),
+      if(member["refused_here"] == true,
+        do: ~L" (its address isn't public, so at_mcp doesn't connect to it)"
+      )
+    ])
+  end
 
   # The posts asked for by address that aren't on the page.
   defp missing_from(%{"missing" => [_ | _] = missing}), do: Enum.map(missing, &missing/1)
@@ -203,7 +229,7 @@ defmodule AtMcp.Reading do
 
     to_text(
       join(
-        [shown(node["moderation_unread"])] ++
+        [unread_members(node), shown(node["moderation_unread"])] ++
           omitted ++
           above ++
           [post(node, cat([~L"[this post]", op_run(node)]))] ++
@@ -3760,6 +3786,9 @@ defmodule AtMcp.Reading do
   defp withheld_why("profile"),
     do:
       ~L"its author's profile didn't come back, so at_mcp couldn't check this account's mutes and blocks of them."
+
+  defp withheld_why("member_unread"),
+    do: ~L"its author's server couldn't be read just now."
 
   defp withheld_why("missing"), do: ~L"it isn't in its group any more (deleted)."
 

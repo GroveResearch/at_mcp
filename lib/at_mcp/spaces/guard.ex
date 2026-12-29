@@ -23,6 +23,14 @@ defmodule AtMcp.Spaces.Guard do
   allows http and private addresses, so a lane's own hosts answer; the rest
   holds there too.
 
+  Where DNS answers every name with a fake address in 198.18.0.0/15 (a
+  proxy many agent sandboxes and some VPNs use), that range is the proxy's
+  own door to the public host, and is connected to. "Where" is read from
+  the PLC directory's name, which the operator chose and no document can,
+  itself answering there (`fake_dns?/1`); a literal address in the range is
+  refused as before, and so is every other private address. As the Spaces
+  helper does (spaces_helper/src/guard.ts).
+
   An address the operator configured (`AT_MCP_GROUP_HOST`, the PLC
   directory) isn't anyone else's to name, so it is `trusted: true`: the
   address checks are skipped, and the limits and the no-redirect rule hold.
@@ -262,7 +270,8 @@ defmodule AtMcp.Spaces.Guard do
   defp connect_to(uri, false) do
     case resolve(uri.host) do
       {:ok, [_ | _] = ips} ->
-        if allow_private?() or Enum.all?(ips, &public?/1) do
+        if allow_private?() or Enum.all?(ips, &public?/1) or
+             (named?(uri) and Enum.all?(ips, &fake?/1) and fake_dns?()) do
           ip = ips |> Enum.sort_by(&tuple_size/1) |> hd()
           {:ok, %{address: ip |> :inet.ntoa() |> to_string(), inet6: tuple_size(ip) == 8}}
         else
@@ -289,6 +298,29 @@ defmodule AtMcp.Spaces.Guard do
            detail: :dns_unavailable,
            message: "#{uri.host}'s address couldn't be looked up just now"
          )}
+    end
+  end
+
+  # Whether an address is in the range a proxy's fake DNS answers from.
+  defp fake?({198, b, _, _}) when b in 18..19, do: true
+  defp fake?(_ip), do: false
+
+  # Only a name over https, which the host then proves with its certificate.
+  defp named?(%URI{scheme: "https", host: host}),
+    do: match?({:error, _}, :inet.parse_address(String.to_charlist(host)))
+
+  defp named?(_uri), do: false
+
+  @doc false
+  # Whether this machine's DNS answers with fake addresses: the PLC
+  # directory's name does. Asked only about a name that itself did.
+  def fake_dns?(lookup \\ &resolve/1) do
+    with %URI{host: host} = plc when is_binary(host) <- URI.parse(AtMcp.Network.plc_url()),
+         true <- named?(%{plc | scheme: "https"}),
+         {:ok, [_ | _] = ips} <- lookup.(host) do
+      Enum.all?(ips, &fake?/1)
+    else
+      _ -> false
     end
   end
 

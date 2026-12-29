@@ -116,6 +116,7 @@ export class Helper {
     this.guarded = guardedFetch(fetch, {
       allowPrivate: !!config.allowHttp,
       trusted: async (origin) => trusted.has(origin) || (await this.oauth!.isOwnService(origin)),
+      fakeDnsProbe: config.plcDirectoryUrl ? new URL(config.plcDirectoryUrl).hostname : undefined,
     })
     this.spaces = new Spaces(
       {

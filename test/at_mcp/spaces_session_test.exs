@@ -6159,6 +6159,90 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "secret 3kg"
     end
 
+    # #550: one member's server that can't be read took the whole feed down.
+    test "a member whose server can't be read is named, and the rest of the group is read",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      away = "did:plc:awayxxxxxxxxxxxxxxxxxxxx"
+      friend = "did:plc:friendxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+      theirs = "#{feed}/#{away}/#{col}/3k1"
+      answer = "#{feed}/#{friend}/#{col}/3k2"
+      ref = %{"uri" => theirs, "cid" => "bafyaway"}
+
+      reply =
+        answer
+        |> space_record_of("bafyanswer")
+        |> put_in(["record", "reply"], %{"root" => ref, "parent" => ref})
+
+      gap = %{
+        skipped: [
+          %{repo: away, host: "https://away.example", error: "host_refused: not public"}
+        ]
+      }
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{all: %{feed => [reply]}, all_gaps: %{feed => gap}})
+      )
+
+      state = %{effects: ctx.effects, format: "json"}
+
+      for {tool, arguments} <- [
+            {"get_space_feed", %{"space" => feed}},
+            {"get_thread", %{"uri" => answer}}
+          ] do
+        assert {:ok, result, _} = AtMcp.MCP.Server.handle_call_tool(tool, arguments, state)
+        refute result[:isError], inspect(result)
+
+        assert [%{"did" => ^away, "host" => "https://away.example", "refused_here" => true}] =
+                 result.structuredContent["unread_members"]
+
+        assert Jason.encode!(result.structuredContent) =~ friend
+
+        assert {:ok, %{content: [%{text: text}]}, _} =
+                 AtMcp.MCP.Server.handle_call_tool(tool, arguments, %{effects: ctx.effects})
+
+        assert text =~ "at_mcp couldn't read the servers of #{away} (https://away.example)"
+      end
+
+      # A post of theirs: not known, which isn't "there is none".
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :member_unread}} =
+               AtMcp.Effects.get_thread(ctx.effects, theirs)
+
+      # Its notification keeps its URI, so two of them stay two (#550).
+      other = "#{feed}/#{away}/#{col}/3k3"
+
+      assert {:ok, decided} =
+               AtMcp.Effects.spaces(ctx.effects, :taken_down, [
+                 [{theirs, "bafyaway"}, {other, nil}]
+               ])
+
+      refute Enum.any?(Map.values(decided), &match?({:unknown, "missing"}, &1))
+
+      # A takedown still counts: the group's own records were read.
+      label = %{
+        "repo" => group,
+        "collection" => "com.atproto.label.record",
+        "rkey" => "l1",
+        "valid" => true,
+        "record" => %{"val" => "!takedown", "uri" => theirs}
+      }
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{all: %{feed => [reply, label]}, all_gaps: %{feed => gap}})
+      )
+
+      assert {:ok, decided} =
+               AtMcp.Effects.spaces(ctx.effects, :taken_down, [[{theirs, "bafyaway"}]])
+
+      assert {:removed, _} = decided[{theirs, "bafyaway"}]
+    end
+
     # A read checks mute and block (a profile read) only for the posts it
     # shows and those they name, not for every author in the space.
     test "a feed page reads only its own authors' profiles", ctx do

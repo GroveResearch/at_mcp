@@ -4305,7 +4305,7 @@ defmodule AtMcp.MCP.Server do
   tool "get_space_feed",
        "Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. Its members, and the servers that hold and sync it, can read it; it isn't encrypted. Don't repost or quote its posts publicly, or repeat them in public posts without their authors' say. Reply, like and repost with the posts' at:space/ URIs, and post there with post's space. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
-    output_schema(AtMcp.MCP.Schemas.post_page())
+    output_schema(AtMcp.MCP.Schemas.space_posts())
 
     param(:space, :string,
       required: true,

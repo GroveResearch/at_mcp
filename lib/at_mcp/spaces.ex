@@ -1162,6 +1162,20 @@ defmodule AtMcp.Spaces do
         |> put_present(:first, if(first != [], do: first))
       )
 
+    log_skipped(result, space)
+  end
+
+  # A group's space (its feed, its members space), read whole and member by
+  # member (spaces_helper readMembers): one whose server can't be read is
+  # skipped and named, and the rest are read (#550). The read still fails
+  # without the group's own repository, which holds its takedowns.
+  defp group_read(session, space) do
+    session
+    |> given("space.all", %{space: space, limit: @whole_read, members: true})
+    |> log_skipped(space)
+  end
+
+  defp log_skipped(result, space) do
     with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
       for k <- skipped do
         Logger.warning(
@@ -1172,6 +1186,26 @@ defmodule AtMcp.Spaces do
 
     result
   end
+
+  # The members whose servers a group read couldn't read, for its answer.
+  # What a server said goes to the log alone: it is anyone's to word.
+  defp unread_members(%{"skipped" => [_ | _] = skipped}) do
+    %{
+      unread_members:
+        for %{"repo" => repo} = k <- skipped, AtMcp.WebLink.did?(repo) do
+          %{
+            did: repo,
+            host: if(is_binary(k["host"]), do: one_line(k["host"])),
+            refused_here: String.starts_with?(to_string(k["error"]), "host_refused")
+          }
+        end
+    }
+  end
+
+  defp unread_members(_all), do: %{}
+
+  defp skipped_member?(all, repo),
+    do: Enum.any?(List.wrap(all["skipped"]), &(is_map(&1) and &1["repo"] == repo))
 
   # A writer's DID, host and error are anyone's: kept to one bounded line
   # (the helper bounds them too).
@@ -2975,7 +3009,7 @@ defmodule AtMcp.Spaces do
             _ -> nil
           end
 
-        case helper(session, "space.all", %{space: feed, limit: @new_posts_window}) do
+        case helper(session, "space.all", %{space: feed, limit: @new_posts_window, members: true}) do
           {:ok, %{"records" => records} = got} ->
             n =
               Enum.count(records, fn r ->
@@ -2985,7 +3019,7 @@ defmodule AtMcp.Spaces do
                   (is_nil(since) or AtMcp.ReadPositions.later?(made, since))
               end)
 
-            {n, got["more"] == true, is_nil(since)}
+            {n, got["more"] == true or List.wrap(got["skipped"]) != [], is_nil(since)}
 
           _ ->
             nil
@@ -6195,7 +6229,7 @@ defmodule AtMcp.Spaces do
   def space_feed(session, space, limit, cursor \\ nil) do
     with {:space, space} <- space_uri(space) || :error,
          {:ok, after_key} <- feed_cursor(cursor, space),
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+         {:ok, all} <- group_read(session, space) do
       n = limit || AtMcp.Effects.page_limits().default
 
       # The page: the newest first, in a total order (time, then URI) so a
@@ -6227,7 +6261,7 @@ defmodule AtMcp.Spaces do
 
       next = if ended, do: encode_feed_cursor(ended, space)
 
-      {:ok, %{count: length(items), items: items, cursor: next}}
+      {:ok, Map.merge(%{count: length(items), items: items, cursor: next}, unread_members(all))}
     else
       :error ->
         invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
@@ -6305,7 +6339,7 @@ defmodule AtMcp.Spaces do
   """
   def space_thread(session, uri) do
     with {:record, space, repo, _, _} <- space_uri(uri) || :error,
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+         {:ok, all} <- group_read(session, space) do
       # The author of a post the group took down reads that it did, where
       # anyone else reads that there is no such post.
       keep = if repo == Session.did(session), do: uri
@@ -6330,8 +6364,20 @@ defmodule AtMcp.Spaces do
 
       case shown(session, space, all, pick, keep) do
         {[], _} ->
-          {:error,
-           Failure.new(:refused, detail: :not_found, message: "No post at #{uri} in its space.")}
+          if skipped_member?(all, repo),
+            do:
+              {:error,
+               Failure.new(:indeterminate,
+                 detail: :member_unread,
+                 message:
+                   "#{repo}'s server couldn't be read just now, so at_mcp can't tell whether there is a post at #{uri}."
+               )},
+            else:
+              {:error,
+               Failure.new(:refused,
+                 detail: :not_found,
+                 message: "No post at #{uri} in its space."
+               )}
 
         {shown, hidden} ->
           {:ok,
@@ -6343,7 +6389,8 @@ defmodule AtMcp.Spaces do
                )
            }
            |> AtMcp.Effects.ProtoRune.summarize_thread()
-           |> Map.put(:context, %{space: space})}
+           |> Map.put(:context, %{space: space})
+           |> Map.merge(unread_members(all))}
       end
     else
       :error -> invalid("uri", "must be a post in a space")
@@ -6473,7 +6520,11 @@ defmodule AtMcp.Spaces do
     final = fn uri ->
       case base[uri] do
         nil ->
-          if MapSet.member?(absent, uri), do: :removed, else: {:unknown, "missing"}
+          cond do
+            MapSet.member?(absent, uri) -> :removed
+            author_skipped?(all, uri) -> {:unknown, "member_unread"}
+            true -> {:unknown, "missing"}
+          end
 
         :check ->
           repo = by_uri[uri]["repo"]
@@ -6529,6 +6580,14 @@ defmodule AtMcp.Spaces do
     case ended do
       {:ended, place} -> {shown, hidden, place}
       nil -> {shown, hidden}
+    end
+  end
+
+  # Whether a post's author is a member the read skipped.
+  defp author_skipped?(all, uri) do
+    case space_uri(uri) do
+      {:record, _space, repo, _collection, _rkey} -> skipped_member?(all, repo)
+      _ -> false
     end
   end
 
@@ -6594,7 +6653,7 @@ defmodule AtMcp.Spaces do
     if all["more"] == true do
       {:unknown, "too_large"}
     else
-      case given(session, "space.all", %{space: members_space(group), limit: @whole_read}) do
+      case group_read(session, members_space(group)) do
         {:ok, %{"records" => members, "more" => true}} when is_list(members) ->
           {:unknown, "too_large"}
 
@@ -6718,13 +6777,14 @@ defmodule AtMcp.Spaces do
           for key <- asked, do: {key, {:unknown, "malformed"}, nil}
 
         {space, asked} ->
-          {found, present} =
-            case given(session, "space.all", %{space: space, limit: @whole_read}) do
+          {found, present, all} =
+            case group_read(session, space) do
               {:ok, %{"records" => r} = all} when is_list(r) ->
-                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]})}
+                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]}),
+                 all}
 
               _ ->
-                {{:unknown, "unreadable"}, %{}}
+                {{:unknown, "unreadable"}, %{}, %{}}
             end
 
           named = if match?({:ok, _}, found), do: group_name(session, group_of(space))
@@ -6745,8 +6805,15 @@ defmodule AtMcp.Spaces do
                    :unknown ->
                      {:unknown, "unversioned"}
 
+                   # The group's takedowns were read and name neither this
+                   # post nor its author, so where its author's server alone
+                   # couldn't be read, its notification stands as it came,
+                   # its URI with it (#550).
                    :visible ->
-                     if Map.has_key?(present, uri), do: :visible, else: {:unknown, "missing"}
+                     if Map.has_key?(present, uri) or
+                          (skipped_member?(all, repo) and opts[:versions] != true),
+                        do: :visible,
+                        else: {:unknown, "missing"}
                  end
              end, present[uri]}
           end

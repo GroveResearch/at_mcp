@@ -314,11 +314,15 @@ export class Spaces {
    * fetches at most `maxWriters` of them, newest first, within `timeoutMs`.
    * The writers in `first` are read before the others and not counted: ones
    * the account knows, whom strangers must not crowd out.
+   *
+   * With `members` (a group's space), every writer is read whole, but one
+   * that can't be read is reported (`skipped`), never failing the read
+   * (`readMembers`).
    */
   async all(
     did: string,
     space: SpaceArg,
-    { limit = 200, untrusted = false, maxWriters, timeoutMs, first }: { limit?: number; untrusted?: boolean; maxWriters?: number; timeoutMs?: number; first?: string[] } = {},
+    { limit = 200, untrusted = false, members = false, maxWriters, timeoutMs, first }: { limit?: number; untrusted?: boolean; members?: boolean; maxWriters?: number; timeoutMs?: number; first?: string[] } = {},
   ) {
     return this.#on(did, space, async (s) => {
       const records: unknown[] = []
@@ -333,7 +337,8 @@ export class Spaces {
             hostOf: (repo) => this.#hostOf(repo, false),
           })
         : undefined
-      const source = read ? read.records : s.allRecords()
+      const group = members && !read ? await readMembers(s as unknown as WriterSource, { timeoutMs, owner: this.#uri(did, space).uri.split('/')[1], hostOf: (repo) => this.#hostOf(repo, false) }) : undefined
+      const source = read ? read.records : group ? group.records : s.allRecords()
       for await (const r of source as AsyncIterable<ReadRecord> | Iterable<ReadRecord>) {
         if (records.length >= limit) {
           more = true
@@ -353,6 +358,7 @@ export class Spaces {
           ...(r.valid ? {} : { error: String((r as { error?: unknown }).error) }),
         })
       }
+      if (group) return { records, more, skipped: group.skipped }
       if (!read) return { records, more }
       return { records, more: more || read.capped > 0 || read.truncated, writers: read.writers, skipped: read.skipped, unread: read.unread, firstUnread: read.firstUnread, capped: read.capped }
     })
@@ -576,13 +582,7 @@ export async function readWriters(
   } = {},
 ) {
   const deadline = AbortSignal.timeout(timeoutMs)
-  // A repo listed again was updated while listing: its last entry is current.
-  const latest = new Map<string, { $type?: string; repo: string }>()
-  for await (const entry of s.writers({ signal: deadline })) {
-    latest.delete(entry.repo)
-    latest.set(entry.repo, entry)
-  }
-  const all = [...latest.values()].filter((e) => !String(e.$type ?? '').endsWith('#repoRemoved')).map((e) => e.repo)
+  const all = await listed(s, deadline)
   const own = owner !== undefined && all.includes(owner)
   // Listed in ascending spaceRev: the newest writers last, read first; the
   // owner first of all, and not counted against maxWriters.
@@ -591,7 +591,7 @@ export async function readWriters(
   const known = all.filter((r) => r !== owner && wanted.has(r)).reverse()
   const others = all.filter((r) => r !== owner && !wanted.has(r)).reverse()
   const queue = [...(own ? [owner as string] : []), ...known, ...others.slice(0, maxWriters)]
-  const skipped: { repo: string; host?: string; error: string }[] = []
+  const skipped: Skipped[] = []
   const records: ReadRecord[] = []
   let capped = 0
   let firstUnread = 0
@@ -625,18 +625,7 @@ export async function readWriters(
           // the read, as listWriters' does, never a silent loss of its
           // declines and codes (code review of #508).
           if (repo === owner) throw err
-          // A DID that didn't resolve has no host to look up; any other
-          // lookup is held to its own short wait and the read's deadline.
-          const didFailed = typeof (err as { code?: unknown }).code === 'string' && String((err as { code: string }).code).startsWith('did-')
-          const host = didFailed || deadline.aborted
-            ? undefined
-            : await Promise.race([
-                hostOf(repo).catch(() => undefined),
-                new Promise<undefined>((done) => setTimeout(done, hostLookupMs, undefined)),
-              ])
-          // A writer's DID document and host are anyone's to write: what
-          // they say is bounded and kept to one line before it is logged.
-          skipped.push({ repo, host: host === undefined ? undefined : oneLine(host), error: oneLine(describe(err)) })
+          skipped.push(await skip(repo, err, { deadline, hostLookupMs, hostOf }))
         }
       }),
     )
@@ -647,6 +636,104 @@ export async function readWriters(
   // that loses records to it is counted, as one that wasn't read is.
   firstUnread += new Set(records.slice(limit).map((r) => r.repo).filter((r) => wanted.has(r))).size
   return { records: records.slice(0, limit), writers: all.length, skipped, unread, firstUnread, capped, truncated: records.length > limit }
+}
+
+/** The repos in a space's writer set, in the order listed. */
+async function listed(s: WriterSource, signal: AbortSignal): Promise<string[]> {
+  // A repo listed again was updated while listing: its last entry is current.
+  const latest = new Map<string, { $type?: string; repo: string }>()
+  for await (const entry of s.writers({ signal })) {
+    latest.delete(entry.repo)
+    latest.set(entry.repo, entry)
+  }
+  return [...latest.values()].filter((e) => !String(e.$type ?? '').endsWith('#repoRemoved')).map((e) => e.repo)
+}
+
+/** A writer that wasn't read: its host where it's known, and what happened. */
+type Skipped = { repo: string; host?: string; error: string }
+
+type HostLookup = { deadline: AbortSignal; hostLookupMs: number; hostOf: (repo: string) => Promise<string | undefined> }
+
+async function skip(repo: string, err: unknown, { deadline, hostLookupMs, hostOf }: HostLookup): Promise<Skipped> {
+  // A DID that didn't resolve has no host to look up; any other lookup is
+  // held to its own short wait and the read's deadline.
+  const didFailed = typeof (err as { code?: unknown }).code === 'string' && String((err as { code: string }).code).startsWith('did-')
+  const host = didFailed || deadline.aborted
+    ? undefined
+    : await Promise.race([
+        hostOf(repo).catch(() => undefined),
+        new Promise<undefined>((done) => setTimeout(done, hostLookupMs, undefined)),
+      ])
+  // A writer's DID document and host are anyone's to write: what they say
+  // is bounded and kept to one line before it is logged.
+  return { repo, host: host === undefined ? undefined : oneLine(host), error: oneLine(describe(err)) }
+}
+
+/**
+ * How long one read of a group's space may take. at_mcp answers a tool call
+ * within 20 s, of which the feed also needs the group's members space and
+ * its authors' profiles.
+ */
+export const MEMBERS_READ = { perWriterMs: 5_000, hostLookupMs: 1_000, timeoutMs: 10_000, concurrency: 8 }
+
+/**
+ * Reads a group's space: every record of every writer, in the writers' order
+ * and classified, as lex-space's allRecords gives them, except that a member
+ * whose repo can't be read is skipped and reported (#550). A member's server
+ * is their choice, so one that is down, refused by the guard, or hostile must
+ * not take the group from everyone else.
+ *
+ * Two failures still fail the read. The group's own repo (`owner`) holds its
+ * moderators' takedowns: without it, posts they removed would be shown. And
+ * when no writer at all could be read, the fault is on this side, and an
+ * empty group would be a false answer.
+ */
+export async function readMembers(
+  s: WriterSource,
+  {
+    owner,
+    timeoutMs = MEMBERS_READ.timeoutMs,
+    perWriterMs = MEMBERS_READ.perWriterMs,
+    hostLookupMs = MEMBERS_READ.hostLookupMs,
+    concurrency = MEMBERS_READ.concurrency,
+    hostOf = async () => undefined,
+  }: { owner?: string; timeoutMs?: number; perWriterMs?: number; hostLookupMs?: number; concurrency?: number; hostOf?: (repo: string) => Promise<string | undefined> } = {},
+) {
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const all = await listed(s, deadline)
+  const read = new Map<string, ReadRecord[]>()
+  const skipped = new Map<string, Skipped>()
+  let firstError: unknown
+  let answered = 0
+  // The group's own first: nothing is shown without it.
+  const queue = owner !== undefined && all.includes(owner) ? [owner, ...all.filter((r) => r !== owner)] : [...all]
+  const worker = async () => {
+    for (let repo = queue.shift(); repo !== undefined; repo = queue.shift()) {
+      try {
+        // Out of time: the rest are named, not asked.
+        deadline.throwIfAborted()
+        const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
+        const from = repo
+        read.set(repo, snap.records.map((r) => ({ ...r, repo: from, ...classifyRecord(s, r.collection, r.record) })))
+        answered++
+      } catch (err) {
+        // The host answered: this member has nothing here.
+        if (isGone(err)) {
+          answered++
+          continue
+        }
+        if (repo === owner) {
+          queue.length = 0
+          throw err
+        }
+        firstError ??= err
+        skipped.set(repo, await skip(repo, err, { deadline, hostLookupMs, hostOf }))
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker))
+  if (skipped.size && !answered) throw firstError
+  return { records: all.flatMap((r) => read.get(r) ?? []), skipped: all.flatMap((r) => skipped.get(r) ?? []) }
 }
 
 const createdAt = (r: ReadRecord) => {
@@ -676,6 +763,7 @@ function oneLine(text: string): string {
 
 // What a writer's host said, short: its XRPC error and status, or the kind of failure.
 function describe(err: unknown): string {
+  if ((classify(err).data as { code?: string }).code === 'host_refused') return "host_refused: its address isn't a public one"
   const e = err as { error?: unknown; status?: unknown; name?: unknown; message?: unknown }
   if (typeof e?.error === 'string') return typeof e.status === 'number' ? `${e.status} ${e.error}` : e.error
   // The writer's DID didn't resolve (@atproto/did's DidError: a PLC 404, a

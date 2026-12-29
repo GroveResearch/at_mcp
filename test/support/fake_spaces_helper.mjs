@@ -415,8 +415,9 @@ const methods = {
     const more = (f.more ?? []).includes(p.space)
     const given = (f.all ?? {})[p.space]
     // The writers a read of a publicWrite space couldn't read (`untrusted`:
-    // the real helper's readWriters), where a test says so.
-    const gaps = p.untrusted ? (f.all_gaps ?? {})[p.space] : undefined
+    // the real helper's readWriters) or a group's (`members`: readMembers),
+    // where a test says so.
+    const gaps = p.untrusted || p.members ? (f.all_gaps ?? {})[p.space] : undefined
     if (given) return { records: given, more, ...(gaps ?? {}) }
     // This account's own inbox: not there until it is made.
     if (p.space === `at:space/${did}/org.atgrp.inbox/self` && !spaces.has(p.space) && !(f.existing ?? []).includes(p.space)) {

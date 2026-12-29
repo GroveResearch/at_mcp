@@ -162,6 +162,58 @@ defmodule AtMcp.SpacesGuardTest do
     end
   end
 
+  describe "where DNS answers in 198.18.0.0/15 (#550)" do
+    # Names answered as a proxy's DNS would, from Erlang's own host table.
+    defp names(names) do
+      lookup = :inet_db.res_option(:lookup)
+      :ok = :inet_db.set_lookup([:file, :native])
+      for {name, ip} <- names, do: :ok = :inet_db.add_host(ip, [String.to_charlist(name)])
+
+      on_exit(fn ->
+        for {_name, ip} <- names, do: :inet_db.del_host(ip)
+        :inet_db.set_lookup(lookup)
+      end)
+    end
+
+    defp host_refused?(url),
+      do:
+        match?(
+          {:error, %AtMcp.Effects.Failure{detail: :host_refused}},
+          Guard.connect_address(url)
+        )
+
+    test "for the PLC directory too, a host there is connected to, by name and over https" do
+      Application.put_env(:at_mcp, :plc_url, "https://plc.guardtest.org")
+
+      names(%{
+        "plc.guardtest.org" => {198, 18, 0, 1},
+        "pds.guardtest.org" => {198, 19, 0, 7},
+        "inside.guardtest.org" => {10, 0, 0, 5}
+      })
+
+      assert {:ok, %{address: "198.19.0.7"}} =
+               Guard.connect_address("https://pds.guardtest.org/x")
+
+      for url <- [
+            "http://pds.guardtest.org/x",
+            "https://198.19.0.7/x",
+            "https://[::ffff:198.19.0.7]/x",
+            "https://inside.guardtest.org/x"
+          ],
+          do: assert(host_refused?(url), url)
+    end
+
+    test "only for the host itself, it is refused" do
+      names(%{"plc.guardtest.org" => {8, 8, 8, 8}, "pds.guardtest.org" => {198, 19, 0, 7}})
+
+      # A directory on an address of its own says nothing about DNS.
+      for plc <- ["https://plc.guardtest.org", "https://198.18.0.1", "https://nowhere.invalid"] do
+        Application.put_env(:at_mcp, :plc_url, plc)
+        assert host_refused?("https://pds.guardtest.org/x"), plc
+      end
+    end
+  end
+
   test "a host answered as an IPv4-mapped address is reached over IPv4", ctx do
     Application.put_env(:at_mcp, :spaces_allow_http, true)
     port = :ranch.get_port(:guard_stub)

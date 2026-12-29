@@ -501,6 +501,13 @@ defmodule AtMcp.MCP.Schemas do
     |> Macro.escape()
   end
 
+  # A group's feed.
+  defmacro space_posts do
+    unread(held(cut(page(post_view_schema()))))
+    |> put_in(["properties", "unread_members"], unread_members_schema())
+    |> Macro.escape()
+  end
+
   defmacro post_page, do: Macro.escape(unread(held(cut(page(post_view_schema())))))
 
   defmacro profile_page, do: Macro.escape(unread(page(profile_view_schema())))
@@ -675,6 +682,7 @@ defmodule AtMcp.MCP.Schemas do
         "type" => nullable_string("Thread node $type"),
         "not_found" => %{"type" => ["boolean", "null"]},
         "missing" => missing_schema(),
+        "unread_members" => unread_members_schema(),
         "blocked" => %{"type" => ["boolean", "null"]},
         "parent" => %{
           "type" => ["object", "null"],
@@ -764,6 +772,26 @@ defmodule AtMcp.MCP.Schemas do
   # each element the same shape, plus the replies directly under the requested
   # post. The element fields come from `AtMcp.Summary`; the flags beside them
   # are AtMcp's own reading of the node, so they are declared here.
+  defp unread_members_schema do
+    %{
+      "type" => "array",
+      "description" =>
+        "In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none",
+      "items" => %{
+        "type" => "object",
+        "properties" => %{
+          "did" => nullable_string("The member's DID"),
+          "host" => nullable_string("Their server, where it is known"),
+          "refused_here" => %{
+            "type" => "boolean",
+            "description" =>
+              "True when at_mcp didn't connect, because the server's address isn't public"
+          }
+        }
+      }
+    }
+  end
+
   defp missing_schema do
     %{
       "type" => ["object", "null"],
