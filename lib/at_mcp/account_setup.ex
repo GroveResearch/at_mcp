@@ -4203,7 +4203,7 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:own_key_elsewhere, service}),
     do:
-      "Nothing was sent, and your password wasn't asked for: this account is on #{own_key_host(service)}, and login keys work only for accounts on #{own_key_host(AtMcp.Network.town_pds_url())}. If you expected Delvetown, check that the handle is spelled right. An account hosted elsewhere keeps its app password. For groups, sign it in through a browser (at_mcp-accounts login NAME), if its server supports them. For a staging or test copy, set AT_MCP_TOWN_PDS_DID to its server's DID."
+      "Nothing was sent, and your password wasn't asked for: this account is on #{own_key_host(service)}, and login keys work only for accounts on #{own_key_host(AtMcp.Network.town_pds_url() || "https://pds.delve.town")}. If you expected Delvetown, check that the handle is spelled right. An account hosted elsewhere keeps its app password. For groups, sign it in through a browser (at_mcp-accounts login NAME), if its server supports them. For a staging or test copy, set AT_MCP_TOWN_PDS_DID to its server's DID."
 
   defp message({:own_key_unsaved, id}),
     do:
