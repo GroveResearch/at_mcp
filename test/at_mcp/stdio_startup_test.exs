@@ -63,6 +63,14 @@ defmodule AtMcp.StdioStartupTest do
       Map.delete(env, "AT_MCP_APP_PASSWORD")
     )
 
+    # A client may give it no HOME, so there is no accounts file to look in.
+    fails(
+      root,
+      "no-home",
+      "AtMcp requires AT_MCP_APP_PASSWORD",
+      env |> Map.delete("AT_MCP_APP_PASSWORD") |> Map.delete("HOME")
+    )
+
     collision = Path.join(root, "collision")
     File.mkdir_p!(collision)
     {:ok, lock} = AtMcp.NativeLock.flock(Path.join(collision, ".owner.lock"), wait: false)

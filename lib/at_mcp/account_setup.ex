@@ -437,6 +437,7 @@ defmodule AtMcp.AccountSetup do
     with :ok <- node_ready(dependencies, :always),
          {:ok, accounts} <- AccountConfig.load(path(opts)),
          {:ok, current} <- own_key_account(accounts, id, opts, dependencies),
+         :ok <- town_server(current["service"]),
          {:ok, password} <-
            password(
              opts,
@@ -556,6 +557,11 @@ defmodule AtMcp.AccountSetup do
              if(moved?,
                do:
                  " The old key at #{old} no longer works (the PDS replaced it), and the running service still points at it until it reloads: reload now, then delete that file.",
+               else: ""
+             ) <>
+             if(aside = enrolled[:old_key_file],
+               do:
+                 " The key file kept here before is now #{aside}. Its key no longer works; delete the file once the account signs in.",
                else: ""
              ),
          next:
@@ -3828,6 +3834,14 @@ defmodule AtMcp.AccountSetup do
 
   defp delete_why(_), do: ""
 
+  # A server's address as a person reads it: its host, or what was given.
+  defp own_key_host(url) do
+    case URI.parse(to_string(url)) do
+      %URI{host: host} when is_binary(host) and host != "" -> host
+      _ -> inspect(url)
+    end
+  end
+
   defp failure_said(%AtMcp.Effects.Failure{message: m}) when is_binary(m), do: m
   defp failure_said(%AtMcp.Effects.Failure{detail: d}), do: inspect(d)
 
@@ -3858,6 +3872,15 @@ defmodule AtMcp.AccountSetup do
              :ok <- AccountConfig.validate(Map.put(current, "key_file", "/pending")),
              do: {:ok, Map.delete(current, "did")}
     end
+  end
+
+  # Asked before the password is: it goes to the town's own server or
+  # nowhere. The address can come from the handle's own DNS and DID document,
+  # which whoever holds the domain now writes, or from a pasted --service.
+  defp town_server(service) do
+    if AtMcp.Spaces.town_server?(service),
+      do: :ok,
+      else: {:error, {:own_key_elsewhere, service}}
   end
 
   # The sign-in is the saved account's own; or a new one's, which no other
@@ -4177,6 +4200,10 @@ defmodule AtMcp.AccountSetup do
   defp message(:no_hidden_prompt),
     do:
       "Nothing was asked for and nothing changed: this command needs a password, and typing can't be hidden here (it has no terminal, runs in the background, or can't turn the terminal's echo off). Don't type the password now: it would show. Give it from a file only you can read, or through a pipe, not typed: at_mcp-accounts ... --password-stdin < FILE."
+
+  defp message({:own_key_elsewhere, service}),
+    do:
+      "Nothing was sent, and your password wasn't asked for: this account is on #{own_key_host(service)}, and login keys work only for accounts on #{own_key_host(AtMcp.Network.town_pds_url())}. If you expected Delvetown, check that the handle is spelled right. An account hosted elsewhere keeps its app password. For groups, sign it in through a browser (at_mcp-accounts login NAME), if its server supports them. For a staging or test copy, set AT_MCP_TOWN_PDS_DID to its server's DID."
 
   defp message({:own_key_unsaved, id}),
     do:

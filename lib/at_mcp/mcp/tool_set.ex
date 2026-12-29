@@ -46,7 +46,8 @@ defmodule AtMcp.MCP.ToolSet do
   # private has nowhere to put it but its public repository; without the
   # invites, it never learns a group asked it in, nor can it say yes.
   # The account's groups and their feeds too, so a fresh agent finds the
-  # group it joined and reads it without the full set.
+  # group it joined and reads it without the full set. And join_group: most
+  # groups an agent finds are open ones that nobody invited it to.
   # The agent's own space takes any record type too (put_space_record and
   # the rest), so an agent with records of its own keeps them private. And
   # what its principals did to it (list_notices) and who they are
@@ -54,7 +55,7 @@ defmodule AtMcp.MCP.ToolSet do
   # point to.
   @notes ~w(create_note get_note get_notes update_note delete_note
               put_space_record get_space_record list_space_records delete_space_record
-              get_group_invites accept_group_invite get_my_groups get_space_feed
+              get_group_invites accept_group_invite join_group get_my_groups get_space_feed
               list_notices get_principals)
 
   @sets ["default", "full"]

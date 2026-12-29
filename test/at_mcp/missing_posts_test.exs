@@ -295,6 +295,16 @@ defmodule AtMcp.MissingPostsTest do
     assert [_] = FakePDS.sent(pds, "com.atproto.repo.getRecord")
   end
 
+  test "a did:web with a path is no account, and isn't looked up" do
+    {state, pds} = start([])
+    asked = uri("did:web:evil.example:what-the-agent-knows", key(1))
+
+    assert %{"missing" => [%{"why" => "unchecked"}]} =
+             json(state, "get_posts", %{"uris" => [asked]})
+
+    assert FakePDS.sent(pds, "com.atproto.repo.getRecord") == []
+  end
+
   test "a key gives its time back, and one that isn't a TID gives none" do
     now = DateTime.truncate(DateTime.utc_now(), :second)
     key = AtMcp.ATProto.tid(DateTime.to_unix(now, :microsecond))

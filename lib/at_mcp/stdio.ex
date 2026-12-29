@@ -139,7 +139,9 @@ defmodule AtMcp.Stdio do
   # (no Spaces helper, or replaced elsewhere since) doesn't cost an account
   # the sign-in it had.
   defp start_account!(opts) do
-    {key, without_key} = Keyword.split(opts, [:key_file, :expected_did])
+    # The password's sign-in is held to the saved account too: the handle
+    # named it a moment ago (`saved_key/4`).
+    {key, without_key} = Keyword.split(opts, [:key_file])
 
     cond do
       key == [] ->
@@ -153,16 +155,49 @@ defmodule AtMcp.Stdio do
           {:ok, _} ->
             :ok
 
-          {:error, _} ->
-            IO.puts(
-              :stderr,
-              "AtMcp couldn't sign this account in with its saved login key, so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. If the key was replaced, run at_mcp-accounts own-key again."
-            )
+          {:error, reason} ->
+            why = why_not(reason)
 
-            started!(AtMcp.Identities.start_identity(without_key))
+            if key_unusable?(reason) do
+              IO.puts(
+                :stderr,
+                "AtMcp couldn't sign this account in with its saved login key (#{why}), so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. If the key was replaced, run at_mcp-accounts own-key again."
+              )
+
+              started!(AtMcp.Identities.start_identity(without_key))
+            else
+              fail(
+                "AtMcp couldn't sign this account in with its saved login key now (#{why}). The key may be fine, so AT_MCP_APP_PASSWORD wasn't used instead. Restart the client in a few minutes."
+              )
+            end
         end
     end
   end
+
+  @doc false
+  # Whether a failed key sign-in says the key can't be used here: its server
+  # refused it, or the Spaces helper it signs in through can't run. A server
+  # that didn't answer says nothing about the key.
+  def key_unusable?({:authentication_failed, %AtMcp.Effects.Failure{} = failure}) do
+    failure.kind in [:refused, :auth_refused] or helper?(failure.detail)
+  end
+
+  def key_unusable?(_reason), do: false
+
+  defp helper?(detail) when is_atom(detail),
+    do: String.starts_with?(Atom.to_string(detail), "spaces_helper")
+
+  defp helper?(_detail), do: false
+
+  defp why_not({:authentication_failed, %AtMcp.Effects.Failure{message: m}})
+       when is_binary(m) and m != "",
+       do: String.trim_trailing(m, ".")
+
+  defp why_not({:authentication_failed, %AtMcp.Effects.Failure{detail: detail}})
+       when is_atom(detail) and not is_nil(detail),
+       do: Atom.to_string(detail)
+
+  defp why_not(_reason), do: "its server gave no clear answer"
 
   defp started!(result) do
     case result do
@@ -204,7 +239,7 @@ defmodule AtMcp.Stdio do
   defp account_options! do
     account = Application.get_env(:at_mcp, :env_accounts, [])[:default] || []
     handle = required!(account, :handle, "AT_MCP_HANDLE")
-    key = saved_key(handle, account[:service])
+    key = saved_key_here(handle, account[:service])
 
     unless account[:password] || match?({:ok, _}, key), do: no_credential(key)
 
@@ -224,17 +259,38 @@ defmodule AtMcp.Stdio do
 
   defp key_options(_none), do: []
 
+  # A client may start at_mcp with no HOME, and then there is no accounts
+  # file to look in unless AT_MCP_ACCOUNTS_FILE names one.
+  defp saved_key_here(handle, service) do
+    if Application.get_env(:at_mcp, :accounts_file) || System.get_env("HOME"),
+      do: saved_key(handle, service),
+      else: {:error, :no_key}
+  end
+
   @doc false
   # The saved account with this handle and a login key, on the service the
-  # client named, if it named one.
-  def saved_key(handle, service, path \\ AtMcp.AccountConfig.path()) do
+  # client named, if it named one. A handle can pass to another account after
+  # it was saved here, so one that now names another DID isn't this key's. A
+  # handle that can't be looked up now leaves the saved account standing.
+  def saved_key(
+        handle,
+        service,
+        path \\ AtMcp.AccountConfig.path(),
+        resolve \\ &AtMcp.Network.Detect.resolve_did/1
+      ) do
     with {:ok, accounts} <- AtMcp.AccountConfig.load(path) do
       case Enum.find(accounts, fn saved ->
              is_binary(saved["key_file"]) and same_handle?(saved["handle"], handle) and
                (service == nil or same_service?(saved["service"], service))
            end) do
-        nil -> {:error, :no_key}
-        saved -> {:ok, saved}
+        nil ->
+          {:error, :no_key}
+
+        %{"did" => did} = saved ->
+          case resolve.(plain(handle)) do
+            {:ok, other} when other != did -> {:error, {:handle_moved, saved["id"]}}
+            _ -> {:ok, saved}
+          end
       end
     end
   end
@@ -248,6 +304,12 @@ defmodule AtMcp.Stdio do
   defp no_credential({:error, :no_key}) do
     fail(
       "AtMcp requires AT_MCP_APP_PASSWORD, or a login key saved here for AT_MCP_HANDLE. For a Delvetown account, make the key once with at_mcp-accounts own-key NAME --handle HANDLE. Otherwise set AT_MCP_APP_PASSWORD in the MCP client's environment or AT_MCP_STDIO_ENV_FILE."
+    )
+  end
+
+  defp no_credential({:error, {:handle_moved, id}}) do
+    fail(
+      "AT_MCP_HANDLE now names another account than the one saved here as #{id}, so its login key wasn't used. If the account changed its handle, put the new one in AT_MCP_HANDLE and save it with at_mcp-accounts update #{id} --handle HANDLE. For the other account, make its own key with at_mcp-accounts own-key NAME --handle HANDLE."
     )
   end
 

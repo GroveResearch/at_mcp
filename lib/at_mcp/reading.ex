@@ -1188,7 +1188,12 @@ defmodule AtMcp.Reading do
             ~L" lists the next page."
           ])
 
-    to_text(join([header | blocks] ++ List.wrap(more), :blank))
+    # An account that holds no session for groups: they can be read here and
+    # not joined or posted in, which the list alone wouldn't say.
+    sign_in =
+      if is_binary(page["sign_in"]), do: cat([~L"Sign-in: ", literal(page["sign_in"])])
+
+    to_text(join([header | blocks] ++ List.wrap(more) ++ List.wrap(sign_in), :blank))
   end
 
   def groups(_other), do: nil

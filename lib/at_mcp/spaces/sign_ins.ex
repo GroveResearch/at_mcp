@@ -127,6 +127,13 @@ defmodule AtMcp.Spaces.SignIns do
     "Groups, notes and the invite inbox need an OAuth session with Spaces permission for #{who(did, handle)}; it signs in here with an app password. #{how(did, handle, key?)}"
   end
 
+  @doc "`needed/2` for an account that has neither a login key nor a browser session here, else nil."
+  def missing(did, handle) do
+    if not AtMcp.Spaces.Login.key?(did) and
+         match?({:ok, %{"held" => false}}, AtMcp.Spaces.Helper.call("oauth.status", %{did: did})),
+       do: needed(did, handle)
+  end
+
   # Whether `did` last signed in at the town's own server, the only one that
   # takes a login key. Not known yet counts as no: the browser sign-in works
   # on either.
@@ -163,8 +170,19 @@ defmodule AtMcp.Spaces.SignIns do
         "at_mcp-accounts own-key #{name}"
 
       :none ->
-        "at_mcp-accounts own-key #{suggested_name(handle)} --handle #{AtMcp.Shell.quote(handle || "HANDLE")}"
+        "at_mcp-accounts own-key #{suggested_name(handle)} --handle #{AtMcp.Shell.quote(handle || "HANDLE")}" <>
+          test_copy()
     end
+  end
+
+  # On a test copy the command names the copy's server: run without the
+  # copy's settings, it would otherwise ask the network's own.
+  defp test_copy do
+    town = AtMcp.Network.town_pds_url()
+
+    if is_binary(town) and town != AtMcp.Network.default_service(),
+      do: " --service #{AtMcp.Shell.quote(town)}",
+      else: ""
   end
 
   @doc """

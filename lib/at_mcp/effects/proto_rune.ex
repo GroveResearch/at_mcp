@@ -46,6 +46,14 @@ defmodule AtMcp.Effects.ProtoRune do
       {:ok, session} -> {:ok, session}
       {:error, reason} -> {:error, failure(reason)}
     end
+  rescue
+    # A redirect, which isn't followed with a password in the request, or an
+    # error page: proto_rune takes neither. The request isn't in the message.
+    _ ->
+      {:error,
+       AtMcp.Effects.Failure.new(:indeterminate,
+         message: "The account's server didn't answer the sign-in as an account server does."
+       )}
   end
 
   @impl true

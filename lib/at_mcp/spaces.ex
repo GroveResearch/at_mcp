@@ -1986,7 +1986,13 @@ defmodule AtMcp.Spaces do
         end
 
       if page,
-        do: {:ok, %{groups: groups, cursor: next, total: length(all)}},
+        do:
+          {:ok,
+           %{groups: groups, cursor: next, total: length(all)}
+           |> put_present(
+             :sign_in,
+             AtMcp.Spaces.SignIns.missing(Session.did(session), Session.handle(session))
+           )},
         else: {:ok, %{groups: groups}}
     end
   end
@@ -12225,8 +12231,9 @@ defmodule AtMcp.Spaces do
   defp enroll_root_key(session, names, did, password, opts) do
     helper = Keyword.get(opts, :helper, &Helper.call/2)
 
-    with :ok <- no_unknown_key(did),
-         :ok <- password_session(session),
+    with :ok <- password_session(session),
+         :ok <- at_town_server(session),
+         :ok <- no_unknown_key(did),
          :ok <- full_session(session),
          {:ok, pds_did} <- pds_did(session),
          :ok <- login_keys_served(session) do
@@ -12274,9 +12281,19 @@ defmodule AtMcp.Spaces do
                 Map.put(body, "retirePassword", true)
             end
 
-          case AtMcp.ATProto.agent_route(session, method, body) do
+          case sent_once(session, method, body) do
             {:ok, answer} ->
-              placed(next, final, did, did_key, answer, opts)
+              # Only the server's own answer for this account and this key
+              # says the key is there. A proxy's page also answers 200.
+              if field(answer, "did", :did) == did and
+                   field(answer, "loginKey", :login_key) == did_key,
+                 do: placed(next, final, did, did_key, answer, opts),
+                 else:
+                   {:sent,
+                    {:error,
+                     Failure.new(:indeterminate,
+                       message: "The server's answer didn't name this account and its new key."
+                     )}}
 
             {:error, reason} ->
               failure = to_failure(reason)
@@ -12301,7 +12318,7 @@ defmodule AtMcp.Spaces do
         # Sent, and its outcome isn't known: the PDS may have taken the key,
         # so it stays where the next try and the operator find it.
         {:sent, {:error, %Failure{kind: :indeterminate} = f}} ->
-          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(next)}}
+          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(did, next)}}
 
         # Refused, or never sent: nothing was enrolled, so nothing is kept.
         {:sent, error} ->
@@ -12314,6 +12331,34 @@ defmodule AtMcp.Spaces do
       end
     end
   end
+
+  # An answer the client library can't take (a proxy's error page) comes
+  # after the key was sent, so it is an unknown outcome, never a crash.
+  defp sent_once(session, method, body) do
+    AtMcp.ATProto.agent_route(session, method, body)
+  rescue
+    _ ->
+      {:error, Failure.new(:indeterminate, message: "The server's answer couldn't be read.")}
+  end
+
+  # The password in the enrollment, and the key's say over the account, go to
+  # the town's own server alone. The session's address is the one its sign-in
+  # answered with, so it is checked here and not only where the command
+  # chose the server.
+  defp at_town_server(session) do
+    if town_server?(AtMcp.ATProto.base_url(session)),
+      do: :ok,
+      else: login_key_elsewhere(session)
+  end
+
+  @doc false
+  # Whether `url` is the town PDS's: the same scheme, host and port.
+  def town_server?(url) when is_binary(url) do
+    town = AtMcp.Network.town_pds_url()
+    is_binary(town) and AtMcp.Spaces.Guard.origin(url) == AtMcp.Spaces.Guard.origin(town)
+  end
+
+  def town_server?(_url), do: false
 
   # The PDS holds one login key per account, and enrolling one ends the one
   # before, perhaps the only way in of the same agent on another machine. So
@@ -12360,7 +12405,7 @@ defmodule AtMcp.Spaces do
          Failure.new(:refused,
            detail: :key_present,
            message:
-             "Nothing changed: this account already has a login key, and it can have only one. A new key ends the old one, so an agent that signs in with the old key, on this machine or another, could no longer sign in. If that key is on this machine, save it with at_mcp-accounts key NAME --key-file ABSOLUTE_PATH. To replace it, run the same command again with --replace-key."
+             "Nothing changed: this account already has a login key, and it can have only one. A new key ends the old one, so an agent that signs in with the old key, on this machine or another, could no longer sign in. If that key is on this machine, use it: at_mcp-accounts key NAME --key-file ABSOLUTE_PATH for an account saved here, or at_mcp-accounts add-agent NAME --did #{AtMcp.Shell.quote(ask.did)} --key-file ABSOLUTE_PATH for one that isn't. To replace it, run the same command again with --replace-key."
          )}
 
       _ ->
@@ -12373,17 +12418,15 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp unknown_key(next),
+  defp unknown_key(did, next),
     do:
-      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. For an account that isn't saved here yet, it is at_mcp-accounts add-agent NAME --did #{AtMcp.Shell.quote(did)} --key-file #{AtMcp.Shell.quote(next)}. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
 
-  # The key into its place, never over another, then the accounts that sign
-  # in as it from now on (those saved here without a key). A failure to save
-  # is said, not undone: the key is enrolled and kept at its path.
-  # The key into its place (over the key it replaced, if one was kept
-  # there), then every saved account with the DID pointed at it. A failure
+  # The key into its place, then every saved account with the DID pointed at
+  # it. A key kept there before is moved aside, never written over. A failure
   # to save is said, not undone: the key is enrolled and kept at its path.
   defp placed(next, final, did, did_key, answer, opts) do
+    aside = set_aside(final)
     File.rename!(next, final)
 
     saved =
@@ -12403,8 +12446,17 @@ defmodule AtMcp.Spaces do
        fingerprint: AtMcp.Pairing.fingerprint(did_key),
        enrolled_at: field(answer, "enrolledAt", :enrolled_at),
        key_file: final,
+       old_key_file: aside,
        saved_as: saved
      }}
+  end
+
+  defp set_aside(final) do
+    if File.exists?(final) do
+      aside = "#{final}.replaced-#{System.system_time(:millisecond)}"
+      File.rename!(final, aside)
+      aside
+    end
   end
 
   defp own_key_network do
@@ -12426,15 +12478,18 @@ defmodule AtMcp.Spaces do
   # for one, and none is on its way there.
   defp login_keys_served(session) do
     if without_town_model?(session),
-      do:
-        {:error,
-         Failure.new(:refused,
-           detail: :own_key_not_served,
-           message:
-             "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser (at_mcp-accounts login NAME); that gives them only if its server supports Spaces."
-         )},
+      do: login_key_elsewhere(session),
       else: :ok
   end
+
+  defp login_key_elsewhere(session),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :own_key_not_served,
+         message:
+           "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser (at_mcp-accounts login NAME); that gives them only if its server supports Spaces."
+       )}
 
   defp password_session(%ProtoRune.Atproto.Session{}), do: :ok
 
@@ -12456,7 +12511,7 @@ defmodule AtMcp.Spaces do
         {:error,
          Failure.new(:refused,
            detail: :key_kept_here,
-           message: "Nothing was sent. " <> unknown_key(next)
+           message: "Nothing was sent. " <> unknown_key(did, next)
          )},
       else: :ok
   end

@@ -42,6 +42,15 @@ defmodule AtMcp.QueryMethods do
     com.atproto.sync.listReposByCollection
   )
 
+  # A parameter of these names a host the server then asks, so it can carry
+  # text to whoever runs that host.
+  @lookups ~w(
+    com.atproto.identity.resolveDid
+    com.atproto.identity.resolveHandle
+    com.atproto.identity.resolveIdentity
+    com.atproto.lexicon.resolveLexicon
+  )
+
   # Two or more domain segments and a name, as the NSID syntax spells them.
   @nsid ~r/\A[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+\.[a-zA-Z][a-zA-Z0-9]{0,62}\z/
 
@@ -194,21 +203,33 @@ defmodule AtMcp.QueryMethods do
   networks' AppViews it takes a grant that may write. A session without a
   scope (`at_mcp-stdio`) may do all.
   """
-  def may_ask(scope, method, service) do
-    outside? =
-      is_binary(service) and service not in AtMcp.Network.appviews()
+  def may_ask(scope, method, service) when scope in [:read, "read"] do
+    cond do
+      is_binary(service) and service not in AtMcp.Network.appviews() ->
+        out_of_scope(
+          "#{method} would send its parameters to #{service}, a service outside this account's networks"
+        )
 
-    if outside? and scope in [:read, "read"] do
+      AtMcp.Effects.nsid_normal(method) in @lookups ->
+        out_of_scope(
+          "#{method} looks up the host its parameter names, outside this account's networks"
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  def may_ask(_scope, _method, _service), do: :ok
+
+  defp out_of_scope(why),
+    do:
       {:error,
        AtMcp.Effects.Failure.new(:refused,
          detail: :out_of_scope,
          message:
-           "Nothing was sent: this connection's grant only reads, and #{method} would send its parameters to #{service}, a service outside this account's networks. The person who runs you can issue a grant with --scope write."
+           "Nothing was sent: this connection's grant only reads, and #{why}. The person who runs you can issue a grant with --scope write."
        )}
-    else
-      :ok
-    end
-  end
 
   @doc "Refuses what this network's own AppView is known not to serve, before anything is sent."
   def served(method, service) do

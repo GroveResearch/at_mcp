@@ -155,6 +155,11 @@ defmodule AtMcp.MissingPosts do
     end
   end
 
+  # atproto's did:web is a host and no path. One with a path would let the
+  # address itself carry text to that host.
+  defp did(_session, "did:web:" <> host = did),
+    do: if(String.contains?(host, ":"), do: {:error, :not_an_account}, else: {:ok, did})
+
   defp did(_session, "did:" <> _ = did), do: {:ok, did}
   defp did(session, handle), do: AtMcp.Actors.resolve_handle(session, handle)
 

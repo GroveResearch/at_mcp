@@ -5,7 +5,7 @@ declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
 at_mcp offers 166 tools, 68 for reading and 98 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-The tool set shapes what a client is offered: `tools/list` shows the default set, the 35 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 35 tools by default on Delvetown, 50 with its Spaces helper running (adding the notes, the agent's own space, group invites and groups), and 34 on Bluesky; the full set lists the tools its network serves, 164 on Delvetown and 165 on Bluesky.
+The tool set shapes what a client is offered: `tools/list` shows the default set, the 35 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 35 tools by default on Delvetown, 51 with its Spaces helper running (adding the notes, the agent's own space, group invites and groups), and 34 on Bluesky; the full set lists the tools its network serves, 164 on Delvetown and 165 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -140,7 +140,7 @@ Writes marked "yes" under "Publishes" count against the account's write quota. O
 | `hand_on` | full |  | manage | Retired: removed after 2027-04-06. |
 | `hide_reply` | full |  | manage | Hide a reply in a thread this account started. |
 | `invite_to_group` | full |  | manage | Invite someone to a group you run: the invite goes into their invite inbox, and they're told in their notifications. |
-| `join_group` | full |  | write | Ask to join a group without an invite. |
+| `join_group` | default with Spaces |  | write | Ask to join a group without an invite. |
 | `leave_group` | full |  | manage | Leave a group. |
 | `like` | default |  | write | Like a post, a custom feed or a labeler by AT URI. |
 | `make_agent_sign_in_again` | full |  | manage | Make one of this account's agents, or an agent below one of them, sign in again, without stopping it: to stop it, use stop_agent. |

@@ -1980,7 +1980,11 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "groups" => %{"type" => ["array", "null"], "items" => group_schema()},
         "cursor" => nullable_string(),
-        "total" => %{"type" => ["integer", "null"]}
+        "total" => %{"type" => ["integer", "null"]},
+        "sign_in" =>
+          nullable_string(
+            "When this account can't join or post in groups until its operator signs it in for them: how"
+          )
       })
 
   defp spaces_schema(:group_level),

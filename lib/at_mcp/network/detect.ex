@@ -205,14 +205,23 @@ defmodule AtMcp.Network.Detect do
     # any application starts (as a release's `eval` runs it), and without
     # it every HTTPS lookup fails.
     {:ok, _} = Application.ensure_all_started(:req)
-    who = String.trim_leading(String.trim(who), "@")
 
-    with {:ok, did} <- if(String.starts_with?(who, "did:"), do: {:ok, who}, else: handle_did(who)),
+    with {:ok, did} <- resolve_did(who),
          {:ok, doc} <- did_document(did) do
       case pds_of(doc) do
         nil -> {:error, "#{did}'s DID document names no PDS"}
         pds -> {:ok, pds}
       end
+    end
+  end
+
+  @doc "The DID a handle names now, or a DID as it is."
+  def resolve_did(who) do
+    {:ok, _} = Application.ensure_all_started(:req)
+
+    case String.trim_leading(String.trim(who), "@") do
+      "did:" <> _ = did -> {:ok, did}
+      handle -> handle_did(handle)
     end
   end
 

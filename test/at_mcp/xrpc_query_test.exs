@@ -201,9 +201,17 @@ defmodule AtMcp.XrpcQueryTest do
               "method" => "app.bsky.feed.getPosts",
               "service" => "did:web:api.bsky.app#bsky_appview"
             },
-            %{"method" => "com.atproto.lexicon.resolveLexicon"}
+            %{"method" => "com.atproto.repo.describeRepo"}
           ] do
         refute query(Map.put(state, :scope, :read), own)[:isError], inspect(own)
+      end
+
+      # Their parameter names a host that is then asked.
+      for method <- ~w(identity.resolveHandle identity.resolveDid identity.resolveIdentity
+                       lexicon.resolveLexicon) do
+        ask = %{"method" => "COM.atproto." <> method}
+        assert query(Map.put(state, :scope, :read), ask).structuredContent.code == "out_of_scope"
+        refute query(Map.put(state, :scope, :write), ask)[:isError], method
       end
 
       refute query(Map.put(state, :scope, :write), ask)[:isError]

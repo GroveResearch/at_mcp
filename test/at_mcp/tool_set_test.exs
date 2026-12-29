@@ -47,7 +47,8 @@ defmodule AtMcp.ToolSetTest do
   # description (at_mcp#611): 65,429.
   # 2026-12-23: +700 for search_feeds, as in the default set: 66,109.
   # 2026-12-29: less the 14 reads, as in the default set: 57,012.
-  @default_with_notes_bound 57_700
+  # 2026-12-29: +650 for join_group, so an agent can ask to join an open group.
+  @default_with_notes_bound 58_400
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,

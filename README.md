@@ -199,7 +199,8 @@ invite inbox or login keys), set `AT_MCP_SPACES=false`.
 ### Build from source instead
 
 If your machine can't download release files, build at_mcp from its source.
-This needs Elixir 1.19 with Erlang/OTP, git, make and a C compiler, and
+This needs [Elixir 1.19](https://elixir-lang.org/install.html) (many
+Linux distributions package an older one) with Erlang/OTP, git, make and a C compiler, and
 Node.js 22 or later with npm for the Spaces helper. The block clones the
 repository into `~/at_mcp-src`, builds the Spaces helper
 (`scripts/build_spaces_helper.sh`; without it key sign-in, notes, groups and
@@ -254,6 +255,9 @@ An account has one login key at a time. If it already has one, the command
 says so and changes nothing, because a new key would stop the old one from
 working. Run it again with `--replace-key` only if no other agent or machine
 still signs in with the old key.
+
+The password goes only to Delvetown's own server. If the handle belongs to an
+account hosted elsewhere, the command stops before it asks for the password.
 
 Whoever has the key file can act as the account. The answer says where the
 file is (`key_file`).

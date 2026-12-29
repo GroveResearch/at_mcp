@@ -3310,17 +3310,8 @@ defmodule AtMcp.MCP.Tools do
         is_binary(AtMcp.Spaces.Login.widen_notice(identity[:did])) ->
           AtMcp.Spaces.Login.widen_notice(identity[:did])
 
-        AtMcp.Spaces.Login.key?(identity[:did]) ->
-          nil
-
-        match?(
-          {:ok, %{"held" => false}},
-          AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
-        ) ->
-          AtMcp.Spaces.SignIns.needed(identity[:did], identity[:handle])
-
         true ->
-          nil
+          AtMcp.Spaces.SignIns.missing(identity[:did], identity[:handle])
       end
 
     next = next_actions(unread, spaces, no_host, scope)

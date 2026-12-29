@@ -256,7 +256,16 @@ defmodule AtMcp.SignInsTest do
       # A login key first, as the exact command, even for an account this
       # installation hasn't saved (at_mcp-stdio's); then the browser sign-in.
       assert on_delve =~
-               "Its operator runs at_mcp-accounts own-key remote --handle remote.example on this installation"
+               "Its operator runs at_mcp-accounts own-key remote --handle remote.example --service https://pds.test on this installation"
+
+      # Only a test copy's server is named; Delvetown's own goes without.
+      town = Application.get_env(:at_mcp, :town_pds_did)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.delve.town")
+
+      assert SignIns.key_steps("did:plc:remote", "remote.example") ==
+               "at_mcp-accounts own-key remote --handle remote.example"
+
+      Application.put_env(:at_mcp, :town_pds_did, town)
 
       assert on_delve =~ "Without the main password: at_mcp-accounts add remote"
 

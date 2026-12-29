@@ -1572,6 +1572,7 @@ Structured content:
 
 - `cursor` (string)
 - `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `sign_in` (string): When this account can't join or post in groups until its operator signs it in for them: how
 - `total` (integer)
 
 ## `get_note`

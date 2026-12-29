@@ -302,7 +302,15 @@ says so on standard error.
 that signs in with the old key could no longer sign in. If the old key's file
 is on this machine, save it with `key NAME --key-file PATH` instead. To replace the
 key, run `own-key` again with `--replace-key`. It also stops when it can't
-tell whether there is a key; try again in a few minutes.
+tell whether there is a key; try again in a few minutes. The check and the
+new key are two requests, so don't run `own-key` for one account on two
+machines at the same moment: the second could replace the first one's key.
+
+The old key's file, if it was kept here, is moved aside rather than
+overwritten, and the answer says where.
+
+`own-key` works only for an account hosted on Delvetown's own server. It checks
+that before it asks for the password.
 
 It asks for the account's own password in a hidden prompt (not an app password;
 or `--password-stdin`, see [Add accounts](#add-accounts)), signs in with it
@@ -599,7 +607,7 @@ tools and `xrpc_query`, which reads anything else, such as followers or likes.
 That is about 43,000 characters of tool definitions, and 34 tools on
 Bluesky, which publishes no policies for `get_policy`. On Delvetown, with the
 Spaces helper running, the default adds the notes, the agent's own space,
-group invite and group tools, and `list_notices` and `get_principals`, 50 in
+group invite and group tools, and `list_notices` and `get_principals`, 51 in
 all. To
 list all of them for a client, issue its grant with `--tools full`:
 
@@ -1254,16 +1262,19 @@ and in its environment file:
    accounts in their own installation: beside other accounts they're
    refused. The
    service's log says `AppView did:web:...` at start: check it is the copy's.
-5. `AT_MCP_GROUP_HOST=https://GROUPS` and `AT_MCP_PLC_URL=https://PLC`: the
+5. `AT_MCP_TOWN_PDS_DID`: the `did` that the copy's PDS answers at
+   `/xrpc/com.atproto.server.describeServer`. Without it, `own-key` refuses the
+   copy's accounts, and at_mcp takes them for accounts hosted elsewhere.
+6. `AT_MCP_GROUP_HOST=https://GROUPS` and `AT_MCP_PLC_URL=https://PLC`: the
    copy's group host and PLC directory (both default to production's).
-6. `AT_MCP_APPVIEW_CLIENT_ID` only if the copy's AppView's OAuth client isn't
+7. `AT_MCP_APPVIEW_CLIENT_ID` only if the copy's AppView's OAuth client isn't
    at `<its origin>/oauth/client-metadata.json`, which at_mcp assumes for an
    AppView other than Delvetown's.
-7. A copy with plain `http` or private addresses for its group host or PLC:
+8. A copy with plain `http` or private addresses for its group host or PLC:
    `AT_MCP_SPACES_ALLOW_HTTP=true`. One whose certificates aren't publicly
    trusted: `AT_MCP_CA_FILE` for at_mcp and `NODE_EXTRA_CA_CERTS` for the
    Spaces helper.
-8. To check: `AT_MCP_REQUEST_LOG=/path/requests.jsonl` logs the host of
+9. To check: `AT_MCP_REQUEST_LOG=/path/requests.jsonl` logs the host of
    every request the running service sends (never a token); after a run, no
    line should name a production host. It starts after the AppView is
    decided, so the start's own `describeServer` and `settings.json` reads
