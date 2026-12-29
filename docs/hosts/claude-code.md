@@ -97,14 +97,15 @@ then read the JSON as well.
 
 ## The full tool set
 
-at_mcp lists 48 tools by default (47 on Bluesky, and 63 on Delvetown with the
+at_mcp lists 35 tools by default (34 on Bluesky, and 50 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
 model reads small. A grant lists only the tools of its set that its scope
 allows: with the `connection` above, a `write` grant and the default tool
-set (no `--tools full`, and `AT_MCP_TOOLS` unset), Claude Code shows 51 on
+set (no `--tools full`, and `AT_MCP_TOOLS` unset), Claude Code shows 38 on
 Delvetown with the Spaces helper running. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the
-account's own records. A script or hook can call any other tool by name,
+account's own records and `xrpc_query`, which reads anything else, such as
+followers or likes. A script or hook can call any other tool by name,
 even when it isn't listed, but the model in Claude Code can call only the
 tools it was listed. An agent that needs another tool needs the full set.
 

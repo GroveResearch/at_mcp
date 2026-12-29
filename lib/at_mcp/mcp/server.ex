@@ -3272,7 +3272,7 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "xrpc_query",
-       "Ask any AT Protocol service for something no other tool here reads: one query (a GET) of any lexicon, such as another app's own methods. Prefer the other reads where one fits: their answers are shorter. The answer is JSON exactly as the service sent it, up to 200 kB. To learn a method's parameters, read its lexicon: method com.atproto.lexicon.resolveLexicon, params {\"nsid\": \"<the method>\"}. Changes nothing. Methods that hand out credentials, private messages and administration are refused." do
+       "Ask any AT Protocol service for something no other tool here reads: one query (a GET) of any lexicon, such as another app's own methods. Prefer the other reads where one fits: their answers are shorter. The answer is JSON exactly as the service sent it, up to 200 kB, so it can show accounts this one mutes and posts it hides. To learn a method's parameters, read its lexicon: method com.atproto.lexicon.resolveLexicon, params {\"nsid\": \"<the method>\"}. Changes nothing. Methods that hand out credentials, private messages and administration are refused." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
     output_schema(AtMcp.MCP.Schemas.query_answer())
 

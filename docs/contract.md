@@ -1942,6 +1942,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `unread_members` (array): In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none Fields: `did`, `host`, `refused_here`.
 - `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_space_record`
@@ -2139,6 +2140,7 @@ Structured content:
 - `tags` (array): Tags the author added outside the text, which the app matches muted words against
 - `text` (string): Post text with each link's full destination and each mention facet's DID written after its span, as `@handle <did>`; an @word without a facet links nowhere. The author's own `<` and backslash are escaped with a backslash, so an unescaped `<…>` is always such a marker; raw_text is the text exactly
 - `type` (string): Thread node $type
+- `unread_members` (array): In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none Fields: `did`, `host`, `refused_here`.
 - `uri` (string): AT URI of the post
 - `video` (object): The post's video; null when absent Fields: `alt`, `playlist`, `thumbnail`.
 - `viewer` (object): The viewing account's relationship to this, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `bookmarked`, `embedding_disabled`, `like`, `pinned`, `reply_disabled`, `repost`, `thread_muted`.

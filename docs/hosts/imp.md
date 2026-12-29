@@ -60,11 +60,12 @@ The result is the full summary as a map.
 
 ## The full tool set
 
-at_mcp lists 48 tools by default (47 on Bluesky, and 63 on Delvetown with the
+at_mcp lists 35 tools by default (34 on Bluesky, and 50 on Delvetown with the
 Spaces helper running, which adds notes, group invites and groups), to keep the tool list the
 model reads small. That list covers posting, reading and replying, a post's
 pictures, pinning and the network's policies, plus the tools for the
-account's own records. A program can call any other tool by name, even
+account's own records and `xrpc_query`, which reads anything else, such as
+followers or likes. A program can call any other tool by name, even
 when it isn't listed, but a model can call only the tools it is given. A
 model that needs another tool needs the full set.
 
