@@ -22,18 +22,23 @@ defmodule AtMcp.ATProto.ServiceAuth do
 
   @doc false
   def execute(session, query) do
+    with {:ok, body} <- execute_as_sent(session, query),
+         do: {:ok, ProtoRune.Case.snakelize_enum(body)}
+  end
+
+  @doc false
+  # `execute/2`, with every key as the service sent it.
+  def execute_as_sent(session, query) do
     query = %{query | base_url: Network.appview_url()}
 
     labelers = AtMcp.ATProto.accept_labelers(session, query.method, "GET", false)
 
-    with {:ok, token} <- issue(session, query.method),
-         {:ok, body} <-
-           get(
-             to_string(query),
-             Map.put(labelers, "authorization", "Bearer " <> token),
-             :appview
-           ) do
-      {:ok, ProtoRune.Case.snakelize_enum(body)}
+    with {:ok, token} <- issue(session, query.method) do
+      get(
+        to_string(query),
+        Map.put(labelers, "authorization", "Bearer " <> token),
+        :appview
+      )
     end
   end
 

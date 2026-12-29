@@ -312,15 +312,6 @@
         "agent"
       ]
     },
-    "withdraw_endorsement": {
-      "arguments": {
-        "agent": "string",
-        "confirm": "boolean"
-      },
-      "required": [
-        "agent"
-      ]
-    },
     "enroll_agent_key": {
       "arguments": {
         "agent": "string"
@@ -990,6 +981,14 @@
       },
       "required": []
     },
+    "make_agent_sign_in_again": {
+      "arguments": {
+        "agent": "string"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "make_code": {
       "arguments": {},
       "required": [],
@@ -1219,14 +1218,6 @@
       "remove_after": "2027-03-16"
     },
     "revoke_agent_sessions": {
-      "arguments": {
-        "agent": "string"
-      },
-      "required": [
-        "agent"
-      ]
-    },
-    "make_agent_sign_in_again": {
       "arguments": {
         "agent": "string"
       },
@@ -1602,11 +1593,31 @@
         "uri"
       ]
     },
+    "withdraw_endorsement": {
+      "arguments": {
+        "agent": "string",
+        "confirm": "boolean"
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "withdraw_principal_name": {
       "arguments": {
         "principal": "string"
       },
       "required": []
+    },
+    "xrpc_query": {
+      "arguments": {
+        "format": "string",
+        "method": "string",
+        "params": "object",
+        "service": "string"
+      },
+      "required": [
+        "method"
+      ]
     }
   }
 }

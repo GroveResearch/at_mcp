@@ -34,7 +34,7 @@ defmodule AtMcp.MCP.ToolSet do
     get_unread_count identity_status like mute post reply repost search_actors
     search_feeds search_posts unblock unfollow unlike unmute unrepost update_profile
     update_seen get_post_images pin_post get_policy
-    get_record put_record delete_record get_account_context
+    get_record xrpc_query put_record delete_record get_account_context
   )
 
   # The personal notes, the group invites waiting for the account and the

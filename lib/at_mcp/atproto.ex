@@ -715,7 +715,8 @@ defmodule AtMcp.ATProto do
   # `create_report/3`, and foreign `getRecord` reads in this network's
   # namespace). A read names the labelers whose labels it asks for
   # (`accept_labelers/3`).
-  defp execute(session, request, http_method, route \\ %{}) do
+  # `http` holds options for the HTTP client (`xrpc_query/4`).
+  defp execute(session, request, http_method, route \\ %{}, http \\ []) do
     url = Path.join(request.base_url, request.method)
     # The server's last DPoP nonce, so the proof isn't refused for want of it.
     session = AtMcp.DPoPNonces.into(session, url)
@@ -728,7 +729,7 @@ defmodule AtMcp.ATProto do
         |> Map.merge(accept_labelers(session, request.method, http_method))
         |> Map.merge(route)
 
-      Client.execute(%{request | headers: headers}, session: session)
+      Client.execute(%{request | headers: headers}, session: session, http: http)
     end
   end
 
@@ -1103,6 +1104,57 @@ defmodule AtMcp.ATProto do
         _ -> {:error, :unreadable_record}
       end
     end
+  end
+
+  # The most an `xrpc_query/4` answer may hold, in bytes: the whole of it goes
+  # to the model, and the service it comes from may be anyone's.
+  @query_answer_cap 200_000
+
+  @doc "The most bytes of an answer `xrpc_query/4` reads."
+  def query_answer_cap, do: @query_answer_cap
+
+  @doc """
+  Any XRPC query (a GET), as the account: `method` with `params`, a list of
+  `{name, value}` strings where a repeated name is an array. The request goes
+  to the account's own PDS and nowhere else; `service` (`<did>#<service id>`)
+  is where the PDS forwards it, under a token it issues for that service and
+  that method alone, and nil leaves it to the PDS. Answers the decoded JSON
+  object with its keys as sent, `{:error, :not_json}`, or
+  `{:error, :answer_too_large}` once more than `query_answer_cap/0` bytes
+  have come.
+
+  Which methods may be asked is `AtMcp.Effects.xrpc_query/4`'s to decide.
+  """
+  def xrpc_query(session, method, params, service)
+      when is_binary(method) and is_list(params) do
+    query = %{
+      Query.new(method, base_url: base_url(session), response: :binary)
+      | params: params
+    }
+
+    if service == Network.appview_service() and Network.direct_read?(method, session) do
+      ServiceAuth.execute_as_sent(session, query)
+    else
+      route = if service, do: %{"atproto-proxy" => service}, else: %{}
+
+      with {:ok, %{body: body}} <-
+             execute(session, query, "GET", route, into: &up_to_cap/2) do
+        cond do
+          byte_size(body) > @query_answer_cap -> {:error, :answer_too_large}
+          match?({:ok, %{}}, decoded = Jason.decode(body)) -> decoded
+          true -> {:error, :not_json}
+        end
+      end
+    end
+  end
+
+  # Keeps what has come of an answer, and stops reading once it is past the cap.
+  defp up_to_cap({:data, data}, {request, response}) do
+    response = %{response | body: response.body <> data}
+
+    if byte_size(response.body) > @query_answer_cap,
+      do: {:halt, {request, response}},
+      else: {:cont, {request, response}}
   end
 
   # Another account's record in this network's namespace lives on their PDS,

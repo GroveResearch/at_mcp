@@ -160,6 +160,18 @@ defmodule AtMcp.Effects.Backend do
   @callback get_trends(state(), suffix :: String.t(), opts :: keyword()) ::
               {:ok, summary()} | {:error, reason()}
   @callback get_record(state(), uri :: String.t()) :: {:ok, summary()} | {:error, reason()}
+
+  @doc """
+  Any XRPC query, `method` with `params` as `{name, value}` strings, asked of
+  `service` (`<did>#<service id>`) or, when nil, of the account's own PDS.
+  `AtMcp.Effects.xrpc_query/4` has checked all three.
+  """
+  @callback xrpc_query(
+              state(),
+              method :: String.t(),
+              params :: [{String.t(), String.t()}],
+              service :: String.t() | nil
+            ) :: {:ok, summary()} | {:error, reason()}
   @callback get_invite_codes(state()) :: {:ok, summary()} | {:error, reason()}
 
   @doc "One of the network's published policy pages, by the name `get_policy` takes."

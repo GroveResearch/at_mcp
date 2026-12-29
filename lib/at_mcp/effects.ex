@@ -1316,6 +1316,23 @@ defmodule AtMcp.Effects do
   end
 
   @doc """
+  Any XRPC query (`AtMcp.ATProto.xrpc_query/4`), checked by
+  `AtMcp.QueryMethods`: `%{method, service, output}`. `params` is a map of
+  the lexicon's parameters; `service` is `<did>#<service id>`, or nil for the
+  one that runs the method on this network.
+  """
+  def xrpc_query(effects, method, params, service) do
+    with {:ok, method} <- AtMcp.QueryMethods.method(method),
+         {:ok, pairs} <- AtMcp.QueryMethods.params(params),
+         {:ok, service} <- AtMcp.QueryMethods.service(method, service),
+         :ok <- AtMcp.QueryMethods.served(method, service) do
+      with_session(effects, fn backend, session ->
+        backend.xrpc_query(session, method, pairs, service)
+      end)
+    end
+  end
+
+  @doc """
   This account's invitation codes on delve.town, as the town's app lists them:
   used ones too, and, as the app does when it opens the list, any codes the
   account has earned since are issued first.

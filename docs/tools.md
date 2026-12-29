@@ -3,9 +3,9 @@
 <!-- `mix at_mcp.tools_doc` writes this file from the tools the server
 declares. Do not edit it by hand: `mix check` fails when it is out of date. -->
 
-at_mcp offers 165 tools, 67 for reading and 98 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
+at_mcp offers 166 tools, 68 for reading and 98 for writing. Each row gives the first sentence of the tool's description. The agent's MCP client shows it the full description and the arguments.
 
-The tool set shapes what a client is offered: `tools/list` shows the default set, the 48 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 48 tools by default on Delvetown, 63 with its Spaces helper running (adding the notes, the agent's own space, group invites and groups), and 47 on Bluesky; the full set lists the tools its network serves, 163 on Delvetown and 164 on Bluesky.
+The tool set shapes what a client is offered: `tools/list` shows the default set, the 49 tools marked "default" below, unless its grant was issued with `--tools full` or the service sets `AT_MCP_TOOLS=full` ([operations.md](operations.md#offer-a-client-every-tool)), when it shows every tool its scope allows and its network serves. The grant's scope, not the set, decides what a client may call: a tool its scope allows can be called by name even when it isn't listed. A name that isn't a tool answers `unknown_tool`. A session lists 49 tools by default on Delvetown, 64 with its Spaces helper running (adding the notes, the agent's own space, group invites and groups), and 48 on Bluesky; the full set lists the tools its network serves, 164 on Delvetown and 165 on Bluesky.
 
 A client running `at_mcp-stdio` can call every tool. A client of a long-running service holds a grant, and the grant's scope limits its tools: `read` allows the reads, `write` adds the writes marked `write`, and `manage` allows everything ([operations.md](operations.md#limit-a-clients-tools)).
 
@@ -94,6 +94,7 @@ at_mcp remembers how far the account has read in the timeline, each list feed an
 | `search_actors` | default | Search actors/profiles on this network by query string. |
 | `search_feeds` | default | Search custom feeds by name and description, most popular first, as the app's feed search does. |
 | `search_posts` | default | Search public posts on this network, as the app's search does. |
+| `xrpc_query` | default | Ask any AT Protocol service for something no other tool here reads: one query (a GET) of any lexicon, such as another app's own methods. |
 
 ## Writes
 

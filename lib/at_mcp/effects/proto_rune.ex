@@ -955,6 +955,47 @@ defmodule AtMcp.Effects.ProtoRune do
     end
   end
 
+  @impl true
+  def xrpc_query(session, method, params, service) do
+    case AtMcp.ATProto.xrpc_query(session, method, params, service) do
+      {:ok, output} ->
+        {:ok, %{method: method, service: service, output: output}}
+
+      {:error, :answer_too_large} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:refused,
+           detail: {:query_answer, :too_large},
+           message:
+             "The answer to #{method} is larger than at_mcp passes on (#{div(AtMcp.ATProto.query_answer_cap(), 1000)} kB)."
+         )}
+
+      {:error, :not_json} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:unreadable,
+           detail: {:query_answer, :not_json},
+           message:
+             "#{method} answered with something other than a JSON object, such as a file. This tool reads JSON only."
+         )}
+
+      {:error, reason} ->
+        {:error, own_refusal(failure(reason), session, service)}
+    end
+  end
+
+  # A refused credential has at_mcp renew the account's session and, refused
+  # again, hold its sign-ins. The answer of a service the caller chose must
+  # not do that: it stands as the credential's only when the account's own
+  # server refuses it too.
+  defp own_refusal(%{kind: :auth_refused} = failure, session, service)
+       when is_binary(service) do
+    case AtMcp.ATProto.pds_get(session, "com.atproto.server.getSession") do
+      {:ok, _} -> %{failure | kind: :refused}
+      {:error, _} -> failure
+    end
+  end
+
+  defp own_refusal(failure, _session, _service), do: failure
+
   # What a read answers for a record, list or starter pack that does not exist,
   # deleted or never written, as the reference services at the vendored
   # lexicons' commit word it: `repo.getRecord` with the lexicon's

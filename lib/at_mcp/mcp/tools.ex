@@ -228,6 +228,28 @@ defmodule AtMcp.MCP.Tools do
         %{method: nsid}
       )
 
+  # An answer to `xrpc_query` that isn't passed on. The message is AtMcp's.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{detail: {:query_answer, why}} = failure},
+        state
+      ) do
+    case why do
+      :too_large ->
+        error(
+          state,
+          "answer_too_large",
+          composed(failure),
+          change(
+            "params",
+            ~L"Ask for less, for example with a smaller limit, and page with cursor."
+          )
+        )
+
+      :not_json ->
+        error(state, "answer_not_json", composed(failure), stop())
+    end
+  end
+
   # A refusal whose message AtMcp composed elsewhere, from its own words and,
   # for a partial deletion, the service's: the message is one literal.
   def respond(

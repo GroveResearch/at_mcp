@@ -375,6 +375,20 @@ defmodule AtMcp.Network do
   @doc "The service authority the home PDS forwards authenticated AppView calls to."
   def appview_service, do: appview(:service, :appview)
 
+  @doc """
+  The AppView that serves `nsid`'s namespace, for a namespace a network here
+  is: this network's, or another's as its own deployment names it. Nil for
+  any other.
+  """
+  def appview_for(nsid) when is_binary(nsid) do
+    if String.starts_with?(nsid, namespace() <> "."),
+      do: appview_service(),
+      else:
+        Enum.find_value(@networks, fn {_name, network} ->
+          if String.starts_with?(nsid, network.namespace <> "."), do: network.appview
+        end)
+  end
+
   @doc "The trusted AppView endpoint paired with this network's service authority."
   def appview_url, do: appview(:url, :appview_url)
 

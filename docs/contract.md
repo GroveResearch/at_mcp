@@ -4679,3 +4679,20 @@ Arguments:
 Structured content:
 
 - `withdrawn` (array): The principals whose names were taken off this account's identity
+
+## `xrpc_query`
+
+A read. Its text is a reading in words, unless `format: "json"` makes it the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `method` (string): The query's NSID, such as app.bsky.feed.getFeedSkeleton
+- `params` (object): The query's parameters as its lexicon names them, such as {"limit": 10}: text, numbers, true or false, or a list of those
+- `service` (string): The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it
+
+Structured content:
+
+- `method` (string): The method that was asked
+- `output` (object): The service's answer exactly as sent, in the method's lexicon
+- `service` (string): The service that answered, or null for the account's own server

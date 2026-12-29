@@ -3269,6 +3269,34 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "xrpc_query",
+       "Ask any AT Protocol service for something no other tool here reads: one query (a GET) of any lexicon, such as another app's own methods. Prefer the other reads where one fits: their answers are shorter. The answer is JSON exactly as the service sent it, up to 200 kB. To learn a method's parameters, read its lexicon: method com.atproto.lexicon.resolveLexicon, params {\"nsid\": \"<the method>\"}. Changes nothing. Methods that hand out credentials, private messages and administration are refused." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.query_answer())
+
+    param(:method, :string,
+      required: true,
+      description: "The query's NSID, such as app.bsky.feed.getFeedSkeleton"
+    )
+
+    param(:params, :object,
+      description:
+        "The query's parameters as its lexicon names them, such as {\"limit\": 10}: text, numbers, true or false, or a list of those"
+    )
+
+    param(:service, :string,
+      description:
+        "The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it"
+    )
+
+    run(fn a, state ->
+      AtMcp.MCP.Tools.respond(
+        AtMcp.Effects.xrpc_query(state.effects, Map.fetch!(a, :method), a[:params], a[:service]),
+        state
+      )
+    end)
+  end
+
   tool "get_invite_codes",
        "List this account's delve.town invitation codes, as the town's app shows them: each code, how many accounts it admits and who has used it. Like the app, it first collects any codes the account has earned since it last looked. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})

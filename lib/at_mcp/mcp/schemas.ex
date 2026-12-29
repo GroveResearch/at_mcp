@@ -513,6 +513,8 @@ defmodule AtMcp.MCP.Schemas do
 
   defmacro record_view, do: Macro.escape(record_view_schema())
 
+  defmacro query_answer, do: Macro.escape(query_answer_schema())
+
   defmacro invite_codes, do: Macro.escape(invite_codes_schema())
 
   defmacro list_page, do: Macro.escape(list_page_schema())
@@ -1468,6 +1470,21 @@ defmodule AtMcp.MCP.Schemas do
     }
     |> object()
     |> promising(["uri", "value"])
+  end
+
+  # Any XRPC query's answer (`xrpc_query`).
+  defp query_answer_schema do
+    %{
+      "method" => nullable_string("The method that was asked"),
+      "service" =>
+        nullable_string("The service that answered, or null for the account's own server"),
+      "output" => %{
+        "type" => ["object", "null"],
+        "description" => "The service's answer exactly as sent, in the method's lexicon"
+      }
+    }
+    |> object()
+    |> promising(["method", "output"])
   end
 
   # This account's town invitation codes.
