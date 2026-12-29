@@ -42,6 +42,7 @@ import { isIPv4, isIPv6 } from 'node:net'
 import { safeFetchWrap } from '@atproto-labs/fetch-node'
 import ipaddr from 'ipaddr.js'
 import { HelperError, refused } from './errors.ts'
+import { within } from './within.ts'
 
 /**
  * An IPv4 address carried in IPv6 as itself: IPv4-mapped (`::ffff:a.b.c.d`,
@@ -186,7 +187,7 @@ export function guardedFetch(
     const url = new URL(input instanceof Request ? input.url : String(input))
     const sent = { ...(init ?? {}), redirect: 'manual' as const }
     if (await isTrusted(url)) {
-      return fetch(input as never, { ...sent, signal: init?.signal ?? AbortSignal.timeout(timeout) } as never)
+      return fetch(input as never, { ...sent, signal: init?.signal ?? within(timeout, input instanceof Request ? input.signal : undefined) } as never)
     }
     // A literal IPv6 host is never looked up, so `unmappedLookup` never
     // sees it, and fetch-node's literal check takes ipaddr.js's word, which

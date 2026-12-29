@@ -24,6 +24,11 @@ const answer = (status: number, body: unknown, headers: Record<string, string> =
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
 export const refuse = (error: string, status = 400) => () => answer(status, { error, message: error })
 
+// A request waiting on a fault is held, with the one it was made from, as the
+// helper's own fetch holds it (`hold`). Held here, outside the mock: a mock
+// that only waits is itself collected.
+const waiting = new Set<unknown[]>()
+
 export async function mockSpace() {
   const signing = await P256Keypair.create()
   const kems = new Map<string, P256Keypair>()
@@ -82,8 +87,8 @@ export async function mockSpace() {
     },
   }
 
-  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => serve(new Request(input as RequestInfo, init))) as typeof globalThis.fetch
-  const serve = async (req: Request, faultless = false): Promise<Response> => {
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => serve(new Request(input as RequestInfo, init), false, input)) as typeof globalThis.fetch
+  const serve = async (req: Request, faultless = false, from: unknown = req): Promise<Response> => {
     const url = new URL(req.url)
     req.signal.throwIfAborted()
     if (url.host === 'plc.test') {
@@ -100,7 +105,9 @@ export async function mockSpace() {
     const repo = url.searchParams.get('repo') ?? undefined
     if (!faultless) {
       calls.push({ method, repo })
-      const faulty = await faults.get(repo ?? GROUP)?.(method, req)
+      const held = [req, from]
+      waiting.add(held)
+      const faulty = await Promise.resolve(faults.get(repo ?? GROUP)?.(method, req)).finally(() => waiting.delete(held))
       if (faulty) return faulty
     }
 

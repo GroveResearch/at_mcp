@@ -243,7 +243,11 @@ defmodule AtMcp.Network.Detect do
   end
 
   defp handle_did(handle) do
-    case dns_did(handle) || https_did(handle) do
+    with nil <- dns_did(handle),
+         :none <- https_did("https://#{handle}/.well-known/atproto-did") do
+      {:error, "the handle @#{handle} doesn't resolve to a DID (DNS or HTTPS)"}
+    else
+      {:error, why} -> {:error, "https://#{handle} #{why}"}
       "did:" <> _ = did -> {:ok, did}
       _ -> {:error, "the handle @#{handle} doesn't resolve to a DID (DNS or HTTPS)"}
     end
@@ -262,17 +266,43 @@ defmodule AtMcp.Network.Detect do
     _ -> nil
   end
 
-  defp https_did(handle) do
-    case Req.get("https://#{handle}/.well-known/atproto-did",
-           redirect: false,
-           retry: false,
-           receive_timeout: 10_000,
-           decode_body: false
-         ) do
-      {:ok, %{status: 200, body: body}} when is_binary(body) -> String.trim(body)
-      _ -> nil
+  @doc false
+  # The DID a handle's own server names; `:none` when it names none, or no
+  # such host exists; `{:error, why}` when it couldn't be asked, which says
+  # nothing about the handle. The certificate authorities are given here too:
+  # `at_mcp-accounts` runs without the server's defaults (`UserAgent`).
+  def https_did(url) do
+    options =
+      [redirect: false, retry: false, receive_timeout: 10_000, decode_body: false] ++
+        AtMcp.UserAgent.ca_options()
+
+    case Req.get(url, options) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) ->
+        String.trim(body)
+
+      {:ok, _} ->
+        :none
+
+      {:error, %{reason: :nxdomain}} ->
+        :none
+
+      {:error, %{reason: {:tls_alert, {alert, _}}}} ->
+        {:error, tls_failed(alert)}
+
+      {:error, %{reason: reason}} when is_atom(reason) ->
+        {:error, "couldn't be reached (#{reason})"}
+
+      {:error, _} ->
+        {:error, "couldn't be reached"}
     end
   rescue
-    _ -> nil
+    _ -> :none
   end
+
+  defp tls_failed(alert)
+       when alert in [:unknown_ca, :bad_certificate, :certificate_expired, :certificate_unknown],
+       do:
+         "couldn't be reached: its certificate isn't trusted (#{alert}). A test network with its own certificate authority needs AT_MCP_CA_FILE"
+
+  defp tls_failed(alert), do: "couldn't be reached (#{alert})"
 end

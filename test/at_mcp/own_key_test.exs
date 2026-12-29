@@ -395,6 +395,10 @@ defmodule AtMcp.OwnKeyTest do
 
     assert AtMcp.AccountSetup.said(unresolved) =~ "spelled right"
 
+    # A server that couldn't be asked says nothing about the spelling.
+    unreached = put_elem(unresolved, 2, "https://typo.delve.town couldn't be reached (timeout)")
+    refute AtMcp.AccountSetup.said(unreached) =~ "spelled right"
+
     # An account saved here on another server too.
     {:ok, _} =
       AtMcp.AccountConfig.add(empty, %{

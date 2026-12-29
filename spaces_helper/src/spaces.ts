@@ -24,6 +24,7 @@ import { isGone, neverWrote, KeptRepos, KeptSpaceClient } from './kept.ts'
 import type { OAuthSessions } from './oauth.ts'
 import { FileStore } from './store.ts'
 import { spaceSchema } from './types.ts'
+import { within } from './within.ts'
 
 export type SpaceArg = string | { type: string; authority?: string; skey?: string }
 
@@ -581,7 +582,7 @@ export async function readWriters(
     hostOf?: (repo: string) => Promise<string | undefined>
   } = {},
 ) {
-  const deadline = AbortSignal.timeout(timeoutMs)
+  const deadline = within(timeoutMs)
   const all = await listed(s, deadline)
   const own = owner !== undefined && all.includes(owner)
   // Listed in ascending spaceRev: the newest writers last, read first; the
@@ -606,7 +607,7 @@ export async function readWriters(
     await Promise.all(
       batch.map(async (repo) => {
         try {
-          const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
+          const snap = await s.getRepoSnapshot({ repo, signal: within(perWriterMs, deadline) })
           const valid: ReadRecord[] = []
           for (const r of snap.records) {
             const c = classifyRecord(s, r.collection, r.record)
@@ -717,7 +718,7 @@ export async function readMembers(
     hostOf = async () => undefined,
   }: { owner?: string; me?: string; timeoutMs?: number; perWriterMs?: number; hostLookupMs?: number; concurrency?: number; hostOf?: (repo: string) => Promise<string | undefined> } = {},
 ) {
-  const deadline = AbortSignal.timeout(timeoutMs)
+  const deadline = within(timeoutMs)
   const all = await listed(s, deadline)
   const read = new Map<string, ReadRecord[]>()
   const skipped = new Map<string, Skipped>()
@@ -733,11 +734,11 @@ export async function readMembers(
   if (owner !== undefined) queue.unshift(owner)
   const worker = async () => {
     for (let repo = queue.shift(); repo !== undefined; repo = queue.shift()) {
-      const own = AbortSignal.timeout(perWriterMs)
+      const own = within(perWriterMs, deadline)
       try {
         // Out of time: the rest are named, not asked.
         deadline.throwIfAborted()
-        const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, own]) })
+        const snap = await s.getRepoSnapshot({ repo, signal: own })
         stalled.delete(repo)
         const from = repo
         read.set(repo, snap.records.map((r) => ({ ...r, repo: from, ...classifyRecord(s, r.collection, r.record) })))
@@ -752,7 +753,7 @@ export async function readMembers(
           queue.length = 0
           throw err
         }
-        if (own.aborted) noteStall(repo, Date.now() + MEMBERS_READ.stalledMs)
+        if (own.aborted && !deadline.aborted) noteStall(repo, Date.now() + MEMBERS_READ.stalledMs)
         firstError ??= err
         skipped.set(repo, await skip(repo, err, { deadline, hostLookupMs, hostOf }))
       }

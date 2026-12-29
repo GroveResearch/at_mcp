@@ -14,6 +14,7 @@ import { cidForLex, decode, encode, type Cid, type LexMap } from '@atproto/lex'
 import { XrpcResponseError } from '@atproto/lex-client'
 import { RepoGapError, SpaceClient, type SpaceReader } from '@atproto/lex-space'
 import { classify } from './classify.ts'
+import { within } from './within.ts'
 
 export const KEPT = {
   /** All kept repos of all accounts together, as counted by `sizeOf`. */
@@ -214,12 +215,11 @@ export class KeptSpaceClient extends SpaceClient {
   // The kept repo with what its host says changed since, checked by syncRepo
   // against the repo's authenticated commit, as a download is.
   async #update(repo: Parameters<SpaceClient['getRepoSnapshot']>[0]['repo'], known: KeptRepo, signal?: AbortSignal) {
-    const limit = AbortSignal.timeout(this.#kept.all.limits.syncMs)
     const { commit, head, changes } = await this.syncRepo({
       repo,
       head: known.head,
       lookup: (collection: string, rkey: string) => known.records.get(`${collection}/${rkey}`)?.cid ?? null,
-      signal: signal ? AbortSignal.any([signal, limit]) : limit,
+      signal: within(this.#kept.all.limits.syncMs, signal),
     })
     let records = known.records
     if (changes.length) {

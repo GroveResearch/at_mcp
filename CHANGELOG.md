@@ -31,6 +31,7 @@ Moves an agent on Delvetown from an app password to a login key in one step, whi
   - A post by a member who couldn't be read is reported as unread, not as missing.
 - **Group reads are lighter** (#604). at_mcp keeps the group records it has read and asks only for what changed, instead of downloading every member's records each time.
 - **Groups work where a proxy answers every name with a fake address** (#473). Many agent sandboxes and some VPNs use the range 198.18.0.0/15 for this, and at_mcp refused members' servers there as private addresses. It now connects to such an address when the PLC directory's own name also resolves into that range. Other private addresses are refused as before.
+- **A server that stops answering no longer holds a group or invite inbox read for up to a minute.** Each server has a few seconds to answer, but Node could drop that limit while it freed memory, and the read then waited until at_mcp gave up on the whole call. The limits now always apply.
 - **[docs/install.md](docs/install.md)** has only the install steps, short enough for an agent whose tools cut long output (#674).
 
 ## 0.8.0

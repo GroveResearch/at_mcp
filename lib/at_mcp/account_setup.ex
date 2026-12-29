@@ -4224,7 +4224,11 @@ defmodule AtMcp.AccountSetup do
 
   defp message({:own_key_unresolved, handle, why}),
     do:
-      "Nothing was sent, and your password wasn't asked for: at_mcp couldn't find where @#{handle} is hosted (#{why}). Check that the handle is spelled right, then try again."
+      "Nothing was sent, and your password wasn't asked for: at_mcp couldn't find where @#{handle} is hosted (#{why}). " <>
+        if(why =~ "couldn't be reached",
+          do: "Try again when it can be reached.",
+          else: "Check that the handle is spelled right, then try again."
+        )
 
   defp message({:own_key_login_failed, handle}),
     do:

@@ -18,6 +18,7 @@ import { signTos } from './terms.ts'
 import { logged } from './requestlog.ts'
 import { classify } from './classify.ts'
 import { guardedFetch } from './guard.ts'
+import { hold } from './within.ts'
 import { NoticeHeard, noticed, type Notice } from './notices.ts'
 import { HEADER, mark, toolCall, within } from './toolheader.ts'
 
@@ -61,6 +62,7 @@ export class Helper {
     // at_mcp use exactly.
     const fetch = (input: RequestInfo | URL, init?: RequestInit, hops = 0): Promise<Response> => {
       const req = new Request(input as RequestInfo, init)
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
       if (!req.headers.has('user-agent') || !req.headers.get('user-agent')!.startsWith('at_mcp/')) {
         req.headers.set('user-agent', ua)
       }
@@ -70,6 +72,10 @@ export class Helper {
       if (init?.redirect) pass.redirect = init.redirect
       const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher
       if (dispatcher) pass.dispatcher = dispatcher
+      // The caller's own signal goes on too: `req.signal` only follows it, by
+      // a weak reference, so its time limit could be lost with `req`.
+      if (signal) pass.signal = signal
+      const letGo = input instanceof Request ? hold(input) : undefined
       // During a tool call, its name to Delvetown's own services alone
       // (toolheader.ts); never on a request the guard pinned to an address
       // it checked, which goes to a host someone else named.
@@ -88,9 +94,10 @@ export class Helper {
         this.baseFetch(req, Object.keys(pass).length ? (pass as RequestInit) : undefined),
         config.noticeHeaders ?? [],
       )
+      if (letGo) sent.catch(letGo)
       const answer = config.requestLog ? logged(config.requestLog, req, sent) : sent
       // (A guarded fetch's requests are never followed: it sends them manual.)
-      return again ? answer.then((res) => redirected(res, again, hops, (next) => fetch(next, undefined, hops + 1))) : answer
+      return again ? answer.then((res) => redirected(res, again, hops, (next) => fetch(next, signal ? { signal } : undefined, hops + 1))) : answer
     }
     this.fetch = fetch
     this.allowHttp = !!config.allowHttp
