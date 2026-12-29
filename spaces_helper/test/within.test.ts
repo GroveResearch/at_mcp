@@ -72,11 +72,12 @@ test('every way the helper asks ends at its limit, before an answer and partway 
   helper.init({ userAgent: 'at_mcp/test', allowHttp: true, stateDir: tmpdir() } as never)
   const own = helper.fetch!
   const ways = { own, guarded: guardedFetch(own, { allowPrivate: true }), trusted: guardedFetch(own, { allowPrivate: true, trusted: [origin] }) }
-  const collecting = setInterval(gc, 10)
+  // Rarely enough that a request is dropped after its answer has begun.
+  const collecting = setInterval(gc, 60)
   try {
     const ended = Object.entries(ways).flatMap(([way, ask]) =>
       ['/silent', '/partway'].flatMap((path) =>
-        [false, true].map(async (made) => {
+        [false, true, false, true, false, true, false, true].map(async (made) => {
           const asked = async () =>
             (await (made ? ask(new Request(origin + path, { signal: within(200) })) : ask(origin + path, { signal: within(200) }))).text()
           const end = await Promise.race([asked().then(() => 'answered', (e: Error) => e.name), new Promise((done) => setTimeout(done, 3000, 'never'))])
