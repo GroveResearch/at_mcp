@@ -3771,7 +3771,10 @@ defmodule AtMcp.Reading do
           ~L" exists on its author's server, but the service doesn't show it to this account. It may have been taken down or be hidden by a block. get_record reads the record."
 
         "not_in_repository" ->
-          ~L" isn't on its author's server: it was deleted, or there was never a post at this address."
+          ~L" isn't on its author's server: it was deleted, there was never a post at this address, or the author's account isn't active."
+
+        "other_network" ->
+          ~L" isn't one of this network's posts: its address names another type of record, which this network doesn't show as a post. get_record reads the record."
 
         _ ->
           ~L" is deleted, missing or not shown yet. Its author's server couldn't be asked which."

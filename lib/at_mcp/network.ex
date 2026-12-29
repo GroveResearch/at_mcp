@@ -389,6 +389,10 @@ defmodule AtMcp.Network do
         end)
   end
 
+  @doc "The AppViews of the networks here: this network's as it is set, the others' own."
+  def appviews,
+    do: Enum.map(@networks, fn {_name, network} -> appview_for(network.namespace <> ".any") end)
+
   @doc "The trusted AppView endpoint paired with this network's service authority."
   def appview_url, do: appview(:url, :appview_url)
 

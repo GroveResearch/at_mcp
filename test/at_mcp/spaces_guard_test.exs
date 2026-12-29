@@ -188,7 +188,9 @@ defmodule AtMcp.SpacesGuardTest do
       names(%{
         "plc.guardtest.org" => {198, 18, 0, 1},
         "pds.guardtest.org" => {198, 19, 0, 7},
-        "inside.guardtest.org" => {10, 0, 0, 5}
+        "inside.guardtest.org" => {10, 0, 0, 5},
+        "wiki.internal" => {198, 19, 0, 8},
+        "wiki" => {198, 19, 0, 9}
       })
 
       assert {:ok, %{address: "198.19.0.7"}} =
@@ -198,7 +200,10 @@ defmodule AtMcp.SpacesGuardTest do
             "http://pds.guardtest.org/x",
             "https://198.19.0.7/x",
             "https://[::ffff:198.19.0.7]/x",
-            "https://inside.guardtest.org/x"
+            "https://inside.guardtest.org/x",
+            "https://wiki.internal/x",
+            "https://WIKI.internal/x",
+            "https://wiki/x"
           ],
           do: assert(host_refused?(url), url)
     end

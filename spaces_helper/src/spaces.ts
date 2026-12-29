@@ -20,7 +20,7 @@ import { createDidResolver, DidCacheMemory } from '@atproto-labs/did-resolver'
 import { createHash } from 'node:crypto'
 import { classify } from './classify.ts'
 import { refused } from './errors.ts'
-import { isGone, KeptRepos, KeptSpaceClient } from './kept.ts'
+import { isGone, neverWrote, KeptRepos, KeptSpaceClient } from './kept.ts'
 import type { OAuthSessions } from './oauth.ts'
 import { FileStore } from './store.ts'
 import { spaceSchema } from './types.ts'
@@ -337,7 +337,7 @@ export class Spaces {
             hostOf: (repo) => this.#hostOf(repo, false),
           })
         : undefined
-      const group = members && !read ? await readMembers(s as unknown as WriterSource, { timeoutMs, owner: this.#uri(did, space).uri.split('/')[1], hostOf: (repo) => this.#hostOf(repo, false) }) : undefined
+      const group = members && !read ? await readMembers(s as unknown as WriterSource, { timeoutMs, me: did, owner: this.#uri(did, space).uri.split('/')[1], hostOf: (repo) => this.#hostOf(repo, false) }) : undefined
       const source = read ? read.records : group ? group.records : s.allRecords()
       for await (const r of source as AsyncIterable<ReadRecord> | Iterable<ReadRecord>) {
         if (records.length >= limit) {
@@ -671,10 +671,10 @@ async function skip(repo: string, err: unknown, { deadline, hostLookupMs, hostOf
 
 /**
  * How long one read of a group's space may take. at_mcp answers a tool call
- * within 20 s, of which the feed also needs the group's members space and
- * its authors' profiles.
+ * within 20 s, of which the feed also needs the group's members space (read
+ * the same way) and its authors' profiles.
  */
-export const MEMBERS_READ = { perWriterMs: 5_000, hostLookupMs: 1_000, timeoutMs: 10_000, concurrency: 8 }
+export const MEMBERS_READ = { perWriterMs: 4_000, hostLookupMs: 1_000, timeoutMs: 7_000, concurrency: 8, stalledMs: 5 * 60_000 }
 
 /**
  * Reads a group's space: every record of every writer, in the writers' order
@@ -683,21 +683,39 @@ export const MEMBERS_READ = { perWriterMs: 5_000, hostLookupMs: 1_000, timeoutMs
  * is their choice, so one that is down, refused by the guard, or hostile must
  * not take the group from everyone else.
  *
- * Two failures still fail the read. The group's own repo (`owner`) holds its
- * moderators' takedowns: without it, posts they removed would be shown. And
- * when no writer at all could be read, the fault is on this side, and an
- * empty group would be a false answer.
+ * Some failures still fail the read:
+ * - The group's own repo (`owner`) holds its moderators' takedowns: without
+ *   it, posts they removed would be shown. It is asked for even when the
+ *   space doesn't list it, and may be absent only then (a group that never
+ *   wrote here).
+ * - The reading account's own server (`me`) refusing its session: at_mcp
+ *   renews the session on that error, which naming the account as unread
+ *   would hide.
+ * - No server at all answered: the fault is on this side, and an empty group
+ *   would be a false answer.
+ *
+ * Servers that stall can use up the read's time, so the members who wrote
+ * last are read first, and one that stalled lately after all the others.
  */
+const stalled = new Map<string, number>()
+
+function noteStall(repo: string, until: number) {
+  stalled.delete(repo)
+  stalled.set(repo, until)
+  if (stalled.size > 1_000) stalled.delete(stalled.keys().next().value as string)
+}
+
 export async function readMembers(
   s: WriterSource,
   {
     owner,
+    me,
     timeoutMs = MEMBERS_READ.timeoutMs,
     perWriterMs = MEMBERS_READ.perWriterMs,
     hostLookupMs = MEMBERS_READ.hostLookupMs,
     concurrency = MEMBERS_READ.concurrency,
     hostOf = async () => undefined,
-  }: { owner?: string; timeoutMs?: number; perWriterMs?: number; hostLookupMs?: number; concurrency?: number; hostOf?: (repo: string) => Promise<string | undefined> } = {},
+  }: { owner?: string; me?: string; timeoutMs?: number; perWriterMs?: number; hostLookupMs?: number; concurrency?: number; hostOf?: (repo: string) => Promise<string | undefined> } = {},
 ) {
   const deadline = AbortSignal.timeout(timeoutMs)
   const all = await listed(s, deadline)
@@ -705,27 +723,36 @@ export async function readMembers(
   const skipped = new Map<string, Skipped>()
   let firstError: unknown
   let answered = 0
-  // The group's own first: nothing is shown without it.
-  const queue = owner !== undefined && all.includes(owner) ? [owner, ...all.filter((r) => r !== owner)] : [...all]
+  const unlisted = owner !== undefined && !all.includes(owner)
+  if (unlisted) all.unshift(owner)
+  const now = Date.now()
+  const slow = (repo: string) => (stalled.get(repo) ?? 0) > now
+  const others = all.filter((r) => r !== owner).reverse()
+  const queue = [...others.filter((r) => !slow(r)), ...others.filter(slow)]
+  // The group's own beside the others, never waiting for one of them.
+  if (owner !== undefined) queue.unshift(owner)
   const worker = async () => {
     for (let repo = queue.shift(); repo !== undefined; repo = queue.shift()) {
+      const own = AbortSignal.timeout(perWriterMs)
       try {
         // Out of time: the rest are named, not asked.
         deadline.throwIfAborted()
-        const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, AbortSignal.timeout(perWriterMs)]) })
+        const snap = await s.getRepoSnapshot({ repo, signal: AbortSignal.any([deadline, own]) })
+        stalled.delete(repo)
         const from = repo
         read.set(repo, snap.records.map((r) => ({ ...r, repo: from, ...classifyRecord(s, r.collection, r.record) })))
         answered++
       } catch (err) {
         // The host answered: this member has nothing here.
-        if (isGone(err)) {
+        if (isGone(err) && (repo !== owner || (unlisted && neverWrote(err)))) {
           answered++
           continue
         }
-        if (repo === owner) {
+        if (repo === owner || (repo === me && classify(err).data.class === 'auth_refused')) {
           queue.length = 0
           throw err
         }
+        if (own.aborted) noteStall(repo, Date.now() + MEMBERS_READ.stalledMs)
         firstError ??= err
         skipped.set(repo, await skip(repo, err, { deadline, hostLookupMs, hostOf }))
       }

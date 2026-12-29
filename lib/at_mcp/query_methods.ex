@@ -49,6 +49,10 @@ defmodule AtMcp.QueryMethods do
   # is sent as a header, so nothing else may be in it.
   @service ~r/\Adid:(?:plc:[a-z2-7]{24}|web:[a-zA-Z0-9.-]+(?:%3A[0-9]{1,5})?)#[a-zA-Z0-9_-]{1,64}\z/
 
+  # A query's parameters name what to read. Room for a page of addresses, not
+  # for a document.
+  @params_cap 4_000
+
   @doc "The method to ask, as it is sent, or why it is refused."
   def method(nsid) when is_binary(nsid) do
     if byte_size(nsid) <= 317 and Regex.match?(@nsid, nsid) do
@@ -78,13 +82,25 @@ defmodule AtMcp.QueryMethods do
         "at_mcp doesn't read private messages"
 
       agent_route?(lower) ->
-        "the town's agent methods have tools of their own, such as get_principals and identity_status"
+        "the town's agent methods aren't read this way: identity_status says whether this account may act"
 
       "admin" in String.split(lower, ".") ->
         "at_mcp doesn't administer services"
 
+      # Ozone's reports, accounts and moderators.
+      String.starts_with?(lower, "tools.ozone.") ->
+        "at_mcp doesn't administer services"
+
       String.ends_with?(lower, ".actor.getpreferences") ->
-        "use get_preferences"
+        "it holds the account's private settings"
+
+      # Matches found from a phone's address book.
+      String.contains?(lower, ".contact.") ->
+        "it holds private contacts"
+
+      # Unfiltered, it shows group posts their moderators removed.
+      String.ends_with?(lower, ".notification.listnotifications") ->
+        "get_notifications reads them, without what groups have removed"
 
       true ->
         nil
@@ -104,6 +120,14 @@ defmodule AtMcp.QueryMethods do
   def params(nil), do: {:ok, []}
 
   def params(%{} = params) do
+    with {:ok, pairs} <- pairs(params) do
+      if byte_size(URI.encode_query(pairs)) <= @params_cap,
+        do: {:ok, pairs},
+        else: invalid("params", "can't be longer than #{@params_cap} characters in all")
+    end
+  end
+
+  defp pairs(params) do
     params
     |> Enum.map(fn {name, value} -> {to_string(name), value} end)
     |> Enum.sort()
@@ -160,6 +184,29 @@ defmodule AtMcp.QueryMethods do
 
       service ->
         {:ok, service}
+    end
+  end
+
+  @doc """
+  Whether a grant of `scope` may have `service` asked. Its parameters are
+  delivered to the service it names, with a token that says which account
+  sent them. That is a way to send, so past the account's own server and the
+  networks' AppViews it takes a grant that may write. A session without a
+  scope (`at_mcp-stdio`) may do all.
+  """
+  def may_ask(scope, method, service) do
+    outside? =
+      is_binary(service) and service not in AtMcp.Network.appviews()
+
+    if outside? and scope in [:read, "read"] do
+      {:error,
+       AtMcp.Effects.Failure.new(:refused,
+         detail: :out_of_scope,
+         message:
+           "Nothing was sent: this connection's grant only reads, and #{method} would send its parameters to #{service}, a service outside this account's networks. The person who runs you can issue a grant with --scope write."
+       )}
+    else
+      :ok
     end
   end
 

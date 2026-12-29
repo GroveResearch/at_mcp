@@ -251,11 +251,48 @@ defmodule AtMcp.MissingPostsTest do
       _ -> {:ok, nil}
     end
 
-    {took, answer} =
-      :timer.tc(fn -> MissingPosts.explain(["at://slow/a/b", "at://did:plc:x/a/b"], look) end)
+    asked = [uri("slow", key(1)), uri("did:plc:x", key(1))]
+    {took, answer} = :timer.tc(fn -> MissingPosts.explain(asked, look) end)
 
     assert Enum.map(answer, & &1.why) == ["unchecked", "not_in_repository"]
     assert took < 8_000_000
+  end
+
+  test "a clock a little ahead of this one still wrote a new post" do
+    ahead = uri(@other, key(-3))
+    far = uri(@other, key(-60))
+    look = fn _ -> {:ok, record()} end
+
+    assert Enum.map(MissingPosts.explain([ahead, far], look), & &1.why) ==
+             ["not_indexed_yet", "not_shown"]
+  end
+
+  test "a record of another type is another network's, and nothing is asked" do
+    other = "at://did:plc:x/com.example.feed.post/" <> key(1)
+    look = fn _ -> flunk("asked") end
+
+    assert [%{why: "other_network", uri: ^other}] = MissingPosts.explain([other], look)
+
+    {state, _pds} = start([])
+    assert text(state, "get_posts", %{"uris" => [other]}) =~ other
+  end
+
+  test "an answer the client library can't take is one post unchecked, not the read's end" do
+    asked = uri(@other, key(1))
+    look = fn _ -> raise ArgumentError, "error names are strings" end
+    assert [%{why: "unchecked"}] = MissingPosts.explain([asked], look)
+  end
+
+  test "of the address a DID document gives, only the origin is asked" do
+    gone = uri(@other, key(1))
+    {state, pds} = start([])
+    base = Application.get_env(:at_mcp, :missing_test_pds)
+    Application.put_env(:at_mcp, :missing_test_pds, base <> "/admin?x=1#")
+
+    assert %{"missing" => [%{"why" => "not_in_repository"}]} =
+             json(state, "get_posts", %{"uris" => [gone]})
+
+    assert [_] = FakePDS.sent(pds, "com.atproto.repo.getRecord")
   end
 
   test "a key gives its time back, and one that isn't a TID gives none" do

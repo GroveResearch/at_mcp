@@ -271,7 +271,8 @@ defmodule AtMcp.Spaces.Guard do
     case resolve(uri.host) do
       {:ok, [_ | _] = ips} ->
         if allow_private?() or Enum.all?(ips, &public?/1) or
-             (named?(uri) and Enum.all?(ips, &fake?/1) and fake_dns?()) do
+             (named?(uri) and not local_name?(uri.host) and Enum.all?(ips, &fake?/1) and
+                fake_dns?()) do
           ip = ips |> Enum.sort_by(&tuple_size/1) |> hd()
           {:ok, %{address: ip |> :inet.ntoa() |> to_string(), inet6: tuple_size(ip) == 8}}
         else
@@ -305,7 +306,20 @@ defmodule AtMcp.Spaces.Guard do
   defp fake?({198, b, _, _}) when b in 18..19, do: true
   defp fake?(_ip), do: false
 
-  # Only a name over https, which the host then proves with its certificate.
+  # A name used inside a network, not on the internet. Behind a proxy that
+  # answers every name, the address no longer tells the two apart, so such a
+  # name is refused: the proxy might reach it.
+  @local_suffixes ~w(local localhost localdomain internal intranet private corp lan home home.arpa)
+
+  defp local_name?(host) do
+    host = host |> String.downcase() |> String.trim_trailing(".")
+
+    not String.contains?(host, ".") or
+      Enum.any?(@local_suffixes, &String.ends_with?(host, "." <> &1))
+  end
+
+  # Only a name over https, never a literal address. The certificate then
+  # shows the host is the one named, not that it is a public one.
   defp named?(%URI{scheme: "https", host: host}),
     do: match?({:error, _}, :inet.parse_address(String.to_charlist(host)))
 

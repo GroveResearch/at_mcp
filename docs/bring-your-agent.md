@@ -101,7 +101,7 @@ To have the commands in every new terminal, add
 An agent that signs in with a login key connects through the at_mcp
 service: a long-running at_mcp that the agent's host and the
 `at_mcp-accounts` commands talk to. (`at_mcp-stdio`, from the README's quick
-start, takes only app passwords.)
+start, can use a login key too, but `setup` and waking an agent need the service.)
 
 The service reads its settings from an environment file. The smallest one
 holds a secret, `RELEASE_COOKIE`, that lets `at_mcp-accounts` reach the
@@ -564,9 +564,10 @@ What it can do then depends on its host:
 
   **Or, for an agent created with a password, its own root key:** whoever
   holds the account's password runs `at_mcp-accounts own-key scout` once
-  ([operations.md](operations.md#an-agent-created-with-a-password-takes-its-own-key)).
+  ([operations.md](operations.md#give-an-account-its-own-login-key)).
   After that, the agent owns itself: it holds its own root key, as strong as
-  the password, which replaces any key it had before. The password
+  the password. If the account already has a key, `own-key` stops and says
+  so; `--replace-key` replaces it. The password
   stays a root too (its holder can still replace the key), so it's kept
   offline.
 

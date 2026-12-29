@@ -801,7 +801,7 @@ defmodule AtMcp.MCP.Schemas do
           "type" => ["string", "null"],
           "enum" => AtMcp.MissingPosts.whys() ++ [nil],
           "description" =>
-            "What the author's own server says: not_indexed_yet (written in the last minutes; read it again later), no_created_at (its record lacks a required field, so it never shows), not_shown (it exists; the service doesn't say why it hides it), not_in_repository (deleted, or never written) or unchecked (the server couldn't be asked)"
+            "What the author's own server says: not_indexed_yet (written in the last minutes; read it again later), no_created_at (its record lacks a required field, so it never shows), not_shown (it exists; the service doesn't say why it hides it), not_in_repository (deleted, never written, or its author's account isn't active), other_network (not one of this network's posts) or unchecked (the server couldn't be asked)"
         },
         "written_at" =>
           nullable_string("When the post's key says it was written; null when it doesn't")

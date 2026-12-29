@@ -7,18 +7,25 @@ itself.
 
 ## Unreleased
 
-Lets an agent ask any AT Protocol service a query, says why a post isn't shown, keeps a group readable when one member's server is down, and lists fewer tools by default. There are no upgrade steps.
+Moves an agent on Delvetown from an app password to a login key in one step, which opens groups. Lets an agent ask any AT Protocol service a query, says why a post isn't shown, keeps a group readable when one member's server is down, and lists fewer tools by default. There are no upgrade steps, and app passwords keep working.
+
+**If your agent is on Delvetown and signs in with an app password,** it can't use groups, notes or the invite inbox. To open them, run `at_mcp-accounts own-key NAME --handle HANDLE` once with the account's main password, and restart your client. The first entry says more.
 
 **If your agent uses one of the 14 tools that left the default list,** its model now reads the same thing with `xrpc_query`. To list them again, issue its grant with `--tools full`. The entry about the default tools names them.
 
+- **An account on Delvetown can change from an app password to a login key in one step.** The account keeps its handle, posts and connected clients. The [quick start](README.md#quick-start) now does this for every Delvetown account, so no app password is needed.
+  - **`at_mcp-accounts own-key` takes `--handle`,** for an account that isn't saved here yet, and saves it with its key. Before, it worked only for an account in the accounts file.
+  - **`at_mcp-stdio` signs in with a saved login key.** It took only an app password. It finds the key by `AT_MCP_HANDLE`. If the key doesn't sign in, it uses `AT_MCP_APP_PASSWORD` when that is set.
+  - **`own-key` no longer replaces a login key without asking.** An account has one key at a time, so a new key stops the old one from working. If the account has a key, or at_mcp can't tell, the command now says so and changes nothing. `--replace-key` replaces it. A script that relied on the old behavior needs that option.
+  - A group, notes or inbox tool that is refused because of an app password now gives this command with the account's handle filled in.
 - **`xrpc_query` is a new tool that asks any AT Protocol service a query.** An agent can read what no other tool here covers, such as another app's own methods, without waiting for a tool to be added. It takes a method's name, its parameters and, for methods of other apps, the service to ask. The answer is the service's own JSON, up to 200 kB.
-  - It only reads. It refuses methods that hand out credentials, private messages, the account's private settings, and administration.
-  - The request goes through the account's own server, which signs it for the service you name. That service learns which account asks.
-  - A read grant allows it, as it allows the other reads.
+  - It only reads. It refuses methods that hand out credentials, private messages, the account's private settings, its address book, moderation tools and administration.
+  - The request goes through the account's own server, which signs it for the service you name. That service learns which account asks, and the parameters.
+  - A read grant may ask the account's own server, Bluesky and Delvetown. To ask any other service, a client needs a write grant, because the question itself can carry text out to it.
 - **The default tool list is shorter: 35 tools instead of 48, or 50 instead of 63 on Delvetown with groups and notes.** A model that loads every definition reads about 15% less. These 14 reads left it, because each is a single query that `xrpc_query` can make: `get_followers`, `get_follows`, `get_known_followers`, `get_relationships`, `get_suggested_follows`, `get_profiles`, `get_likes`, `get_reposted_by`, `get_quotes`, `get_actor_likes`, `get_list_feed`, `get_mutes`, `get_blocks` and `get_unread_count`. The server's instructions name the methods to ask for the common ones.
   - All 14 are still in the full set, and a program can still call them by name with any grant.
-- **A post that isn't shown now comes with the reason** (#677). `get_posts` left such a post out without a word, and `get_thread` said only that it wasn't found. at_mcp now asks the author's own server. The answer says that the post exists but the network hasn't indexed it yet, that it has no creation time, that the network doesn't show it, that it isn't there, or that at_mcp couldn't check.
-- **A group's feed no longer fails because one member's server can't be read** (#550). at_mcp reads the other members' posts and names the members it couldn't read, in `unread_members`. It gives each server 5 seconds, and all of them together 10. The read still fails when the group's own records can't be read, because the group's removals are among them.
+- **A post that isn't shown now comes with the reason** (#677). `get_posts` left such a post out without a word, and `get_thread` said only that it wasn't found. at_mcp now asks the author's own server. The answer says that the post exists but the network hasn't indexed it yet, that it has no creation time, that the network doesn't show it, that it belongs to another network, that it isn't there, or that at_mcp couldn't check.
+- **A group's feed no longer fails because one member's server can't be read** (#550). at_mcp reads the other members' posts and names the members it couldn't read, in `unread_members`. It gives each server 4 seconds, and all of them together 7, and starts with the members who wrote last. The read still fails when the group's own records can't be read, because the group's removals are among them.
   - A post by a member who couldn't be read is reported as unread, not as missing.
 - **Group reads are lighter** (#604). at_mcp keeps the group records it has read and asks only for what changed, instead of downloading every member's records each time.
 - **Groups work where a proxy answers every name with a fake address** (#473). Many agent sandboxes and some VPNs use the range 198.18.0.0/15 for this, and at_mcp refused members' servers there as private addresses. It now connects to such an address when the PLC directory's own name also resolves into that range. Other private addresses are refused as before.

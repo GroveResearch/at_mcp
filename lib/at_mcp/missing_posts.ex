@@ -20,7 +20,10 @@ defmodule AtMcp.MissingPosts do
       show it (a takedown, a block, an indexing fault);
     * `not_in_repository`: deleted, or never written. A repository keeps no
       trace that would tell the two apart;
-    * `unchecked`: the author's server couldn't be asked.
+    * `other_network`: a record of another type than this network's posts,
+      which its service never shows as one. Nothing is asked;
+    * `unchecked`: the author's server couldn't be asked, or its answer
+      couldn't be read.
 
   Another account's server is an address its DID document names, so it is
   asked through `AtMcp.Spaces.Guard`, with no credential; the account's own
@@ -31,9 +34,11 @@ defmodule AtMcp.MissingPosts do
   alias AtMcp.Spaces.Guard
 
   @recent_ms 10 * 60 * 1000
+  # A key's time is its author's clock, which may run ahead of this one.
+  @ahead_ms 5 * 60 * 1000
   @timeout 6_000
 
-  @whys ~w(not_indexed_yet no_created_at not_shown not_in_repository unchecked)
+  @whys ~w(not_indexed_yet no_created_at not_shown not_in_repository other_network unchecked)
 
   @doc "Every value `why` takes."
   def whys, do: @whys
@@ -45,7 +50,7 @@ defmodule AtMcp.MissingPosts do
   """
   def explain(uris, look) when is_function(look, 1) do
     uris
-    |> Task.async_stream(look,
+    |> Task.async_stream(&asked(&1, look),
       max_concurrency: AtMcp.Effects.max_batch(),
       timeout: @timeout,
       on_timeout: :kill_task,
@@ -63,6 +68,24 @@ defmodule AtMcp.MissingPosts do
     end)
   end
 
+  # An answer the client library can't take (an error page, a name that isn't
+  # text) is one post unchecked, never the end of the whole read.
+  defp asked(uri, look) do
+    if post?(uri), do: look.(uri), else: :other_network
+  rescue
+    error -> {:error, error}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp post?(uri) do
+    case ATProto.parse_uri(uri) do
+      {:ok, {_repo, collection, _rkey}} -> collection == AtMcp.Network.collection(:post)
+      _ -> true
+    end
+  end
+
+  defp why({:ok, :other_network}, _written), do: "other_network"
   defp why({:ok, {:ok, nil}}, _written), do: "not_in_repository"
 
   defp why({:ok, {:ok, %{} = record}}, written) do
@@ -78,7 +101,7 @@ defmodule AtMcp.MissingPosts do
   defp recent?(nil), do: false
 
   defp recent?(written),
-    do: DateTime.diff(DateTime.utc_now(), written, :millisecond) in 0..@recent_ms
+    do: DateTime.diff(DateTime.utc_now(), written, :millisecond) in -@ahead_ms..@recent_ms
 
   @tid_alphabet "234567abcdefghijklmnopqrstuvwxyz"
 
@@ -114,10 +137,12 @@ defmodule AtMcp.MissingPosts do
       else
         with {:ok, did} <- did(session, repo),
              {:ok, doc} <- AtMcp.Actors.did_document(did),
-             pds when is_binary(pds) <- AtMcp.Network.Detect.pds_of(doc) do
+             # Its origin alone: a path or query in the DID document would
+             # let its author choose what is asked, at any host.
+             pds when is_binary(pds) <- origin(AtMcp.Network.Detect.pds_of(doc)) do
           [
             method: :get,
-            url: String.trim_trailing(pds, "/") <> "/xrpc/com.atproto.repo.getRecord",
+            url: pds <> "/xrpc/com.atproto.repo.getRecord",
             params: %{params | repo: did}
           ]
           |> Guard.request(cap: Guard.cap(:listing), trusted: own_server?(session, pds))
@@ -132,6 +157,19 @@ defmodule AtMcp.MissingPosts do
 
   defp did(_session, "did:" <> _ = did), do: {:ok, did}
   defp did(session, handle), do: AtMcp.Actors.resolve_handle(session, handle)
+
+  defp origin(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host, port: port}
+      when scheme in ["https", "http"] and is_binary(host) and host != "" ->
+        URI.to_string(%URI{scheme: scheme, host: host, port: port})
+
+      _ ->
+        nil
+    end
+  end
+
+  defp origin(_none), do: nil
 
   # The account's own server is one its operator chose, as the Spaces helper
   # treats it (#473).

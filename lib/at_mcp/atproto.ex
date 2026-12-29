@@ -715,8 +715,7 @@ defmodule AtMcp.ATProto do
   # `create_report/3`, and foreign `getRecord` reads in this network's
   # namespace). A read names the labelers whose labels it asks for
   # (`accept_labelers/3`).
-  # `http` holds options for the HTTP client (`xrpc_query/4`).
-  defp execute(session, request, http_method, route \\ %{}, http \\ []) do
+  defp execute(session, request, http_method, route \\ %{}) do
     url = Path.join(request.base_url, request.method)
     # The server's last DPoP nonce, so the proof isn't refused for want of it.
     session = AtMcp.DPoPNonces.into(session, url)
@@ -729,7 +728,7 @@ defmodule AtMcp.ATProto do
         |> Map.merge(accept_labelers(session, request.method, http_method))
         |> Map.merge(route)
 
-      Client.execute(%{request | headers: headers}, session: session, http: http)
+      Client.execute(%{request | headers: headers}, session: session)
     end
   end
 
@@ -1127,24 +1126,85 @@ defmodule AtMcp.ATProto do
   """
   def xrpc_query(session, method, params, service)
       when is_binary(method) and is_list(params) do
-    query = %{
-      Query.new(method, base_url: base_url(session), response: :binary)
-      | params: params
-    }
-
     if service == Network.appview_service() and Network.direct_read?(method, session) do
-      ServiceAuth.execute_as_sent(session, query)
+      with {:ok, token} <- ServiceAuth.issue_for(session, service, method) do
+        labelers = accept_labelers(session, method, "GET", false)
+        headers = Map.put(labelers, "authorization", "Bearer " <> token)
+        ask_as_is(Path.join(Network.appview_url(), method), params, headers)
+      end
     else
-      route = if service, do: %{"atproto-proxy" => service}, else: %{}
+      url = Path.join(base_url(session), method)
+      session = AtMcp.DPoPNonces.into(session, url)
 
-      with {:ok, %{body: body}} <-
-             execute(session, query, "GET", route, into: &up_to_cap/2) do
-        cond do
-          byte_size(body) > @query_answer_cap -> {:error, :answer_too_large}
-          match?({:ok, %{}}, decoded = Jason.decode(body)) -> decoded
-          true -> {:error, :not_json}
+      with {:ok, signed, _} <- Session.authorization_headers(session, "GET", url) do
+        route = if service, do: %{"atproto-proxy" => service}, else: %{}
+        labelers = accept_labelers(session, method, "GET")
+
+        case ask_as_is(url, params, labelers |> Map.merge(signed) |> Map.merge(route)) do
+          # The server wants a newer DPoP nonce in the proof: signed once more.
+          {:error, {:answered, 401, %{"error" => "use_dpop_nonce"}, headers}} = refused ->
+            with nonce when is_binary(nonce) <-
+                   ProtoRune.HTTPClient.get_header(headers, "dpop-nonce"),
+                 %ProtoRune.Atproto.OAuth.Session{} <- session,
+                 {:ok, signed, _} <-
+                   Session.authorization_headers(%{session | dpop_nonce: nonce}, "GET", url) do
+              ask_as_is(url, params, labelers |> Map.merge(signed) |> Map.merge(route))
+            else
+              _ -> refused
+            end
+
+          answer ->
+            answer
         end
       end
+    end
+  end
+
+  # One GET whose answer may be a stranger's: no redirect is followed (it
+  # could name an address inside this network, and the headers would go
+  # along), nothing is retried on its word, and no more than the cap is read.
+  # An error's body is reduced to its two strings, whatever else it holds.
+  defp ask_as_is(url, params, headers) do
+    url = if params == [], do: url, else: url <> "?" <> URI.encode_query(params)
+
+    case ProtoRune.HTTPClient.request(:get, url,
+           headers: Enum.map(headers, fn {k, v} -> {to_string(k), v} end),
+           # `retry` is proto_rune's own; `max_retries` is Req's, underneath it.
+           retry: false,
+           max_retries: 0,
+           redirect: false,
+           decode_body: false,
+           into: &up_to_cap/2
+         ) do
+      {:ok, %{status: 200, body: body}} when byte_size(body) > @query_answer_cap ->
+        {:error, :answer_too_large}
+
+      {:ok, %{status: 200, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, %{}} = decoded -> decoded
+          _ -> {:error, :not_json}
+        end
+
+      {:ok, %{status: status, body: body} = response} when status >= 400 ->
+        {:error, {:answered, status, error_words(body), Map.get(response, :headers, %{})}}
+
+      {:ok, %{status: status}} ->
+        {:error, {:unexpected_status, status}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp error_words(body) do
+    with true <- is_binary(body) and byte_size(body) <= @query_answer_cap,
+         {:ok, %{} = decoded} <- Jason.decode(body) do
+      for {key, cap} <- [{"error", 100}, {"message", 500}],
+          is_binary(decoded[key]),
+          into: %{},
+          do: {key, String.slice(decoded[key], 0, cap)}
+    else
+      _ -> %{}
     end
   end
 

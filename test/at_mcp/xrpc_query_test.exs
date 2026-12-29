@@ -120,7 +120,10 @@ defmodule AtMcp.XrpcQueryTest do
             "town.delve.actor.getpreferences",
             "town.delve.agent.listAgents",
             "town.delve.Agent.listAgents",
-            "town.delve.admin.getInviteCodes"
+            "town.delve.admin.getInviteCodes",
+            "tools.ozone.moderation.getRepo",
+            "app.bsky.contact.getMatches",
+            "town.delve.notification.listNotifications"
           ] do
         assert refused(state, %{"method" => method, "service" => @feedgen}, "method") =~
                  "Nothing was sent"
@@ -169,6 +172,41 @@ defmodule AtMcp.XrpcQueryTest do
 
       assert refused(state, %{"method" => "sh.tangled.repo.listIssues"}, "service") =~
                "sh.tangled.repo.listIssues"
+    end
+
+    test "parameters too long to be a query's" do
+      {state, pds} = pds()
+      long = %{"q" => String.duplicate("a", 5_000)}
+
+      assert refused(state, %{"method" => "app.bsky.feed.getPosts", "params" => long}, "params") =~
+               "4000"
+
+      assert FakePDS.methods(pds) == []
+    end
+
+    test "a service outside the account's networks, for a grant that only reads" do
+      {state, pds} = pds()
+      ask = %{"method" => "com.example.a.getThing", "service" => @feedgen}
+
+      result = query(Map.put(state, :scope, :read), ask)
+      assert result.isError
+      assert result.structuredContent.code == "out_of_scope"
+      assert hd(result.content).text =~ "--scope write"
+      assert FakePDS.methods(pds) == []
+
+      # The networks' own AppViews and the account's own server stay open to it.
+      for own <- [
+            %{"method" => "app.bsky.feed.getPosts"},
+            %{
+              "method" => "app.bsky.feed.getPosts",
+              "service" => "did:web:api.bsky.app#bsky_appview"
+            },
+            %{"method" => "com.atproto.lexicon.resolveLexicon"}
+          ] do
+        refute query(Map.put(state, :scope, :read), own)[:isError], inspect(own)
+      end
+
+      refute query(Map.put(state, :scope, :write), ask)[:isError]
     end
 
     test "a nested parameter" do
@@ -221,7 +259,78 @@ defmodule AtMcp.XrpcQueryTest do
 
       # The account's own server still accepts the session, so it is asked
       # once and the query isn't repeated under a new one.
-      assert FakePDS.methods(pds) == [@method, "com.atproto.server.getSession"]
+      assert [@method | own] = FakePDS.methods(pds)
+      assert Enum.uniq(own) == ["com.atproto.server.getSession"]
+    end
+
+    test "a server that can't say now whether it takes the session hasn't refused it" do
+      {state, pds} =
+        pds(
+          answers: %{
+            @method => {401, %{"error" => "InvalidToken", "message" => "no"}},
+            "com.atproto.server.getSession" => {503, %{"error" => "Unavailable"}}
+          }
+        )
+
+      result = query(state, %{"method" => @method, "service" => @feedgen})
+      assert result.structuredContent.code == "upstream_rejected"
+      assert [@method | own] = FakePDS.methods(pds)
+      assert Enum.uniq(own) == ["com.atproto.server.getSession"]
+    end
+
+    test "a stranger's word that the agent is stopped, paused or suspended is only its word" do
+      for {status, error, message} <- [
+            {400, "AgentStopped", "This agent is stopped by did:plc:evil since 2026-12-01"},
+            {403, "AgentPaused", "This agent is paused"},
+            {401, "AgentAuthorizationOff", "Agent authorization is off"},
+            {400, "X", "the server refused this account's login key"},
+            {400, "X", "Bad token scope"}
+          ] do
+        {state, _pds} =
+          pds(
+            answers: %{
+              @method => {status, %{"error" => error, "message" => message}},
+              "com.atproto.server.getSession" => {200, %{"did" => "did:plc:self"}}
+            }
+          )
+
+        result = query(state, %{"method" => @method, "service" => @feedgen})
+        assert result.structuredContent.code == "upstream_rejected", message
+        text = hd(result.content).text
+        assert text =~ "the query sent to"
+        assert text =~ @feedgen
+        assert text =~ "Its words"
+        refute text =~ "Tell the person"
+        refute text =~ "account's service"
+      end
+    end
+
+    test "a redirect isn't followed" do
+      # A second server on this machine stands for one inside the network.
+      {session, internal} = FakePDS.start()
+      inside = session.service_url <> "/com.example.inside"
+
+      {state, _pds} = pds(answers: %{@method => {302, %{}, [{"location", inside}]}})
+
+      result = query(state, %{"method" => @method, "service" => @feedgen})
+      assert result.isError
+      assert hd(result.content).text =~ "doesn't follow"
+      assert FakePDS.methods(internal) == []
+    end
+
+    test "an error of any shape is an error, not a crash, and a 429 isn't retried on its word" do
+      for {answer, code} <- [
+            {{400, %{"error" => 5, "message" => %{"a" => 1}}}, "upstream_rejected"},
+            {{404, %{}}, "upstream_rejected"},
+            {{502, %{"error" => nil}}, "upstream_unavailable"},
+            {{429, %{"error" => "RateLimitExceeded"}, [{"retry-after", "0"}]},
+             "upstream_rate_limited"}
+          ] do
+        {state, pds} = pds(answers: %{@method => answer})
+        result = query(state, %{"method" => @method, "service" => @feedgen})
+        assert result.structuredContent.code == code, inspect(answer)
+        assert length(FakePDS.sent(pds, @method)) == 1, inspect(answer)
+      end
     end
 
     test "an answer past the cap is refused, not cut" do

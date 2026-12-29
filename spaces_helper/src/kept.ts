@@ -21,7 +21,7 @@ export const KEPT = {
   /** A larger repo isn't kept: it is downloaded each time, as before. */
   maxRepoBytes: 4 * 1024 * 1024,
   /** How long a host may take to say what changed before the repo is downloaded instead. */
-  syncMs: 4_000,
+  syncMs: 1_500,
   /** How long a repo isn't kept once its host couldn't say what changed but served the repo. */
   pauseMs: 15 * 60_000,
 }
@@ -34,6 +34,9 @@ const REPO_OVERHEAD = 4096
 // The answers that say a writer's repo holds nothing readable, as
 // lex-space's allRecords takes them.
 const GONE = ['RepoNotFound', 'RepoTakendown', 'RepoSuspended', 'RepoDeactivated']
+
+/** No repo there at all: its account never wrote in this space. */
+export const neverWrote = (err: unknown) => err instanceof XrpcResponseError && String(err.error) === 'RepoNotFound'
 
 export const isGone = (err: unknown) => err instanceof XrpcResponseError && GONE.includes(String(err.error))
 
@@ -197,8 +200,10 @@ export class KeptSpaceClient extends SpaceClient {
         unsynced = !(err instanceof RepoGapError)
       }
     }
-    const snapshot = await super.getRepoSnapshot({ repo, signal })
+    // Before the download, which may not finish in what the read has left:
+    // the next read then starts with the download instead of waiting again.
     if (unsynced) this.#kept.pause(repo)
+    const snapshot = await super.getRepoSnapshot({ repo, signal })
     if (!this.#kept.paused(repo)) {
       const kept = await keep(snapshot).catch(() => undefined)
       if (kept) this.#kept.put(repo, kept)

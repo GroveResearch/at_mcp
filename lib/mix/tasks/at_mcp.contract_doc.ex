@@ -35,6 +35,15 @@ defmodule Mix.Tasks.AtMcp.ContractDoc do
     Mix.shell().info("wrote #{@path}")
   end
 
+  defp text_of("xrpc_query", _), do: "the JSON of the structured content"
+
+  defp text_of(_name, true),
+    do:
+      "a reading in words, unless `format: \"json\"` makes it the JSON of the structured content"
+
+  defp text_of(_name, false),
+    do: "a sentence saying what it did; the structured content is its whole summary"
+
   @doc "The file's contents, from the tools the server declares."
   def render do
     {:ok, tools, nil, :state} = AtMcp.MCP.Server.handle_list_tools(nil, :state)
@@ -47,7 +56,7 @@ defmodule Mix.Tasks.AtMcp.ContractDoc do
         """
         ## `#{tool.name}`
 
-        #{if read?, do: "A read", else: "A write"}. Its text is #{if read?, do: "a reading in words, unless `format: \"json\"` makes it the JSON of the structured content", else: "a sentence saying what it did; the structured content is its whole summary"}.
+        #{if read?, do: "A read", else: "A write"}. Its text is #{text_of(tool.name, read?)}.
 
         Arguments:
 

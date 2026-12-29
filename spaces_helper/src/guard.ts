@@ -29,8 +29,10 @@
 // address in that range is the proxy's own door to the public host, so it is
 // connected to: "there" is read from `fakeDnsProbe`, a name the operator
 // chose and no DID document can (the PLC directory's), itself answering in
-// that range. The range belongs to no host (RFC 2544), https still has the
-// host prove its name, and every other private address stays refused.
+// that range. The range belongs to no host (RFC 2544), and every other private
+// address stays refused. The address no longer tells a public host from one
+// inside a network, so a name of the second kind (`localName`) is refused;
+// which hosts the proxy itself reaches is the proxy's to decide.
 //
 // A refusal by the guard (http, or an address that isn't public) happens
 // before anything is sent: it is thrown as `host_refused`, a refusal naming
@@ -125,6 +127,14 @@ const fakeOnly = (lookup: typeof unmappedLookup) =>
 
 const FAKE_DNS_MS = 60_000
 
+const LOCAL_SUFFIXES = ['local', 'localhost', 'localdomain', 'internal', 'intranet', 'private', 'corp', 'lan', 'home', 'home.arpa']
+
+/** A name used inside a network, not on the internet. As `local_name?/1` in lib/at_mcp/spaces/guard.ex. */
+const localName = (hostname: string) => {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  return !host.includes('.') || LOCAL_SUFFIXES.some((s) => host.endsWith(`.${s}`))
+}
+
 export const SPACES_MAX_ANSWER = 8 * 1024 * 1024
 export const SPACES_TIMEOUT_MS = 10_000
 
@@ -162,7 +172,7 @@ export function guardedFetch(
     new Promise<boolean>((done) => (fakeOnly(lookup) as unknown as typeof dnsLookup)(hostname, { all: true }, (err) => done(!err)))
   let probed: { at: number; fake: Promise<boolean> } | undefined
   const fakeDns = async (url: URL) => {
-    if (!fakeDnsProbe || allowPrivate || url.protocol !== 'https:' || url.hostname.startsWith('[') || isIPv4(url.hostname)) return false
+    if (!fakeDnsProbe || allowPrivate || url.protocol !== 'https:' || url.hostname.startsWith('[') || isIPv4(url.hostname) || localName(url.hostname)) return false
     if (!probed || Date.now() - probed.at > FAKE_DNS_MS) probed = { at: Date.now(), fake: answersFake(fakeDnsProbe) }
     return (await probed.fake) && (await answersFake(url.hostname))
   }

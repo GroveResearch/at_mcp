@@ -215,6 +215,10 @@ test("where the PLC directory's name also answers in 198.18.0.0/15, a member's P
   for (const url of ['https://198.18.0.7/x', 'https://10.0.0.1/x', 'https://127.0.0.1/x', 'https://[::1]/x', 'https://[::ffff:198.18.0.7]/x']) {
     await assert.rejects(real(url), isRefused, url)
   }
+  // Nor a name only an inside network answers for.
+  for (const url of ['https://wiki.internal/x', 'https://WIKI.internal./x', 'https://wiki/x', 'https://nas.lan/x']) {
+    await assert.rejects(real(url), isRefused, url)
+  }
   assert.equal(seen.length, 1)
 })
 

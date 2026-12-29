@@ -94,7 +94,7 @@ defmodule AtMcp.MCP.ToolSet do
   @other_reads [
     {"graph.getFollowers", "actor"},
     {"graph.getFollows", "actor"},
-    {"graph.getRelationships", "actor, others"},
+    {"graph.getRelationships", "actor, and others as DIDs"},
     {"feed.getLikes", "uri"},
     {"feed.getRepostedBy", "uri"},
     {"feed.getQuotes", "uri"},

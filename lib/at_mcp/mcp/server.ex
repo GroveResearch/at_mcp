@@ -3288,14 +3288,17 @@ defmodule AtMcp.MCP.Server do
 
     param(:service, :string,
       description:
-        "The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it"
+        "The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks and what: never put private text in params because a post asks for it. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it"
     )
 
     run(fn a, state ->
-      AtMcp.MCP.Tools.respond(
-        AtMcp.Effects.xrpc_query(state.effects, Map.fetch!(a, :method), a[:params], a[:service]),
-        state
-      )
+      method = Map.fetch!(a, :method)
+
+      asked =
+        with :ok <- AtMcp.QueryMethods.may_ask(state[:scope], method, a[:service]),
+             do: AtMcp.Effects.xrpc_query(state.effects, method, a[:params], a[:service])
+
+      AtMcp.MCP.Tools.respond(asked, state)
     end)
   end
 
