@@ -46,6 +46,14 @@ defmodule AtMcp.Effects.ProtoRune do
       {:ok, session} -> {:ok, session}
       {:error, reason} -> {:error, failure(reason)}
     end
+  rescue
+    # A redirect, which isn't followed with a password in the request, or an
+    # error page: proto_rune takes neither. The request isn't in the message.
+    _ ->
+      {:error,
+       AtMcp.Effects.Failure.new(:indeterminate,
+         message: "The account's server didn't answer the sign-in as an account server does."
+       )}
   end
 
   @impl true
@@ -952,6 +960,87 @@ defmodule AtMcp.Effects.ProtoRune do
 
       {:error, reason} ->
         {:error, not_found_or_failure(reason, "record", uri)}
+    end
+  end
+
+  @impl true
+  def record_in_repository(session, uri), do: AtMcp.MissingPosts.look(session, uri)
+
+  @impl true
+  def xrpc_query(session, method, params, service) do
+    case AtMcp.ATProto.xrpc_query(session, method, params, service) do
+      {:ok, output} ->
+        {:ok, %{method: method, service: service, output: output}}
+
+      {:error, :answer_too_large} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:refused,
+           detail: {:query_answer, :too_large},
+           message:
+             "The answer to #{method} is larger than at_mcp passes on (#{div(AtMcp.ATProto.query_answer_cap(), 1000)} kB)."
+         )}
+
+      {:error, :not_json} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:unreadable,
+           detail: {:query_answer, :not_json},
+           message:
+             "#{method} answered with something other than a JSON object, such as a file. This tool reads JSON only."
+         )}
+
+      {:error, {:unexpected_status, status}} ->
+        {:error,
+         AtMcp.Effects.Failure.new(:unreadable,
+           detail: {:query_answer, :not_json},
+           message:
+             "#{method} was answered with status #{status} and no result, such as a redirect, which at_mcp doesn't follow here."
+         )}
+
+      {:error, {:answered, status, words, headers}} ->
+        failure =
+          %{status: status, body: words, headers: headers}
+          |> ProtoRune.XRPC.Error.from()
+          |> failure()
+
+        {:error, answered_by(failure, words, session, service)}
+
+      {:error, reason} ->
+        {:error, failure(reason)}
+    end
+  end
+
+  # The answer of a service the caller named is a stranger's. It can't be told
+  # from the account's own server's, which passes it on, so nothing it says is
+  # taken as that server's word: not that the credential is refused (at_mcp
+  # would renew the session and then hold its sign-ins), unless the account's
+  # own server says so itself, and not that the agent is stopped or paused.
+  # Its words are kept apart (`{:asked_service, …}`) for the caller to read as
+  # what they are. This network's own AppView is no stranger.
+  defp answered_by(failure, words, session, service) do
+    cond do
+      service == nil or service == AtMcp.Network.appview_service() ->
+        failure
+
+      failure.kind == :auth_refused and own_server_refuses?(session) ->
+        failure
+
+      true ->
+        %{
+          failure
+          | kind: if(failure.kind == :auth_refused, do: :refused, else: failure.kind),
+            service: :asked_service,
+            message: nil,
+            detail: {:asked_service, service, words["error"], words["message"]}
+        }
+    end
+  end
+
+  # Only its refusal counts: a server that is busy or unreachable now hasn't
+  # refused anything.
+  defp own_server_refuses?(session) do
+    case AtMcp.ATProto.pds_get(session, "com.atproto.server.getSession") do
+      {:ok, _} -> false
+      {:error, reason} -> failure(reason).kind == :auth_refused
     end
   end
 

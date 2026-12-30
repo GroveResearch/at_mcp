@@ -491,6 +491,23 @@ defmodule AtMcp.MCP.Schemas do
 
   defmacro profile_view, do: Macro.escape(unread(object(profile_view_schema()["properties"])))
 
+  defmacro posts_by_uri do
+    unread(held(cut(page(post_view_schema()))))
+    |> put_in(["properties", "missing"], %{
+      "type" => "array",
+      "description" => "The posts asked for that the service doesn't show. Absent when none",
+      "items" => missing_schema()
+    })
+    |> Macro.escape()
+  end
+
+  # A group's feed.
+  defmacro space_posts do
+    unread(held(cut(page(post_view_schema()))))
+    |> put_in(["properties", "unread_members"], unread_members_schema())
+    |> Macro.escape()
+  end
+
   defmacro post_page, do: Macro.escape(unread(held(cut(page(post_view_schema())))))
 
   defmacro profile_page, do: Macro.escape(unread(page(profile_view_schema())))
@@ -512,6 +529,8 @@ defmodule AtMcp.MCP.Schemas do
   defmacro trend_page, do: Macro.escape(trend_page_schema())
 
   defmacro record_view, do: Macro.escape(record_view_schema())
+
+  defmacro query_answer, do: Macro.escape(query_answer_schema())
 
   defmacro invite_codes, do: Macro.escape(invite_codes_schema())
 
@@ -662,6 +681,8 @@ defmodule AtMcp.MCP.Schemas do
       Map.merge(post_view_schema()["properties"], %{
         "type" => nullable_string("Thread node $type"),
         "not_found" => %{"type" => ["boolean", "null"]},
+        "missing" => missing_schema(),
+        "unread_members" => unread_members_schema(),
         "blocked" => %{"type" => ["boolean", "null"]},
         "parent" => %{
           "type" => ["object", "null"],
@@ -751,6 +772,43 @@ defmodule AtMcp.MCP.Schemas do
   # each element the same shape, plus the replies directly under the requested
   # post. The element fields come from `AtMcp.Summary`; the flags beside them
   # are AtMcp's own reading of the node, so they are declared here.
+  defp unread_members_schema do
+    %{
+      "type" => "array",
+      "description" =>
+        "In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none",
+      "items" => %{
+        "type" => "object",
+        "properties" => %{
+          "did" => nullable_string("The member's DID"),
+          "host" => nullable_string("Their server, where it is known"),
+          "refused_here" => %{
+            "type" => "boolean",
+            "description" =>
+              "True when at_mcp didn't connect, because the server's address isn't public"
+          }
+        }
+      }
+    }
+  end
+
+  defp missing_schema do
+    %{
+      "type" => ["object", "null"],
+      "properties" => %{
+        "uri" => nullable_string("The address asked for"),
+        "why" => %{
+          "type" => ["string", "null"],
+          "enum" => AtMcp.MissingPosts.whys() ++ [nil],
+          "description" =>
+            "What the author's own server says: not_indexed_yet (written in the last minutes; read it again later), no_created_at (its record lacks a required field, so it never shows), not_shown (it exists; the service doesn't say why it hides it), not_in_repository (deleted, never written, or its author's account isn't active), other_network (not one of this network's posts) or unchecked (the server couldn't be asked)"
+        },
+        "written_at" =>
+          nullable_string("When the post's key says it was written; null when it doesn't")
+      }
+    }
+  end
+
   defp chain_post_schema do
     %{
       "type" => "object",
@@ -765,6 +823,7 @@ defmodule AtMcp.MCP.Schemas do
             "type" => ["boolean", "null"],
             "description" => "True when the service reports the post deleted or missing"
           },
+          "missing" => missing_schema(),
           "blocked" => %{
             "type" => ["boolean", "null"],
             "description" => "True when a block hides the post from this account"
@@ -1470,6 +1529,21 @@ defmodule AtMcp.MCP.Schemas do
     |> promising(["uri", "value"])
   end
 
+  # Any XRPC query's answer (`xrpc_query`).
+  defp query_answer_schema do
+    %{
+      "method" => nullable_string("The method that was asked"),
+      "service" =>
+        nullable_string("The service that answered, or null for the account's own server"),
+      "output" => %{
+        "type" => ["object", "null"],
+        "description" => "The service's answer exactly as sent, in the method's lexicon"
+      }
+    }
+    |> object()
+    |> promising(["method", "output"])
+  end
+
   # This account's town invitation codes.
   defp invite_codes_schema do
     %{
@@ -1906,7 +1980,11 @@ defmodule AtMcp.MCP.Schemas do
       object(%{
         "groups" => %{"type" => ["array", "null"], "items" => group_schema()},
         "cursor" => nullable_string(),
-        "total" => %{"type" => ["integer", "null"]}
+        "total" => %{"type" => ["integer", "null"]},
+        "sign_in" =>
+          nullable_string(
+            "When this account can't join or post in groups until its operator signs it in for them: how"
+          )
       })
 
   defp spaces_schema(:group_level),

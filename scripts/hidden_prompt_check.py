@@ -180,6 +180,10 @@ class Checks:
         self.port = port
 
     def command(self, t, verb="add", name="alice", before="", after=""):
+        if verb == "own-key":
+            # It asks only for an account on the town's own server: this one.
+            here = f"did:web:127.0.0.1%3A{self.port}"
+            before += f"env AT_MCP_NETWORK=delve AT_MCP_TOWN_PDS_DID={here} AT_MCP_APPVIEW={here} "
         extra = f" --handle {name} --service http://127.0.0.1:{self.port}" if verb == "add" else ""
         return f"{before}{self.accounts} --file {t.file} {verb} {name}{extra}{after}"
 

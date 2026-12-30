@@ -767,7 +767,8 @@ defmodule AtMcp.Effects do
   defp read_thread(effects, uri, opts) do
     with_session(effects, fn backend, session ->
       with {:ok, thread} <-
-             backend.get_thread(session, uri, Keyword.take(opts, [:depth, :breadth])) do
+             backend.get_thread(session, uri, Keyword.take(opts, [:depth, :breadth])),
+           thread = missing_post(thread, uri, backend, session) do
         if(Keyword.get(opts, :include_hidden) == true,
           do: with_hidden(thread, backend.get_hidden_replies(session, uri)),
           else: {:ok, thread}
@@ -853,7 +854,10 @@ defmodule AtMcp.Effects do
          :ok <- validate_before(Keyword.get(opts, :before)),
          :ok <- validate_include_replies(Keyword.get(opts, :include_replies, true)) do
       with_session(effects, fn backend, session ->
-        session |> backend.get_thread_chain(uri, opts) |> moderated(backend, session, :chain)
+        session
+        |> backend.get_thread_chain(uri, opts)
+        |> missing_last(Keyword.get(opts, :before) || uri, backend, session)
+        |> moderated(backend, session, :chain)
       end)
     end
   end
@@ -918,10 +922,55 @@ defmodule AtMcp.Effects do
          :ok <- Enum.reduce_while(uris, :ok, &space_free(&1, &2, field)),
          :ok <- Enum.reduce_while(uris, :ok, &post_keys_of(&1, &2, field)) do
       with_session(effects, fn backend, session ->
-        session |> backend.get_posts(uris) |> moderated(backend, session, :posts)
+        session
+        |> backend.get_posts(uris)
+        |> missing_posts(uris, backend, session)
+        |> moderated(backend, session, :posts)
       end)
     end
   end
+
+  # The posts asked for that didn't come back, and why (`AtMcp.MissingPosts`).
+  defp missing_posts({:ok, %{items: items} = page}, uris, backend, session) do
+    shown = MapSet.new(items, &summary_uri/1)
+    keys = MapSet.new(items, &(&1 |> summary_uri() |> key_part()))
+
+    # A post asked for by its author's handle comes back under their DID.
+    missing =
+      Enum.reject(uris, fn uri ->
+        uri in shown or
+          (not String.starts_with?(uri, "at://did:") and key_part(uri) in keys)
+      end)
+
+    case Enum.uniq(missing) do
+      [] -> {:ok, page}
+      missing -> {:ok, Map.put(page, :missing, why_missing(missing, backend, session))}
+    end
+  end
+
+  defp missing_posts(other, _uris, _backend, _session), do: other
+
+  defp key_part("at://" <> rest), do: rest |> String.split("/", parts: 2) |> List.last()
+  defp key_part(_uri), do: nil
+
+  # The post a thread was asked for, when the service shows nothing there.
+  defp missing_post(%{not_found: true} = post, uri, backend, session) do
+    case why_missing([uri], backend, session) do
+      [why] -> Map.put(post, :missing, why)
+    end
+  end
+
+  defp missing_post(post, _uri, _backend, _session), do: post
+
+  # A chain ends at the post it was asked for.
+  defp missing_last({:ok, %{chain: [_ | _] = chain} = result}, uri, backend, session) do
+    {:ok, %{result | chain: List.update_at(chain, -1, &missing_post(&1, uri, backend, session))}}
+  end
+
+  defp missing_last(other, _uri, _backend, _session), do: other
+
+  defp why_missing(uris, backend, session),
+    do: AtMcp.MissingPosts.explain(uris, &backend.record_in_repository(session, &1))
 
   # `feed.getPosts` and `actor.getProfiles` declare `maxLength: 25` on both
   # networks, so unlike the post text limits this number does not vary with
@@ -1312,6 +1361,23 @@ defmodule AtMcp.Effects do
 
       _ ->
         invalid("uri", "must be an AT URI of the form at://<handle or DID>/<collection>/<rkey>")
+    end
+  end
+
+  @doc """
+  Any XRPC query (`AtMcp.ATProto.xrpc_query/4`), checked by
+  `AtMcp.QueryMethods`: `%{method, service, output}`. `params` is a map of
+  the lexicon's parameters; `service` is `<did>#<service id>`, or nil for the
+  one that runs the method on this network.
+  """
+  def xrpc_query(effects, method, params, service) do
+    with {:ok, method} <- AtMcp.QueryMethods.method(method),
+         {:ok, pairs} <- AtMcp.QueryMethods.params(params),
+         {:ok, service} <- AtMcp.QueryMethods.service(method, service),
+         :ok <- AtMcp.QueryMethods.served(method, service) do
+      with_session(effects, fn backend, session ->
+        backend.xrpc_query(session, method, pairs, service)
+      end)
     end
   end
 

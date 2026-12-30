@@ -228,6 +228,28 @@ defmodule AtMcp.MCP.Tools do
         %{method: nsid}
       )
 
+  # An answer to `xrpc_query` that isn't passed on. The message is AtMcp's.
+  def respond(
+        {:error, %AtMcp.Effects.Failure{detail: {:query_answer, why}} = failure},
+        state
+      ) do
+    case why do
+      :too_large ->
+        error(
+          state,
+          "answer_too_large",
+          composed(failure),
+          change(
+            "params",
+            ~L"Ask for less, for example with a smaller limit, and page with cursor."
+          )
+        )
+
+      :not_json ->
+        error(state, "answer_not_json", composed(failure), stop())
+    end
+  end
+
   # A refusal whose message AtMcp composed elsewhere, from its own words and,
   # for a partial deletion, the service's: the message is one literal.
   def respond(
@@ -952,6 +974,63 @@ defmodule AtMcp.MCP.Tools do
 
     error(state, code, composed(own), advice)
   end
+
+  # A service the caller of xrpc_query named, answering with an error: said as
+  # that service's words, never as the account's own server's.
+  def respond(
+        {:error,
+         %AtMcp.Effects.Failure{
+           service: :asked_service,
+           status: status,
+           detail: {:asked_service, service, name, message}
+         }},
+        state
+      ) do
+    {code, advice} =
+      cond do
+        status == 429 ->
+          {"upstream_rate_limited", wait(60)}
+
+        status == 501 ->
+          {"upstream_not_implemented",
+           stop(~L"Trying again will not help: the service does not offer it.")}
+
+        status >= 500 ->
+          {"upstream_unavailable", wait(30)}
+
+        true ->
+          {"upstream_rejected",
+           change_any(
+             ~L"Change the request before trying again, because the same request will be refused again."
+           )}
+      end
+
+    said =
+      case Enum.filter([name, message], &(is_binary(&1) and &1 != "")) do
+        [] -> ~L"."
+        words -> cat([~L". Its words: ", literal(Enum.join(words, ": "))])
+      end
+
+    error(
+      state,
+      code,
+      cat([
+        ~L"error: the query sent to ",
+        literal(service),
+        ~L" was answered with status ",
+        int(status),
+        said
+      ]),
+      advice
+    )
+  end
+
+  # A group's member whose server couldn't be read (`AtMcp.Spaces`).
+  def respond(
+        {:error, %AtMcp.Effects.Failure{detail: :member_unread} = failure},
+        state
+      ),
+      do: error(state, "upstream_unavailable", cat([~L"error: ", own_words(failure)]), wait(30))
 
   # A group host refusing a group call (`AtMcp.Spaces`): at_mcp's own code,
   # a plain sentence and what to do next, with the host's words after them
@@ -3231,17 +3310,8 @@ defmodule AtMcp.MCP.Tools do
         is_binary(AtMcp.Spaces.Login.widen_notice(identity[:did])) ->
           AtMcp.Spaces.Login.widen_notice(identity[:did])
 
-        AtMcp.Spaces.Login.key?(identity[:did]) ->
-          nil
-
-        match?(
-          {:ok, %{"held" => false}},
-          AtMcp.Spaces.Helper.call("oauth.status", %{did: identity[:did]})
-        ) ->
-          AtMcp.Spaces.SignIns.needed(identity[:did], identity[:handle])
-
         true ->
-          nil
+          AtMcp.Spaces.SignIns.missing(identity[:did], identity[:handle])
       end
 
     next = next_actions(unread, spaces, no_host, scope)

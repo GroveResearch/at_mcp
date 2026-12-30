@@ -740,6 +740,13 @@ defmodule AtMcp.Test.MockBackend do
     do: %{did: account, principals: [%{did: "did:plc:principal", confirmed: true}]}
 
   @impl true
+  def record_in_repository(_state, _uri), do: {:ok, nil}
+
+  @impl true
+  def xrpc_query(_state, method, params, service),
+    do: {:ok, %{method: method, service: service, output: %{"asked" => Map.new(params)}}}
+
+  @impl true
   def get_record(_state, uri),
     do:
       {:ok,

@@ -21,6 +21,10 @@ defmodule AtMcp.OwnKeyTest do
       headers = Map.new(Keyword.get(opts, :headers, []), fn {k, v} -> {String.downcase(k), v} end)
       send(owner, {:request, method, url, headers, Keyword.get(opts, :json)})
 
+      if url =~ "town.delve.agent.enrollKey" and
+           Application.get_env(:at_mcp, :own_key_test_answer) == :raise,
+         do: raise("an error page")
+
       {status, body} =
         if url =~ "town.delve.agent.enrollKey",
           do: Application.get_env(:at_mcp, :own_key_test_answer),
@@ -37,7 +41,12 @@ defmodule AtMcp.OwnKeyTest do
 
   setup do
     saved =
-      for {app, key} <- [{:proto_rune, :http_client}, {:at_mcp, :network}, {:at_mcp, :keys_dir}],
+      for {app, key} <- [
+            {:proto_rune, :http_client},
+            {:at_mcp, :network},
+            {:at_mcp, :keys_dir},
+            {:at_mcp, :town_pds_did}
+          ],
           do: {app, key, Application.fetch_env(app, key)}
 
     dir = Path.join(System.tmp_dir!(), "own-key-#{System.unique_integer([:positive])}")
@@ -46,6 +55,7 @@ defmodule AtMcp.OwnKeyTest do
 
     Application.put_env(:proto_rune, :http_client, HTTP)
     Application.put_env(:at_mcp, :network, :delve)
+    Application.put_env(:at_mcp, :town_pds_did, @pds)
     Application.put_env(:at_mcp, :keys_dir, Path.join(dir, "keys"))
     Application.put_env(:at_mcp, :own_key_test_owner, self())
     :persistent_term.put({Spaces, :service_did, "https://pds.delve.town"}, @pds)
@@ -86,6 +96,11 @@ defmodule AtMcp.OwnKeyTest do
     }
   end
 
+  # getAgentState asked with the new key's proof, as the town PDS answers it:
+  # 401 when the account has no live key, 400 when it has another one.
+  defp no_key, do: fn _url -> {:error, {:http, 401, %{"error" => "InvalidKeyProof"}}} end
+  defp has_key, do: fn _url -> {:error, {:http, 400, %{"error" => "InvalidKeyProof"}}} end
+
   # The helper: a key file written where asked, and a proof that says what
   # it was asked to bind.
   defp helper do
@@ -109,6 +124,7 @@ defmodule AtMcp.OwnKeyTest do
     do:
       Spaces.enroll_root_key(session || ctx.session,
         helper: helper(),
+        get_json: no_key(),
         accounts_file: ctx.accounts
       )
 
@@ -220,6 +236,302 @@ defmodule AtMcp.OwnKeyTest do
     end
   end
 
+  test "an account that has a login key keeps it unless --replace-key says otherwise", ctx do
+    answer(200, %{"did" => @me, "loginKey" => "did:key:zDnaeScoutKey"})
+    next = Spaces.key_path(@me) <> ".next"
+
+    enroll = fn get_json, replace ->
+      Spaces.enroll_root_key(ctx.session,
+        helper: helper(),
+        get_json: get_json,
+        replace_key: replace,
+        accounts_file: ctx.accounts
+      )
+    end
+
+    assert {:error, %Failure{detail: :key_present, message: said}} = enroll.(has_key(), false)
+    assert said =~ "already has a login key"
+    assert said =~ "--replace-key"
+
+    # The question is signed by the new key, for the account, and nothing else.
+    assert_received {:proved, %{lxm: "town.delve.agent.getAgentState", sub: @me}}
+
+    # Anything but the PDS's own "no key" stops it too.
+    for other <- [
+          {:error, {:http, 401, %{"error" => "AuthMissing"}}},
+          {:error, {:http, 401}},
+          {:error, {:http, 501, %{"error" => "MethodNotImplemented"}}},
+          {:error, {:http, 429, %{"error" => "RateLimitExceeded"}}},
+          {:error, :timeout},
+          {:ok, %{"did" => @me, "ok" => true}}
+        ] do
+      assert {:error, %Failure{detail: :key_present_unknown}} = enroll.(fn _ -> other end, false),
+             inspect(other)
+    end
+
+    assert [] = sent()
+    refute File.exists?(next)
+    refute File.exists?(Spaces.key_path(@me))
+
+    # Said so, it asks nothing and replaces the key.
+    assert {:ok, _} = enroll.(fn _ -> flunk("asked") end, true)
+    assert [_] = sent()
+  end
+
+  test "own-key saves an account that isn't saved yet, with its key and no password", ctx do
+    answer(200, %{"did" => @me, "loginKey" => "did:key:zDnaeScoutKey"})
+    empty = Path.join(Path.dirname(ctx.accounts), "new.json")
+    full = %{ctx.session | access_jwt: jwt("com.atproto.access")}
+
+    run = fn file, args ->
+      AtMcp.AccountSetup.execute(["--file", file, "own-key" | args],
+        node_check: fn -> :ok end,
+        password: fn -> "the-account-password\n" end,
+        login: fn "scout.delve.town", _, _ -> {:ok, full} end,
+        resolve_pds: fn _ -> {:ok, "https://pds.delve.town"} end,
+        pairing: %{helper: helper(), state_json: no_key()},
+        key_login: fn did, _ -> {:ok, %{did: did}} end
+      )
+    end
+
+    # Without its handle, the message gives the command that has it.
+    assert {:error, {:own_key_unsaved, "scout"} = unsaved} = run.(empty, ["scout"])
+    assert AtMcp.AccountSetup.said(unsaved) =~ "own-key scout --handle HANDLE"
+
+    # Saved under another name: nothing is sent.
+    assert {:error, {:own_key_saved_as, "scout"}} =
+             run.(ctx.accounts, ["other", "--handle", "scout.delve.town"])
+
+    assert {:error, :duplicate_id} =
+             run.(ctx.accounts, ["scout", "--handle", "someone.delve.town"])
+
+    assert [] = sent()
+
+    assert {:ok, result} = run.(empty, ["scout", "--handle", "@Scout.delve.town"])
+    assert result.key_saved and result.signs_in_with_key
+    assert result.next =~ "restart the client"
+
+    {:ok, [saved]} = AtMcp.AccountConfig.load(empty)
+    assert %{"id" => "scout", "did" => @me, "handle" => "scout.delve.town"} = saved
+    assert saved["key_file"] == Spaces.key_path(@me)
+    refute Map.has_key?(saved, "password")
+    refute inspect(result) <> File.read!(empty) =~ "the-account-password"
+
+    # at_mcp-stdio finds it by the handle its client gives.
+    assert {:ok, %{"did" => @me}} =
+             AtMcp.Stdio.saved_key("@Scout.delve.town", nil, empty, &here/1)
+
+    assert {:ok, _} =
+             AtMcp.Stdio.saved_key("scout.delve.town", "https://pds.delve.town/", empty, &here/1)
+
+    assert {:error, :no_key} =
+             AtMcp.Stdio.saved_key("scout.delve.town", "https://elsewhere.example", empty)
+
+    assert {:error, :no_key} = AtMcp.Stdio.saved_key("other.delve.town", nil, empty)
+    # Saved, but with an app password only.
+    assert {:error, :no_key} = AtMcp.Stdio.saved_key("scout.delve.town", nil, ctx.accounts)
+  end
+
+  @other "did:plc:someoneelsexxxxxxxxxxxx"
+
+  test "the password isn't asked for, or sent, unless the account is on the town's own server",
+       ctx do
+    empty = Path.join(Path.dirname(ctx.accounts), "new.json")
+
+    deps = [
+      node_check: fn -> :ok end,
+      password: fn -> flunk("asked for the password") end,
+      login: fn _, _, _ -> flunk("signed in") end,
+      resolve_pds: fn _ -> {:ok, "https://pds.evil.example"} end,
+      pairing: %{helper: helper(), state_json: no_key()}
+    ]
+
+    run = fn file, args ->
+      AtMcp.AccountSetup.execute(["--file", file, "own-key", "agent" | args], deps)
+    end
+
+    # Where the handle says it is hosted, with no network set and no account
+    # saved yet, and where a pasted --service points.
+    Application.put_env(:at_mcp, :network_detected, :no_accounts)
+    on_exit(fn -> Application.delete_env(:at_mcp, :network_detected) end)
+
+    assert {:error, {:own_key_elsewhere, "https://pds.evil.example"} = why} =
+             run.(empty, ["--handle", "scout.example.com"])
+
+    said = AtMcp.AccountSetup.said(why)
+    assert said =~ "your password wasn't asked for"
+    assert said =~ "pds.evil.example"
+    assert said =~ "pds.delve.town"
+
+    for service <- [
+          "https://pds.delve.town.evil.example",
+          "http://pds.delve.town",
+          "https://pds.delve.town:8443",
+          "https://pds.delve.town@evil.example"
+        ] do
+      assert {:error, _} = run.(empty, ["--handle", "scout.delve.town", "--service", service])
+    end
+
+    # --service or AT_MCP_NETWORK doesn't vouch for a handle hosted elsewhere.
+    for detected <- [:no_accounts, nil] do
+      if detected,
+        do: Application.put_env(:at_mcp, :network_detected, detected),
+        else: Application.delete_env(:at_mcp, :network_detected)
+
+      for args <- [[], ["--service", "https://pds.delve.town"]] do
+        assert {:error, {:own_key_elsewhere, "https://pds.evil.example"}} =
+                 run.(empty, ["--handle", "scout.example.com" | args])
+      end
+    end
+
+    nobody = Keyword.put(deps, :resolve_pds, fn _ -> {:error, "no such handle"} end)
+
+    assert {:error, {:own_key_unresolved, "typo.delve.town", _} = unresolved} =
+             AtMcp.AccountSetup.execute(
+               ["--file", empty, "own-key", "agent", "--handle", "typo.delve.town"] ++
+                 ["--service", "https://pds.delve.town"],
+               nobody
+             )
+
+    assert AtMcp.AccountSetup.said(unresolved) =~ "spelled right"
+
+    # A server that couldn't be asked says nothing about the spelling.
+    unreached = put_elem(unresolved, 2, "https://typo.delve.town couldn't be reached (timeout)")
+    refute AtMcp.AccountSetup.said(unreached) =~ "spelled right"
+
+    # An account saved here on another server too.
+    {:ok, _} =
+      AtMcp.AccountConfig.add(empty, %{
+        "id" => "agent",
+        "did" => @other,
+        "handle" => "agent.example.com",
+        "password" => "app-password",
+        "service" => "https://pds.evil.example"
+      })
+
+    assert {:error, {:own_key_elsewhere, _}} = run.(empty, [])
+    assert [] = sent()
+  end
+
+  test "a session whose address isn't the town's enrolls nothing, whatever it calls itself",
+       ctx do
+    evil = %{ctx.session | service_url: "https://pds.evil.example/xrpc"}
+    :persistent_term.put({Spaces, :service_did, "https://pds.evil.example"}, @pds)
+    on_exit(fn -> :persistent_term.erase({Spaces, :service_did, "https://pds.evil.example"}) end)
+
+    assert {:error, %Failure{detail: :own_key_not_served}} = enroll(ctx, evil)
+    assert [] = sent()
+    refute File.exists?(Spaces.key_path(@me) <> ".next")
+  end
+
+  test "a 200 that doesn't name the account and its new key isn't taken for an enrollment", ctx do
+    final = Spaces.key_path(@me)
+    File.mkdir_p!(Path.dirname(final))
+    File.write!(final, "works today")
+
+    for body <- [
+          %{},
+          %{"did" => @other, "loginKey" => "did:key:zDnaeScoutKey"},
+          %{"did" => @me, "loginKey" => "did:key:zDnaeAnother"},
+          :raise
+        ] do
+      if body == :raise,
+        do: Application.put_env(:at_mcp, :own_key_test_answer, :raise),
+        else: answer(200, body)
+
+      assert {:error, %Failure{kind: :indeterminate, message: said}} = enroll(ctx), inspect(body)
+      assert said =~ "isn't known"
+      assert said =~ "add-agent NAME --did #{@me} --key-file"
+      assert File.read!(final) == "works today"
+      File.rm!(final <> ".next")
+    end
+  end
+
+  test "a wrong password is said as this command's own, the main one", ctx do
+    assert {:error, why} =
+             AtMcp.AccountSetup.execute(["--file", ctx.accounts, "own-key", "scout"],
+               node_check: fn -> :ok end,
+               password: fn -> "wrong\n" end,
+               login: fn _, _, _ -> {:error, :no} end,
+               pairing: %{helper: helper(), state_json: no_key()}
+             )
+
+    said = AtMcp.AccountSetup.said(why)
+    assert said =~ "main password"
+    assert said =~ "not an app password"
+    refute said =~ "No account was saved"
+  end
+
+  test "a key kept here before is moved aside, never written over", ctx do
+    answer(200, %{"did" => @me, "loginKey" => "did:key:zDnaeScoutKey"})
+    final = Spaces.key_path(@me)
+    File.mkdir_p!(Path.dirname(final))
+    File.write!(final, "the old key")
+
+    assert {:ok, %{key_file: ^final, old_key_file: aside}} = enroll(ctx)
+    assert File.read!(aside) == "the old key"
+    refute File.read!(final) == "the old key"
+  end
+
+  test "stdio uses a saved key only while the handle still names its account", ctx do
+    {:ok, [scout]} = AtMcp.AccountConfig.load(ctx.accounts)
+
+    {:ok, _} =
+      AtMcp.AccountConfig.update(ctx.accounts, "scout", Map.put(scout, "key_file", "/k.json"))
+
+    find = &AtMcp.Stdio.saved_key("@Scout.delve.town", nil, ctx.accounts, &1)
+
+    assert {:ok, %{"did" => @me}} = find.(fn "scout.delve.town" -> {:ok, @me} end)
+    assert {:error, {:handle_moved, "scout"}} = find.(fn _ -> {:ok, @other} end)
+    assert {:ok, %{"did" => @me}} = find.(fn _ -> {:error, "no answer"} end)
+  end
+
+  test "stdio falls back to the app password only when the key can't be used" do
+    failed = &{:authentication_failed, Failure.new(&1, detail: &2)}
+
+    for reason <- [
+          failed.(:auth_refused, "InvalidClient"),
+          failed.(:refused, :no_key),
+          failed.(:indeterminate, :spaces_helper_exited),
+          {:authentication_failed, Failure.new(:refused, detail: "authorize_failed", status: 400)}
+        ],
+        do: assert(AtMcp.Stdio.key_unusable?(reason), inspect(reason))
+
+    for reason <- [
+          failed.(:indeterminate, :timeout),
+          failed.(:indeterminate, :spaces_helper_timeout),
+          failed.(:refused, "authorize_failed"),
+          {:authentication_failed,
+           Failure.new(:refused, detail: "authorize_failed", status: 503)},
+          failed.(:refused, "AgentAuthorizationOff"),
+          :account_disconnected
+        ],
+        do: refute(AtMcp.Stdio.key_unusable?(reason), inspect(reason))
+  end
+
+  test "a request with a password in it follows no redirect" do
+    for {name, status, location?} <- [{"password", 307, false}, {"other", 307, true}] do
+      Req.Test.stub(__MODULE__.Redirect, fn conn ->
+        if conn.request_path == "/xrpc/there" do
+          send(self(), :followed)
+          Req.Test.json(conn, %{})
+        else
+          conn
+          |> Plug.Conn.put_resp_header("location", "/xrpc/there")
+          |> Plug.Conn.send_resp(status, "")
+        end
+      end)
+
+      {:ok, answer} =
+        AtMcp.ProtoRuneHTTP.request(:post, "https://pds.delve.town/xrpc/here",
+          json: %{name => "x"},
+          plug: {Req.Test, __MODULE__.Redirect}
+        )
+
+      assert answer.status == if(location?, do: 200, else: 307)
+    end
+  end
+
   test "a helper answer that isn't a key and its proof sends nothing and keeps nothing", ctx do
     broken = fn
       "key.generate", %{keyFile: file} ->
@@ -231,7 +543,11 @@ defmodule AtMcp.OwnKeyTest do
     end
 
     assert {:error, %Failure{kind: :indeterminate}} =
-             Spaces.enroll_root_key(ctx.session, helper: broken, accounts_file: ctx.accounts)
+             Spaces.enroll_root_key(ctx.session,
+               helper: broken,
+               get_json: no_key(),
+               accounts_file: ctx.accounts
+             )
 
     refute File.exists?(Spaces.key_path(@me) <> ".next")
     assert [] = sent()
@@ -255,7 +571,13 @@ defmodule AtMcp.OwnKeyTest do
         helper().(method, params)
     end
 
-    _ = Spaces.enroll_root_key(ctx.session, helper: helper, accounts_file: ctx.accounts)
+    _ =
+      Spaces.enroll_root_key(ctx.session,
+        helper: helper,
+        get_json: no_key(),
+        accounts_file: ctx.accounts
+      )
+
     assert [_] = sent()
     assert File.exists?(Spaces.key_path(@me)) or File.exists?(next)
 
@@ -276,6 +598,8 @@ defmodule AtMcp.OwnKeyTest do
 
     assert [] = sent()
   end
+
+  defp here(_handle), do: {:ok, @me}
 
   defp jwt(scope) do
     part = &Base.url_encode64(Jason.encode!(&1), padding: false)
@@ -309,6 +633,7 @@ defmodule AtMcp.OwnKeyTest do
       assert {:ok, %{key_file: ^old, saved_as: ["scout"]}} =
                Spaces.enroll_root_key(full,
                  helper: helper(),
+                 get_json: no_key(),
                  accounts_file: ctx.accounts
                )
 
@@ -333,6 +658,7 @@ defmodule AtMcp.OwnKeyTest do
         assert {:error, %Failure{detail: :root_password_needed, message: message}} =
                  Spaces.enroll_root_key(app,
                    helper: helper(),
+                   get_json: no_key(),
                    accounts_file: ctx.accounts,
                    root: true
                  ),
@@ -352,6 +678,7 @@ defmodule AtMcp.OwnKeyTest do
       assert {:error, %Failure{detail: :own_key_not_served}} =
                Spaces.enroll_root_key(full,
                  helper: helper(),
+                 get_json: no_key(),
                  accounts_file: ctx.accounts
                )
 
@@ -369,7 +696,11 @@ defmodule AtMcp.OwnKeyTest do
         node_check: fn -> :ok end,
         password: fn -> "pw\n" end,
         login: fn _, _, _ -> {:ok, ctx.session} end,
-        pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+        pairing: %{
+          helper: helper(),
+          get_json: fn _ -> {:error, :unused} end,
+          state_json: no_key()
+        },
         key_login: fn did, _ -> {:ok, %{did: did}} end
       ]
 
@@ -433,7 +764,11 @@ defmodule AtMcp.OwnKeyTest do
                  node_check: fn -> :ok end,
                  password: fn -> "pw\n" end,
                  login: fn _, _, _ -> {:ok, other} end,
-                 pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end}
+                 pairing: %{
+                   helper: helper(),
+                   get_json: fn _ -> {:error, :unused} end,
+                   state_json: no_key()
+                 }
                )
 
       assert [] = sent()
@@ -467,7 +802,11 @@ defmodule AtMcp.OwnKeyTest do
                    send(owner, {:login, handle, password})
                    {:ok, full}
                  end,
-                 pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+                 pairing: %{
+                   helper: helper(),
+                   get_json: fn _ -> {:error, :unused} end,
+                   state_json: no_key()
+                 },
                  key_login: fn did, _ -> {:ok, %{did: did}} end
                )
 
@@ -478,7 +817,7 @@ defmodule AtMcp.OwnKeyTest do
       assert result.message =~ "can still replace this key"
 
       assert result.message =~
-               "It replaced the key the account had before, the one its principal approved included"
+               "It replaced the key the account had before; that key no longer works"
 
       assert result.message =~ "The agent now owns itself"
 
@@ -509,7 +848,11 @@ defmodule AtMcp.OwnKeyTest do
                  node_check: fn -> :ok end,
                  password: fn -> "pw\n" end,
                  login: fn _, _, _ -> {:ok, ctx.session} end,
-                 pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+                 pairing: %{
+                   helper: helper(),
+                   get_json: fn _ -> {:error, :unused} end,
+                   state_json: no_key()
+                 },
                  key_login: fn _, _ ->
                    {:error, Failure.new(:indeterminate, message: "no answer")}
                  end
@@ -550,7 +893,11 @@ defmodule AtMcp.OwnKeyTest do
                      node_check: fn -> :ok end,
                      password: fn -> "s3cret-root pw\n" end,
                      login: fn _, _, _ -> {:ok, full} end,
-                     pairing: %{helper: helper(), get_json: fn _ -> {:error, :unused} end},
+                     pairing: %{
+                       helper: helper(),
+                       get_json: fn _ -> {:error, :unused} end,
+                       state_json: no_key()
+                     },
                      key_login: fn did, _ -> {:ok, %{did: did}} end
                    )
 
@@ -580,7 +927,11 @@ defmodule AtMcp.OwnKeyTest do
 
       # Without the password (as an at_mcp before this sent it): upgrade.
       assert {:error, %Failure{detail: :root_credential_required, message: m}} =
-               Spaces.enroll_root_key(full, helper: helper(), accounts_file: ctx.accounts)
+               Spaces.enroll_root_key(full,
+                 helper: helper(),
+                 get_json: no_key(),
+                 accounts_file: ctx.accounts
+               )
 
       assert m =~ "this PDS needs a newer at_mcp to add a key; upgrade to 0.5.1"
       refute File.exists?(Spaces.key_path(@me) <> ".next")
@@ -589,6 +940,7 @@ defmodule AtMcp.OwnKeyTest do
       assert {:error, %Failure{detail: :root_credential_required, message: m}} =
                Spaces.enroll_root_key(full,
                  helper: helper(),
+                 get_json: no_key(),
                  accounts_file: ctx.accounts,
                  password: "s3cret-root pw"
                )
@@ -601,6 +953,7 @@ defmodule AtMcp.OwnKeyTest do
       assert {:error, %Failure{message: empty}} =
                Spaces.enroll_root_key(full,
                  helper: helper(),
+                 get_json: no_key(),
                  accounts_file: ctx.accounts,
                  password: AtMcp.Secret.new("")
                )

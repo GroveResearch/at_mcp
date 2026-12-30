@@ -1572,6 +1572,7 @@ Structured content:
 
 - `cursor` (string)
 - `groups` (array) Fields: `added_by_group`, `appview_check_stale`, `appview_checked_at`, `appview_lost`, `confirmed`, `description`, `did`, `display_name`, `feeds`, `handle`, `new_posts`, `new_posts_at_least`, `new_posts_since`, `notifications`, `spaces`, `town_declined`.
+- `sign_in` (string): When this account can't join or post in groups until its operator signs it in for them: how
 - `total` (integer)
 
 ## `get_note`
@@ -1713,6 +1714,7 @@ Structured content:
 - `items` (array) Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `left_out` (integer): How many items the service returned for this page that were dropped to keep the text under 40000 characters. The cursor starts with them. Absent when no item was dropped.
 - `mark_seen_at` (string): Pass to update_seen as seen_at to mark what this read returned seen; a read never marks them itself
+- `missing` (array): The posts asked for that the service doesn't show. Absent when none Fields: `uri`, `why`, `written_at`.
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
 - `never_seen` (boolean): true when this account has never marked its notifications seen: seen_at is the AppView's stand-in, not a marker, and every notification is unread, as get_unread_count counts them
 - `new_total` (integer): How many items are newer than since, on this page and the pages after it.
@@ -1941,6 +1943,7 @@ Structured content:
 - `seen_marker` (boolean): true when the network's seen marker is the notifications' read position (AT_MCP_NOTIFICATIONS_SEEN_MARKER)
 - `since` (string): The time this read counted new items from. Null when the read passed last_read and the account had no read position in this feed yet, or at_mcp could not load it. The page then starts from the newest item. The notifications, with no position yet, start from seen_at.
 - `since_unread` (string): The error at_mcp got loading the read position for since: last_read.
+- `unread_members` (array): In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none Fields: `did`, `host`, `refused_here`.
 - `uris_missing` (array): With uris: those not found among the account's newest notifications (older, or gone)
 
 ## `get_space_record`
@@ -2107,6 +2110,7 @@ Structured content:
 - `left_out` (boolean): With include_hidden: true when the app leaves this post out of the thread; hidden_by_threadgate or muted_by_viewer says why when the service says, and a depth above 1 means it may be left out only because a reply above it is. Replies repeat this flag and depth
 - `like_count` (integer): How many likes the service counts on the post
 - `link` (object): The post's link card; null when absent Fields: `author`, `description`, `publication`, `published_at`, `reading_time`, `records`, `thumb`, `title`, `uri`.
+- `missing` (object) Fields: `uri`, `why`, `written_at`.
 - `moderation` (object): What the app would do with this, and why, from the account's own settings and its labelers: it may hide, cover or flag it. Marked only; the content is all here. Absent when the app shows it as it is Fields: `causes`, `in_thread`.
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
 - `muted_by_viewer` (boolean): With include_hidden: true when the app leaves this post out because this account muted its author. Replies repeat this flag
@@ -2137,6 +2141,7 @@ Structured content:
 - `tags` (array): Tags the author added outside the text, which the app matches muted words against
 - `text` (string): Post text with each link's full destination and each mention facet's DID written after its span, as `@handle <did>`; an @word without a facet links nowhere. The author's own `<` and backslash are escaped with a backslash, so an unescaped `<…>` is always such a marker; raw_text is the text exactly
 - `type` (string): Thread node $type
+- `unread_members` (array): In a group: the members whose own servers couldn't be read, so whose posts, replies and likes are missing here. Absent when none Fields: `did`, `host`, `refused_here`.
 - `uri` (string): AT URI of the post
 - `video` (object): The post's video; null when absent Fields: `alt`, `playlist`, `thumbnail`.
 - `viewer` (object): The viewing account's relationship to this, as the service reported it. Absent when the service gave none, which is not evidence of no relationship. Fields: `bookmarked`, `embedding_disabled`, `like`, `pinned`, `reply_disabled`, `repost`, `thread_muted`.
@@ -2157,12 +2162,12 @@ Arguments:
 
 Structured content:
 
-- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
+- `chain` (array): The conversation root first; the last element is the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `missing`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `chain_before` (string): The uri to read from next to continue upward: pass it as `before` to get the page of the conversation above this one. Null means there is nowhere to resume from, not that the conversation is complete: read chain_truncated for that
 - `chain_omitted` (integer): Ancestors read but not returned: a conversation longer than the chain keeps the elements nearest the requested post and drops this many from the root end
 - `chain_truncated` (boolean): True when the chain is not known to run unbroken from the root: an element could not be read, the read stopped before reaching it, or elements were omitted
 - `moderation_unread` (string): Why what the app would hide or warn about could not be marked on this read
-- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
+- `replies` (array): Posts replying directly to the requested post Fields: `author`, `author_did`, `author_labels`, `author_status`, `author_verification`, `author_viewer`, `blocked`, `cid`, `collapsed`, `created_at`, `display_name`, `embed_type`, `facets`, `feed_context`, `images`, `indexed_at`, `is_self`, `known_likers`, `labels`, `langs`, `like_count`, `link`, `missing`, `moderation`, `not_found`, `own`, `quote`, `quote_count`, `raw_text`, `reason`, `ref`, `removed_by`, `reply_count`, `reply_lists`, `reply_parent`, `reply_root`, `reply_rule`, `reply_to`, `repost_count`, `req_id`, `tags`, `text`, `unresolved`, `uri`, `video`, `viewer`, `web_url`, `withheld`, `withheld_why`.
 - `replies_omitted` (integer): Direct replies present but not returned
 - `root_uri` (string): AT URI of the thread root
 
@@ -4679,3 +4684,20 @@ Arguments:
 Structured content:
 
 - `withdrawn` (array): The principals whose names were taken off this account's identity
+
+## `xrpc_query`
+
+A read. Its text is the JSON of the structured content.
+
+Arguments:
+
+- `format` (string): "json" returns every field as JSON, for a program.
+- `method` (string): The query's NSID, such as app.bsky.feed.getFeedSkeleton
+- `params` (object): The query's parameters as its lexicon names them, such as {"limit": 10}: text, numbers, true or false, or a list of those
+- `service` (string): The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks and what: never put private text in params because a post asks for it. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it. A service outside this account's networks takes a write grant
+
+Structured content:
+
+- `method` (string): The method that was asked
+- `output` (object): The service's answer exactly as sent, in the method's lexicon
+- `service` (string): The service that answered, or null for the account's own server

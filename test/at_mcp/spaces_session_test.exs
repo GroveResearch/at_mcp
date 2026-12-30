@@ -615,7 +615,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     on_exit(fn ->
       Plug.Cowboy.shutdown(ref)
-      Application.delete_env(:at_mcp, :group_host)
+      Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
     end)
   end
 
@@ -2023,7 +2023,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "is registered with the AppView, so its invites reach the notifications", ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       session =
@@ -2050,7 +2050,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "an answer that says neither is never tried again on its own, and a reader the account removed stays removed",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       inbox = "at:space/did:plc:oauthagentxxxxxxxxxxxxxx/org.atgrp.inbox/self"
@@ -2083,7 +2083,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "the sign-in that counts is the one the helper holds, not an app password session",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
 
       # Made without the reader, refused for the scope: marked.
@@ -2100,7 +2100,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a helper sign-in whose scope can't be read adds nothing, and a mark stays until the reader is listed",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
@@ -2132,7 +2132,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal record that isn't as at_mcp writes it (empty, or an entry not a DID) is fail-closed and never written over",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
 
@@ -2172,7 +2172,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal record that can't be read lists the reader for no one, and isn't written over",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
 
@@ -2199,7 +2199,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a removal and a renewal never cross, and a new inbox after the removal doesn't list the reader",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       did = "did:plc:oauthagentxxxxxxxxxxxxxx"
@@ -2302,7 +2302,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "a key account's mark older than 14 days, or one for an account that took the reader off, adds nothing",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       session = session_of()
       marks = Path.join(AtMcp.Inbound.Store.default_dir(), "inbox-reader-pending.json")
@@ -2353,7 +2353,7 @@ defmodule AtMcp.SpacesSessionTest do
 
     test "a session established anew lists the reader a sign-in was refused, once", ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       alias AtMcp.Spaces.InboxTokens
       accounts = [{:agent, ctx.effects}]
@@ -2377,7 +2377,7 @@ defmodule AtMcp.SpacesSessionTest do
     test "made by a sign-in that can't list the reader, the inbox stands, says so, and a later sign-in adds it",
          ctx do
       Application.put_env(:at_mcp, :group_host, "http://group-host.invalid")
-      on_exit(fn -> Application.delete_env(:at_mcp, :group_host) end)
+      on_exit(fn -> Application.put_env(:at_mcp, :group_host, "https://groups.invalid") end)
       assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
       File.write!(ctx.fixture, Jason.encode!(%{inbox_readers_refused: true}))
 
@@ -3965,7 +3965,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn ->
         Plug.Cowboy.shutdown(:inbox_group_host)
-        Application.delete_env(:at_mcp, :group_host)
+        Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
         Application.delete_env(:at_mcp, :appview_client_id)
         Application.delete_env(:at_mcp, :spaces_allow_http)
 
@@ -6159,6 +6159,90 @@ defmodule AtMcp.SpacesSessionTest do
       assert text =~ "secret 3kg"
     end
 
+    # #550: one member's server that can't be read took the whole feed down.
+    test "a member whose server can't be read is named, and the rest of the group is read",
+         ctx do
+      delve(ctx)
+      assert {:ok, _} = AtMcp.Effects.login(ctx.effects)
+      group = "did:plc:groupxxxxxxxxxxxxxxxxxxx"
+      away = "did:plc:awayxxxxxxxxxxxxxxxxxxxx"
+      friend = "did:plc:friendxxxxxxxxxxxxxxxxxx"
+      feed = "at:space/#{group}/town.delve.space.feed/general"
+      col = AtMcp.Network.collection(:post)
+      theirs = "#{feed}/#{away}/#{col}/3k1"
+      answer = "#{feed}/#{friend}/#{col}/3k2"
+      ref = %{"uri" => theirs, "cid" => "bafyaway"}
+
+      reply =
+        answer
+        |> space_record_of("bafyanswer")
+        |> put_in(["record", "reply"], %{"root" => ref, "parent" => ref})
+
+      gap = %{
+        skipped: [
+          %{repo: away, host: "https://away.example", error: "host_refused: not public"}
+        ]
+      }
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{all: %{feed => [reply]}, all_gaps: %{feed => gap}})
+      )
+
+      state = %{effects: ctx.effects, format: "json"}
+
+      for {tool, arguments} <- [
+            {"get_space_feed", %{"space" => feed}},
+            {"get_thread", %{"uri" => answer}}
+          ] do
+        assert {:ok, result, _} = AtMcp.MCP.Server.handle_call_tool(tool, arguments, state)
+        refute result[:isError], inspect(result)
+
+        assert [%{"did" => ^away, "host" => "https://away.example", "refused_here" => true}] =
+                 result.structuredContent["unread_members"]
+
+        assert Jason.encode!(result.structuredContent) =~ friend
+
+        assert {:ok, %{content: [%{text: text}]}, _} =
+                 AtMcp.MCP.Server.handle_call_tool(tool, arguments, %{effects: ctx.effects})
+
+        assert text =~ "at_mcp couldn't read the servers of #{away} (https://away.example)"
+      end
+
+      # A post of theirs: not known, which isn't "there is none".
+      assert {:error, %AtMcp.Effects.Failure{kind: :indeterminate, detail: :member_unread}} =
+               AtMcp.Effects.get_thread(ctx.effects, theirs)
+
+      # Its notification keeps its URI, so two of them stay two (#550).
+      other = "#{feed}/#{away}/#{col}/3k3"
+
+      assert {:ok, decided} =
+               AtMcp.Effects.spaces(ctx.effects, :taken_down, [
+                 [{theirs, "bafyaway"}, {other, nil}]
+               ])
+
+      refute Enum.any?(Map.values(decided), &match?({:unknown, "missing"}, &1))
+
+      # A takedown still counts: the group's own records were read.
+      label = %{
+        "repo" => group,
+        "collection" => "com.atproto.label.record",
+        "rkey" => "l1",
+        "valid" => true,
+        "record" => %{"val" => "!takedown", "uri" => theirs}
+      }
+
+      File.write!(
+        ctx.fixture,
+        Jason.encode!(%{all: %{feed => [reply, label]}, all_gaps: %{feed => gap}})
+      )
+
+      assert {:ok, decided} =
+               AtMcp.Effects.spaces(ctx.effects, :taken_down, [[{theirs, "bafyaway"}]])
+
+      assert {:removed, _} = decided[{theirs, "bafyaway"}]
+    end
+
     # A read checks mute and block (a profile read) only for the posts it
     # shows and those they name, not for every author in the space.
     test "a feed page reads only its own authors' profiles", ctx do
@@ -7444,7 +7528,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       on_exit(fn ->
         Plug.Cowboy.shutdown(:spaces_group_host)
-        Application.delete_env(:at_mcp, :group_host)
+        Application.put_env(:at_mcp, :group_host, "https://groups.invalid")
       end)
     end
 
@@ -8424,7 +8508,7 @@ defmodule AtMcp.SpacesSessionTest do
 
       assert message =~ "No group was founded"
       assert message =~ "at_mcp-accounts login"
-      assert message =~ "give it a login key of its own"
+      assert message =~ "signs in with a login key of its own"
       refute_received {:created, _}
 
       assert {:ok, %{isError: true, structuredContent: %{code: "sign_in_needed"}}, _} =

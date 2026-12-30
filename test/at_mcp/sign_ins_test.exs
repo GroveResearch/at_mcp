@@ -253,10 +253,21 @@ defmodule AtMcp.SignInsTest do
       assert %AtMcp.Effects.Failure{detail: :sign_in_needed, message: on_delve} =
                AtMcp.Spaces.sign_in_needed(session, helper_said)
 
-      assert on_delve =~ "Sign it in with at_mcp-accounts login"
-      assert on_delve =~ "Or give it a login key of its own (at_mcp-accounts own-key)"
+      # A login key first, as the exact command, even for an account this
+      # installation hasn't saved (at_mcp-stdio's); then the browser sign-in.
+      assert on_delve =~
+               "Its operator runs at_mcp-accounts own-key remote --handle remote.example --service https://pds.test on this installation"
 
-      assert on_delve =~ "which signs it in with no browser and no password"
+      # Only a test copy's server is named; Delvetown's own goes without.
+      town = Application.get_env(:at_mcp, :town_pds_did)
+      Application.put_env(:at_mcp, :town_pds_did, "did:web:pds.delve.town")
+
+      assert SignIns.key_steps("did:plc:remote", "remote.example") ==
+               "at_mcp-accounts own-key remote --handle remote.example"
+
+      Application.put_env(:at_mcp, :town_pds_did, town)
+
+      assert on_delve =~ "Without the main password: at_mcp-accounts add remote"
 
       refute on_delve =~ "adopt_agent"
     after

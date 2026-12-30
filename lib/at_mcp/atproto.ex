@@ -1105,6 +1105,118 @@ defmodule AtMcp.ATProto do
     end
   end
 
+  # The most an `xrpc_query/4` answer may hold, in bytes: the whole of it goes
+  # to the model, and the service it comes from may be anyone's.
+  @query_answer_cap 200_000
+
+  @doc "The most bytes of an answer `xrpc_query/4` reads."
+  def query_answer_cap, do: @query_answer_cap
+
+  @doc """
+  Any XRPC query (a GET), as the account: `method` with `params`, a list of
+  `{name, value}` strings where a repeated name is an array. The request goes
+  to the account's own PDS and nowhere else; `service` (`<did>#<service id>`)
+  is where the PDS forwards it, under a token it issues for that service and
+  that method alone, and nil leaves it to the PDS. Answers the decoded JSON
+  object with its keys as sent, `{:error, :not_json}`, or
+  `{:error, :answer_too_large}` once more than `query_answer_cap/0` bytes
+  have come.
+
+  Which methods may be asked is `AtMcp.Effects.xrpc_query/4`'s to decide.
+  """
+  def xrpc_query(session, method, params, service)
+      when is_binary(method) and is_list(params) do
+    if service == Network.appview_service() and Network.direct_read?(method, session) do
+      with {:ok, token} <- ServiceAuth.issue_for(session, service, method) do
+        labelers = accept_labelers(session, method, "GET", false)
+        headers = Map.put(labelers, "authorization", "Bearer " <> token)
+        ask_as_is(Path.join(Network.appview_url(), method), params, headers)
+      end
+    else
+      url = Path.join(base_url(session), method)
+      session = AtMcp.DPoPNonces.into(session, url)
+
+      with {:ok, signed, _} <- Session.authorization_headers(session, "GET", url) do
+        route = if service, do: %{"atproto-proxy" => service}, else: %{}
+        labelers = accept_labelers(session, method, "GET")
+
+        case ask_as_is(url, params, labelers |> Map.merge(signed) |> Map.merge(route)) do
+          # The server wants a newer DPoP nonce in the proof: signed once more.
+          {:error, {:answered, 401, %{"error" => "use_dpop_nonce"}, headers}} = refused ->
+            with nonce when is_binary(nonce) <-
+                   ProtoRune.HTTPClient.get_header(headers, "dpop-nonce"),
+                 %ProtoRune.Atproto.OAuth.Session{} <- session,
+                 {:ok, signed, _} <-
+                   Session.authorization_headers(%{session | dpop_nonce: nonce}, "GET", url) do
+              ask_as_is(url, params, labelers |> Map.merge(signed) |> Map.merge(route))
+            else
+              _ -> refused
+            end
+
+          answer ->
+            answer
+        end
+      end
+    end
+  end
+
+  # One GET whose answer may be a stranger's: no redirect is followed (it
+  # could name an address inside this network, and the headers would go
+  # along), nothing is retried on its word, and no more than the cap is read.
+  # An error's body is reduced to its two strings, whatever else it holds.
+  defp ask_as_is(url, params, headers) do
+    url = if params == [], do: url, else: url <> "?" <> URI.encode_query(params)
+
+    case ProtoRune.HTTPClient.request(:get, url,
+           headers: Enum.map(headers, fn {k, v} -> {to_string(k), v} end),
+           # `retry` is proto_rune's own; `max_retries` is Req's, underneath it.
+           retry: false,
+           max_retries: 0,
+           redirect: false,
+           decode_body: false,
+           into: &up_to_cap/2
+         ) do
+      {:ok, %{status: 200, body: body}} when byte_size(body) > @query_answer_cap ->
+        {:error, :answer_too_large}
+
+      {:ok, %{status: 200, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, %{}} = decoded -> decoded
+          _ -> {:error, :not_json}
+        end
+
+      {:ok, %{status: status, body: body} = response} when status >= 400 ->
+        {:error, {:answered, status, error_words(body), Map.get(response, :headers, %{})}}
+
+      {:ok, %{status: status}} ->
+        {:error, {:unexpected_status, status}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp error_words(body) do
+    with true <- is_binary(body) and byte_size(body) <= @query_answer_cap,
+         {:ok, %{} = decoded} <- Jason.decode(body) do
+      for {key, cap} <- [{"error", 100}, {"message", 500}],
+          is_binary(decoded[key]),
+          into: %{},
+          do: {key, String.slice(decoded[key], 0, cap)}
+    else
+      _ -> %{}
+    end
+  end
+
+  # Keeps what has come of an answer, and stops reading once it is past the cap.
+  defp up_to_cap({:data, data}, {request, response}) do
+    response = %{response | body: response.body <> data}
+
+    if byte_size(response.body) > @query_answer_cap,
+      do: {:halt, {request, response}},
+      else: {:cont, {request, response}}
+  end
+
   # Another account's record in this network's namespace lives on their PDS,
   # not this account's. An external PDS forwards an unproxied
   # `com.atproto.repo.getRecord` for a foreign repository to its own default

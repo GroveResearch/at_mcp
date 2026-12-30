@@ -43,13 +43,20 @@ at_mcp reads them as a server's notice (`AtMcp.ServerNotice`).
 | `space.get`, `space.authorize` | `did`, `space` | the space and its policy; its credential |
 | `space.records.create\|put\|get\|list\|delete` | `did`, `space`, `collection`, `rkey?`, `record?`, `repo?` | the method's answer |
 | `space.writers` | `did`, `space`, `cursor?` | the writer set |
-| `space.all` | `did`, `space`, `limit?` | `{records, more}`: every repo, verified, each record with `valid` |
+| `space.all` | `did`, `space`, `limit?` | `{records, more}`: every repo, verified, each record with `valid`; a repo read before is brought up to date, not downloaded again |
 | `space.members.put\|remove\|list` | `did`, `space`, `members?` | `{members}` |
 | `space.pull` | `did`, `space`, `repo` | `{type, rev, changes, held}`: the helper keeps the synced copy |
 | `space.delegationToken` | `did`, `space` | `{space, token}`: a single-use, 60-second delegation token from the account's PDS |
 | `inbox.ensure` | `did` | `{space, created, readers, added}` (`added`: the readers this call added): the account's `org.atgrp.inbox`, with `inboxReaders` read-only |
 
 `space` is an `at:space/{authority}/{type}/{skey}` URI, or `{type, authority?, skey?}`.
+
+## Measuring group reads
+
+`measure/group_reads.ts` reads one busy group many times against the
+reference PDS on this machine, with throwaway accounts, and prints requests
+by route, bytes, time and the PDS's CPU time per read. Its header says how to
+run it, and how to compare with another checkout.
 
 ## Logging in with a key
 

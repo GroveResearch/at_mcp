@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { XrpcResponseError } from '@atproto/lex-client'
 import { readWriters, UNTRUSTED_READ, type WriterSource } from '../src/spaces.ts'
+import { stayAwake } from './awake.ts'
+
+stayAwake()
 
 // An XRPC error answer from a writer's host, as lex-client throws it.
 const xrpcError = (status: number, error: string) =>

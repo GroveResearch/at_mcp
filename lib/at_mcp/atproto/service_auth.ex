@@ -32,9 +32,8 @@ defmodule AtMcp.ATProto.ServiceAuth do
              to_string(query),
              Map.put(labelers, "authorization", "Bearer " <> token),
              :appview
-           ) do
-      {:ok, ProtoRune.Case.snakelize_enum(body)}
-    end
+           ),
+         do: {:ok, ProtoRune.Case.snakelize_enum(body)}
   end
 
   defp issue(session, method), do: issue_for(session, Network.appview_service(), method)

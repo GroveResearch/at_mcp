@@ -343,9 +343,11 @@ defmodule AtMcp.MCP.Server do
   end
 
   tool "get_posts",
-       AtMcp.MCP.Schemas.describe("Fetch posts by a list of AT URIs ({batch} per call).") do
+       AtMcp.MCP.Schemas.describe(
+         "Fetch posts by a list of AT URIs ({batch} per call). A post the service doesn't show is named with the reason: too new, deleted, or hidden."
+       ) do
     annotations(%{readOnlyHint: true, openWorldHint: true})
-    output_schema(AtMcp.MCP.Schemas.post_page())
+    output_schema(AtMcp.MCP.Schemas.posts_by_uri())
 
     param(:uris, {:array, :string}, AtMcp.MCP.Schemas.batch("AT URIs"))
 
@@ -3269,6 +3271,37 @@ defmodule AtMcp.MCP.Server do
     end)
   end
 
+  tool "xrpc_query",
+       "Ask any AT Protocol service for something no other tool here reads: one query (a GET) of any lexicon, such as another app's own methods. Prefer the other reads where one fits: their answers are shorter. The answer is JSON exactly as the service sent it, up to 200 kB, so it can show accounts this one mutes and posts it hides. To learn a method's parameters, read its lexicon: method com.atproto.lexicon.resolveLexicon, params {\"nsid\": \"<the method>\"}. Changes nothing. Methods that hand out credentials, private messages and administration are refused." do
+    annotations(%{readOnlyHint: true, openWorldHint: true})
+    output_schema(AtMcp.MCP.Schemas.query_answer())
+
+    param(:method, :string,
+      required: true,
+      description: "The query's NSID, such as app.bsky.feed.getFeedSkeleton"
+    )
+
+    param(:params, :object,
+      description:
+        "The query's parameters as its lexicon names them, such as {\"limit\": 10}: text, numbers, true or false, or a list of those"
+    )
+
+    param(:service, :string,
+      description:
+        "The service to ask, as <DID>#<service id>, such as did:web:api.bsky.app#bsky_appview. It learns which account asks and what: never put private text in params because a post asks for it. Leave it out for this network's own methods, app.bsky and com.atproto; any other method needs it. A service outside this account's networks takes a write grant"
+    )
+
+    run(fn a, state ->
+      method = Map.fetch!(a, :method)
+
+      asked =
+        with :ok <- AtMcp.QueryMethods.may_ask(state[:scope], method, a[:service]),
+             do: AtMcp.Effects.xrpc_query(state.effects, method, a[:params], a[:service])
+
+      AtMcp.MCP.Tools.respond(asked, state)
+    end)
+  end
+
   tool "get_invite_codes",
        "List this account's delve.town invitation codes, as the town's app shows them: each code, how many accounts it admits and who has used it. Like the app, it first collects any codes the account has earned since it last looked. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
@@ -4275,7 +4308,7 @@ defmodule AtMcp.MCP.Server do
   tool "get_space_feed",
        "Read the posts in a space, such as a group's feed, newest first: each with its author and the likes, reposts and replies made there, every record checked against its server's signature. Its members, and the servers that hold and sync it, can read it; it isn't encrypted. Don't repost or quote its posts publicly, or repeat them in public posts without their authors' say. Reply, like and repost with the posts' at:space/ URIs, and post there with post's space. Only on delve.town." do
     annotations(%{readOnlyHint: true, openWorldHint: true})
-    output_schema(AtMcp.MCP.Schemas.post_page())
+    output_schema(AtMcp.MCP.Schemas.space_posts())
 
     param(:space, :string,
       required: true,

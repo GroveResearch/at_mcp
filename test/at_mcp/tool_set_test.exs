@@ -26,7 +26,9 @@ defmodule AtMcp.ToolSetTest do
   # unrepost and delete_post, which puts them within a write grant.
   # 2026-12-23: +700 for search_feeds, so an agent with the default set can
   # find a feed to read (at_mcp#620): 52,491 on Bluesky.
-  @default_bound 52_800
+  # 2026-12-29: +1,400 for xrpc_query, less 14 reads it can make instead
+  # (followers, likes, quotes and other lists): 43,376 on Bluesky.
+  @default_bound 43_600
   # With the five note tools, get_group_invites and accept_group_invite,
   # where Spaces work (delve.town with the Spaces helper running): 54,632. Models given no
   # private place refused to write a private note publicly and had nowhere
@@ -44,7 +46,9 @@ defmodule AtMcp.ToolSetTest do
   # 2026-12-23: +100 for update_profile's limits on a display name and a
   # description (at_mcp#611): 65,429.
   # 2026-12-23: +700 for search_feeds, as in the default set: 66,109.
-  @default_with_notes_bound 66_200
+  # 2026-12-29: less the 14 reads, as in the default set: 57,012.
+  # 2026-12-29: +650 for join_group, so an agent can ask to join an open group.
+  @default_with_notes_bound 58_400
   # Every tool, for a client that asks for the full set: about 118,000 on
   # Delvetown and 120,800 on Bluesky, with the notes, groups, principal and
   # identity tools, and founding and running a group (create_group,
@@ -150,7 +154,8 @@ defmodule AtMcp.ToolSetTest do
   # any time (principal), and name_principal and endorse_agent saying that an
   # account may have several, and both what needs a manage grant; less the retired hand_on's description; full set
   # only: 153,577.
-  @full_bound 153_700
+  # 2026-12-29: +1,400 for xrpc_query, any lexicon's query: 155,139.
+  @full_bound 155_300
 
   setup do
     previous = Application.fetch_env(:at_mcp, :tool_set)
@@ -469,6 +474,42 @@ defmodule AtMcp.ToolSetTest do
     Application.put_env(:at_mcp, :network, :bluesky)
     assert init.(%{}) =~ start
     refute init.(%{}) =~ "AT_MCP_TOOLS=full"
+  end
+
+  # The default set leaves these reads to xrpc_query, so a model has to be told
+  # their names, and each one has to be a method xrpc_query takes.
+  test "the default set names the methods it leaves to xrpc_query" do
+    for network <- AtMcp.Network.names() do
+      Application.put_env(:at_mcp, :network, network)
+      said = AtMcp.MCP.ToolSet.instructions(%{})
+      refute AtMcp.MCP.ToolSet.instructions(%{tools: "full"}) =~ "xrpc_query"
+
+      for method <- AtMcp.MCP.ToolSet.other_reads_named() do
+        nsid = AtMcp.Network.nsid(method)
+        assert said =~ nsid, "#{network}: #{nsid}"
+        assert {:ok, _} = AtMcp.QueryMethods.method(nsid), "#{network}: #{nsid}"
+        assert {:ok, service} = AtMcp.QueryMethods.service(nsid, nil)
+        assert is_binary(service), "#{network}: #{nsid} has no service"
+      end
+    end
+  end
+
+  test "a tool in the default set points only to tools that are in it" do
+    Application.put_env(:at_mcp, :network, :delve)
+    every = names(listed(%{tools: "full"}))
+    default = AtMcp.MCP.ToolSet.default() ++ AtMcp.MCP.ToolSet.notes()
+
+    moved =
+      ~w(get_list_feed get_suggested_follows get_actor_likes get_quotes get_relationships
+         get_known_followers get_followers get_reposted_by get_follows get_likes get_mutes
+         get_blocks get_profiles get_unread_count)
+
+    # Still served, so a program that calls one by name keeps working.
+    assert moved -- every == []
+
+    for tool <- listed(%{tools: "full"}), tool.name in default, name <- moved do
+      refute inspect(tool) =~ ~r/\b#{name}\b/, "#{tool.name} points to #{name}"
+    end
   end
 
   test "a group's posts are said to be readable by its members and its servers where they are written and read" do

@@ -572,6 +572,7 @@ defmodule AtMcp.MCP.ToolsTest do
     {"get_suggested_starter_packs", %{"context" => "onboarding"}},
     {"get_trends", %{"kind" => "topics"}},
     {"get_record", %{"uri" => "at://did:plc:mock/app.bsky.feed.post/3k22222222222"}},
+    {"xrpc_query", %{"method" => "app.bsky.feed.getPosts", "params" => %{"uris" => ["at://x"]}}},
     {"get_invite_codes", %{}},
     {"get_list_feed", %{"list" => "at://did:plc:mock/app.bsky.graph.list/friends"}},
     {"get_list", %{"uri" => "at://did:plc:mock/app.bsky.graph.list/friends"}},

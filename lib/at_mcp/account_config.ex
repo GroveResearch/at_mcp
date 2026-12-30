@@ -36,8 +36,16 @@ defmodule AtMcp.AccountConfig do
   @doc "Configuration path: `:accounts_file` (`AT_MCP_ACCOUNTS_FILE`), or a per-user default."
   def path do
     (Application.get_env(:at_mcp, :accounts_file) ||
-       Path.join(to_string(:filename.basedir(:user_config, ~c"at_mcp")), "accounts.json"))
+       default_path())
     |> Path.expand()
+  end
+
+  # With no HOME (a client may start at_mcp without one) there is no per-user
+  # folder and so no accounts file: a path that holds none reads as empty.
+  defp default_path do
+    if System.get_env("HOME") || System.get_env("XDG_CONFIG_HOME"),
+      do: Path.join(to_string(:filename.basedir(:user_config, ~c"at_mcp")), "accounts.json"),
+      else: "/no-home/at_mcp/accounts.json"
   end
 
   @doc "Load validated account configurations. A missing file is an empty configuration."

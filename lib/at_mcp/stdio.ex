@@ -20,6 +20,8 @@ defmodule AtMcp.Stdio do
     Logger.configure(level: :none)
 
     opts = account_options!()
+    {key_service, opts} = Keyword.pop(opts, :key_service)
+    opts = Keyword.put(opts, :service, opts[:service] || key_service)
 
     # Its one account's network, unless AT_MCP_NETWORK sets it, before the
     # state folder below (named with the network's default PDS) or anything
@@ -132,8 +134,84 @@ defmodule AtMcp.Stdio do
         "AtMcp could not start its account runtime. Check the installed release and state directory."
       )
 
+  # With its login key when it has one. An app password the client's
+  # configuration still holds is the way back: a key this machine can't use
+  # (no Spaces helper, or replaced elsewhere since) doesn't cost an account
+  # the sign-in it had.
   defp start_account!(opts) do
-    case AtMcp.Identities.start_identity(opts) do
+    # The password's sign-in is held to the saved account too: the handle
+    # named it a moment ago (`saved_key/4`).
+    {key, without_key} = Keyword.split(opts, [:key_file])
+
+    cond do
+      key == [] ->
+        started!(AtMcp.Identities.start_identity(opts))
+
+      opts[:password] == nil ->
+        started!(AtMcp.Identities.start_identity(opts))
+
+      true ->
+        case AtMcp.Identities.start_identity(Keyword.delete(opts, :password)) do
+          {:ok, _} ->
+            :ok
+
+          {:error, reason} ->
+            why = why_not(reason)
+
+            if key_unusable?(reason) do
+              IO.puts(
+                :stderr,
+                "AtMcp couldn't sign this account in with its saved login key (#{why}), so it uses AT_MCP_APP_PASSWORD. Groups and notes don't work with an app password. #{replaced_key()}"
+              )
+
+              started!(AtMcp.Identities.start_identity(without_key))
+            else
+              fail(
+                "AtMcp couldn't sign this account in with its saved login key now (#{why}). The key may be fine, so AT_MCP_APP_PASSWORD wasn't used instead. Restart the client in a few minutes."
+              )
+            end
+        end
+    end
+  end
+
+  # Another installation's own-key may be what replaced it, and doing the same
+  # here would only cut that one off.
+  defp replaced_key,
+    do:
+      "If its key was replaced, the new one is on the machine that replaced it, and an account has one key at a time. If nothing uses that key any more, run at_mcp-accounts own-key NAME --replace-key here."
+
+  @doc false
+  # Whether a failed key sign-in says the key can't be used here: its server
+  # refused it, or the Spaces helper it signs in through can't run. A server
+  # that didn't answer says nothing about the key, and the helper calls that
+  # `authorize_failed` with no 4xx (its oauth.ts). Nor does an agent that may
+  # not act now: its app password may not either.
+  def key_unusable?({:authentication_failed, %AtMcp.Effects.Failure{} = failure}) do
+    detail = failure.detail
+
+    case if(is_atom(detail) or is_binary(detail), do: to_string(detail)) do
+      "authorize_failed" -> failure.status in 400..499
+      "spaces_helper_timeout" -> false
+      "AgentAuthorizationOff" -> false
+      "spaces_helper" <> _ -> true
+      _ -> failure.kind in [:refused, :auth_refused]
+    end
+  end
+
+  def key_unusable?(_reason), do: false
+
+  defp why_not({:authentication_failed, %AtMcp.Effects.Failure{message: m}})
+       when is_binary(m) and m != "",
+       do: String.trim_trailing(m, ".")
+
+  defp why_not({:authentication_failed, %AtMcp.Effects.Failure{detail: detail}})
+       when is_atom(detail) and not is_nil(detail),
+       do: Atom.to_string(detail)
+
+  defp why_not(_reason), do: "its server gave no clear answer"
+
+  defp started!(result) do
+    case result do
       {:ok, _} ->
         :ok
 
@@ -150,7 +228,7 @@ defmodule AtMcp.Stdio do
 
       {:error, {:authentication_failed, _}} ->
         fail(
-          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client."
+          "AtMcp could not log into this account. Check AT_MCP_HANDLE, AT_MCP_APP_PASSWORD, and AT_MCP_SERVICE, then reconnect the client. An account that signs in with a login key needs no AT_MCP_APP_PASSWORD. #{replaced_key()}"
         )
 
       {:error, :account_disconnected} ->
@@ -166,18 +244,92 @@ defmodule AtMcp.Stdio do
   end
 
   # The account comes from the environment, which config/runtime.exs reads.
+  # Its login key, when `at_mcp-accounts own-key` gave it one, comes from the
+  # accounts file, found by the account's handle, so the client's
+  # configuration needs no secret and no change.
   defp account_options! do
     account = Application.get_env(:at_mcp, :env_accounts, [])[:default] || []
+    handle = required!(account, :handle, "AT_MCP_HANDLE")
+    key = saved_key(handle, account[:service])
+
+    unless account[:password] || match?({:ok, _}, key), do: no_credential(key)
 
     [
       id: "stdio",
-      handle: required!(account, :handle, "AT_MCP_HANDLE"),
-      password: required!(account, :password, "AT_MCP_APP_PASSWORD"),
+      handle: handle,
+      password: account[:password],
       service: account[:service],
       listen_enabled: false,
       notifications_enabled: false,
       write_quota: AtMcp.WriteQuota
-    ]
+    ] ++ key_options(key)
+  end
+
+  defp key_options({:ok, saved}),
+    do: [key_file: saved["key_file"], expected_did: saved["did"], key_service: saved["service"]]
+
+  # Only with an app password too: without one, `no_credential/1` says it.
+  defp key_options({:error, {:handle_moved, id}}) do
+    IO.puts(
+      :stderr,
+      "AT_MCP_HANDLE now names another account than the one saved here as #{id}, so that one's login key wasn't used."
+    )
+
+    []
+  end
+
+  defp key_options(_none), do: []
+
+  @doc false
+  # The saved account with this handle and a login key, on the service the
+  # client named, if it named one. A handle can pass to another account after
+  # it was saved here, so one that now names another DID isn't this key's. A
+  # handle that can't be looked up now leaves the saved account standing.
+  def saved_key(
+        handle,
+        service,
+        path \\ AtMcp.AccountConfig.path(),
+        resolve \\ &AtMcp.Network.Detect.resolve_did/1
+      ) do
+    with {:ok, accounts} <- AtMcp.AccountConfig.load(path) do
+      case Enum.find(accounts, fn saved ->
+             is_binary(saved["key_file"]) and same_handle?(saved["handle"], handle) and
+               (service == nil or same_service?(saved["service"], service))
+           end) do
+        nil ->
+          {:error, :no_key}
+
+        %{"did" => did} = saved ->
+          case resolve.(plain(handle)) do
+            {:ok, other} when other != did -> {:error, {:handle_moved, saved["id"]}}
+            _ -> {:ok, saved}
+          end
+      end
+    end
+  end
+
+  defp same_handle?(a, b), do: plain(a) == plain(b)
+  defp plain(handle), do: handle |> to_string() |> String.trim_leading("@") |> String.downcase()
+
+  defp same_service?(a, b),
+    do: String.trim_trailing(to_string(a), "/") == String.trim_trailing(to_string(b), "/")
+
+  defp no_credential({:error, :no_key}) do
+    fail(
+      "AtMcp requires AT_MCP_APP_PASSWORD, or a login key saved here for AT_MCP_HANDLE. For a Delvetown account, make the key once with at_mcp-accounts own-key NAME --handle HANDLE. Otherwise set AT_MCP_APP_PASSWORD in the MCP client's environment or AT_MCP_STDIO_ENV_FILE."
+    )
+  end
+
+  defp no_credential({:error, {:handle_moved, id}}) do
+    fail(
+      "AT_MCP_HANDLE now names another account than the one saved here as #{id}, so its login key wasn't used. If the account changed its handle, put the new one in AT_MCP_HANDLE and save it with at_mcp-accounts update #{id} --handle HANDLE. For the other account, make its own key with at_mcp-accounts own-key NAME --handle HANDLE."
+    )
+  end
+
+  defp no_credential({:error, _unreadable}) do
+    fail(
+      "AtMcp has no AT_MCP_APP_PASSWORD, and couldn't read the accounts file (#{AtMcp.AccountConfig.path()}) to look for this account's login key. Check that your user owns the file and that it is readable by you alone."
+    )
   end
 
   @doc false

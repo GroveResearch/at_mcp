@@ -1162,6 +1162,20 @@ defmodule AtMcp.Spaces do
         |> put_present(:first, if(first != [], do: first))
       )
 
+    log_skipped(result, space)
+  end
+
+  # A group's space (its feed, its members space), read whole and member by
+  # member (spaces_helper readMembers): one whose server can't be read is
+  # skipped and named, and the rest are read (#550). The read still fails
+  # without the group's own repository, which holds its takedowns.
+  defp group_read(session, space) do
+    session
+    |> given("space.all", %{space: space, limit: @whole_read, members: true})
+    |> log_skipped(space)
+  end
+
+  defp log_skipped(result, space) do
     with {:ok, %{"skipped" => [_ | _] = skipped}} <- result do
       for k <- skipped do
         Logger.warning(
@@ -1172,6 +1186,26 @@ defmodule AtMcp.Spaces do
 
     result
   end
+
+  # The members whose servers a group read couldn't read, for its answer.
+  # What a server said goes to the log alone: it is anyone's to word.
+  defp unread_members(%{"skipped" => [_ | _] = skipped}) do
+    %{
+      unread_members:
+        for %{"repo" => repo} = k <- skipped, AtMcp.WebLink.did?(repo) do
+          %{
+            did: repo,
+            host: if(is_binary(k["host"]), do: one_line(k["host"])),
+            refused_here: String.starts_with?(to_string(k["error"]), "host_refused")
+          }
+        end
+    }
+  end
+
+  defp unread_members(_all), do: %{}
+
+  defp skipped_member?(all, repo),
+    do: Enum.any?(List.wrap(all["skipped"]), &(is_map(&1) and &1["repo"] == repo))
 
   # A writer's DID, host and error are anyone's: kept to one bounded line
   # (the helper bounds them too).
@@ -1952,7 +1986,13 @@ defmodule AtMcp.Spaces do
         end
 
       if page,
-        do: {:ok, %{groups: groups, cursor: next, total: length(all)}},
+        do:
+          {:ok,
+           %{groups: groups, cursor: next, total: length(all)}
+           |> put_present(
+             :sign_in,
+             AtMcp.Spaces.SignIns.missing(Session.did(session), Session.handle(session))
+           )},
         else: {:ok, %{groups: groups}}
     end
   end
@@ -2975,7 +3015,7 @@ defmodule AtMcp.Spaces do
             _ -> nil
           end
 
-        case helper(session, "space.all", %{space: feed, limit: @new_posts_window}) do
+        case helper(session, "space.all", %{space: feed, limit: @new_posts_window, members: true}) do
           {:ok, %{"records" => records} = got} ->
             n =
               Enum.count(records, fn r ->
@@ -2985,7 +3025,7 @@ defmodule AtMcp.Spaces do
                   (is_nil(since) or AtMcp.ReadPositions.later?(made, since))
               end)
 
-            {n, got["more"] == true, is_nil(since)}
+            {n, got["more"] == true or List.wrap(got["skipped"]) != [], is_nil(since)}
 
           _ ->
             nil
@@ -6195,7 +6235,7 @@ defmodule AtMcp.Spaces do
   def space_feed(session, space, limit, cursor \\ nil) do
     with {:space, space} <- space_uri(space) || :error,
          {:ok, after_key} <- feed_cursor(cursor, space),
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+         {:ok, all} <- group_read(session, space) do
       n = limit || AtMcp.Effects.page_limits().default
 
       # The page: the newest first, in a total order (time, then URI) so a
@@ -6227,7 +6267,7 @@ defmodule AtMcp.Spaces do
 
       next = if ended, do: encode_feed_cursor(ended, space)
 
-      {:ok, %{count: length(items), items: items, cursor: next}}
+      {:ok, Map.merge(%{count: length(items), items: items, cursor: next}, unread_members(all))}
     else
       :error ->
         invalid("space", "must be an at:space/<authority>/<type>/<key> URI")
@@ -6305,7 +6345,7 @@ defmodule AtMcp.Spaces do
   """
   def space_thread(session, uri) do
     with {:record, space, repo, _, _} <- space_uri(uri) || :error,
-         {:ok, all} <- given(session, "space.all", %{space: space, limit: @whole_read}) do
+         {:ok, all} <- group_read(session, space) do
       # The author of a post the group took down reads that it did, where
       # anyone else reads that there is no such post.
       keep = if repo == Session.did(session), do: uri
@@ -6330,8 +6370,20 @@ defmodule AtMcp.Spaces do
 
       case shown(session, space, all, pick, keep) do
         {[], _} ->
-          {:error,
-           Failure.new(:refused, detail: :not_found, message: "No post at #{uri} in its space.")}
+          if skipped_member?(all, repo),
+            do:
+              {:error,
+               Failure.new(:indeterminate,
+                 detail: :member_unread,
+                 message:
+                   "#{repo}'s server couldn't be read just now, so at_mcp can't tell whether there is a post at #{uri}."
+               )},
+            else:
+              {:error,
+               Failure.new(:refused,
+                 detail: :not_found,
+                 message: "No post at #{uri} in its space."
+               )}
 
         {shown, hidden} ->
           {:ok,
@@ -6343,7 +6395,8 @@ defmodule AtMcp.Spaces do
                )
            }
            |> AtMcp.Effects.ProtoRune.summarize_thread()
-           |> Map.put(:context, %{space: space})}
+           |> Map.put(:context, %{space: space})
+           |> Map.merge(unread_members(all))}
       end
     else
       :error -> invalid("uri", "must be a post in a space")
@@ -6473,7 +6526,11 @@ defmodule AtMcp.Spaces do
     final = fn uri ->
       case base[uri] do
         nil ->
-          if MapSet.member?(absent, uri), do: :removed, else: {:unknown, "missing"}
+          cond do
+            MapSet.member?(absent, uri) -> :removed
+            author_skipped?(all, uri) -> {:unknown, "member_unread"}
+            true -> {:unknown, "missing"}
+          end
 
         :check ->
           repo = by_uri[uri]["repo"]
@@ -6529,6 +6586,14 @@ defmodule AtMcp.Spaces do
     case ended do
       {:ended, place} -> {shown, hidden, place}
       nil -> {shown, hidden}
+    end
+  end
+
+  # Whether a post's author is a member the read skipped.
+  defp author_skipped?(all, uri) do
+    case space_uri(uri) do
+      {:record, _space, repo, _collection, _rkey} -> skipped_member?(all, repo)
+      _ -> false
     end
   end
 
@@ -6594,7 +6659,7 @@ defmodule AtMcp.Spaces do
     if all["more"] == true do
       {:unknown, "too_large"}
     else
-      case given(session, "space.all", %{space: members_space(group), limit: @whole_read}) do
+      case group_read(session, members_space(group)) do
         {:ok, %{"records" => members, "more" => true}} when is_list(members) ->
           {:unknown, "too_large"}
 
@@ -6718,13 +6783,14 @@ defmodule AtMcp.Spaces do
           for key <- asked, do: {key, {:unknown, "malformed"}, nil}
 
         {space, asked} ->
-          {found, present} =
-            case given(session, "space.all", %{space: space, limit: @whole_read}) do
+          {found, present, all} =
+            case group_read(session, space) do
               {:ok, %{"records" => r} = all} when is_list(r) ->
-                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]})}
+                {evidence(session, space, all), Map.new(space_posts(r), &{&1["uri"], &1["cid"]}),
+                 all}
 
               _ ->
-                {{:unknown, "unreadable"}, %{}}
+                {{:unknown, "unreadable"}, %{}, %{}}
             end
 
           named = if match?({:ok, _}, found), do: group_name(session, group_of(space))
@@ -6745,8 +6811,15 @@ defmodule AtMcp.Spaces do
                    :unknown ->
                      {:unknown, "unversioned"}
 
+                   # The group's takedowns were read and name neither this
+                   # post nor its author, so where its author's server alone
+                   # couldn't be read, its notification stands as it came,
+                   # its URI with it (#550).
                    :visible ->
-                     if Map.has_key?(present, uri), do: :visible, else: {:unknown, "missing"}
+                     if Map.has_key?(present, uri) or
+                          (skipped_member?(all, repo) and opts[:versions] != true),
+                        do: :visible,
+                        else: {:unknown, "missing"}
                  end
              end, present[uri]}
           end
@@ -12094,6 +12167,8 @@ defmodule AtMcp.Spaces do
   afterwards, and every password and app-password session ends and the app
   passwords are deleted, unless `opts[:keep_app_passwords]`; only for an
   agent's account. A later change or reset of the password ends the key.
+  `opts[:replace_key]`: replace a login key the account already has. Without
+  it, an account that has one, or may have one, is refused and nothing changes.
   `opts[:helper]` is the Spaces helper's call (`AtMcp.Spaces.Helper.call/2`
   by default; `at_mcp-accounts own-key` passes its own), `opts[:accounts_file]`
   the accounts file to update.
@@ -12156,11 +12231,13 @@ defmodule AtMcp.Spaces do
   defp enroll_root_key(session, names, did, password, opts) do
     helper = Keyword.get(opts, :helper, &Helper.call/2)
 
-    with :ok <- no_unknown_key(did),
-         :ok <- password_session(session),
+    with :ok <- password_session(session),
+         :ok <- at_town_server(session),
+         :ok <- no_unknown_key(did),
          :ok <- full_session(session),
          {:ok, pds_did} <- pds_did(session),
          :ok <- login_keys_served(session) do
+      ask = %{session: session, did: did, pds_did: pds_did, helper: helper, opts: opts}
       final = key_path(did)
       # One path per account, never removed here before a try: a key left
       # by a try whose outcome wasn't known refuses the next one
@@ -12171,6 +12248,7 @@ defmodule AtMcp.Spaces do
       result =
         with {:ok, %{"didKey" => "did:key:" <> _ = did_key}} <-
                helper.("key.generate", %{keyFile: next}),
+             :ok <- no_key_to_replace(ask, next),
              {:ok, %{"proof" => proof}} when is_binary(proof) <-
                helper.("key.prove", %{
                  keyFile: next,
@@ -12203,9 +12281,19 @@ defmodule AtMcp.Spaces do
                 Map.put(body, "retirePassword", true)
             end
 
-          case AtMcp.ATProto.agent_route(session, method, body) do
+          case sent_once(session, method, body) do
             {:ok, answer} ->
-              placed(next, final, did, did_key, answer, opts)
+              # Only the server's own answer for this account and this key
+              # says the key is there. A proxy's page also answers 200.
+              if field(answer, "did", :did) == did and
+                   field(answer, "loginKey", :login_key) == did_key,
+                 do: placed(next, final, did, did_key, answer, opts),
+                 else:
+                   {:sent,
+                    {:error,
+                     Failure.new(:indeterminate,
+                       message: "The server's answer didn't name this account and its new key."
+                     )}}
 
             {:error, reason} ->
               failure = to_failure(reason)
@@ -12230,7 +12318,7 @@ defmodule AtMcp.Spaces do
         # Sent, and its outcome isn't known: the PDS may have taken the key,
         # so it stays where the next try and the operator find it.
         {:sent, {:error, %Failure{kind: :indeterminate} = f}} ->
-          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(next)}}
+          {:error, %{f | message: (f.message || "") <> " " <> unknown_key(did, next)}}
 
         # Refused, or never sent: nothing was enrolled, so nothing is kept.
         {:sent, error} ->
@@ -12244,17 +12332,101 @@ defmodule AtMcp.Spaces do
     end
   end
 
-  defp unknown_key(next),
-    do:
-      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
+  # An answer the client library can't take (a proxy's error page) comes
+  # after the key was sent, so it is an unknown outcome, never a crash.
+  defp sent_once(session, method, body) do
+    AtMcp.ATProto.agent_route(session, method, body)
+  rescue
+    _ ->
+      {:error, Failure.new(:indeterminate, message: "The server's answer couldn't be read.")}
+  end
 
-  # The key into its place, never over another, then the accounts that sign
-  # in as it from now on (those saved here without a key). A failure to save
-  # is said, not undone: the key is enrolled and kept at its path.
-  # The key into its place (over the key it replaced, if one was kept
-  # there), then every saved account with the DID pointed at it. A failure
+  # The password in the enrollment, and the key's say over the account, go to
+  # the town's own server alone. The session's address is the one its sign-in
+  # answered with, so it is checked here and not only where the command
+  # chose the server.
+  defp at_town_server(session) do
+    if town_server?(AtMcp.ATProto.base_url(session)),
+      do: :ok,
+      else: login_key_elsewhere(session)
+  end
+
+  @doc false
+  # Whether `url` is the town PDS's: the same scheme, host and port.
+  def town_server?(url) when is_binary(url) do
+    town = AtMcp.Network.town_pds_url()
+    is_binary(town) and AtMcp.Spaces.Guard.origin(url) == AtMcp.Spaces.Guard.origin(town)
+  end
+
+  def town_server?(_url), do: false
+
+  # The PDS holds one login key per account, and enrolling one ends the one
+  # before, perhaps the only way in of the same agent on another machine. So
+  # an account that has a key is told, and its key is replaced only when the
+  # caller says so (`opts[:replace_key]`).
+  #
+  # No route lists an account's own key. getAgentState, asked with a proof
+  # signed by the new key, tells: the PDS answers 401 InvalidKeyProof when the
+  # account has no live key at all, and 400 when it has one that didn't sign
+  # the proof. Only that 401 counts as none: any other answer, or none, stops
+  # here too, since a key that may be there isn't replaced unasked.
+  defp no_key_to_replace(%{opts: opts} = ask, next) do
+    if Keyword.get(opts, :replace_key, false),
+      do: :ok,
+      else: key_there(ask, next)
+  end
+
+  defp key_there(ask, next) do
+    get_json = Keyword.get(ask.opts, :get_json, &AtMcp.Join.get_json/1)
+
+    seen = fn url ->
+      answer = get_json.(url)
+      Process.put(:own_key_answer, answer)
+      answer
+    end
+
+    asked =
+      AtMcp.AgentState.ask(
+        %{did: ask.did, base: AtMcp.ATProto.base_url(ask.session), key_file: next},
+        {:ok, ask.pds_did},
+        %{helper: ask.helper, get_json: seen}
+      )
+
+    case {Process.delete(:own_key_answer), asked} do
+      # The helper made no proof, so nothing was asked.
+      {nil, _} ->
+        :no_proof
+
+      {{:error, {:http, 401, %{"error" => "InvalidKeyProof"}}}, _} ->
+        :ok
+
+      {{:error, {:http, 400, %{"error" => "InvalidKeyProof"}}}, _} ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_present,
+           message:
+             "Nothing changed: this account already has a login key, and it can have only one. A new key ends the old one, so an agent that signs in with the old key, on this machine or another, could no longer sign in. If that key is on this machine, use it: at_mcp-accounts key NAME --key-file ABSOLUTE_PATH for an account saved here, or at_mcp-accounts add-agent NAME --did #{AtMcp.Shell.quote(ask.did)} --key-file ABSOLUTE_PATH for one that isn't. To replace it, run the same command again with --replace-key."
+         )}
+
+      _ ->
+        {:error,
+         Failure.new(:refused,
+           detail: :key_present_unknown,
+           message:
+             "Nothing changed: at_mcp couldn't tell whether this account already has a login key. An account can have only one, so a new key would end the old one, and an agent that signs in with it could no longer sign in. Try again in a few minutes. If you know that no agent uses an older key, run the same command again with --replace-key."
+         )}
+    end
+  end
+
+  defp unknown_key(did, next),
+    do:
+      "Whether the PDS enrolled the new key isn't known, so it is kept at #{next}. Its operator checks it: at_mcp-accounts key NAME --key-file #{AtMcp.Shell.quote(next)} saves it only if it signs the account in. For an account that isn't saved here yet, it is at_mcp-accounts add-agent NAME --did #{AtMcp.Shell.quote(did)} --key-file #{AtMcp.Shell.quote(next)}. If that fails, the PDS may only be unreachable, so try again later. Don't delete the key: it may be the account's only way in. To make a new one instead, move the file aside first, then run at_mcp-accounts own-key NAME again."
+
+  # The key into its place, then every saved account with the DID pointed at
+  # it. A key kept there before is moved aside, never written over. A failure
   # to save is said, not undone: the key is enrolled and kept at its path.
   defp placed(next, final, did, did_key, answer, opts) do
+    aside = set_aside(final)
     File.rename!(next, final)
 
     saved =
@@ -12274,8 +12446,17 @@ defmodule AtMcp.Spaces do
        fingerprint: AtMcp.Pairing.fingerprint(did_key),
        enrolled_at: field(answer, "enrolledAt", :enrolled_at),
        key_file: final,
+       old_key_file: aside,
        saved_as: saved
      }}
+  end
+
+  defp set_aside(final) do
+    if File.exists?(final) do
+      aside = "#{final}.replaced-#{System.system_time(:millisecond)}"
+      File.rename!(final, aside)
+      aside
+    end
   end
 
   defp own_key_network do
@@ -12297,15 +12478,18 @@ defmodule AtMcp.Spaces do
   # for one, and none is on its way there.
   defp login_keys_served(session) do
     if without_town_model?(session),
-      do:
-        {:error,
-         Failure.new(:refused,
-           detail: :own_key_not_served,
-           message:
-             "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser (at_mcp-accounts login NAME); that gives them only if its server supports Spaces."
-         )},
+      do: login_key_elsewhere(session),
       else: :ok
   end
+
+  defp login_key_elsewhere(session),
+    do:
+      {:error,
+       Failure.new(:refused,
+         detail: :own_key_not_served,
+         message:
+           "Nothing changed: this account is hosted outside Delvetown, at #{own_server_name(session)}, and login keys work only on Delvetown's server. The account signs in as before. For groups, sign it in through a browser (at_mcp-accounts login NAME); that gives them only if its server supports Spaces."
+       )}
 
   defp password_session(%ProtoRune.Atproto.Session{}), do: :ok
 
@@ -12318,8 +12502,7 @@ defmodule AtMcp.Spaces do
            "Nothing was sent: the account's root key needs the account's own password, and this sign-in isn't a password session. Its password holder runs at_mcp-accounts own-key NAME."
        )}
 
-  # The root key replaces any key, so only a key left by a try whose outcome
-  # wasn't known stops it.
+  # A key left by a try whose outcome wasn't known stops the next one.
   defp no_unknown_key(did) do
     next = key_path(did) <> ".next"
 
@@ -12328,7 +12511,7 @@ defmodule AtMcp.Spaces do
         {:error,
          Failure.new(:refused,
            detail: :key_kept_here,
-           message: "Nothing was sent. " <> unknown_key(next)
+           message: "Nothing was sent. " <> unknown_key(did, next)
          )},
       else: :ok
   end
@@ -13055,30 +13238,31 @@ defmodule AtMcp.Spaces do
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its sign-in ended at #{until}. #{sign_in_steps(session, outside?)}"
         )
 
       lost = lost_sign_in(status, did) ->
         Failure.new(:refused,
           detail: :sign_in_ended,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). Its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation to sign in again."
-        )
-
-      outside? ->
-        Failure.new(:refused,
-          detail: :sign_in_needed,
-          message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation."
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and its session ended at #{lost["at"]} (#{lost["cause"]}). #{sign_in_steps(session, outside?)}"
         )
 
       true ->
         Failure.new(:refused,
           detail: :sign_in_needed,
           message:
-            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. Sign it in with at_mcp-accounts login: its operator runs #{AtMcp.Spaces.SignIns.steps(did, Session.handle(session))} on this installation.#{key_instead()}"
+            "#{needing} need an OAuth session with Spaces permission for #{who}, and it has none: it signs in here with an app password, which can't give one. #{sign_in_steps(session, outside?)}"
         )
     end
+  end
+
+  # What gives it a session: on the town's server a login key of its own,
+  # which signs it in again by itself, and a browser sign-in for a person
+  # without the main password; elsewhere only the browser sign-in.
+  defp sign_in_steps(session, outside?) do
+    key? = is_map(AtMcp.Network.spaces()) and not outside?
+    AtMcp.Spaces.SignIns.how(Session.did(session), Session.handle(session), key?)
   end
 
   defp helper_status(did), do: Helper.call("oauth.status", %{did: did})
@@ -13093,18 +13277,6 @@ defmodule AtMcp.Spaces do
 
       _ ->
         nil
-    end
-  end
-
-  # The other way to Spaces, where the network has agent routes: a login key
-  # of its own, which signs it in with no browser.
-  defp key_instead do
-    case AtMcp.Network.spaces() do
-      %{} ->
-        " Or give it a login key of its own (at_mcp-accounts own-key), which signs it in with no browser and no password."
-
-      nil ->
-        ""
     end
   end
 

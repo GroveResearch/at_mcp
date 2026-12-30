@@ -15,6 +15,10 @@ defmodule AtMcp.ProtoRuneHTTP do
   The `DPoP-Nonce` an answer to a DPoP request gives is kept for the next
   proof to that server (`AtMcp.DPoPNonces`), which proto_rune doesn't do.
 
+  A request whose body holds a password (a sign-in, a key's enrollment) is
+  sent to the address asked and nowhere else: a 307 or 308 would otherwise
+  send the password on to wherever the answer points.
+
   Delete the retry part when proto_rune builds a fresh proof per attempt,
   and the nonce part when it keeps nonces between calls.
   """
@@ -23,6 +27,8 @@ defmodule AtMcp.ProtoRuneHTTP do
 
   @impl true
   def request(method, url, opts) do
+    opts = if password?(opts[:json]), do: Keyword.put(opts, :redirect, false), else: opts
+
     if dpop?(opts) do
       result =
         ProtoRune.HTTPClient.Adapters.Req.request(method, url, Keyword.put(opts, :retry, false))
@@ -33,6 +39,9 @@ defmodule AtMcp.ProtoRuneHTTP do
       ProtoRune.HTTPClient.Adapters.Req.request(method, url, opts)
     end
   end
+
+  defp password?(%{} = body), do: is_map_key(body, "password") or is_map_key(body, :password)
+  defp password?(_body), do: false
 
   defp keep_nonce(url, {:ok, %Req.Response{} = response}) do
     case Req.Response.get_header(response, "dpop-nonce") do

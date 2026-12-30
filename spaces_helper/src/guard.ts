@@ -23,14 +23,26 @@
 // still go over https only (unless `allowPrivate`), and no redirect is
 // followed there either. Every other host keeps the whole guard.
 //
+// Behind a proxy that answers every DNS name with a fake address in
+// 198.18.0.0/15 (many agent sandboxes, some VPNs), every host would be
+// refused, a member's PDS among them (#550). There, and only there, an
+// address in that range is the proxy's own door to the public host, so it is
+// connected to: "there" is read from `fakeDnsProbe`, a name the operator
+// chose and no DID document can (the PLC directory's), itself answering in
+// that range. The range belongs to no host (RFC 2544), and every other private
+// address stays refused. The address no longer tells a public host from one
+// inside a network, so a name of the second kind (`localName`) is refused;
+// which hosts the proxy itself reaches is the proxy's to decide.
+//
 // A refusal by the guard (http, or an address that isn't public) happens
 // before anything is sent: it is thrown as `host_refused`, a refusal naming
 // the host, never as a failure whose outcome is unknown.
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
-import { isIPv6 } from 'node:net'
+import { isIPv4, isIPv6 } from 'node:net'
 import { safeFetchWrap } from '@atproto-labs/fetch-node'
 import ipaddr from 'ipaddr.js'
 import { HelperError, refused } from './errors.ts'
+import { hold, within } from './within.ts'
 
 /**
  * An IPv4 address carried in IPv6 as itself: IPv4-mapped (`::ffff:a.b.c.d`,
@@ -99,6 +111,31 @@ export function publicAddress(address: string): boolean {
   }
 }
 
+const FAKE_RANGE = ipaddr.IPv4.parseCIDR('198.18.0.0/15')
+
+const fakeAddress = (address: string) => ipaddr.IPv4.isValidFourPartDecimal(address) && ipaddr.IPv4.parse(address).match(FAKE_RANGE)
+
+/** `lookup`, refusing any name whose addresses aren't all in 198.18.0.0/15. */
+const fakeOnly = (lookup: typeof unmappedLookup) =>
+  ((hostname: string, options: { all?: boolean }, callback: (...a: unknown[]) => void) =>
+    (lookup as unknown as typeof dnsLookup)(hostname, { ...options, all: true }, (err, addresses) => {
+      if (err) return callback(err, options?.all ? [] : undefined, undefined)
+      const all = addresses as unknown as LookupAddress[]
+      if (!all.length || !all.every((a) => fakeAddress(a.address))) return callback(new Error('Hostname resolved to non-unicast address'), options?.all ? [] : undefined, undefined)
+      if (options?.all) return callback(null, all)
+      return callback(null, all[0].address, all[0].family)
+    })) as never
+
+const FAKE_DNS_MS = 60_000
+
+const LOCAL_SUFFIXES = ['local', 'localhost', 'localdomain', 'internal', 'intranet', 'private', 'corp', 'lan', 'home', 'home.arpa']
+
+/** A name used inside a network, not on the internet. As `local_name?/1` in lib/at_mcp/spaces/guard.ex. */
+const localName = (hostname: string) => {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  return !host.includes('.') || LOCAL_SUFFIXES.some((s) => host.endsWith(`.${s}`))
+}
+
 export const SPACES_MAX_ANSWER = 8 * 1024 * 1024
 export const SPACES_TIMEOUT_MS = 10_000
 
@@ -113,21 +150,33 @@ export function guardedFetch(
     maxAnswer = SPACES_MAX_ANSWER,
     timeout = SPACES_TIMEOUT_MS,
     lookup = unmappedLookup,
-  }: { allowPrivate?: boolean; trusted?: Trusted; maxAnswer?: number; timeout?: number; lookup?: typeof unmappedLookup } = {},
+    fakeDnsProbe,
+  }: { allowPrivate?: boolean; trusted?: Trusted; maxAnswer?: number; timeout?: number; lookup?: typeof unmappedLookup; fakeDnsProbe?: string } = {},
 ): typeof globalThis.fetch {
-  const safe = safeFetchWrap({
-    fetch: fetch as never,
-    ssrfProtection: true,
-    allowHttp: allowPrivate,
-    allowPrivateIps: allowPrivate,
-    allowCustomPort: true,
-    allowIpHost: true,
-    responseMaxSize: maxAnswer,
-    lookup,
-    timeout,
-    // The redirect mode is always given here: manual, so none is followed.
-    allowImplicitRedirect: true,
-  })
+  const wrap = (options: { allowPrivateIps: boolean; allowIpHost: boolean; lookup: typeof unmappedLookup }) =>
+    safeFetchWrap({
+      fetch: fetch as never,
+      ssrfProtection: true,
+      allowHttp: allowPrivate,
+      allowCustomPort: true,
+      responseMaxSize: maxAnswer,
+      timeout,
+      // The redirect mode is always given here: manual, so none is followed.
+      allowImplicitRedirect: true,
+      ...options,
+    })
+  const safe = wrap({ allowPrivateIps: allowPrivate, allowIpHost: true, lookup })
+  // For names alone: a literal address is never one the proxy answered. The
+  // lookup made for the connection must itself answer in the range.
+  const throughFakeDns = wrap({ allowPrivateIps: true, allowIpHost: false, lookup: fakeOnly(lookup) })
+  const answersFake = (hostname: string) =>
+    new Promise<boolean>((done) => (fakeOnly(lookup) as unknown as typeof dnsLookup)(hostname, { all: true }, (err) => done(!err)))
+  let probed: { at: number; fake: Promise<boolean> } | undefined
+  const fakeDns = async (url: URL) => {
+    if (!fakeDnsProbe || allowPrivate || url.protocol !== 'https:' || url.hostname.startsWith('[') || isIPv4(url.hostname) || localName(url.hostname)) return false
+    if (!probed || Date.now() - probed.at > FAKE_DNS_MS) probed = { at: Date.now(), fake: answersFake(fakeDnsProbe) }
+    return (await probed.fake) && (await answersFake(url.hostname))
+  }
   const listed = Array.isArray(trusted) ? new Set(trusted.map((o) => new URL(o).origin)) : undefined
   const isTrusted = async (url: URL) => {
     // By name, and over https only, unless http is allowed for a lane.
@@ -137,8 +186,10 @@ export function guardedFetch(
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const sent = { ...(init ?? {}), redirect: 'manual' as const }
+    // What goes on from here is a copy, whose signal only follows this one's.
+    if (input instanceof Request) hold(input)
     if (await isTrusted(url)) {
-      return fetch(input as never, { ...sent, signal: init?.signal ?? AbortSignal.timeout(timeout) } as never)
+      return fetch(input as never, { ...sent, signal: init?.signal ?? within(timeout, input instanceof Request ? input.signal : undefined) } as never)
     }
     // A literal IPv6 host is never looked up, so `unmappedLookup` never
     // sees it, and fetch-node's literal check takes ipaddr.js's word, which
@@ -152,7 +203,7 @@ export function guardedFetch(
       )
     }
     try {
-      return await safe(input as never, sent as never)
+      return await ((await fakeDns(url)) ? throughFakeDns : safe)(input as never, sent as never)
     } catch (err) {
       const reason = guardRefusal(err)
       if (reason == null) throw err

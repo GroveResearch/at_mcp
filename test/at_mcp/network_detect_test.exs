@@ -119,6 +119,72 @@ defmodule AtMcp.NetworkDetectTest do
     assert Application.get_env(:at_mcp, :network) == nil
   end
 
+  # `at_mcp-accounts` runs without the server's Req defaults, so the bundle
+  # has to be given to this request itself.
+  @tag :tmp_dir
+  test "a handle's server is asked with AT_MCP_CA_FILE; one that can't be asked isn't a handle that doesn't resolve",
+       %{tmp_dir: dir} do
+    previous = {Application.get_env(:at_mcp, :ca_file), Req.default_options()}
+
+    on_exit(fn ->
+      {ca, defaults} = previous
+
+      if ca,
+        do: Application.put_env(:at_mcp, :ca_file, ca),
+        else: Application.delete_env(:at_mcp, :ca_file)
+
+      Req.default_options(defaults)
+    end)
+
+    Req.default_options(Keyword.drop(Req.default_options(), [:adapter, :connect_options]))
+    Application.delete_env(:at_mcp, :ca_file)
+
+    # Signed with SHA-256, which TLS 1.3 accepts.
+    key = [key: {:namedCurve, :secp256r1}, digest: :sha256]
+    localhost = {:Extension, {2, 5, 29, 17}, false, [dNSName: ~c"localhost"]}
+
+    %{server_config: tls, client_config: client} =
+      :public_key.pkix_test_data(%{
+        server_chain: %{root: key, intermediates: [], peer: key ++ [extensions: [localhost]]},
+        client_chain: %{root: key, intermediates: [], peer: key}
+      })
+
+    ref = :"handle-server-#{System.unique_integer([:positive])}"
+    own = [certs_keys: [%{cert: tls[:cert], key: tls[:key]}], cacerts: tls[:cacerts]]
+
+    {:ok, _} =
+      Plug.Cowboy.https(
+        __MODULE__.HandleServer,
+        [],
+        own ++ [port: 0, ref: ref, ip: {127, 0, 0, 1}]
+      )
+
+    on_exit(fn -> Plug.Cowboy.shutdown(ref) end)
+    url = "https://localhost:#{:ranch.get_port(ref)}"
+
+    assert {:error, why} = Detect.https_did(url <> "/did")
+    assert why =~ "certificate isn't trusted"
+
+    bundle = Path.join(dir, "ca.pem")
+    cas = for ca <- client[:cacerts], do: {:Certificate, ca, :not_encrypted}
+    File.write!(bundle, :public_key.pem_encode(cas))
+    Application.put_env(:at_mcp, :ca_file, bundle)
+    assert Detect.https_did(url <> "/did") == "did:plc:scout"
+    assert Detect.https_did(url <> "/none") == :none
+
+    assert {:error, "couldn't be reached (econnrefused)"} = Detect.https_did("http://127.0.0.1:1")
+  end
+
+  defmodule HandleServer do
+    @moduledoc false
+    def init(opts), do: opts
+
+    def call(%{request_path: "/did"} = conn, _),
+      do: Plug.Conn.send_resp(conn, 200, "did:plc:scout\n")
+
+    def call(conn, _), do: Plug.Conn.send_resp(conn, 404, "")
+  end
+
   test "a DID document's #atproto_pds is the PDS" do
     doc = %{
       "id" => "did:plc:scout",

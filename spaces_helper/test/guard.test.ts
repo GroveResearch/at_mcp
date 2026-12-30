@@ -182,3 +182,68 @@ test('a literal IPv4-compatible or other non-public IPv6 host is refused, with n
   assert.equal(publicAddress('::808:808'), true)
   assert.equal(publicAddress('::ffff:10.0.0.1'), false)
 })
+
+// #550: behind a proxy whose DNS answers every name in 198.18.0.0/15, a
+// member's PDS does too. The PLC directory's own name tells such a box apart.
+const answering = (names: Record<string, string>, asked: string[] = []) =>
+  ((host: string, _o: unknown, cb: (e: Error | null, a?: unknown) => void) => {
+    asked.push(host)
+    const address = names[host] ?? names['*']
+    return address ? cb(null, [{ address, family: 4 }]) : cb(Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }))
+  }) as never
+
+const answers = () => {
+  const seen: string[] = []
+  const base = (async (input: RequestInfo | URL) => {
+    seen.push(String(input instanceof Request ? input.url : input))
+    return new Response('{"ok":true}', { status: 200 })
+  }) as typeof globalThis.fetch
+  return { seen, base }
+}
+
+const isRefused = (err: Error & { code?: string }) => err.code === 'host_refused'
+
+test("where the PLC directory's name also answers in 198.18.0.0/15, a member's PDS there is reached, over https by name only", async () => {
+  const { seen, base } = answers()
+  const fetch = guardedFetch(base, { lookup: answering({ '*': '198.18.0.7' }), fakeDnsProbe: 'plc.directory' })
+  assert.equal((await fetch('https://pds.someorg.org/xrpc/x')).status, 200)
+  assert.deepEqual(seen, ['https://pds.someorg.org/xrpc/x'])
+  await assert.rejects(fetch('http://pds.someorg.org/xrpc/x'), isRefused)
+  // A literal address is nobody's name, in the range or out of it. By a real
+  // fetch: the connection refuses it.
+  const real = guardedFetch(globalThis.fetch, { lookup: answering({ '*': '198.18.0.7' }), fakeDnsProbe: 'plc.directory' })
+  for (const url of ['https://198.18.0.7/x', 'https://10.0.0.1/x', 'https://127.0.0.1/x', 'https://[::1]/x', 'https://[::ffff:198.18.0.7]/x']) {
+    await assert.rejects(real(url), isRefused, url)
+  }
+  // Nor a name only an inside network answers for.
+  for (const url of ['https://wiki.internal/x', 'https://WIKI.internal./x', 'https://wiki/x', 'https://nas.lan/x']) {
+    await assert.rejects(real(url), isRefused, url)
+  }
+  assert.equal(seen.length, 1)
+})
+
+test('elsewhere a host answering in 198.18.0.0/15 is still refused, whatever it answers itself', async () => {
+  for (const plc of ['104.16.0.1', undefined]) {
+    const names: Record<string, string> = { 'evil.someorg.org': '198.18.0.7' }
+    if (plc) names['plc.directory'] = plc
+    // A real fetch: the refusal is the connection's own lookup's.
+    const fetch = guardedFetch(globalThis.fetch, { lookup: answering(names), fakeDnsProbe: 'plc.directory' })
+    await assert.rejects(fetch('https://evil.someorg.org/x'), isRefused)
+  }
+})
+
+test('behind such a proxy every other private address is still refused', async () => {
+  for (const address of ['10.0.0.1', '127.0.0.1', '169.254.169.254', '192.168.1.1']) {
+    const fetch = guardedFetch(globalThis.fetch, { lookup: answering({ 'plc.directory': '198.18.0.1', 'x.someorg.org': address }), fakeDnsProbe: 'plc.directory' })
+    await assert.rejects(fetch('https://x.someorg.org/x'), isRefused, address)
+  }
+})
+
+test('a name that answers in the range when asked and elsewhere when connected to is refused', async () => {
+  let n = 0
+  const rebinding = ((host: string, _o: unknown, cb: (e: null, a: unknown) => void) =>
+    cb(null, [{ address: host === 'plc.directory' || n++ === 0 ? '198.18.0.7' : '127.0.0.1', family: 4 }])) as never
+  const fetch = guardedFetch(globalThis.fetch, { lookup: rebinding, fakeDnsProbe: 'plc.directory' })
+  await assert.rejects(fetch('https://rebind.someorg.org/x'), isRefused)
+  assert.equal(n, 2)
+})

@@ -31,7 +31,8 @@ defmodule AtMcp.Effects.Failure do
   `service` names the service that answered when it isn't the account's own:
   `:group_host` for a group host's answers (`AtMcp.Spaces`), whose refusals
   are said as the group host's, with at_mcp's own codes, never as the
-  account's service's. nil otherwise.
+  account's service's; `:asked_service` for a service the caller named
+  (`xrpc_query`), whose words are only in `detail`. nil otherwise.
 
   `status` and `message` carry what the service said, for an agent to act on.
   `said` keeps the few structured fields a service's error body gives
@@ -51,7 +52,7 @@ defmodule AtMcp.Effects.Failure do
           status: pos_integer() | nil,
           message: String.t() | nil,
           detail: term(),
-          service: :group_host | nil,
+          service: :group_host | :asked_service | nil,
           retry_after: pos_integer() | nil,
           said: map() | nil
         }

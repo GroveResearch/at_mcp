@@ -99,7 +99,7 @@ defmodule AtMcp.Reading do
       |> Enum.with_index(1)
       |> Enum.map(fn {post, n} -> brief(post, numbered(n)) end)
 
-    to_text(join([header, shown(page["moderation_unread"]) | lines], :line))
+    to_text(join([header, unread_members(page), shown(page["moderation_unread"]) | lines], :line))
   end
 
   def brief_posts(_other), do: nil
@@ -126,10 +126,42 @@ defmodule AtMcp.Reading do
       |> Enum.with_index(1)
       |> Enum.map(fn {post, n} -> post(post, numbered(n)) end)
 
-    to_text(join([header, shown(page["moderation_unread"]) | blocks], :blank))
+    to_text(
+      join(
+        [header, unread_members(page), shown(page["moderation_unread"]) | blocks] ++
+          missing_from(page),
+        :blank
+      )
+    )
   end
 
   defp post_page(_other, _one, _many), do: nil
+
+  # Members of the group whose servers couldn't be read, so whose posts,
+  # likes and replies are missing here (`AtMcp.Spaces`).
+  defp unread_members(%{"unread_members" => [_ | _] = members}) do
+    cat([
+      ~L"Not everything is here: at_mcp couldn't read the servers of ",
+      join(Enum.map(members, &unread_member/1), :comma),
+      ~L". Their posts, replies and likes are left out. Read again later to see them."
+    ])
+  end
+
+  defp unread_members(_page), do: nil
+
+  defp unread_member(%{"did" => did} = member) do
+    cat([
+      ident(did),
+      if(is_binary(member["host"]), do: cat([~L" (", ident(member["host"]), ~L")"])),
+      if(member["refused_here"] == true,
+        do: ~L" (its address isn't public, so at_mcp doesn't connect to it)"
+      )
+    ])
+  end
+
+  # The posts asked for by address that aren't on the page.
+  defp missing_from(%{"missing" => [_ | _] = missing}), do: Enum.map(missing, &missing/1)
+  defp missing_from(_page), do: []
 
   @doc "A page of notifications, newest first as the service sends them."
   def notifications(%{"items" => items} = page) when is_list(items) do
@@ -197,7 +229,7 @@ defmodule AtMcp.Reading do
 
     to_text(
       join(
-        [shown(node["moderation_unread"])] ++
+        [unread_members(node), shown(node["moderation_unread"])] ++
           omitted ++
           above ++
           [post(node, cat([~L"[this post]", op_run(node)]))] ++
@@ -1156,7 +1188,12 @@ defmodule AtMcp.Reading do
             ~L" lists the next page."
           ])
 
-    to_text(join([header | blocks] ++ List.wrap(more), :blank))
+    # An account that holds no session for groups: they can be read here and
+    # not joined or posted in, which the list alone wouldn't say.
+    sign_in =
+      if is_binary(page["sign_in"]), do: cat([~L"Sign-in: ", literal(page["sign_in"])])
+
+    to_text(join([header | blocks] ++ List.wrap(more) ++ List.wrap(sign_in), :blank))
   end
 
   def groups(_other), do: nil
@@ -3710,11 +3747,45 @@ defmodule AtMcp.Reading do
   defp unavailable(%{"blocked" => true} = post),
     do: cat([where(post), ~L" is hidden by a block."])
 
+  defp unavailable(%{"not_found" => true, "missing" => %{"uri" => _} = missing}),
+    do: missing(missing)
+
   defp unavailable(%{"not_found" => true} = post),
     do: cat([where(post), ~L" is deleted or missing."])
 
   defp unavailable(%{"unresolved" => true} = post), do: cat([where(post), ~L" was not read."])
   defp unavailable(_post), do: nil
+
+  # A post asked for by its address and not shown (`AtMcp.MissingPosts`).
+  defp missing(%{"uri" => uri, "why" => why} = missing) do
+    cat([
+      ~L"The post ",
+      ident(uri),
+      case why do
+        "not_indexed_yet" ->
+          cat([
+            ~L" exists: its author's server has it, written ",
+            time(missing["written_at"]),
+            ~L". The service doesn't show it yet, which is usual for a new post. Don't write it again; read it again in a few minutes."
+          ])
+
+        "no_created_at" ->
+          ~L" exists, but its record has no createdAt, so the service never shows it. Only its author can fix that, by writing it again with one."
+
+        "not_shown" ->
+          ~L" exists on its author's server, but the service doesn't show it to this account. It may have been taken down or be hidden by a block. get_record reads the record."
+
+        "not_in_repository" ->
+          ~L" isn't on its author's server: it was deleted, there was never a post at this address, or the author's account isn't active."
+
+        "other_network" ->
+          ~L" isn't one of this network's posts: its address names another type of record, which this network doesn't show as a post. get_record reads the record."
+
+        _ ->
+          ~L" is deleted, missing or not shown yet. Its author's server couldn't be asked which."
+      end
+    ])
+  end
 
   defp withheld_why("too_large"),
     do:
@@ -3723,6 +3794,9 @@ defmodule AtMcp.Reading do
   defp withheld_why("profile"),
     do:
       ~L"its author's profile didn't come back, so at_mcp couldn't check this account's mutes and blocks of them."
+
+  defp withheld_why("member_unread"),
+    do: ~L"its author's server couldn't be read just now."
 
   defp withheld_why("missing"), do: ~L"it isn't in its group any more (deleted)."
 

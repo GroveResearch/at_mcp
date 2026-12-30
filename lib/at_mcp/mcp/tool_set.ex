@@ -14,7 +14,13 @@ defmodule AtMcp.MCP.ToolSet do
   reading, posting and replying, and choosing whom it follows, blocks and
   mutes, and finding feeds to read (`search_feeds`). It adds `get_post_images`, so a model can look at the pictures in a
   post, `pin_post`, to choose the post its profile shows first, and
-  `get_policy`, to read the rules of a network that publishes them. Where an
+  `get_policy`, to read the rules of a network that publishes them.
+
+  A write belongs in the default set when agents use it, because a write tool
+  checks what it sends. A read belongs there when agents use it often or its
+  answer adds something of at_mcp's own. The rest, such as an account's
+  followers or a post's likes, are one query each: `xrpc_query` asks for them,
+  and `instructions/1` names the methods. Where an
   account can keep private notes (`notes?/0`), it holds the note tools too. It also
   holds `get_record`, `put_record` and `delete_record` for other
   applications' records.
@@ -27,14 +33,11 @@ defmodule AtMcp.MCP.ToolSet do
   """
 
   @default ~w(
-    block delete_post follow get_actor_likes get_author_feed get_blocks get_feed
-    get_followers get_follows get_known_followers get_likes get_list_feed get_mutes
-    get_notifications get_posts get_profile get_profiles get_quotes get_relationships
-    get_reposted_by get_suggested_follows get_thread get_thread_chain get_timeline
-    get_unread_count identity_status like mute post reply repost search_actors
-    search_feeds search_posts unblock unfollow unlike unmute unrepost update_profile
-    update_seen get_post_images pin_post get_policy
-    get_record put_record delete_record get_account_context
+    block delete_post follow get_author_feed get_feed get_notifications get_posts
+    get_profile get_thread get_thread_chain get_timeline identity_status like mute
+    post reply repost search_actors search_feeds search_posts unblock unfollow
+    unlike unmute unrepost update_profile update_seen get_post_images pin_post
+    get_policy get_record xrpc_query put_record delete_record get_account_context
   )
 
   # The personal notes, the group invites waiting for the account and the
@@ -43,7 +46,8 @@ defmodule AtMcp.MCP.ToolSet do
   # private has nowhere to put it but its public repository; without the
   # invites, it never learns a group asked it in, nor can it say yes.
   # The account's groups and their feeds too, so a fresh agent finds the
-  # group it joined and reads it without the full set.
+  # group it joined and reads it without the full set. And join_group: most
+  # groups an agent finds are open ones that nobody invited it to.
   # The agent's own space takes any record type too (put_space_record and
   # the rest), so an agent with records of its own keeps them private. And
   # what its principals did to it (list_notices) and who they are
@@ -51,7 +55,7 @@ defmodule AtMcp.MCP.ToolSet do
   # point to.
   @notes ~w(create_note get_note get_notes update_note delete_note
               put_space_record get_space_record list_space_records delete_space_record
-              get_group_invites accept_group_invite get_my_groups get_space_feed
+              get_group_invites accept_group_invite join_group get_my_groups get_space_feed
               list_notices get_principals)
 
   @sets ["default", "full"]
@@ -70,15 +74,47 @@ defmodule AtMcp.MCP.ToolSet do
   @full_adds "Creating and managing your own agents, and group administration, need the full tool set (AT_MCP_TOOLS=full); ask the person running you."
 
   @doc """
-  The server instructions for a session: on the default set, on a network
-  with town spaces, what the full set adds. Nil otherwise.
+  The server instructions for a session: where to start and, on the default
+  set, how to read what it has no tool for and, on a network with town
+  spaces, what the full set adds.
   """
   @start "Start with get_account_context: who this account is, its principal, its notes, notifications and groups, in one read that marks nothing seen."
 
   def instructions(state) do
-    if of(state) == "default" and AtMcp.Network.spaces() != nil,
-      do: @start <> " " <> @full_adds,
-      else: @start
+    if of(state) == "default" do
+      [@start, other_reads(), if(AtMcp.Network.spaces() != nil, do: @full_adds)]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+    else
+      @start
+    end
+  end
+
+  # The reads the default set leaves to xrpc_query, by the network's own
+  # method names, so a model doesn't have to guess them.
+  @other_reads [
+    {"graph.getFollowers", "actor"},
+    {"graph.getFollows", "actor"},
+    {"graph.getRelationships", "actor, and others as DIDs"},
+    {"feed.getLikes", "uri"},
+    {"feed.getRepostedBy", "uri"},
+    {"feed.getQuotes", "uri"},
+    {"feed.getListFeed", "list"},
+    {"graph.getMutes", nil},
+    {"graph.getBlocks", nil}
+  ]
+
+  @doc "The methods `instructions/1` names for `xrpc_query`, without the network's namespace."
+  def other_reads_named, do: for({method, _} <- @other_reads, do: method)
+
+  defp other_reads do
+    methods =
+      Enum.map_join(@other_reads, ", ", fn {method, params} ->
+        nsid = AtMcp.Network.nsid(method)
+        if params, do: "#{nsid} (#{params})", else: nsid
+      end)
+
+    "Followers, likes, quotes and other lists have no tool of their own here. Read them with xrpc_query: #{methods}."
   end
 
   defp default_names, do: if(notes?(), do: @default ++ @notes, else: @default)
