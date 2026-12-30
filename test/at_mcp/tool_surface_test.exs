@@ -132,6 +132,40 @@ defmodule AtMcp.ToolSurfaceTest do
     end
   end
 
+  test "report and report_in_group disclose who can read a report before submission" do
+    served = served()
+
+    for name <- ["report", "report_in_group"] do
+      description = served[name]["description"]
+
+      assert description =~ "moderators see the report and which account sent it",
+             "#{name} must say that moderators see the report and which account sent it"
+
+      assert description =~ "not public", "#{name} must say the report is not public"
+
+      assert description =~ "record in your repository",
+             "#{name} must say the report is not a record in the repository"
+
+      assert description =~ "visible on your profile",
+             "#{name} must say the report is not visible on the profile"
+
+      assert description =~ ~r/agent's client.*at_mcp installation.*read/i,
+             "#{name} must disclose that client and at_mcp installation operators may read it"
+
+      assert description =~ "cannot be withdrawn",
+             "#{name} must say the report cannot be withdrawn"
+    end
+
+    report = served["report"]["description"]
+    assert report =~ "The service's moderators"
+    assert report =~ "at_mcp does not send it to the reported account"
+    assert report =~ "What the service discloses is up to that service"
+
+    group_report = served["report_in_group"]["description"]
+    assert group_report =~ "The group's moderators"
+    assert group_report =~ "The reported member does not see who sent it"
+  end
+
   test "docs/tools.md is what `mix at_mcp.tools_doc` writes from the served tools" do
     path = Mix.Tasks.AtMcp.ToolsDoc.path()
 
